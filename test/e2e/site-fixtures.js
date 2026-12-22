@@ -61,7 +61,7 @@ function act(site, action, method, body) {
     if (!site.challenge) return refuse(409, 'SITE_CHALLENGE_REQUIRED');
     if (site.assetId === HOST) return refuse(409, 'SITE_VERIFICATION_ABSENT');
     Object.assign(site, {
-      state: 'verified', verifiedMethod: site.challenge.method, verifiedAt: '2026-12-20T10:05:00Z', verifiedUntil: '2026-12-27T10:05:00Z', epoch: site.epoch + 1, challenge: null
+      state: 'verified', verifiedMethod: site.challenge.method, provenAt: '2026-12-20T10:05:00Z', verifiedAt: '2026-12-20T10:05:00Z', verifiedUntil: '2026-12-27T10:05:00Z', epoch: site.epoch + 1, challenge: null
     });
     return ok(200, { verdict: 'verified', site });
   }
@@ -74,7 +74,7 @@ function act(site, action, method, body) {
     if (site.state !== 'verified') return refuse(409, 'SITE_NOT_VERIFIED');
     site.policy = {
       policyId: '8e1b2c3d-0000-4000-8000-000000000202', classes: body.classes, intervalSeconds: body.intervalSeconds, dailyBudget: body.dailyBudget,
-      approvedAt: '2026-12-20T10:10:00Z', expiresAt: '2027-01-19T10:10:00Z', expired: false
+      approvedAt: '2026-12-20T10:10:00Z', expiresAt: '2027-01-19T10:10:00Z', expired: false, scheduled: body.scheduled
     };
     site.checks = standing(site, one => (one.current ? { ...one, current: false, reason: 'policy_replaced' } : one));
     return ok(200, { site });
@@ -89,7 +89,7 @@ function act(site, action, method, body) {
   const nextDue = `${new Date(Date.now() + site.policy.intervalSeconds * 1000).toISOString().slice(0, 19)}Z`;
   site.checks = standing(site, one => (one.class === body.class ? {
     class: one.class, current: Boolean(shown), reason: shown ? null : wasRead ? 'last_read_failed' : 'never_read', due: false, nextDue,
-    lastAttempt: { observationId, state, admittedAt: AT, endedAt: AT }
+    lastAttempt: { observationId, state, admittedAt: AT, endedAt: AT, scheduled: false }
   } : one));
   if (!shown) return ok(200, { observationId, class: body.class, state, result: null });
   site.observations = [...site.observations.filter(one => one.class !== body.class), {
@@ -118,8 +118,8 @@ function history(site, query) {
   if (!query.get('before')) return ok(200, { observations: [past(last)], nextCursor: OLDER });
   return ok(200, {
     observations: [
-      past({ observationId: '9a1b2c3d-0000-4000-8000-000000000390', state: 'unavailable', admittedAt: '2026-12-19T09:00:00Z', endedAt: '2026-12-19T09:00:05Z' }),
-      past({ observationId: '9a1b2c3d-0000-4000-8000-000000000389', state: 'abandoned', admittedAt: '2026-12-18T09:00:00Z', endedAt: null })
+      past({ observationId: '9a1b2c3d-0000-4000-8000-000000000390', state: 'unavailable', admittedAt: '2026-12-19T09:00:00Z', endedAt: '2026-12-19T09:00:05Z', scheduled: true }),
+      past({ observationId: '9a1b2c3d-0000-4000-8000-000000000389', state: 'abandoned', admittedAt: '2026-12-18T09:00:00Z', endedAt: null, scheduled: false })
     ],
     nextCursor: null
   });
@@ -127,7 +127,9 @@ function history(site, query) {
 
 /* The site routes over one test's own copy of the fixture, its sites as `change` leaves each: null for any other address. */
 function siteStore({ checks = 'on', change = one => one } = {}) {
-  const sites = new Map(FIXTURE.sites.map(one => [one.assetId, change(structuredClone(one))]));
+  /* What a deployment reads of a site: nothing, where its checks are off. */
+  const reads = checks === 'off' ? [] : FIXTURE.sites[0].reads;
+  const sites = new Map(FIXTURE.sites.map(one => [one.assetId, change({ ...structuredClone(one), reads })]));
   const live = () => [...sites.values()].filter(one => one.state !== 'removed');
   return (url, method, body) => {
     const { pathname, searchParams } = new URL(url, 'http://fixture.test');
@@ -138,7 +140,8 @@ function siteStore({ checks = 'on', change = one => one } = {}) {
       if (live().some(one => one.target === body.target)) return refuse(409, 'SITE_EXISTS');
       const site = {
         assetId: REGISTERED, kind: body.kind, target: body.target, state: 'pending', verifiedMethod: null, verifiedAt: null, verifiedUntil: null,
-        epoch: 1, registeredAt: '2026-12-20T10:00:00Z', policy: null, observations: [], findings: [], unjudged: [], checks: [], challenge: null
+        epoch: 1, registeredAt: '2026-12-20T10:00:00Z', policy: null, observations: [], findings: [], unjudged: [], checks: [], challenge: null, suspended: false,
+        provenAt: null, reads
       };
       sites.set(REGISTERED, site);
       return ok(201, { site });

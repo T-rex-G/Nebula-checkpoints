@@ -165,7 +165,19 @@ assert.deepEqual([figures.names, figures.proven, figures.approved], [2, 1, prove
 assert.equal(figures.current, proven.checks.filter(one => one.current).length);
 const none = { high: 0, medium: 0, low: 0 };
 assert.deepEqual(siteFigures({ checks: 'on', sites: [{ ...proven, checks: proven.checks.map(one => ({ ...one, current: false, reason: 'aged' })) }] }).findings, none, 'what no longer stands is not shown as found now');
-assert.deepEqual(siteFigures({ checks: 'on', sites: [{ ...proven, state: 'expired' }] }), { names: 1, proven: 0, approved: 0, current: 0, findings: none });
+assert.deepEqual(siteFigures({ checks: 'on', sites: [{ ...proven, state: 'expired' }] }), { names: 1, proven: 0, approved: 0, current: 0, findings: none, stopped: 0 });
+/* A name the operator suspended, or this deployment does not read, is no step left for its owner, and the figures say nothing more is read of it. */
+for (const change of [{ suspended: true }, { reads: [] }]) {
+  for (const state of ['pending', 'expired']) {
+    const [, prove] = siteSteps({ checks: 'on', sites: [{ ...proven, state, ...change }] });
+    assert.deepEqual([prove.state, prove.to, prove.action], ['unavailable', null, ''], `${state} ${JSON.stringify(change)}`);
+  }
+  const partly = siteSteps({ checks: 'on', sites: [{ ...proven, ...change, state: 'expired' }, proven] })[1];
+  assert.equal(partly.state, 'done', 'the others are counted without it');
+  const stopped = siteFigures({ checks: 'on', sites: [{ ...proven, ...change }] });
+  assert.equal(stopped.stopped, 1);
+  assert.match(siteSentence(stopped, 'on'), /Nothing more is read of 1 name: suspended by the operator, or not read by this deployment\.$/);
+}
 assert.match(siteSentence({ ...figures, approved: 3, current: 1 }, 'on'), /^2 approved checks have no current answer, which is not a clean result/);
 assert.match(siteSentence({ ...figures, approved: 3, current: 3 }, 'on'), /not whether it can be attacked/);
 assert.match(siteSentence(figures, 'off'), /not a clean result/);

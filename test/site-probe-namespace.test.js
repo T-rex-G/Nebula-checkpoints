@@ -31,6 +31,7 @@ const tools = ['nft', 'unshare', 'perl', 'bash', 'openssl'].every(tool => spawnS
 /* Runs as root in the namespace: `home` holds the certificates, the approval, the secret and the prober. */
 function insideNamespace() {
   const { execFileSync: run, spawn } = require('node:child_process');
+  const crypto = require('node:crypto');
   const files = require('node:fs');
   const http = require('node:http');
   const tcp = require('node:net');
@@ -71,12 +72,23 @@ function insideNamespace() {
   const reach = (uid, host, port) => new Promise(resolve => {
     spawn('bash', ['-c', `exec 3<>/dev/tcp/${host}/${port}`], { uid, gid: uid, timeout: 5000, stdio: 'ignore' }).on('exit', code => resolve(code === 0));
   });
+  /* As nv_authority::public_read::seal makes it: both ends must agree with this one, written from its words alone. */
+  const sealed = (secret, what, nonce, body) => {
+    const mac = crypto.createHmac('sha256', secret).update(`${what}\n${nonce}\n`).update(body).digest();
+    return crypto.createHash('sha256').update(mac).digest('hex');
+  };
   const ask = (body, secret = files.readFileSync(join(home, 'secret'), 'utf8')) => new Promise((resolve, reject) => {
-    const request = http.request({ host: '127.0.0.1', port: 7820, path: '/v1/read', method: 'POST', headers: { 'x-nv-site-probe': secret } }, response => {
+    const nonce = crypto.randomBytes(32).toString('base64url');
+    const sent = JSON.stringify(body);
+    const headers = { 'x-nv-site-probe': `${nonce}.${sealed(secret, 'ask', nonce, sent)}` };
+    const request = http.request({ host: '127.0.0.1', port: 7820, path: '/v1/read', method: 'POST', headers }, response => {
       let text = '';
-      response.on('data', part => { text += part; }).on('end', () => resolve([response.statusCode, text && JSON.parse(text)]));
+      response.on('data', part => { text += part; }).on('end', () => {
+        if (response.statusCode === 200) assert.equal(response.headers['x-nv-site-probe'], sealed(secret, 'answer', nonce, text), 'its answer is sealed for this ask');
+        resolve([response.statusCode, text && JSON.parse(text)]);
+      });
     });
-    request.on('error', reject).end(JSON.stringify(body));
+    request.on('error', reject).end(sent);
   });
 
   (async () => {

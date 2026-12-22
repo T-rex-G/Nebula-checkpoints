@@ -35,6 +35,7 @@ use nv_contracts::envelope::CORRELATION_HEADER;
 use nv_control_plane::assets::Core;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
 use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe, now};
+use nv_control_plane::site_schedule::{run, turn};
 use nv_control_plane::sites::{READS_AT_ONCE, SitePlane, Sites};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -233,6 +234,7 @@ struct Who {
 
 struct Gate {
     scratch: Scratch,
+    core: Core,
     /// The fixture probe, the local lab's names.
     plane: SocketAddr,
     /// As production is: nothing read, public names only.
@@ -322,6 +324,7 @@ async fn start() -> Result<(Gate, Who, Who), Failure> {
     Ok((
         Gate {
             scratch,
+            core,
             plane,
             dark,
             held,
@@ -1232,7 +1235,7 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         (409, "SITE_OBSERVATION_POLICY_EXPIRED".to_owned())
     );
     gate.sql(
-        "UPDATE nv_asset_sites SET verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
+        "UPDATE nv_asset_sites SET proven_at = now() - interval '2 days', verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
           WHERE asset_id = $1::uuid",
         &host,
     )
@@ -1634,6 +1637,130 @@ async fn a_site_outside_the_approval_is_never_read() -> Outcome {
         offered,
         [(APPROVED.to_owned(), "security_headers".to_owned())]
     );
+    gate.scratch.drop().await
+}
+
+/// More checks than a turn takes on, that this deployment may not read, never
+/// keep it from the one it may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_is_not_filled_by_what_may_not_be_read() -> Outcome {
+    // Eleven proven names, or the approved one, listed after them all, each scheduled for two classes and never read.
+    const PROVEN: &str = "WITH made AS (
+            INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, verified_method, registered_by, verified_at, proven_at, verified_until)
+            SELECT CASE name WHEN 'shop.example.com' THEN 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid ELSE gen_random_uuid() END, $1::uuid, 'host', name, 'verified', 'dns_txt', $2::uuid, now(), now(), now() + interval '7 days' FROM unnest($3::text[]) name
+            RETURNING asset_id)
+        INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget, approved_by, expires_at, scheduled)
+        SELECT gen_random_uuid(), $1::uuid, asset_id, ARRAY['tls_certificate', 'security_headers'], 3600, 24, $2::uuid, now() + interval '9 days', true FROM made";
+    const READ: &str = "SELECT o.class || ' ' || s.target FROM nv_asset_site_observations o JOIN nv_asset_sites s USING (asset_id)";
+    let (gate, alice, bob) = start().await?;
+    let probe = Arc::new(Approved::over(gate.sites.clone())?);
+    gate.sites.set(APPROVED, site_scenario(APPROVED));
+    let plane = SitePlane::new(gate.core.clone(), Sites::new(probe, Policy::Customer));
+    let mut owner = gate.scratch.owner().await?;
+    let others: Vec<String> = (0..11).map(|n| format!("a{n}.example.org")).collect();
+    for (who, names) in [(&alice, others), (&bob, vec![APPROVED.to_owned()])] {
+        sqlx::query(PROVEN)
+            .bind(&who.account.workspace)
+            .bind(&who.account.principal)
+            .bind(names)
+            .execute(&mut owner)
+            .await?;
+    }
+    assert_eq!((turn(&plane).await, turn(&plane).await), (1, 0));
+    let read: Vec<String> = sqlx::query_scalar(READ).fetch_all(&mut owner).await?;
+    assert_eq!(read, [format!("security_headers {APPROVED}")]);
+    owner.close().await?;
+    gate.scratch.drop().await
+}
+
+/// A policy its owner approved to be read on its own is, one turn after
+/// another, with no session and no request; its proof goes on while its record
+/// is published; and a plane that reads no site, or not this one, does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_reads_what_schedules_owe_and_keeps_their_proofs() -> Outcome {
+    const ENDING: &str = "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
+            verified_until = now() + interval '1 day', renewal_tried_at = NULL WHERE asset_id = $1::uuid";
+    const LONG: &str = "SELECT count(*) FROM nv_asset_sites WHERE asset_id = $1::uuid AND verified_until > now() + interval '6 days'";
+    const READ: &str =
+        "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND scheduled";
+    let (gate, alice, _bob) = start().await?;
+    let over = |probe: Arc<dyn SiteProbe>| {
+        SitePlane::new(gate.core.clone(), Sites::new(probe, Policy::LocalLab))
+    };
+    let plane = over(Arc::new(gate.sites.clone()));
+    let elsewhere = over(Arc::new(Approved::over(gate.sites.clone())?));
+    let asset = gate.register(&alice, "host", HOST).await?;
+    gate.prove(&alice, &asset, HOST, "dns_txt").await?;
+    let policy = async |scheduled: bool| {
+        let terms = json!({
+            "classes": HOST_CLASSES, "intervalSeconds": 3600, "dailyBudget": 4,
+            "lifetimeSeconds": 7_776_000, "scheduled": scheduled
+        });
+        let path = format!("{SITES}/{asset}/policy");
+        gate.ask(&alice, "POST", &path, Some(&terms)).await
+    };
+    assert_eq!(policy(false).await?.status, 200);
+    assert_eq!(turn(&plane).await, 0, "approved to be read by hand");
+    let approved = policy(true).await?;
+    assert_eq!(
+        approved.body.pointer("/site/policy/scheduled"),
+        Some(&json!(true))
+    );
+
+    assert_eq!(
+        turn(&elsewhere).await,
+        0,
+        "not a site that deployment may read"
+    );
+    let dark = SitePlane::new(gate.core.clone(), Sites::default());
+    tokio::time::timeout(Duration::from_secs(1), run(dark)).await?;
+    assert_eq!(gate.count(READ, &asset).await?, 0);
+
+    // Both classes, once.
+    assert_eq!(turn(&plane).await, 2);
+    assert_eq!(turn(&plane).await, 0);
+    assert_eq!(gate.count(READ, &asset).await?, 2);
+    let shown = gate
+        .ask(&alice, "GET", &format!("{SITES}/{asset}"), None)
+        .await?;
+    let checks = shown.body.pointer("/site/checks").and_then(Value::as_array);
+    let said: Vec<(Option<&Value>, Option<&Value>, Option<&Value>)> = checks
+        .into_iter()
+        .flatten()
+        .map(|check| {
+            let last = check.get("lastAttempt");
+            let of = |name: &str| last.and_then(|last| last.get(name));
+            (check.get("class"), of("state"), of("scheduled"))
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                Some(&json!("tls_certificate")),
+                Some(&json!("recorded")),
+                Some(&json!(true))
+            ),
+            (
+                Some(&json!("security_headers")),
+                Some(&json!("recorded")),
+                Some(&json!(true))
+            ),
+        ]
+    );
+
+    // The record is still there, so the proof goes on; taken down, it does not.
+    gate.sql(ENDING, &asset).await?;
+    assert_eq!(turn(&plane).await, 1);
+    assert_eq!(gate.count(LONG, &asset).await?, 1);
+    gate.sites.set(HOST, Scenario::default());
+    gate.sql(ENDING, &asset).await?;
+    assert_eq!(
+        (turn(&plane).await, turn(&plane).await),
+        (1, 0),
+        "one look, and then hours"
+    );
+    assert_eq!(gate.count(LONG, &asset).await?, 0);
     gate.scratch.drop().await
 }
 
@@ -2122,7 +2249,7 @@ async fn a_policy_or_proof_that_lapses_during_a_read_keeps_nothing() -> Outcome 
         ),
         (
             "security_headers",
-            "UPDATE nv_asset_sites SET verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
+            "UPDATE nv_asset_sites SET proven_at = now() - interval '2 days', verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
               WHERE asset_id = $1::uuid",
         ),
     ] {

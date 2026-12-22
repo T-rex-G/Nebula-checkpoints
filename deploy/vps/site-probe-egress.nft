@@ -2,7 +2,7 @@
 # The public site prober's egress (ADR-121), for the network namespace the app
 # runs in. Nothing here loads it: no image contains the prober, and compose.yaml
 # does not switch it on. An operator with an approval loads it first, with the
-# resolver's address, which has no default:
+# resolver's IPv4 address, which has no default:
 #
 #   nft -D nv_site_resolver=<address> -f site-probe-egress.nft
 #

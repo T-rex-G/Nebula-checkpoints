@@ -388,6 +388,110 @@ fn unavailable_never_becomes_verified() {
 }
 
 #[test]
+fn a_proof_goes_on_only_by_its_own_challenge_where_it_was() {
+    let digest = token_digest(TOKEN.as_bytes());
+    // Consumed by the proof it made, and long past its 72 hours.
+    let spent = challenge(Method::DnsTxt, DOMAIN, &digest, true);
+    let late = Instant::from_micros(NOW + 80 * 24 * HOUR);
+    let still = |target: &str, evidence: &Evidence| still_published(&spent, target, evidence, late);
+    let at = |answer| evidence(Method::DnsTxt, DOMAIN, ID, answer);
+    let own = at(Answer::Found(vec![
+        b"v=spf1 -all".to_vec(),
+        dns_value(ID, TOKEN),
+    ]));
+    assert!(still(DOMAIN, &own));
+    for (what, target, seen) in [
+        ("nothing there", DOMAIN, at(Answer::Absent)),
+        ("no answer", DOMAIN, at(Answer::Unavailable)),
+        (
+            "another token",
+            DOMAIN,
+            at(Answer::Found(vec![dns_value(ID, OTHER)])),
+        ),
+        (
+            "another challenge",
+            DOMAIN,
+            at(Answer::Found(vec![dns_value(OTHER_ID, TOKEN)])),
+        ),
+        ("a site of another name", HOST, own.clone()),
+        (
+            "another place",
+            DOMAIN,
+            evidence(
+                Method::DnsTxt,
+                HOST,
+                ID,
+                Answer::Found(vec![dns_value(ID, TOKEN)]),
+            ),
+        ),
+        (
+            "another method",
+            DOMAIN,
+            evidence(
+                Method::HttpsWellKnown,
+                DOMAIN,
+                ID,
+                Answer::Found(vec![TOKEN.as_bytes().to_vec()]),
+            ),
+        ),
+    ] {
+        assert!(!still(target, &seen), "{what}");
+    }
+}
+
+#[test]
+fn a_renewal_is_due_near_the_end_and_never_past_ninety_days() {
+    let end = NOW + 7 * 24 * HOUR;
+    let due = |proven: i64, tried: Option<i64>, now: i64| {
+        let at = Instant::from_micros;
+        renewal_due(at(proven), at(end), tried.map(at), at(now))
+    };
+    let opens = end - RENEWAL_WINDOW_MICROS;
+    assert!(!due(NOW, None, opens - 1), "before the window");
+    assert!(due(NOW, None, opens), "from its first moment");
+    assert!(due(NOW, None, end - 1));
+    assert!(!due(NOW, None, end), "ended, it is proven and not renewed");
+    let tried = opens + HOUR;
+    assert!(!due(NOW, Some(tried), tried + RENEWAL_RETRY_MICROS - 1));
+    assert!(due(NOW, Some(tried), tried + RENEWAL_RETRY_MICROS));
+    let last = end - MAX_PROOF_LIFE_MICROS;
+    assert!(!due(last, None, opens), "it ends with its ninety days");
+    assert!(due(last + 1, None, opens), "a moment is left to gain");
+
+    let renewed = |proven: i64, now: i64| {
+        let at = Instant::from_micros;
+        renewed_until(at(proven), at(end), Method::DnsTxt, at(now)).map(Instant::micros)
+    };
+    let week = 7 * 24 * HOUR;
+    assert_eq!(renewed(NOW, opens), Some(opens + week));
+    assert_eq!(
+        renewed(last + 24 * HOUR, opens),
+        Some(end + 24 * HOUR),
+        "never past ninety days on one answer"
+    );
+    assert_eq!(renewed(last, opens), None, "nothing to gain");
+}
+
+#[test]
+fn a_deployments_day_is_shared_between_proofs_and_monitoring() {
+    for (total, proofs) in [(10_000, 3_000), (50, 15), (10, 3), (2, 1), (1, 1), (0, 0)] {
+        assert_eq!(Reading::Proof.share_of(total), proofs, "{total}");
+        assert_eq!(
+            Reading::Monitoring.share_of(total),
+            total - proofs,
+            "{total}"
+        );
+    }
+}
+
+#[test]
+fn a_name_covers_a_target_as_browsers_judge_it() {
+    assert!(covers("*.example.com", "www.example.com"));
+    assert!(!covers("*.example.com", "example.com"));
+    assert!(covers("WWW.example.com", "www.example.com"));
+}
+
+#[test]
 fn a_verdict_has_one_outcome_in_048() {
     let outcomes = [
         (Verdict::Verified, Some("verified")),
@@ -436,6 +540,7 @@ const BASE_TERMS: Terms<'static> = Terms {
     interval_seconds: 3600,
     daily_budget: 1,
     lifetime_seconds: 86_400,
+    scheduled: false,
 };
 
 #[test]

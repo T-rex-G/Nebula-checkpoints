@@ -264,7 +264,7 @@ function ownershipDependencies(overrides = {}) {
   }) });
   assert.strictEqual(await observing({ versioned: false, others: 0 }), '000_empty');
   assert.strictEqual(await observing({ versioned: true, others: 0 }), '000_empty', 'a first migration that failed left the record alone');
-  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '054_scan_read_policy' }]), '054_scan_read_policy');
+  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '055_site_schedule' }]), '055_site_schedule');
   for (const state of [{ versioned: false, others: 3 }, { versioned: true, others: 60 }, {}]) await assert.rejects(observing(state), /versioned database, or an empty one/);
   const observedVerificationOptions = [];
   const fakeClient = {

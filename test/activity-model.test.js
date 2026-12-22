@@ -168,7 +168,7 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
 /* Every reason the site store can audit has words here: its own literals, and what the domain's rules answer. */
 {
   const crates = path.join(__dirname, '..', 'native', 'crates');
-  const store = fs.readFileSync(path.join(crates, 'nv-authority-pg', 'src', 'sites.rs'), 'utf8');
+  const store = ['sites.rs', path.join('sites', 'schedule.rs')].map(file => fs.readFileSync(path.join(crates, 'nv-authority-pg', 'src', file), 'utf8')).join('\n');
   const rules = fs.readFileSync(path.join(crates, 'nv-authority', 'src', 'site.rs'), 'utf8');
   /* What a request is refused with before anything is written, so never a record. */
   const unwritten = ['site_exists', 'site_limit', 'site_daily_limit', 'site_verification_under_way', 'site_reads_under_way', 'site_method_unfit', 'site_policy_terms',

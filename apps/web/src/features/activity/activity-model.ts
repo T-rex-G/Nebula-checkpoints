@@ -246,7 +246,14 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   site_observation_scope_expansion: 'reached beyond the site',
   site_observation_class_not_allowed: 'not a check the policy allows',
   site_observation_too_soon: 'sooner than the policy allows',
-  site_observation_budget_spent: 'the day\'s observations were used up'
+  site_observation_budget_spent: 'the day\'s observations were used up',
+  site_schedule_approved: 'reading on its own approved',
+  site_schedule_ended: 'no longer read on its own',
+  site_renewal_reserved: 'the published proof being looked for',
+  site_proof_renewed: 'the proof goes on: it is still published',
+  site_proof_not_renewed: 'the published proof was not found',
+  site_read_limit: 'read as often as it may be for now',
+  site_suspended: 'reads suspended by the operator'
 });
 const DECISION_LABELS: Readonly<Record<Decision, string>> = Object.freeze({ allow: 'Allowed', deny: 'Refused', record: 'Recorded' });
 const ACTOR_LABELS: Readonly<Record<Actor, string>> = Object.freeze({ you: 'You', member: 'Another member', service: 'The service' });
@@ -398,7 +405,11 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
   site_observation_unavailable: 'Nothing was concluded from it. It counts toward the policy\'s limits.',
   site_observation_abandoned: 'No answer was recorded, so nothing was concluded from it.',
   site_observation_stale: 'The result was not kept.',
-  site_observation_not_owner: 'Whoever asked no longer owned the workspace, so nothing was read for them or kept.'
+  site_observation_not_owner: 'Whoever asked no longer owned the workspace, so nothing was read for them or kept.',
+  site_schedule_ended: 'Whoever approved it no longer owns the workspace. The policy stays, and an owner can approve reading on its own again.',
+  site_proof_not_renewed: 'The proof ends on its own date, and the checks with it, unless it is found before then or control is proven again.',
+  site_read_limit: 'Nothing was read or counted. Try again later.',
+  site_suspended: 'Nothing was read. The operator of this deployment stopped reads of this site and can lift that.'
 });
 export function meaningOf(event: ActivityEvent): string | null {
   const said = own(MEANINGS, event.reason);

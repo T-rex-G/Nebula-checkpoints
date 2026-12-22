@@ -17,9 +17,9 @@ import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, Sta
 import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import {
-  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, PROOF_LASTS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, allowedClasses, attemptText,
-  checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, historyPath, kindLabel, latestObservations, mayRead, methodLabel,
-  methodsFor, notCurrent, notCurrentText, readAnswer, readChallenge, readHistory, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook,
+  CHECKS_OFF, CLASSES, KIND_HELP, NOT_READ_HERE, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, SUSPENDED, allowedClasses, attemptText,
+  checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, historyPath, isRead, kindLabel, latestObservations, mayRead, methodLabel,
+  methodsFor, notCurrent, notCurrentText, policyForm, proofText, provable, readAnswer, readChallenge, readHistory, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook,
   siteActionPath, sitePath, stateLabel, stateLook, stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
 } from './sites-model.ts';
 import type { Challenge, CheckClass, HistoryPage, Method, PastAttempt, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
@@ -105,7 +105,11 @@ function FindingCounts({ site }: { readonly site: Site }): ReactElement {
   );
 }
 
-function SiteRow({ site, open, onOpen }: { readonly site: Site; readonly open: boolean; readonly onOpen: () => void }): ReactElement {
+/* Beside a site's state while its reads are suspended: it may still be proven, and is not read. */
+const SuspendedChip = ({ site }: { readonly site: Site }): ReactElement | null =>
+  (site.suspended && site.state !== 'removed' ? <StatusChip look={{ tone: 'serious', glyph: 'alert' }}>Suspended</StatusChip> : null);
+
+function SiteRow({ site, open, onOpen }:{ readonly site: Site; readonly open: boolean; readonly onOpen: () => void }): ReactElement {
   const until = site.state === 'verified' ? 'verified until' : 'proof ended';
   const proof = site.verifiedUntil && site.state !== 'pending' ? <>{until} <When at={site.verifiedUntil} /></> : 'not verified';
   return (
@@ -114,6 +118,7 @@ function SiteRow({ site, open, onOpen }: { readonly site: Site; readonly open: b
         <div className="ws-block-head">
           <h3 className="ws-subtitle ws-mono">{site.target}</h3>
           <StatusChip look={stateLook(site.state)}>{stateLabel(site.state)}</StatusChip>
+          <SuspendedChip site={site} />
         </div>
         <p className="ws-row-meta">{kindLabel(site.kind)}<span aria-hidden="true"> · </span>{proof}</p>
         <p className="ws-row-meta">Findings: <FindingCounts site={site} /></p>
@@ -155,8 +160,11 @@ function Instructions({ issued, target, heading }: { readonly issued: Challenge;
   );
 }
 
-function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; readonly error: string | null; readonly onApprove: (form: PolicyForm) => void }): ReactElement {
-  const [form, setForm] = useState<PolicyForm>(POLICY_DEFAULTS);
+/* Opened with the terms that stand, so changing one never drops the others. */
+function PolicyFormView({ site, busy, error, onApprove }: {
+  readonly site: Site; readonly busy: boolean; readonly error: string | null; readonly onApprove: (form: PolicyForm) => void;
+}): ReactElement {
+  const [form, setForm] = useState<PolicyForm>(() => policyForm(site));
   const [problems, setProblems] = useState<Readonly<Partial<Record<PolicyField, string>>>>({});
   const base = useId();
   const id = (field: string): string => `${base}-${field}`;
@@ -191,7 +199,7 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
             <input id={id(one)} type="checkbox" checked={form.classes.includes(one)} aria-describedby={problems.classes ? id('classes-problem') : undefined} onChange={event => {
               const on = event.currentTarget.checked;
               setForm(now => ({ ...now, classes: on ? [...now.classes, one] : now.classes.filter(other => other !== one) }));
-            }} /> {classLabel(one)} <span className="ws-muted">{classReads(one)}</span>
+            }} /> {classLabel(one)} <span className="ws-muted">{classReads(one)}{isRead(site) && !site.reads.includes(one) ? ' This deployment does not read it of this site.' : ''}</span>
           </label>
         ))}
         {problems.classes ? <p className="ws-row-meta" id={id('classes-problem')}>{problems.classes}</p> : null}
@@ -199,6 +207,18 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
       {number('intervalHours', 'Hours between reads of each check')}
       {number('dailyBudget', 'Observations in any 24 hours, in all')}
       {number('lifetimeDays', 'Days the policy lasts')}
+      <div className="ws-field ws-field-grow">
+        <label className="ws-text">
+          <input type="checkbox" checked={form.scheduled} aria-describedby={id('scheduled-help')} onChange={event => {
+            const scheduled = event.currentTarget.checked;
+            setForm(now => ({ ...now, scheduled }));
+          }} /> Read these checks on their own, as often as the terms above allow
+        </label>
+        <p className="ws-row-meta" id={id('scheduled-help')}>
+          Without this, a check is read only when you choose Observe now. With it, each is read when its hours have passed, until the policy ends, you revoke it, you remove the
+          site, or its proof ends.
+        </p>
+      </div>
       <div className="ws-actions">
         <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" aria-disabled={busy || undefined}>{busy ? 'Approving…' : 'Approve policy'}</button>
       </div>
@@ -237,7 +257,7 @@ function PastRow({ past }: { readonly past: PastAttempt }): ReactElement {
   return (
     <li className="ws-row">
       <div className="ws-row-main">
-        <p className="ws-row-title"><When at={past.admittedAt} /></p>
+        <p className="ws-row-title"><When at={past.admittedAt} />{past.scheduled ? <span className="ws-muted"> on its own</span> : null}</p>
         <p className="ws-text">{attemptText(past.state)}</p>
         {past.result ? (
           <>
@@ -437,6 +457,8 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   const methods = methodsFor(site.kind);
   const chosen = methods.includes(method) ? method : 'dns_txt';
   const allowed = checksOff ? [] : allowedClasses(site);
+  /* Other sites are read here, and this one is not. */
+  const unread = !checksOff && !removed && !site.suspended && !isRead(site);
   const busy = working !== null;
   /* What to publish is shown while its challenge is the one open; one open that this page does not hold the value of is said. */
   const publish = issued && stillOpen(site, issued) ? issued : null;
@@ -458,7 +480,8 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     const answer = await act('verify', 'POST', siteActionPath(assetId, 'verify'));
     if (!answer) return;
     setIssued(null);
-    changed(answer, now => `${now.target} is verified${now.verifiedUntil ? ` until ${formatInstant(now.verifiedUntil)}` : ''}. Approve a monitoring policy to observe it.`);
+    changed(answer, now => `${now.target} is verified${now.verifiedUntil ? ` until ${formatInstant(now.verifiedUntil)}` : ''}. ${
+      now.policy && !now.policy.expired ? 'Its monitoring policy stands as it was.' : 'Approve a monitoring policy to observe it.'}`);
     heading.current?.focus();
   };
   const approve = async (form: PolicyForm): Promise<void> => {
@@ -496,23 +519,27 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
         <div className="ws-block-head">
           <h2 className="ws-card-title ws-mono" id={titleId} ref={heading} tabIndex={-1}>{site.target}</h2>
           <StatusChip look={stateLook(site.state)}>{stateLabel(site.state)}</StatusChip>
+          <SuspendedChip site={site} />
         </div>
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onClose}>Close</button>
       </div>
       <p className="ws-text">{stateSentence(site.state)}</p>
+      {site.suspended && !removed ? <Callout tone="serious"><p className="ws-text">{SUSPENDED}</p></Callout> : null}
+      {unread ? <Callout tone="serious"><p className="ws-text">{NOT_READ_HERE}</p></Callout> : null}
       {stale ? <Failed said={STALE_SITE} retry={reread} /> : null}
       <dl className="ws-facts">
         <Fact label="Kind">{kindLabel(site.kind)}</Fact>
         <Fact label="Proven by">{site.verifiedMethod ? methodLabel(site.verifiedMethod) : 'Not yet proven'}</Fact>
-        {site.verifiedAt ? <Fact label="Proven"><When at={site.verifiedAt} /></Fact> : null}
+        {site.provenAt ? <Fact label="Proven"><When at={site.provenAt} /></Fact> : null}
+        {site.verifiedAt && site.verifiedAt !== site.provenAt ? <Fact label="Found still published"><When at={site.verifiedAt} /></Fact> : null}
         {site.verifiedUntil ? <Fact label={site.state === 'verified' ? 'Proof stands until' : 'Proof ended'}><When at={site.verifiedUntil} /></Fact> : null}
         <Fact label="Registered"><When at={site.registeredAt} /></Fact>
       </dl>
 
-      {removed || checksOff ? null : (
+      {checksOff || !provable(site) ? null : (
         <div className="ws-block">
           <h3 className="ws-subtitle">Prove control</h3>
-          <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {PROOF_LASTS}</p>
+          <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {proofText(site, formatInstant)}</p>
           <div className="ws-form">
             <div className="ws-field">
               <label className="ws-field-label" htmlFor={methodId}>Method</label>
@@ -562,7 +589,7 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
           ) : <p className="ws-text ws-muted">No policy is approved, so nothing about this site is read.</p>}
           {site.state === 'verified' && site.policy ? <p className="ws-text ws-muted">Approving the terms below replaces this policy.</p> : null}
           {site.state === 'verified'
-            ? <PolicyFormView busy={busy} error={errors.approve ?? null} onApprove={form => { void approve(form); }} />
+            ? <PolicyFormView key={site.policy?.policyId ?? 'none'} site={site} busy={busy} error={errors.approve ?? null} onApprove={form => { void approve(form); }} />
             : <p className="ws-text ws-muted">A policy can be approved once control of the site is proven.</p>}
         </div>
       )}
@@ -571,7 +598,7 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
         <div className="ws-block">
           <h3 className="ws-subtitle">Observations</h3>
           {checksOff ? <p className="ws-text ws-muted">{CHECKS_OFF}</p> : null}
-          {allowed.length || checksOff ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
+          {allowed.length || checksOff || unread || site.suspended ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
           <ul className="ws-rows">
             {CLASSES.map(one => (
               <CheckRow key={one} site={site} one={one} send={send} now={now} offered={allowed.includes(one)} busy={busy} working={working === one} error={error(one)}
@@ -657,7 +684,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
           </div>
           <div className="ws-section-body">
             <RegisterForm send={send} onRegistered={site => {
-              setSaid(checksOff ? `${site.target} is registered.` : `${site.target} is registered. Prove you control it next.`);
+              setSaid(provable(site) ? `${site.target} is registered. Prove you control it next.` : `${site.target} is registered.`);
               setOpen(site.assetId);
               reload();
             }} />

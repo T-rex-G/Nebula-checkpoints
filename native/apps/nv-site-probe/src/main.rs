@@ -17,22 +17,22 @@
 //! - `NV_SITE_RESOLVER`, the address of the DNS resolver, asked on port 53
 //!   over TCP. Which one is the owner's choice: it learns every name read.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::{Json, Router};
 use nv_authority::public_read::{
-    Approval, Ask, Failure, MAX_APPROVAL_BYTES, READ_PATH, Reply, SECRET_HEADER,
+    Approval, Ask, Failure, MAX_APPROVAL_BYTES, READ_PATH, Reply, SEAL_HEADER, Sealed, is_sealed,
+    seal,
 };
 use nv_authority::session::Instant;
-use nv_authority::site::token_digest;
 use rustls::RootCertStore;
 use tokio::sync::Semaphore;
 use tracing_subscriber::EnvFilter;
@@ -69,8 +69,8 @@ struct Spent {
 struct Prober {
     reader: Reader,
     approval: Approval,
-    /// Of the secret shared with the plane; the secret itself is not kept.
-    secret_digest: String,
+    /// Shared with the plane: what an ask and its answer are sealed with.
+    secret: String,
     places: Semaphore,
     spent: Mutex<Spent>,
 }
@@ -80,18 +80,17 @@ impl Prober {
         Self {
             reader,
             approval,
-            secret_digest: token_digest(secret.as_bytes()),
+            secret: secret.to_owned(),
             places: Semaphore::new(PLACES),
             spent: Mutex::new(Spent::default()),
         }
     }
 
-    /// Whether the caller is the plane: digests are compared, so how long it
-    /// takes says nothing of the secret.
-    fn knows(&self, headers: &HeaderMap) -> bool {
-        headers
-            .get(SECRET_HEADER)
-            .is_some_and(|sent| token_digest(sent.as_bytes()) == self.secret_digest)
+    /// The nonce of an ask the plane sealed: `body` as it stands, by whoever
+    /// holds the secret.
+    fn sealed<'a>(&self, headers: &'a HeaderMap, body: &[u8]) -> Option<&'a str> {
+        let (nonce, claimed) = headers.get(SEAL_HEADER)?.to_str().ok()?.split_once('.')?;
+        is_sealed(&self.secret, Sealed::Ask, nonce, body, claimed).then_some(nonce)
     }
 
     /// Counts one read against the approval's day (UTC), when one is left.
@@ -142,9 +141,9 @@ fn now() -> Instant {
 }
 
 async fn read(State(prober): State<Arc<Prober>>, headers: HeaderMap, body: Bytes) -> Response {
-    if !prober.knows(&headers) {
+    let Some(nonce) = prober.sealed(&headers, &body) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     let Some(ask) = serde_json::from_slice::<Ask>(&body).ok().filter(Ask::holds) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -156,7 +155,11 @@ async fn read(State(prober): State<Arc<Prober>>, headers: HeaderMap, body: Bytes
     } else {
         tracing::info!(purpose, "read");
     }
-    Json(reply).into_response()
+    let sealed = serde_json::to_vec(&reply).ok().and_then(|answer| {
+        let sealed = seal(&prober.secret, Sealed::Answer, nonce, &answer)?;
+        Some(([(SEAL_HEADER, sealed)], answer).into_response())
+    });
+    sealed.unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn router(prober: Arc<Prober>) -> Router {
@@ -192,8 +195,8 @@ fn configured() -> Result<(SocketAddr, Prober), String> {
         .filter(|port| *port > 0)
         .ok_or("NV_SITE_PUBLIC_PORT must be a port number")?;
     let resolver = required("NV_SITE_RESOLVER")?
-        .parse::<IpAddr>()
-        .map_err(|_| "NV_SITE_RESOLVER must be an IP address")?;
+        .parse::<Ipv4Addr>()
+        .map_err(|_| "NV_SITE_RESOLVER must be an IPv4 address, as the kernel's rules take one")?;
     let secret = file("NV_SITE_PUBLIC_SECRET_FILE", MAX_ASK_BYTES)?;
     let secret = secret.trim_end_matches(['\n', '\r']);
     if secret.len() < 32 {
@@ -202,7 +205,7 @@ fn configured() -> Result<(SocketAddr, Prober), String> {
     let approval = file("NV_SITE_PUBLIC_APPROVAL_FILE", MAX_APPROVAL_BYTES)?;
     let approval: Approval = serde_json::from_str(&approval)
         .map_err(|refused| format!("the approval is refused: {refused}"))?;
-    let reader = Reader::new(SocketAddr::new(resolver, DNS), roots())
+    let reader = Reader::new(SocketAddr::new(resolver.into(), DNS), roots())
         .ok_or("the platform has no root certificates to verify a site by")?;
     let listen = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
     Ok((listen, Prober::new(reader, approval, secret)))

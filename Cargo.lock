@@ -818,6 +818,7 @@ dependencies = [
 name = "nv-authority"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "proptest",
  "serde",
  "serde_json",

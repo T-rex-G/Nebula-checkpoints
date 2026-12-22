@@ -21,6 +21,8 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 /* The tables the native asset store writes (ADR-112): ASSET_WRITER's in assets.rs, less the ones it only reads. */
 const writer = read('native/crates/nv-authority-pg/src/assets.rs').split('pub const ASSET_WRITER')[1].split('\n};')[0];
 const NATIVE = [...writer.matchAll(/table: "(nv_\w+)",\s*(?:\/\/[^\n]*\s*)*writes: (READ,)?/g)].filter(([, , reads]) => !reads).map(([, table]) => table);
+/* What only the tables' owner writes, by hand, and the native asset store reads (ADR-122). */
+const OPERATORS = ['nv_asset_site_suspensions'];
 /* Every relation the migrations leave, named nv_: each table and view created and not dropped since, and the record of migrations, which the runner makes. */
 const live = new Set(['nv_schema_migrations']);
 for (const file of fs.readdirSync(path.join(root, 'db', 'migrations')).filter(name => name.endsWith('.sql')).sort()) {
@@ -48,7 +50,10 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
    * are each read or written by apps/api/src, and nothing stale is named.
    */
   assert.equal(NATIVE.length, 23, 'the asset store writes 23 tables');
-  for (const table of live) assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table), 1, `${table} is the service's or the native store's, and not both`);
+  for (const table of live) {
+    assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table) + OPERATORS.includes(table), 1, `${table} is the service's, the native store's or the operator's, and one's only`);
+  }
+  for (const table of OPERATORS) assert.match(writer, new RegExp(`table: "${table}",\\s*writes: READ,`), `the asset store reads ${table} and writes nothing of it`);
   for (const table of [...Object.keys(RUNTIME_TABLES), ...NATIVE]) assert(live.has(table), `${table} is no relation of the schema`);
   for (const table of Object.keys(RUNTIME_TABLES).filter(name => name !== 'nv_identity_actor_keys')) assert(new RegExp(`\\b${table}\\b`).test(serverSql), `the server never names ${table}`);
   assert.match(serverSql, /nv_identity_same_actor\(/, 'the server calls the function that reads the view');

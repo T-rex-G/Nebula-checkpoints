@@ -14,11 +14,13 @@
 //! general client. What comes back is a [`Reply`], which the plane treats as
 //! untrusted and judges with the bounds it holds every probe to.
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 
 use crate::clock::rfc3339_micros;
 use crate::session::{Instant, is_lower_uuid};
-use crate::site::{self, Class, Policy};
+use crate::site::{self, Class, Policy, same_digest, token_digest};
 
 /// The most names one approval may list.
 pub const MAX_TARGETS: usize = 10;
@@ -35,9 +37,42 @@ pub const MAX_APPROVAL_BYTES: usize = 16 * 1024;
 /// The most bytes read of a challenge's file. A challenge is 43 of them.
 pub const MAX_FILE_BYTES: usize = 4_096;
 
-/// Where the prober is asked, on loopback, and the header its secret goes in.
+/// Where the prober is asked, on loopback.
 pub const READ_PATH: &str = "/v1/read";
-pub const SECRET_HEADER: &str = "x-nv-site-probe";
+
+/// The header an ask and its answer are sealed in: `nonce.seal` on the ask,
+/// and the seal alone on the answer.
+pub const SEAL_HEADER: &str = "x-nv-site-probe";
+
+/// Which of the two is sealed, so that neither is ever taken for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sealed {
+    Ask,
+    Answer,
+}
+
+/// The seal of `body` under the secret the plane and the prober share, for the
+/// ask made with `nonce`: the digest of its HMAC-SHA-256. The secret itself is
+/// never sent, so whoever holds the port while the prober is down learns
+/// nothing by being asked, and can answer nothing that is believed.
+#[must_use]
+pub fn seal(secret: &str, what: Sealed, nonce: &str, body: &[u8]) -> Option<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(match what {
+        Sealed::Ask => b"ask\n",
+        Sealed::Answer => b"answer\n",
+    });
+    mac.update(nonce.as_bytes());
+    mac.update(b"\n");
+    mac.update(body);
+    Some(token_digest(&mac.finalize().into_bytes()))
+}
+
+/// Whether `claimed` is that seal; how long it takes says nothing of the right one.
+#[must_use]
+pub fn is_sealed(secret: &str, what: Sealed, nonce: &str, body: &[u8], claimed: &str) -> bool {
+    seal(secret, what, nonce, body).is_some_and(|right| same_digest(&right, claimed))
+}
 
 /// The longest text of who approved it, or of where that is recorded.
 const MAX_NOTE_BYTES: usize = 200;
@@ -52,6 +87,14 @@ pub enum Purpose {
 }
 
 impl Purpose {
+    /// Every purpose.
+    pub const ALL: [Self; 4] = [
+        Self::ControlProof,
+        Self::Observe(Class::TlsCertificate),
+        Self::Observe(Class::DnsEmailPolicy),
+        Self::Observe(Class::SecurityHeaders),
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -277,6 +320,12 @@ impl Approval {
         self.not_before <= now && now < self.not_after
     }
 
+    /// The exact names it lists.
+    #[must_use]
+    pub fn targets(&self) -> &[String] {
+        &self.targets
+    }
+
     /// Whether `target`, by its exact name, may be read for `purpose` at `now`.
     #[must_use]
     pub fn allows(&self, target: &str, purpose: Purpose, now: Instant) -> bool {
@@ -315,6 +364,19 @@ mod tests {
 
     fn at(text: &str) -> Instant {
         Instant::from_micros(rfc3339_micros(text).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_seal_is_of_one_ask_or_its_answer_and_of_every_byte() {
+        let (secret, nonce, body) = ("s".repeat(32), "one", b"{}".as_slice());
+        let ask = seal(&secret, Sealed::Ask, nonce, body).unwrap_or_default();
+        assert_eq!(ask.len(), 64);
+        assert!(is_sealed(&secret, Sealed::Ask, nonce, body, &ask));
+        assert!(!is_sealed(&secret, Sealed::Answer, nonce, body, &ask));
+        assert!(!is_sealed(&secret, Sealed::Ask, "two", body, &ask));
+        assert!(!is_sealed(&secret, Sealed::Ask, nonce, b"[]", &ask));
+        assert!(!is_sealed("another", Sealed::Ask, nonce, body, &ask));
+        assert!(!is_sealed(&secret, Sealed::Ask, nonce, body, ""));
     }
 
     #[test]

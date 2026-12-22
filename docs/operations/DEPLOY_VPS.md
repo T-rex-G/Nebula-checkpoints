@@ -270,6 +270,30 @@ tables next to production's. A backup not restored in the last 35 days counts as
 - Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). Ship them
   off the host if they must outlive it.
 
+### Stop reads of a site
+
+This matters only where the deployment reads sites (`NV_SITE_PROBE`), which none does by
+default. After a complaint, or when in doubt, stop the reads first and look into it next
+(ADR-122). As the tables' owner, through the tunnel of §8:
+
+```sql
+-- One name, whoever registered it. Leave target out for all names; name a
+-- workspace_id as well, or instead, for one workspace only.
+INSERT INTO nv_asset_site_suspensions(target, reason)
+VALUES ('www.example.com', 'complaint of 2027-01-05, ticket 12')
+RETURNING suspension_id;
+
+-- What stands now.
+SELECT * FROM nv_asset_site_suspensions WHERE lifted_at IS NULL;
+
+-- Lift it.
+UPDATE nv_asset_site_suspensions SET lifted_at = now() WHERE suspension_id = '<id>';
+```
+
+It holds from the next read on, with no restart: verifications, observations, scheduled
+reads and renewals of a proof. A read already under way ends within a few seconds. The
+site's owner is told that reads are suspended, and not why.
+
 ## 7. Upgrades and their limits
 
 There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy
@@ -352,7 +376,9 @@ with `\password <role>` so that it never appears on a command line. Then run
 the block that sets owners and modes at the end of §1 again, as after any secret written
 later: the app's entrypoint refuses to start while anybody but root may open a file under
 `secrets/env/`. Run `docker compose up -d app-net`: step 6 runs the app in `app-net`'s
-network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8. The backup
+network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8, without the
+`GRANT` that begins step 4: there is no older plane to keep out, and the table it names is
+only made by the migration (step 5 grants it). The backup
 in step 3 is of the empty database, and the gate asks for it all the same: its schema
 version reads `000_empty`. A database that holds tables but no recorded migration is
 refused.

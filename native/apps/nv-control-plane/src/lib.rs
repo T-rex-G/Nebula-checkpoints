@@ -32,6 +32,7 @@ pub mod probe;
 pub mod provider;
 pub mod relationships;
 pub mod scans;
+pub mod site_schedule;
 pub mod sites;
 
 use std::collections::hash_map::RandomState;

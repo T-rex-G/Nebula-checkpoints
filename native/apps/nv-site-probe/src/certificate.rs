@@ -18,6 +18,7 @@ use std::time::Duration;
 use nv_authority::clock::rfc3339_text;
 use nv_authority::public_read::Certificate;
 use nv_authority::session::Instant;
+use nv_authority::site::covers;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -27,8 +28,18 @@ use webpki::EndEntityCert;
 /// The most names kept: more than the plane keeps, so it sees that some were left out.
 const MAX_NAMES: usize = 100;
 
-/// A time after any certificate's end: the year 9999's last day.
-const LATEST: Duration = Duration::from_hours(70_389_504);
+/// A time after any certificate's end: the first moment of the year 10000. A
+/// certificate with no end of its own says the last of 9999 (RFC 5280).
+const LATEST: Duration = Duration::from_hours(70_389_528);
+
+/// At most [`MAX_NAMES`] of `names`, in lower case, those that cover `target`
+/// before any other: whether the certificate is the site's own is judged from
+/// what is kept.
+fn kept<'a>(names: impl Iterator<Item = &'a str>, target: &str) -> Vec<String> {
+    let (covering, others): (Vec<&str>, Vec<&str>) = names.partition(|name| covers(name, target));
+    let all = covering.into_iter().chain(others);
+    all.take(MAX_NAMES).map(str::to_ascii_lowercase).collect()
+}
 
 /// Keeps what the certificate presented says, and lets the handshake go on.
 #[derive(Debug)]
@@ -90,11 +101,7 @@ impl ServerCertVerifier for Keeping {
             issuer: distinguished(read.issuer()),
             not_before,
             not_after,
-            names: read
-                .valid_dns_names()
-                .take(MAX_NAMES)
-                .map(str::to_ascii_lowercase)
-                .collect(),
+            names: kept(read.valid_dns_names(), &name.to_str()),
         };
         if let Ok(mut kept) = self.kept.lock() {
             *kept = Some(certificate);
@@ -195,6 +202,33 @@ mod tests {
     fn part(oid: [u8; 3], tag: u8, text: &str) -> Vec<u8> {
         let pair = [wrap(0x06, &oid), wrap(tag, text.as_bytes())].concat();
         wrap(0x31, &wrap(0x30, &pair))
+    }
+
+    #[test]
+    fn the_sites_own_name_is_kept_however_late_it_stands() {
+        let others: Vec<String> = (0..150).map(|n| format!("SHOP{n}.example.net")).collect();
+        let all = others
+            .iter()
+            .map(String::as_str)
+            .chain(["*.example.com", "www.example.com"]);
+        let names = kept(all, "www.example.com");
+        assert_eq!(names.len(), MAX_NAMES);
+        assert_eq!(
+            names.get(..3),
+            Some(
+                &[
+                    "*.example.com".to_owned(),
+                    "www.example.com".to_owned(),
+                    "shop0.example.net".to_owned(),
+                ][..]
+            )
+        );
+    }
+
+    #[test]
+    fn a_time_after_the_last_a_certificate_can_say_is_read_as_later() {
+        // 99991231235959Z, which RFC 5280 gives a certificate with no end.
+        assert_eq!(LATEST.as_secs(), 253_402_300_799 + 1);
     }
 
     #[test]

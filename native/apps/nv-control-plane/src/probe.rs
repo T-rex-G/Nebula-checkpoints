@@ -33,19 +33,21 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::http::HeaderValue;
 use axum::http::header::{HOST, USER_AGENT};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use nv_authority::public_read::{Approval, Ask, Failure, READ_PATH, Read, Reply, SECRET_HEADER};
+use nv_authority::public_read::{
+    Approval, Ask, Failure, READ_PATH, Read, Reply, SEAL_HEADER, Sealed, is_sealed, seal,
+};
 use nv_authority::session::Instant;
 pub use nv_authority::site::SECURITY_HEADERS;
 use nv_authority::site::{self, Answer, Class, Evidence, Method};
 use nv_authority_pg::site_findings::covers;
 use nv_authority_pg::sites::{MAX_RESULT_BYTES, Observed};
+use nv_github::codec;
 use serde_json::{Map, Value, json};
 
 /// How long one read may take, its connection included: well inside the
@@ -377,7 +379,8 @@ const MAX_REPLY_BYTES: usize = 128 * 1024;
 pub struct Public {
     client: Client<HttpConnector, Full<Bytes>>,
     port: u16,
-    secret: HeaderValue,
+    /// What an ask and its answer are sealed with; it is never sent.
+    secret: String,
     approval: Approval,
 }
 
@@ -391,19 +394,16 @@ impl std::fmt::Debug for Public {
 }
 
 impl Public {
-    /// `None` when `secret` cannot be a header's value.
     #[must_use]
-    pub fn new(port: u16, secret: &str, approval: Approval) -> Option<Self> {
-        let mut secret = HeaderValue::from_str(secret).ok()?;
-        secret.set_sensitive(true);
+    pub fn new(port: u16, secret: &str, approval: Approval) -> Self {
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(DEADLINE));
-        Some(Self {
+        Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
             port,
-            secret,
+            secret: secret.to_owned(),
             approval,
-        })
+        }
     }
 
     /// The prober's answer about `host`. Why nothing was read is logged, without
@@ -427,20 +427,34 @@ impl Public {
         reply
     }
 
+    /// The answer to `ask`, believed only when it is sealed for this very ask:
+    /// another process may hold the port while the prober is down.
     async fn sent(&self, ask: &Ask) -> Option<Reply> {
+        let body = serde_json::to_vec(ask).ok()?;
+        let nonce = codec::random_value(32)?;
+        let sealed = seal(&self.secret, Sealed::Ask, &nonce, &body)?;
         let request = Request::post(format!("http://127.0.0.1:{}{READ_PATH}", self.port))
-            .header(SECRET_HEADER, self.secret.clone())
-            .body(Full::new(Bytes::from(serde_json::to_vec(ask).ok()?)))
+            .header(SEAL_HEADER, format!("{nonce}.{sealed}"))
+            .body(Full::new(Bytes::from(body)))
             .ok()?;
         let response = self.client.request(request).await.ok()?;
         if response.status() != 200 {
             return None;
         }
+        let claimed = response
+            .headers()
+            .get(SEAL_HEADER)?
+            .to_str()
+            .ok()?
+            .to_owned();
         let body = Limited::new(response.into_body(), MAX_REPLY_BYTES)
             .collect()
             .await
-            .ok()?;
-        serde_json::from_slice(&body.to_bytes()).ok()
+            .ok()?
+            .to_bytes();
+        is_sealed(&self.secret, Sealed::Answer, &nonce, &body, &claimed)
+            .then(|| serde_json::from_slice(&body).ok())
+            .flatten()
     }
 }
 

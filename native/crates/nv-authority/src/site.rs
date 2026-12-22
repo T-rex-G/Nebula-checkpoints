@@ -29,6 +29,11 @@
 //!   shows now or history, and why, and [`next_due`] when time alone admits
 //!   the next one.
 //!
+//! - [`renewal_due`] and [`still_published`] keep a proof fresh for a site read
+//!   on a schedule: its own challenge, still where it was, and never for longer
+//!   than [`MAX_PROOF_LIFE_MICROS`]. A name whose new holder takes the record
+//!   away stops being read within a week, whoever proved it before.
+//!
 //! The bounds on how often names are read are this module's too
 //! ([`MAX_CHALLENGE_READS`] and what follows it); the store counts.
 
@@ -100,6 +105,58 @@ pub const MAX_READS_UNDER_WAY: i64 = 3;
 /// The most registrations, challenges and policies a workspace records in a
 /// day. Each leaves a row, whether or not a removal follows.
 pub const MAX_DAILY_CHANGES: i64 = 300;
+
+/// The most observations of a workspace's sites in a day, all its policies
+/// together: a hundred sites, each of their three classes once.
+pub const MAX_DAILY_OBSERVATIONS: i64 = 300;
+
+/// The most times one name is read in an hour for one [`Reading`], by every
+/// workspace that names it: one a minute. Anyone may register a name, so
+/// without it many workspaces could together be a load on a site that is none
+/// of theirs.
+pub const MAX_HOURLY_READS_OF_ANY_NAME: i64 = 60;
+
+/// The most reads of sites a deployment makes in a day, for everyone; an
+/// operator's approval may say fewer. See [`Reading::share_of`].
+pub const MAX_DAILY_READS_OF_ALL: i64 = 10_000;
+
+/// How many looks for a proof one site can have in a day.
+pub const MAX_DAILY_RENEWAL_LOOKS: i64 = 4;
+
+/// Why a site is read. The two are counted apart: anyone may try to prove a
+/// name, and only who proved it has it monitored, so nobody who proved nothing
+/// can use up the reads of who did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// For a proof its owner asks for.
+    Proof,
+    /// Under a policy, or for a proof to go on: of a name proven already.
+    Monitoring,
+}
+
+impl Reading {
+    /// How many of a deployment's `total` reads in a day are for this: three
+    /// in ten for proofs, at least one, and the rest for monitoring.
+    #[must_use]
+    pub fn share_of(self, total: i64) -> i64 {
+        let proofs = total.saturating_mul(3).saturating_add(9);
+        let proofs = proofs.checked_div(10).unwrap_or(0);
+        match self {
+            Self::Proof => proofs,
+            Self::Monitoring => total.saturating_sub(proofs),
+        }
+    }
+}
+
+/// How long before a proof ends monitoring on a schedule looks for it again.
+pub const RENEWAL_WINDOW_MICROS: i64 = 48 * HOUR_MICROS;
+
+/// How long after a look that renewed nothing the next one is made.
+pub const RENEWAL_RETRY_MICROS: i64 = 6 * HOUR_MICROS;
+
+/// The longest one published challenge keeps a site proven, from when it first
+/// did (055 allows no more): after that the owner answers a new one.
+pub const MAX_PROOF_LIFE_MICROS: i64 = 90 * 24 * HOUR_MICROS;
 
 /// Top-level names that never reach a customer's public site: this machine's
 /// own, a private network's by habit or by default, and the ones another
@@ -366,7 +423,7 @@ pub fn token_digest(token: &[u8]) -> String {
 }
 
 /// Whether two digests are equal, in time that depends on their length only.
-fn same_digest(left: &str, right: &str) -> bool {
+pub(crate) fn same_digest(left: &str, right: &str) -> bool {
     left.len() == right.len()
         && left
             .bytes()
@@ -589,6 +646,72 @@ pub fn verdict(
     }
 }
 
+/// Whether `evidence` shows the challenge that proved a site still published
+/// where it was, so the proof may be renewed: judged exactly as the proof was,
+/// save that a challenge is consumed by it and its 72 hours are over. Nothing
+/// read, something else there, or another name or place renews nothing.
+#[must_use]
+pub fn still_published(
+    challenge: &Challenge<'_>,
+    site_target: &str,
+    evidence: &Evidence,
+    now: Instant,
+) -> bool {
+    let open = Challenge {
+        consumed: false,
+        expires_at: Instant::from_micros(i64::MAX),
+        ..*challenge
+    };
+    verdict(&open, site_target, evidence, now) == Verdict::Verified
+}
+
+/// When a proof first made at `proven_at`, which ends at `verified_until`,
+/// ends once it is renewed at `now`: the method's proof age later, and never
+/// more than [`MAX_PROOF_LIFE_MICROS`] after it was first made. `None` when
+/// renewing it would gain nothing.
+#[must_use]
+pub fn renewed_until(
+    proven_at: Instant,
+    verified_until: Instant,
+    method: Method,
+    now: Instant,
+) -> Option<Instant> {
+    let last = proven_at.micros().saturating_add(MAX_PROOF_LIFE_MICROS);
+    let until = now.micros().saturating_add(method.proof_lifetime_micros());
+    let until = Instant::from_micros(until.min(last));
+    (now < until && verified_until < until).then_some(until)
+}
+
+/// Whether a proof first made at `proven_at`, which ends at `verified_until`,
+/// is looked for again at `now`: it still stands, it ends within
+/// [`RENEWAL_WINDOW_MICROS`] and before its challenge's
+/// [`MAX_PROOF_LIFE_MICROS`] are over, and the last look was not just now.
+#[must_use]
+pub fn renewal_due(
+    proven_at: Instant,
+    verified_until: Instant,
+    tried_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    let since = |then: Instant| now.micros().saturating_sub(then.micros());
+    now < verified_until
+        && verified_until.micros().saturating_sub(now.micros()) <= RENEWAL_WINDOW_MICROS
+        && verified_until.micros() < proven_at.micros().saturating_add(MAX_PROOF_LIFE_MICROS)
+        && tried_at.is_none_or(|tried| since(tried) >= RENEWAL_RETRY_MICROS)
+}
+
+/// Whether a certificate's `name` covers `target`, ASCII case ignored: the
+/// same name, or `*.parent` for a target exactly one label below `parent`.
+#[must_use]
+pub fn covers(name: &str, target: &str) -> bool {
+    match name.strip_prefix("*.") {
+        Some(parent) => target
+            .split_once('.')
+            .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent)),
+        None => name.eq_ignore_ascii_case(target),
+    }
+}
+
 /// What a policy may observe: passive reads only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
@@ -629,6 +752,9 @@ pub struct Terms<'a> {
     pub daily_budget: u32,
     /// How long it stands from its approval.
     pub lifetime_seconds: u32,
+    /// Whether what it allows is also read on its own, each class when its
+    /// interval has passed, with nobody asking. Off unless the owner says so.
+    pub scheduled: bool,
 }
 
 /// Whether the terms are within what a policy may allow: at least one class,
@@ -954,6 +1080,12 @@ pub enum Refusal {
     /// As many of the workspace's reads, or of the deployment's, are under
     /// way as may be at once.
     ReadsUnderWay,
+    /// The name, the workspace or the deployment was read as often as it may
+    /// be for now. Which of them is not said: one of them speaks of others.
+    ReadLimit,
+    /// The deployment's operator has suspended reads of the site, of the
+    /// workspace's sites or of all.
+    Suspended,
     /// The method cannot prove a site of this kind.
     MethodUnfit,
     /// The policy's terms are out of range.
@@ -981,6 +1113,8 @@ impl Refusal {
             Self::VerificationUnderWay => "site_verification_under_way",
             Self::VerificationLimit => "site_verification_limit",
             Self::ReadsUnderWay => "site_reads_under_way",
+            Self::ReadLimit => "site_read_limit",
+            Self::Suspended => "site_suspended",
             Self::MethodUnfit => "site_method_unfit",
             Self::Terms => "site_policy_terms",
             Self::NotVerified => "site_not_verified",

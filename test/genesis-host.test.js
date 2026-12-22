@@ -250,7 +250,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
         fs.writeFileSync(prober, '');
         await refused({ NV_HOST_PROBER_BINARY: prober }, /needs an approval/);
         await refused(whole, /needs an approval/);
-        await refused({ ...whole, NV_SITE_RESOLVER: '' }, /needs the DNS resolver/);
+        for (const resolver of ['', 'dns.example', '2620:fe::fe']) await refused({ ...whole, NV_SITE_RESOLVER: resolver }, /needs the DNS resolver/);
         fs.writeFileSync(approval, '{"version":1}', { mode: 0o644 });
         await refused({ ...whole, NODE_ENV: 'development' }, /needs a root host/, false);
         await refused({ ...whole, NV_NATIVE_ASSETS_SERVES: 'repositories' }, /serves none/);

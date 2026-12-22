@@ -78,6 +78,44 @@ impl Sites {
             reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
         }
     }
+
+    /// Whether this deployment reads `target` for `purpose` now: any site its
+    /// probe reaches, or, where an operator's approval says which, only those.
+    pub(crate) fn permits(&self, target: &str, purpose: Purpose) -> bool {
+        self.probe.approval().map_or_else(
+            || self.probe.reads(),
+            |approval| approval.allows(target, purpose, probe::now()),
+        )
+    }
+
+    /// What this deployment reads of `target` now, by name.
+    fn reads_of(&self, target: &str) -> Vec<&'static str> {
+        Purpose::ALL
+            .into_iter()
+            .filter(|purpose| self.permits(target, *purpose))
+            .map(Purpose::as_str)
+            .collect()
+    }
+
+    /// Everything an operator's approval lets this deployment read now, each a
+    /// name and a purpose; `None` where no approval says which.
+    pub(crate) fn approved(&self) -> Option<Vec<(String, Purpose)>> {
+        let approval = self.probe.approval()?;
+        let each = |target: &String| {
+            let target = target.clone();
+            Purpose::ALL.map(move |purpose| (target.clone(), purpose))
+        };
+        let all = approval.targets().iter().flat_map(each);
+        Some(
+            all.filter(|(target, purpose)| self.permits(target, *purpose))
+                .collect(),
+        )
+    }
+
+    /// A place among the reads under way, held until the read is recorded.
+    pub(crate) fn place(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.reads).try_acquire_owned().ok()
+    }
 }
 
 /// What the site routes need. It holds no provider, so no site route can ask
@@ -85,12 +123,17 @@ impl Sites {
 #[derive(Debug, Clone)]
 pub struct SitePlane {
     core: Core,
-    sites: Sites,
+    pub(crate) sites: Sites,
 }
 
 impl SitePlane {
+    /// The routes over `core`, whose store counts no more reads of sites in a
+    /// day than an operator's approval allows.
     #[must_use]
-    pub const fn new(core: Core, sites: Sites) -> Self {
+    pub fn new(mut core: Core, sites: Sites) -> Self {
+        if let Some(approval) = sites.probe.approval() {
+            core.store = core.store.reading_at_most(approval.daily_reads);
+        }
         Self { core, sites }
     }
 }
@@ -193,8 +236,7 @@ pub fn public(settings: PublicSettings<'_>) -> Result<Sites, String> {
                 .to_owned(),
         );
     }
-    let probe =
-        Public::new(port, secret, approval).ok_or("the prober's secret cannot be sent as it is")?;
+    let probe = Public::new(port, secret, approval);
     Ok(Sites::new(Arc::new(probe), Policy::Customer))
 }
 
@@ -240,6 +282,16 @@ pub const fn refusal_of(refusal: Refusal) -> (StatusCode, &'static str, &'static
             StatusCode::TOO_MANY_REQUESTS,
             "SITE_READS_UNDER_WAY",
             "As many sites are being read as may be at once. Nothing was read or counted. Try again in a moment.",
+        ),
+        Refusal::ReadLimit => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SITE_READ_LIMIT",
+            "That name, this workspace or this deployment has been read as often as it may be for now. Nothing was read. Try again later.",
+        ),
+        Refusal::Suspended => (
+            StatusCode::FORBIDDEN,
+            "SITE_SUSPENDED",
+            "The operator of this deployment has suspended reads of this site. Nothing was read. Ask the operator.",
         ),
         Refusal::MethodUnfit => (
             StatusCode::BAD_REQUEST,
@@ -490,22 +542,22 @@ async fn checks_off(
     purpose: Purpose,
     correlation: &str,
 ) -> Option<Response> {
-    let reads = match assets.sites.probe.approval() {
-        None => assets.sites.probe.reads(),
-        Some(approval) => {
-            let site = assets.store.site(&who.principal, &who.workspace, asset_id);
-            match site.await {
-                Ok(Ok(site)) => approval.allows(&site.target, purpose, probe::now()),
-                Ok(Err(refusal)) => return Some(refused(refusal, correlation)),
-                Err(_) => return Some(unavailable(correlation)),
-            }
+    // Which site it is matters only where an approval names some of them.
+    let reads = if assets.sites.probe.approval().is_none() {
+        assets.sites.probe.reads()
+    } else {
+        let site = assets.store.site(&who.principal, &who.workspace, asset_id);
+        match site.await {
+            Ok(Ok(site)) => assets.sites.permits(&site.target, purpose),
+            Ok(Err(refusal)) => return Some(refused(refusal, correlation)),
+            Err(_) => return Some(unavailable(correlation)),
         }
     };
     (!reads).then(|| {
         refuse(
             StatusCode::CONFLICT,
             "SITE_CHECKS_OFF",
-            "This deployment does not read sites, so control cannot be proven and nothing can be observed.",
+            "This deployment does not read this site, or not this check of it. Nothing was read or counted.",
             correlation,
         )
     })
@@ -514,9 +566,10 @@ async fn checks_off(
 /// A place among the reads under way, held until the read is recorded: the
 /// refusal when there is none, before anything is counted.
 fn place(assets: &SitePlane, correlation: &str) -> Result<OwnedSemaphorePermit, Response> {
-    Arc::clone(&assets.sites.reads)
-        .try_acquire_owned()
-        .map_err(|_| refused(Refused::Site(Refusal::ReadsUnderWay), correlation))
+    assets
+        .sites
+        .place()
+        .ok_or_else(|| refused(Refused::Site(Refusal::ReadsUnderWay), correlation))
 }
 
 /// The refusal when the session no longer admits `who`, decided again after a
@@ -535,19 +588,12 @@ async fn still(
     }
 }
 
-/// The site as this deployment can keep to it: a check it does not read is not
-/// due, now or later.
+/// The site as this deployment can keep to it: what it reads of it, and no
+/// check it does not read is due, now or later.
 fn shown(assets: &SitePlane, mut site: SiteView) -> SiteView {
-    let probe = &assets.sites.probe;
+    site.reads = assets.sites.reads_of(&site.target);
     for check in &mut site.checks {
-        let reads = probe.approval().map_or_else(
-            || probe.reads(),
-            |approval| {
-                Purpose::from_text(&check.class)
-                    .is_some_and(|class| approval.allows(&site.target, class, probe::now()))
-            },
-        );
-        if !reads {
+        if !site.reads.contains(&check.class.as_str()) {
             check.due = false;
             check.next_due = None;
         }
@@ -579,6 +625,9 @@ struct PolicyBody {
     interval_seconds: u32,
     daily_budget: u32,
     lifetime_seconds: u32,
+    /// Reads nobody asks for one by one: only when the owner says so.
+    #[serde(default)]
+    scheduled: bool,
 }
 
 #[derive(Deserialize)]
@@ -632,7 +681,7 @@ async fn register(State(assets): State<SitePlane>, headers: HeaderMap, body: Byt
             )
             .await,
         &correlation,
-        |site| (StatusCode::CREATED, json!({ "site": site })),
+        |site| (StatusCode::CREATED, json!({ "site": shown(&assets, site) })),
     )
 }
 
@@ -859,7 +908,7 @@ async fn verify(
         |site| {
             (
                 StatusCode::OK,
-                json!({ "verdict": "verified", "site": site }),
+                json!({ "verdict": "verified", "site": shown(&assets, site) }),
             )
         },
     )
@@ -891,6 +940,7 @@ async fn approve(
         interval_seconds: asked.interval_seconds,
         daily_budget: asked.daily_budget,
         lifetime_seconds: asked.lifetime_seconds,
+        scheduled: asked.scheduled,
     };
     answer(
         assets

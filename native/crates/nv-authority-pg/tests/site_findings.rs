@@ -220,16 +220,17 @@ fn a_wildcard_covers_one_label_and_case_is_ignored() {
         json!({ "names": ["other.example", "*.EXAMPLE.COM"], "notAfter": far }),
     );
     assert_eq!(rules(HOST, &[named]), []);
-    for names in [json!([]), json!([1, null])] {
+    let mismatch = vec![("certificate_name_mismatch", Severity::High)];
+    for (names, expected) in [
+        (json!([]), mismatch),
+        (json!(["other.example", 1]), vec![]),
+        (json!("www.example.com"), vec![]),
+    ] {
         let unnamed = seen(
             "tls_certificate",
             json!({ "names": names, "notAfter": far }),
         );
-        assert_eq!(
-            rules(HOST, &[unnamed]),
-            [("certificate_name_mismatch", Severity::High)],
-            "{names}"
-        );
+        assert_eq!(rules(HOST, &[unnamed]), expected, "{names}");
     }
 }
 
@@ -445,10 +446,8 @@ fn email_policy_rules() {
     );
     assert_eq!(
         rules("example.com", &[email(json!([1]), json!([]))]),
-        [
-            ("dmarc_missing", Severity::Medium),
-            ("spf_missing", Severity::Medium)
-        ]
+        [("dmarc_missing", Severity::Medium)],
+        "a list not all of text is not an empty one"
     );
 }
 
@@ -636,6 +635,30 @@ fn a_check_that_could_not_be_judged_is_named_and_never_reads_as_clean() {
         assert_eq!(reasons(&observed), expected, "{result}");
         assert_eq!(rules(HOST, &observed), [], "{result}");
     }
+    for (result, expected) in [
+        (json!({}), vec![]),
+        (json!({ "spf": "v=spf1 -all", "dmarc": null }), vec![]),
+        (
+            json!({ "spf": [1], "dmarc": ["v=DMARC1; p=reject"] }),
+            vec![],
+        ),
+        (
+            json!({ "spf": ["v=spf1 -all"], "dmarc": ["v=DMARC1; p=none", null] }),
+            vec![],
+        ),
+        (
+            json!({ "spf": [] }),
+            vec![("spf_missing", Severity::Medium)],
+        ),
+    ] {
+        let observed = [seen("dns_email_policy", result.clone())];
+        assert_eq!(
+            reasons(&observed),
+            [("dns_email_policy", "email_records")],
+            "{result}"
+        );
+        assert_eq!(rules("example.com", &observed), expected, "{result}");
+    }
     assert_eq!(
         reasons(&[
             answered(&[], None),
@@ -703,6 +726,13 @@ fn a_fact_kept_in_part_is_not_judged_as_the_whole() {
         [("dns_email_policy", "fact_cut")],
         "a term past the cut may pass every sender"
     );
+    // One published and not kept at all is never a missing one.
+    let unkept = seen(
+        "dns_email_policy",
+        json!({ "spf": [], "dmarc": [], "cut": ["spf", "dmarc"] }),
+    );
+    assert_eq!(rules("example.com", std::slice::from_ref(&unkept)), []);
+    assert_eq!(reasons(&[unkept]), [("dns_email_policy", "fact_cut")]);
 }
 
 #[test]

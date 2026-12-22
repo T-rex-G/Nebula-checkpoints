@@ -43,6 +43,9 @@ for (const [what, change] of [
   ['an unknown kind', { kind: 'url' }], ['an unknown state', { state: 'active' }], ['a negative epoch', { epoch: -1 }],
   ['an empty target', { target: '' }], ['a time that is no text', { verifiedAt: 7 }],
   ['a class no policy names', { policy: { ...raw.policy, classes: ['port_scan'] } }], ['an expiry that is no flag', { policy: { ...raw.policy, expired: 'no' } }],
+  ['a policy that does not say if it is read on its own', { policy: { ...raw.policy, scheduled: undefined } }], ['a site that does not say if it is suspended', { suspended: undefined }],
+  ['a site that does not say what is read of it', { reads: undefined }], ['a read of no kind the plane has', { reads: ['control_proof', 'ports'] }],
+  ['a try that does not say who made it', { checks: [{ ...standing, lastAttempt: { ...standing.lastAttempt, scheduled: undefined } }] }],
   ['observations that are no list', { observations: {} }], ['an observation without a result', { observations: [{ class: 'tls_certificate', observedAt: 'x', result: null }] }],
   ['a severity the plane has not', { findings: [{ ...finding, severity: 'critical' }] }], ['a class the plane has not', { findings: [{ ...finding, class: 'ports' }] }],
   ['a check not judged for no reason', { unjudged: [{ class: 'tls_certificate' }] }], ['an open challenge of no method', { challenge: { method: 'email', expiresAt: 'x' } }],
@@ -100,7 +103,7 @@ const CODES = ['SITE_REQUEST_INVALID', 'SITE_TARGET_EMPTY', 'SITE_TARGET_TOO_LON
   'SITE_OBSERVATION_SCOPE_EXPANSION', 'SITE_OBSERVATION_CLASS_NOT_ALLOWED', 'ASSET_OWNER_ONLY', 'SITE_OBSERVATION_TOO_SOON',
   'SITE_OBSERVATION_BUDGET_SPENT', 'SITE_VERIFICATION_UNAVAILABLE', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_REVERIFY', 'ASSET_NOT_FOUND',
   'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF', 'SITE_LIMIT', 'SITE_DAILY_LIMIT', 'SITE_VERIFICATION_UNDER_WAY', 'SITE_VERIFICATION_LIMIT',
-  'SITE_READS_UNDER_WAY'];
+  'SITE_READS_UNDER_WAY', 'SITE_READ_LIMIT', 'SITE_SUSPENDED'];
 assert.deepEqual([...m.REFUSAL_CODES].sort(), [...CODES].sort(), 'every code the routes answer, and no other');
 const said = CODES.map(code => m.refusalText({ status: 409, body: { code, error: 'the server\'s words', correlationId: 'nvx-00000000000000ff' } }));
 assert.equal(new Set(said).size, CODES.length, 'each code its own sentence');
@@ -154,13 +157,13 @@ assert.match(m.KIND_HELP.domain, /DNS TXT record/);
 
 /* ---- The policy form, held to the plane's bounds before it leaves ---- */
 assert.deepEqual(m.checkPolicy(m.POLICY_DEFAULTS), {
-  ok: true, body: { classes: ['tls_certificate', 'dns_email_policy', 'security_headers'], intervalSeconds: 86400, dailyBudget: 3, lifetimeSeconds: 2592000 }
+  ok: true, body: { classes: ['tls_certificate', 'dns_email_policy', 'security_headers'], intervalSeconds: 86400, dailyBudget: 3, lifetimeSeconds: 2592000, scheduled: false }
 });
-assert.deepEqual(m.checkPolicy({ classes: ['security_headers', 'tls_certificate'], intervalHours: '1', dailyBudget: '1', lifetimeDays: '1' }), {
-  ok: true, body: { classes: ['tls_certificate', 'security_headers'], intervalSeconds: 3600, dailyBudget: 1, lifetimeSeconds: 86400 }
+assert.deepEqual(m.checkPolicy({ classes: ['security_headers', 'tls_certificate'], intervalHours: '1', dailyBudget: '1', lifetimeDays: '1', scheduled: false }), {
+  ok: true, body: { classes: ['tls_certificate', 'security_headers'], intervalSeconds: 3600, dailyBudget: 1, lifetimeSeconds: 86400, scheduled: false }
 }, 'at the lower bounds, and the classes in their own order');
-assert.deepEqual(m.checkPolicy({ classes: ['dns_email_policy'], intervalHours: '168', dailyBudget: '24', lifetimeDays: '90' }), {
-  ok: true, body: { classes: ['dns_email_policy'], intervalSeconds: 604800, dailyBudget: 24, lifetimeSeconds: 7776000 }
+assert.deepEqual(m.checkPolicy({ classes: ['dns_email_policy'], intervalHours: '168', dailyBudget: '24', lifetimeDays: '90', scheduled: true }), {
+  ok: true, body: { classes: ['dns_email_policy'], intervalSeconds: 604800, dailyBudget: 24, lifetimeSeconds: 7776000, scheduled: true }
 }, 'at the upper bounds: a week, 24 a day, 90 days');
 for (const [field, outside, sentence] of [
   ['intervalHours', ['0', '169'], 'Enter a whole number from 1 to 168.'], ['dailyBudget', ['0', '25'], 'Enter a whole number from 1 to 24.'],
@@ -176,8 +179,27 @@ const all = m.checkPolicy({ classes: [], intervalHours: '0', dailyBudget: '25', 
 assert.deepEqual(Object.keys(all.problems).sort(), ['classes', 'dailyBudget', 'intervalHours', 'lifetimeDays']);
 assert.equal(all.problems.classes, 'Choose at least one check.');
 assert.deepEqual([3600, 7200, 86400, 172800, 5400].map(m.intervalText), ['every hour', 'every 2 hours', 'every day', 'every 2 days', 'every 5400 seconds']);
-assert.equal(m.termsText(proven.policy), 'TLS certificate, DNS email policy, Security headers: each at most every day, and at most 3 observations in any 24 hours in all.');
+assert.equal(m.termsText(proven.policy), 'TLS certificate, DNS email policy, Security headers: each at most every day, and at most 3 observations in any 24 hours in all. Read only when you choose Observe now.');
+assert.match(m.termsText({ ...proven.policy, scheduled: true }), /Read on its own as often as that, and when you choose Observe now\.$/);
 assert.deepEqual([...m.allowedClasses(proven)], ['tls_certificate', 'dns_email_policy', 'security_headers']);
+assert.deepEqual([...m.allowedClasses({ ...proven, suspended: true })], [], 'one an operator suspended is not read, whatever its policy says');
+assert.deepEqual([...m.allowedClasses({ ...proven, reads: ['control_proof', 'tls_certificate'] })], ['tls_certificate'], 'nor is a check this deployment does not read');
+/* Where a site can be proven, and where anything of it is read. */
+for (const [change, can, read] of [[{}, true, true], [{ suspended: true }, false, false], [{ reads: [] }, false, false], [{ reads: ['tls_certificate'] }, false, true], [{ state: 'removed' }, false, true]]) {
+  assert.deepEqual([m.provable({ ...proven, ...change }), m.isRead({ ...proven, ...change })], [can, read], JSON.stringify(change));
+}
+/* A proof goes on only while it stands under a policy read on its own, and the page says from when it cannot. */
+const alone = { ...proven, policy: { ...proven.policy, scheduled: true }, provenAt: '2026-12-20T08:10:00Z', verifiedAt: '2027-01-14T08:10:00Z' };
+assert.match(m.proofText(alone, at => at), /the proof goes on if it is still there\. From 2027-03-20T08:10:00\.000Z you prove control again\.$/, 'counted from the owner\'s own answer');
+for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, { policy: proven.policy }, { policy: { ...alone.policy, expired: true } }, { policy: null }]) {
+  assert.equal(m.proofText({ ...alone, ...change }, at => at), m.PROOF_LASTS, JSON.stringify(change));
+}
+/* The form opens with the terms that stand, so an owner who changes one keeps the others; else with what this deployment reads. */
+const standingTerms = { ...proven.policy, classes: ['security_headers'], intervalSeconds: 7200, dailyBudget: 5, approvedAt: '2026-12-20T08:00:00Z', expiresAt: '2027-01-09T08:00:00Z', scheduled: true };
+assert.deepEqual(m.policyForm({ ...proven, policy: standingTerms }), { classes: ['security_headers'], intervalHours: '2', dailyBudget: '5', lifetimeDays: '20', scheduled: true });
+assert.deepEqual(m.policyForm({ ...proven, policy: null }), m.POLICY_DEFAULTS);
+assert.deepEqual(m.policyForm({ ...proven, policy: null, reads: ['control_proof', 'tls_certificate'] }).classes, ['tls_certificate']);
+assert.deepEqual(m.policyForm({ ...proven, policy: null, reads: [] }).classes, m.POLICY_DEFAULTS.classes);
 assert.deepEqual([...m.allowedClasses({ ...proven, policy: { ...proven.policy, expired: true } })], [], 'an expired policy allows nothing');
 assert.deepEqual([...m.allowedClasses({ ...proven, state: 'expired' })], [], 'nor does a proof past its days');
 assert.deepEqual([...m.allowedClasses(pending)], []);
@@ -250,7 +272,7 @@ for (const rule of RULES.filter(one => one.startsWith('certificate_'))) {
   assert.match(m.explainFinding(rule).title, /last read/, `${rule} speaks of the certificate that was read, not of the one served now`);
   assert.match(m.explainFinding(rule).fix, /observe the site again/, rule);
 }
-const REASONS = ['home_page_status', 'certificate_start', 'certificate_end', 'certificate_names', 'fact_cut'];
+const REASONS = ['home_page_status', 'certificate_start', 'certificate_end', 'certificate_names', 'email_records', 'fact_cut'];
 for (const reason of REASONS) {
   assert.ok(judged.includes(`"${reason}"`), `${reason} is the store's`);
   assert.doesNotMatch(m.unjudgedText({ class: 'tls_certificate', reason }), /_/, reason);
@@ -287,7 +309,7 @@ assert.deepEqual(['pending', 'verified', 'expired', 'removed'].map(m.stateLabel)
 assert.equal(m.SITE_RULES.length, 3);
 assert.match(m.SITE_RULES.join(' '), /proven/);
 assert.match(m.SITE_RULES.join(' '), /No scan of arbitrary addresses/);
-assert.match(m.SITE_RULES.join(' '), /when you choose Observe now, never on its own/);
+assert.match(m.SITE_RULES.join(' '), /when you choose Observe now, and on its own only for a site whose policy you approved for that/);
 assert.match(m.SITE_RULES.join(' '), /For a name not yet proven, only the DNS record or file its challenge names is read/, 'verifying is a read of a name not proven, and is said');
 assert.doesNotMatch(m.stateSentence('pending'), /nothing about it is read/, 'verifying reads the record or file');
 assert.match(m.PROOF_LASTS, /seven days/);

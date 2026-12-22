@@ -42,6 +42,8 @@ export interface SitePolicy {
   readonly approvedAt: string;
   readonly expiresAt: string;
   readonly expired: boolean;
+  /* Read on its own at its interval, because the owner said so; otherwise only when somebody asks. */
+  readonly scheduled: boolean;
 }
 export interface Observation { readonly observationId: string; readonly class: CheckClass; readonly observedAt: string; readonly result: Readonly<Record<string, unknown>> }
 /* `findingId` names the same problem of the site from one read to the next; `observationId` the read that shows it. */
@@ -57,7 +59,7 @@ export interface SiteFinding {
 /* One try at a check, whatever came of it; `endedAt` is null for one under way or never finished. */
 export const ATTEMPT_STATES = Object.freeze(['recorded', 'unavailable', 'stale', 'abandoned', 'under_way'] as const);
 export type AttemptState = (typeof ATTEMPT_STATES)[number];
-export interface Attempt { readonly observationId: string; readonly state: AttemptState; readonly admittedAt: string; readonly endedAt: string | null }
+export interface Attempt { readonly observationId: string; readonly state: AttemptState; readonly admittedAt: string; readonly endedAt: string | null; readonly scheduled: boolean }
 /* Where a check stands: whether its last successful read is what the site shows now, or why not; and when it may be read next. */
 export interface Check {
   readonly class: CheckClass;
@@ -94,7 +96,14 @@ export interface Site {
   readonly unjudged: readonly Unjudged[];
   readonly checks: readonly Check[];
   readonly challenge: OpenChallenge | null;
+  /* The operator of the deployment stopped its reads: nothing is read until they lift that. */
+  readonly suspended: boolean;
+  /* When its owner proved it; `verifiedAt` moves on when a proof is found still published. */
+  readonly provenAt: string | null;
+  /* What this deployment reads of it now: control_proof, and the checks. */
+  readonly reads: readonly (typeof READS)[number][];
 }
+const READS = Object.freeze(['control_proof', ...CLASSES] as const);
 
 /* What a challenge asks to be published: a TXT record at a DNS name, or a file's body at an HTTPS address. */
 export type Instructions = { readonly name: string; readonly value: string } | { readonly url: string; readonly body: string };
@@ -118,9 +127,10 @@ const every = <T>(list: unknown, read: (one: unknown) => T | null): readonly T[]
 
 function readPolicy(one: unknown): SitePolicy | null {
   if (!isRecord(one) || !Array.isArray(one.classes) || !one.classes.every(value => oneOf(CLASSES, value))) return null;
-  const { policyId, intervalSeconds, dailyBudget, approvedAt, expiresAt, expired } = one;
-  if (!isText(policyId) || !isCount(intervalSeconds) || !isCount(dailyBudget) || !isText(approvedAt) || !isText(expiresAt) || typeof expired !== 'boolean') return null;
-  return { policyId, classes: one.classes as CheckClass[], intervalSeconds, dailyBudget, approvedAt, expiresAt, expired };
+  const { policyId, intervalSeconds, dailyBudget, approvedAt, expiresAt, expired, scheduled } = one;
+  if (!isText(policyId) || !isCount(intervalSeconds) || !isCount(dailyBudget) || !isText(approvedAt) || !isText(expiresAt)) return null;
+  if (typeof expired !== 'boolean' || typeof scheduled !== 'boolean') return null;
+  return { policyId, classes: one.classes as CheckClass[], intervalSeconds, dailyBudget, approvedAt, expiresAt, expired, scheduled };
 }
 
 const readObservation = (one: unknown): Observation | null =>
@@ -134,8 +144,8 @@ const readFinding = (one: unknown): SiteFinding | null =>
     : null);
 
 const readAttempt = (one: unknown): Attempt | null =>
-  (isRecord(one) && isText(one.observationId) && oneOf(ATTEMPT_STATES, one.state) && isText(one.admittedAt) && orNull(one.endedAt)
-    ? { observationId: one.observationId, state: one.state, admittedAt: one.admittedAt, endedAt: one.endedAt } : null);
+  (isRecord(one) && isText(one.observationId) && oneOf(ATTEMPT_STATES, one.state) && isText(one.admittedAt) && orNull(one.endedAt) && typeof one.scheduled === 'boolean'
+    ? { observationId: one.observationId, state: one.state, admittedAt: one.admittedAt, endedAt: one.endedAt, scheduled: one.scheduled } : null);
 
 function readCheck(one: unknown): Check | null {
   if (!isRecord(one) || !oneOf(CLASSES, one.class)) return null;
@@ -156,7 +166,9 @@ const readOpen = (one: unknown): OpenChallenge | null =>
 /* One site as the plane writes it, or null. */
 export function readSiteRecord(one: unknown): Site | null {
   if (!isRecord(one)) return null;
-  const { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt } = one;
+  const { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, suspended, provenAt } = one;
+  const reads = every(one.reads, read => (oneOf(READS, read) ? read : null));
+  if (typeof suspended !== 'boolean' || !orNull(provenAt) || !Array.isArray(one.reads) || !reads) return null;
   if (!isText(assetId) || !oneOf(SITE_KINDS, kind) || !isText(target) || !oneOf(SITE_STATES, state) || !isCount(epoch) || !isText(registeredAt)) return null;
   if (!orNull(verifiedMethod) || !orNull(verifiedAt) || !orNull(verifiedUntil)) return null;
   const policy = one.policy === null ? null : readPolicy(one.policy);
@@ -166,7 +178,7 @@ export function readSiteRecord(one: unknown): Site | null {
   const checks = every(one.checks, readCheck);
   const challenge = readOpen(one.challenge);
   if ((one.policy !== null && !policy) || !observations || !findings || !unjudged || !checks || (!challenge && (one.challenge ?? null) !== null)) return null;
-  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings, unjudged, checks, challenge };
+  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings, unjudged, checks, challenge, suspended, provenAt, reads };
 }
 
 function readPast(one: unknown): PastAttempt | null {
@@ -232,7 +244,7 @@ export const KIND_HELP: Readonly<Record<SiteKind, string>> = Object.freeze({
 const STATE_LABELS: Readonly<Record<SiteState, string>> = Object.freeze({ pending: 'Not yet proven', verified: 'Verified', expired: 'Proof expired', removed: 'Removed' });
 const STATE_SENTENCES: Readonly<Record<SiteState, string>> = Object.freeze({
   pending: 'Control of this name has not been proven. Nothing about it is read but the DNS record or file its challenge names, when you choose Verify.',
-  verified: 'This workspace proved it controls this name. A check its policy allows is read when you choose Observe now, and nothing is read on its own.',
+  verified: 'This workspace proved it controls this name. A check its policy allows is read when you choose Observe now, and on its own only if the policy says so.',
   expired: 'The proof of control has expired, so no check of it is read until it is proven again. Anything shown below was last read while the proof stood.',
   removed: 'This site was removed from the workspace. Nothing about it is read.'
 });
@@ -251,6 +263,26 @@ export const methodLabel = (method: string): string => (oneOf(METHODS, method) ?
 
 /* How long a proof stands (nv_authority::asset's proof age for a site), said before it is made. */
 export const PROOF_LASTS = 'A proof lasts seven days. Prove it again before it ends to keep observing the site.';
+/* How a proof goes on under a policy read on its own (nv_authority::site RENEWAL_WINDOW_MICROS). */
+const PROOF_RENEWS = 'While the policy reads this site on its own, leave what you published in place: it is looked for in the two days before the proof ends, and the proof goes on if it is still there.';
+/* Said wherever reading would be offered, once the operator stopped it. */
+export const SUSPENDED = 'The operator of this deployment has suspended reads of this site. Nothing about it is read, on its own or when asked, until they lift that. What is shown below was read before.';
+/* Said there of a site this deployment does not read, where it reads others. */
+export const NOT_READ_HERE = 'This deployment does not read this site, so control of it cannot be proven and nothing about it can be observed here. Publish nothing for it. Its operator chooses which sites are read.';
+
+/* Whether control of a site can be proven here, now; and whether anything of it is read at all. */
+export const provable = (site: Site): boolean => !site.suspended && site.state !== 'removed' && site.reads.includes('control_proof');
+export const isRead = (site: Site): boolean => !site.suspended && site.reads.length > 0;
+
+/* Whether a site's proof is looked for on its own: only while it stands, under a policy its owner approved for that. */
+const renews = (site: Site): boolean => provable(site) && site.state === 'verified' && site.policy?.scheduled === true && !site.policy.expired;
+const DAY_MS = 86_400_000;
+const PROOF_DAYS = 90;
+/* What keeps a site's proof, and until when no more: the day a new challenge is needed (nv_authority::site MAX_PROOF_LIFE_MICROS), as `when` writes it. */
+export function proofText(site: Site, when: (at: string) => string): string {
+  if (!renews(site) || !site.provenAt) return PROOF_LASTS;
+  return `${PROOF_RENEWS} From ${when(new Date(Date.parse(site.provenAt) + PROOF_DAYS * DAY_MS).toISOString())} you prove control again.`;
+}
 
 /* Whether the challenge whose value this page still shows is the one open: false once it ended, or a newer one took its place. */
 export const stillOpen = (site: Site, issued: Challenge): boolean =>
@@ -277,7 +309,7 @@ export const severityLook = (severity: SiteSeverity): Look => SEVERITY_LOOKS[sev
 /* The product's rules, said where sites are registered and observed. */
 export const SITE_RULES = Object.freeze([
   'Only names this workspace has proven it controls are observed, and only with the checks you approve for each.',
-  'Every observation is a passive read of the site\'s own name: its certificate, its published DNS records, or the headers of its home page. It is made when you choose Observe now, never on its own. Nothing is sent to the site but those reads, and nothing on it is tested.',
+  'Every observation is a passive read of the site\'s own name: its certificate, its published DNS records, or the headers of its home page. It is made when you choose Observe now, and on its own only for a site whose policy you approved for that. Nothing is sent to the site but those reads, and nothing on it is tested.',
   'No scan of arbitrary addresses is offered. For a name not yet proven, only the DNS record or file its challenge names is read, when you choose Verify.'
 ]);
 
@@ -303,14 +335,31 @@ export interface PolicyForm {
   readonly intervalHours: string;
   readonly dailyBudget: string;
   readonly lifetimeDays: string;
+  readonly scheduled: boolean;
 }
-export interface PolicyBody { readonly classes: readonly CheckClass[]; readonly intervalSeconds: number; readonly dailyBudget: number; readonly lifetimeSeconds: number }
+export interface PolicyBody {
+  readonly classes: readonly CheckClass[]; readonly intervalSeconds: number; readonly dailyBudget: number; readonly lifetimeSeconds: number; readonly scheduled: boolean;
+}
 export type PolicyField = keyof PolicyForm;
 export type PolicyCheck =
   | { readonly ok: true; readonly body: PolicyBody }
   | { readonly ok: false; readonly problems: Readonly<Partial<Record<PolicyField, string>>> };
-/* Each check once a day, for a month. */
-export const POLICY_DEFAULTS: PolicyForm = Object.freeze({ classes: CLASSES, intervalHours: '24', dailyBudget: '3', lifetimeDays: '30' });
+/* Each check once a day, for a month, and only when asked: reading on its own is the owner's to choose. */
+export const POLICY_DEFAULTS: PolicyForm = Object.freeze({ classes: CLASSES, intervalHours: '24', dailyBudget: '3', lifetimeDays: '30', scheduled: false });
+
+/* The form as it opens for a site: the terms that stand, or the defaults, with only the checks this deployment reads of it where it reads any. */
+export function policyForm(site: Site): PolicyForm {
+  const { policy } = site;
+  if (policy) {
+    const days = Math.round((Date.parse(policy.expiresAt) - Date.parse(policy.approvedAt)) / DAY_MS);
+    return {
+      classes: policy.classes, intervalHours: String(Math.round(policy.intervalSeconds / HOUR)), dailyBudget: String(policy.dailyBudget), lifetimeDays: String(Math.max(days, 1)),
+      scheduled: policy.scheduled
+    };
+  }
+  const read = CLASSES.filter(one => site.reads.includes(one));
+  return { ...POLICY_DEFAULTS, classes: read.length ? read : CLASSES };
+}
 
 /* A whole number written in decimal digits: matches "24"; refuses "", "1.5", "-1", "1e3", " 3".
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C6%7D%24&testString=24%0A1.5%0A-1%0A1e3%0A%203 */
@@ -333,7 +382,8 @@ export function checkPolicy(form: PolicyForm): PolicyCheck {
     ...(lifetime === null ? { lifetimeDays: range(POLICY_LIMITS.lifetimeDays) } : {})
   };
   if (interval === null || budget === null || lifetime === null || !form.classes.length) return { ok: false, problems };
-  return { ok: true, body: { classes: CLASSES.filter(one => form.classes.includes(one)), intervalSeconds: interval * HOUR, dailyBudget: budget, lifetimeSeconds: lifetime * DAY } };
+  const classes = CLASSES.filter(one => form.classes.includes(one));
+  return { ok: true, body: { classes, intervalSeconds: interval * HOUR, dailyBudget: budget, lifetimeSeconds: lifetime * DAY, scheduled: form.scheduled } };
 }
 
 const plural = (count: number, one: string): string => `${count} ${one}${count === 1 ? '' : 's'}`;
@@ -345,11 +395,12 @@ export function intervalText(seconds: number): string {
 }
 /* A policy's terms in one sentence, its dates left to the page. */
 export const termsText = (policy: SitePolicy): string =>
-  `${policy.classes.map(classLabel).join(', ')}: each at most ${intervalText(policy.intervalSeconds)}, and at most ${plural(policy.dailyBudget, 'observation')} in any 24 hours in all.`;
+  `${policy.classes.map(classLabel).join(', ')}: each at most ${intervalText(policy.intervalSeconds)}, and at most ${plural(policy.dailyBudget, 'observation')} in any 24 hours in all. ${
+    policy.scheduled ? 'Read on its own as often as that, and when you choose Observe now.' : 'Read only when you choose Observe now.'}`;
 
-/* The checks that may be read now: a verified site's, under a policy that has not ended. */
+/* The checks that may be read now: a verified site's, under a policy that has not ended, that this deployment reads and its operator has not suspended. */
 export const allowedClasses = (site: Site): readonly CheckClass[] =>
-  (site.state === 'verified' && site.policy && !site.policy.expired ? site.policy.classes : []);
+  (site.state === 'verified' && !site.suspended && site.policy && !site.policy.expired ? site.policy.classes.filter(one => site.reads.includes(one)) : []);
 
 /* ---- Observations ---- */
 
@@ -372,7 +423,7 @@ export function resultFacts(result: Readonly<Record<string, unknown>>): readonly
     return [[factLabel(name), name === 'cut' && Array.isArray(value) ? value.map(one => factLabel(String(one))).join(', ') : factValue(value)] as const];
   });
 }
-export const UNREADABLE_RESULT = 'Could not be read this time: the site did not answer, or what it answered could not be read. Nothing was concluded from it.';
+export const UNREADABLE_RESULT = 'Could not be read this time: no answer came back, or none that could be read. Nothing was concluded from it.';
 
 /* Why a check that was read was not judged in full, by the plane's reason; one with no words here is said by its name. */
 const UNJUDGED_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -380,6 +431,7 @@ const UNJUDGED_WORDS: Readonly<Record<string, string>> = Object.freeze({
   certificate_start: 'Whether the certificate is valid yet was not judged: its start date was absent or could not be read.',
   certificate_end: 'Whether the certificate has expired was not judged: its end date was absent or could not be read.',
   certificate_names: 'Whether the certificate names this site was not judged: its names were absent or could not be read.',
+  email_records: 'Whether the name publishes an SPF and a DMARC record was not judged in full: a list of them was absent or could not be read.',
   fact_cut: 'Not judged in full: what was read is longer than what is kept, or not all of it is text, and what a rule looks for may be in the part left out.'
 });
 export const unjudgedText = (one: Unjudged): string => UNJUDGED_WORDS[one.reason] ?? `Not judged in full: ${one.reason.replaceAll('_', ' ')}.`;
@@ -557,6 +609,8 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_VERIFICATION_UNDER_WAY: 'This site is being verified already. Wait for that answer, then try again.',
   SITE_VERIFICATION_LIMIT: 'This name, or this workspace\'s names together, were read for proofs as often as 24 hours allow. Leave what you published in place, and try again tomorrow. Issuing a new challenge does not change this.',
   SITE_READS_UNDER_WAY: 'As many sites are being read as may be at once. Nothing was read or counted. Try again in a moment.',
+  SITE_READ_LIMIT: 'This name, this workspace or this deployment has been read as often as it may be for now. Nothing was read or counted. Try again later.',
+  SITE_SUSPENDED: 'The operator of this deployment has suspended reads of this site. Nothing was read. Ask the operator why.',
   SITE_NOT_VERIFIED: 'Prove control of the site first: a monitoring policy is approved only for a verified site.',
   SITE_TICKET_USED: 'That observation was recorded already. The site below shows it.',
   SITE_OBSERVATION_STALE: 'The site or its policy changed while it was being read, so the result was not kept. Observe it again once the policy\'s interval has passed.',
@@ -566,7 +620,7 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_OBSERVATION_PROOF_EXPIRED: 'The proof of control has expired. Issue a new challenge and verify it before observing.',
   SITE_OBSERVATION_NO_POLICY: 'Approve a monitoring policy before observing the site.',
   SITE_OBSERVATION_POLICY_EXPIRED: 'The monitoring policy has ended. Approve a new one before observing.',
-  SITE_CHECKS_OFF: CHECKS_OFF,
+  SITE_CHECKS_OFF: 'This deployment does not read this site, or not this check of it. Nothing was read or counted. Its operator chooses what is read.',
   SITE_VERIFICATION_ABSENT: 'Nothing was found where the challenge asks. Publish its value exactly as it was shown, wait until it can be seen there, then verify again. A challenge can be read twenty times in all.',
   SITE_VERIFICATION_MISMATCH: 'Something was found there, but not this challenge\'s value. Replace it with the value exactly as it was shown, wait until the change can be seen, then verify again. A challenge can be read twenty times in all.',
   SITE_VERIFICATION_EXPIRED: 'The challenge expired before it was verified. Issue a new challenge.',

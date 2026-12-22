@@ -7,6 +7,10 @@
     "version": 2,
     "shape": "99421f31bd1972ee2ea17f7f50c1b17ce33ce87caf976828673c0372b9449125"
   },
+  "asset-halves.ts": {
+    "version": 1,
+    "shape": "4826b7591c3afdde6a9f32b4e31d6d1ef99a7be684383c1d43766b825bfe12ee"
+  },
   "audit-coverage-proof.ts": {
     "version": 1,
     "shape": "3d41715be661467425ae066c97a1506bb0536ef084d9c2b673048f0550abe54d"
@@ -72,7 +76,7 @@
     "shape": "c814cf13232908d3b2873bd852b53e0cc45ac7825e1a8bf8ccfba10f9cc8843f"
   },
   "workspace-contract.ts": {
-    "version": 1,
-    "shape": "88bd85f956e18bb49166ed164581b2955273e5d8166463953d40901fa76d7ed2"
+    "version": 2,
+    "shape": "d0875b56f6c3c42fb349ae9cd9a458b7698c84f3036a8ae02fec75ce1ed8d75a"
   }
 }

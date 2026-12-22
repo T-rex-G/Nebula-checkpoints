@@ -3,7 +3,6 @@
 
 use super::*;
 
-use axum::http::HeaderValue;
 use serde_json::{Value, json};
 
 use crate::site::tests::{
@@ -141,18 +140,37 @@ async fn only_the_plane_is_answered_and_only_what_may_be_asked() -> Outcome {
     let sent = |secret: Option<&'static str>, body: Value| {
         let prober = Arc::clone(&prober);
         async move {
-            let mut headers = HeaderMap::new();
-            if let Some(secret) = secret {
-                headers.insert(SECRET_HEADER, HeaderValue::from_static(secret));
+            let (mut headers, body) = (HeaderMap::new(), body.to_string());
+            let sealed = secret.and_then(|by| seal(by, Sealed::Ask, "once", body.as_bytes()));
+            if let Some(sealed) = sealed.and_then(|by| format!("once.{by}").parse().ok()) {
+                headers.insert(SEAL_HEADER, sealed);
             }
-            read(State(prober), headers, Bytes::from(body.to_string()))
-                .await
-                .status()
+            let answer = read(State(prober), headers, Bytes::from(body)).await;
+            let status = answer.status();
+            let claimed = answer.headers().get(SEAL_HEADER).cloned();
+            let body = axum::body::to_bytes(answer.into_body(), 4_096).await;
+            let sealed = claimed.zip(body.ok()).is_some_and(|(claimed, body)| {
+                let claimed = claimed.to_str().unwrap_or_default();
+                is_sealed(SECRET, Sealed::Answer, "once", &body, claimed)
+            });
+            (sealed, status)
         }
     };
     let page = json!({ "host": HOST, "read": "page" });
     for wrong in [None, Some(""), Some("a-secret-of-the-lab-of-32-letterz")] {
-        assert_eq!(sent(wrong, page.clone()).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            sent(wrong, page.clone()).await,
+            (false, StatusCode::UNAUTHORIZED)
+        );
+    }
+    // Sealed for another body, or not the shape of a seal.
+    let elsewhere = seal(SECRET, Sealed::Ask, "once", b"{}").unwrap_or_default();
+    for forged in [format!("once.{elsewhere}"), elsewhere, "once.".to_owned()] {
+        let mut headers = HeaderMap::new();
+        headers.insert(SEAL_HEADER, forged.parse()?);
+        let body = Bytes::from(page.to_string());
+        let answer = read(State(Arc::clone(&prober)), headers, body).await;
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED, "{forged}");
     }
     for refused in [
         json!({}),
@@ -160,10 +178,13 @@ async fn only_the_plane_is_answered_and_only_what_may_be_asked() -> Outcome {
         json!({ "host": HOST, "read": "page", "url": "http://10.0.0.1/" }),
         json!({ "host": HOST, "read": { "get": "/admin" } }),
     ] {
-        assert_eq!(sent(Some(SECRET), refused).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            sent(Some(SECRET), refused).await,
+            (false, StatusCode::BAD_REQUEST)
+        );
     }
-    // Asked properly, under an approval that has ended: an answer, and no read.
-    assert_eq!(sent(Some(SECRET), page).await, StatusCode::OK);
+    // Asked properly, under an approval that has ended: an answer, sealed, and no read.
+    assert_eq!(sent(Some(SECRET), page).await, (true, StatusCode::OK));
     assert_eq!(questions.load(std::sync::atomic::Ordering::SeqCst), 0);
     Ok(())
 }

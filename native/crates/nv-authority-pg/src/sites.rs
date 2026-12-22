@@ -25,7 +25,7 @@
 //! or a removal takes (040): authority that ended before the step gets a
 //! refusal, audited with who asked, and nothing of what was read is kept.
 //!
-//! Lock order: the workspace's reads (an advisory lock, where a step counts
+//! Lock order: the counting of reads (an advisory lock, where a step counts
 //! them), the site, its challenge or observation, the principal's standing.
 //! The database's clock is read once the last of them is held, in a statement
 //! of its own, and that one instant is what a step judges and writes by: the
@@ -42,6 +42,10 @@
 //! SHA-256, and a challenge's token goes back to the owner once, in its
 //! instructions.
 //!
+//! A policy whose owner said so is also read on its own ([`schedule`],
+//! migration 055), by the same admission; and an operator's suspension stops
+//! every read it covers at the next one ([`SUSPENDED`]).
+//!
 //! A site as its owner reads it carries the latest successful observation of
 //! each class, the findings they show ([`crate::site_findings`], ADR-118:
 //! derived on read, never stored), and for each class whether that is what
@@ -55,7 +59,7 @@ use nv_authority::clock::rfc3339_text;
 use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Admission, Challenge, Class, Evidence, Evidenced, Instructions, LivePolicy, Method,
-    Policy, Refusal, SiteKind, SiteState, Terms, Verdict,
+    Policy, Reading, Refusal, SiteKind, SiteState, Terms, Verdict,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -66,6 +70,10 @@ use crate::activity::Cursor;
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit, micros_of};
 use crate::scans::standing;
 use crate::site_findings::{self, SiteFinding, Unjudged};
+
+mod schedule;
+
+pub use schedule::{Due, Renewal};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";
@@ -131,8 +139,11 @@ pub struct SiteView {
     /// seven days) or `removed`.
     pub state: String,
     pub verified_method: Option<String>,
+    /// When control was last seen: proven, or found still published.
     pub verified_at: Option<String>,
     pub verified_until: Option<String>,
+    /// When its owner proved it: a renewal does not move this.
+    pub proven_at: Option<String>,
     /// Moves on every verification, policy revocation and removal.
     pub epoch: i64,
     pub registered_at: String,
@@ -150,6 +161,11 @@ pub struct SiteView {
     pub checks: Vec<CheckView>,
     /// The challenge still open, if any: its method and end, never its value.
     pub challenge: Option<OpenView>,
+    /// Whether the deployment's operator has suspended reads of it.
+    pub suspended: bool,
+    /// What the deployment reads of it: `control_proof` and the classes. The
+    /// plane's to say, which knows; the store leaves it empty.
+    pub reads: Vec<&'static str>,
 }
 
 /// A challenge still open to be read, as the site's view says it.
@@ -203,6 +219,8 @@ pub struct AttemptView {
     /// authority ended meanwhile, so the result was refused), `abandoned`
     /// (nothing recorded it) or `under_way`.
     pub state: String,
+    /// Made on the policy's schedule, not because its owner asked just then.
+    pub scheduled: bool,
     pub admitted_at: String,
     /// When its result came back. None for one under way or abandoned.
     pub ended_at: Option<String>,
@@ -216,6 +234,8 @@ pub struct PolicyView {
     pub classes: Vec<String>,
     pub interval_seconds: i32,
     pub daily_budget: i32,
+    /// Whether each class is also read on its own once its interval has passed.
+    pub scheduled: bool,
     pub approved_at: String,
     pub expires_at: String,
     pub expired: bool,
@@ -313,10 +333,12 @@ const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target, s.sta
        s.verified_method,
        to_char(s.verified_at AT TIME ZONE 'UTC', {TIME}) AS verified_at,
        to_char(s.verified_until AT TIME ZONE 'UTC', {TIME}) AS verified_until,
+       to_char(s.proven_at AT TIME ZONE 'UTC', {TIME}) AS proven_at,
        (extract(epoch FROM s.verified_until) * 1000000)::int8 AS until_micros,
        s.epoch::int8 AS epoch,
        to_char(s.registered_at AT TIME ZONE 'UTC', {TIME}) AS registered_at,
-       p.policy_id::text AS policy_id, p.classes, p.interval_seconds, p.daily_budget,
+       {SUSPENDED} AS suspended,
+       p.policy_id::text AS policy_id, p.classes, p.interval_seconds, p.daily_budget, p.scheduled, p.approved_by::text AS approved_by,
        to_char(p.approved_at AT TIME ZONE 'UTC', {TIME}) AS policy_approved_at,
        to_char(p.expires_at AT TIME ZONE 'UTC', {TIME}) AS policy_expires_at,
        (extract(epoch FROM p.expires_at) * 1000000)::int8 AS expires_micros,
@@ -345,6 +367,7 @@ const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target, s.sta
         WHERE s.state <> 'removed') latest ON true
   LEFT JOIN LATERAL (
        SELECT jsonb_agg(jsonb_build_object('class', k.class, 'observationId', t.observation_id, 'state', t.shown,
+                                           'scheduled', t.scheduled,
                                            'admittedAt', to_char(t.admitted_at AT TIME ZONE 'UTC', {TIME}),
                                            'admittedMicros', (extract(epoch FROM t.admitted_at) * 1000000)::int8,
                                            'endedAt', CASE WHEN t.shown <> 'abandoned'
@@ -369,14 +392,22 @@ const DAY_OF_NAME: &str =
         WHERE n.workspace_id = s.workspace_id AND n.target = s.target
           AND o.class = ANY({CLASSES}) AND o.admitted_at > {AT} - interval '24 hours'";
 
+/// Whether a suspension that is not lifted covers the target in the workspace.
+pub(crate) const SUSPENDED: &str =
+    "EXISTS (SELECT 1 FROM nv_asset_site_suspensions x WHERE x.lifted_at IS NULL
+                AND (x.workspace_id IS NULL OR x.workspace_id = {WORKSPACE}) AND (x.target IS NULL OR x.target = {TARGET}))";
+
 /// `sql` with its named parts, reading the clock as `at`: `now()` in a
 /// snapshot, the instant a change judged by otherwise.
-fn filled(sql: &str, at: &str) -> sqlx::AssertSqlSafe<String> {
+pub(crate) fn filled(sql: &str, at: &str) -> sqlx::AssertSqlSafe<String> {
     let classes = CLASSES
         .map(|class| format!("'{}'", class.as_str()))
         .join(", ");
     sqlx::AssertSqlSafe(
         sql.replace("{DAY_OF_NAME}", DAY_OF_NAME)
+            .replace("{SUSPENDED}", SUSPENDED)
+            .replace("{WORKSPACE}", "s.workspace_id")
+            .replace("{TARGET}", "s.target")
             .replace("{ATTEMPT}", ATTEMPT)
             .replace("{TIME}", TIME)
             .replace("{CLASSES}", &format!("ARRAY[{classes}]"))
@@ -412,6 +443,7 @@ struct Tried {
     class: String,
     observation_id: String,
     state: String,
+    scheduled: bool,
     admitted_at: String,
     admitted_micros: i64,
     ended_at: Option<String>,
@@ -449,6 +481,7 @@ fn checks_of(
     let (state, verified_until) = (state_of(row)?, micros_of(row, "until_micros")?);
     let epoch: i64 = row.try_get("epoch")?;
     let now = Instant::from_micros(row.try_get("now_micros")?);
+    let suspended: bool = row.try_get("suspended")?;
     Ok(CLASSES
         .into_iter()
         .filter_map(|class| {
@@ -483,13 +516,13 @@ fn checks_of(
                     .is_some_and(|policy| policy.policy_id == one.policy_id),
             });
             let judged = site::current(&facts, epoch, evidenced, failed_since);
-            let due = site::admit(&facts).is_ok();
+            let due = !suspended && site::admit(&facts).is_ok();
             Some(CheckView {
                 class: class.as_str().to_owned(),
                 current: judged.is_ok(),
                 reason: judged.err().map(site::NotCurrent::reason),
                 due,
-                next_due: if due {
+                next_due: if due || suspended {
                     None
                 } else {
                     site::next_due(&facts, &day).and_then(rfc3339_text)
@@ -497,6 +530,7 @@ fn checks_of(
                 last_attempt: tried.map(|one| AttemptView {
                     observation_id: one.observation_id.clone(),
                     state: one.state.clone(),
+                    scheduled: one.scheduled,
                     admitted_at: one.admitted_at.clone(),
                     ended_at: one.ended_at.clone(),
                 }),
@@ -512,6 +546,7 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
             classes: row.try_get("classes")?,
             interval_seconds: row.try_get("interval_seconds")?,
             daily_budget: row.try_get("daily_budget")?,
+            scheduled: row.try_get("scheduled")?,
             approved_at: row.try_get("policy_approved_at")?,
             expires_at: row.try_get("policy_expires_at")?,
             expired: row.try_get("policy_expired")?,
@@ -551,6 +586,7 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         verified_method: row.try_get("verified_method")?,
         verified_at: row.try_get("verified_at")?,
         verified_until: row.try_get("verified_until")?,
+        proven_at: row.try_get("proven_at")?,
         epoch: row.try_get("epoch")?,
         registered_at: row.try_get("registered_at")?,
         policy,
@@ -559,6 +595,8 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         unjudged,
         checks,
         challenge,
+        suspended: row.try_get("suspended")?,
+        reads: Vec::new(),
     })
 }
 
@@ -582,14 +620,84 @@ fn decode(what: &str) -> sqlx::Error {
     sqlx::Error::Decode(format!("{what} is one 048 allows").into())
 }
 
-/// Takes the workspace's turn at counting its reads: two that ask at once
-/// cannot both find room under a bound.
-async fn count_reads(c: &mut sqlx::PgConnection, workspace: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.site-reads'), hashtext($1))")
-        .bind(workspace)
+/// Takes the turn at counting reads: two that ask at once cannot both find
+/// room under a bound, whether it is a workspace's, a name's or the
+/// deployment's. shortcut: one turn for them all, held for a few statements;
+/// split it by what is counted if admissions ever wait on one another.
+pub(crate) async fn count_reads(c: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.site-reads'), 0)")
         .execute(&mut *c)
         .await?;
     Ok(())
+}
+
+/// Whether an operator has suspended reads of `target` for this workspace, of
+/// it for all, of the workspace's sites or of every site.
+pub(crate) async fn suspended(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    target: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {}",
+        SUSPENDED
+            .replace("{WORKSPACE}", "$1::uuid")
+            .replace("{TARGET}", "$2")
+    )))
+    .bind(workspace)
+    .bind(target)
+    .fetch_one(&mut *c)
+    .await
+}
+
+/// Reads for a proof: of the name in the last hour, and of every name in the
+/// last day. A challenge counts all its reads at its last one.
+const PROOF_READS: &str = "SELECT COALESCE(sum(reads) FILTER (WHERE target = $1 AND last_read_at > {AT} - interval '1 hour'), 0)::int8,
+        COALESCE(sum(reads), 0)::int8
+   FROM nv_asset_site_challenges WHERE last_read_at > {AT} - interval '24 hours'";
+
+/// Reads of names proven already, counted alike: an email policy is two reads,
+/// and a site keeps only its last look for a proof, so one of the last day is
+/// counted as all a day can hold.
+const MONITORING_READS: &str = "SELECT o.of_name + l.of_name, o.of_all + l.of_all
+   FROM (SELECT COALESCE(sum(r.reads) FILTER (WHERE r.target = $1 AND r.admitted_at > {AT} - interval '1 hour'), 0)::int8 AS of_name,
+                COALESCE(sum(r.reads), 0)::int8 AS of_all
+           FROM (SELECT s.target, o.admitted_at, CASE o.class WHEN 'dns_email_policy' THEN 2 ELSE 1 END AS reads
+                   FROM nv_asset_site_observations o JOIN nv_asset_sites s ON s.asset_id = o.asset_id AND s.workspace_id = o.workspace_id
+                  WHERE o.admitted_at > {AT} - interval '24 hours') r) o,
+        (SELECT count(*) FILTER (WHERE target = $1 AND renewal_tried_at > {AT} - interval '1 hour') AS of_name,
+                count(*) * {LOOKS} AS of_all
+           FROM nv_asset_sites WHERE renewal_tried_at > {AT} - interval '24 hours') l";
+
+/// Why `target` may not be read now for `reading`, whatever the workspace
+/// itself may do: it is suspended, or a bound every workspace shares is met,
+/// the deployment's being `day` reads. Counted with [`count_reads`] held, and
+/// never under what was made.
+pub(crate) async fn held_back(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    target: &str,
+    reading: Reading,
+    day: i64,
+    now: Instant,
+) -> Result<Option<Refusal>, sqlx::Error> {
+    if suspended(c, workspace, target).await? {
+        return Ok(Some(Refusal::Suspended));
+    }
+    let made = match reading {
+        Reading::Proof => PROOF_READS,
+        Reading::Monitoring => MONITORING_READS,
+    };
+    let (of_name, of_all): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(
+        made.replace("{AT}", &instant(2))
+            .replace("{LOOKS}", &site::MAX_DAILY_RENEWAL_LOOKS.to_string()),
+    ))
+    .bind(target)
+    .bind(now.micros())
+    .fetch_one(&mut *c)
+    .await?;
+    let full = of_name >= site::MAX_HOURLY_READS_OF_ANY_NAME || of_all >= reading.share_of(day);
+    Ok(full.then_some(Refusal::ReadLimit))
 }
 
 /// How many of the workspace's reads are under way, for a proof or under a
@@ -612,6 +720,35 @@ async fn under_way(
     .bind(now.micros())
     .fetch_one(&mut *c)
     .await
+}
+
+/// How many observations of the workspace's sites were admitted in the last day.
+async fn observed_today(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    now: Instant,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM nv_asset_site_observations
+          WHERE workspace_id = $1::uuid AND admitted_at > {} - interval '24 hours'",
+        instant(2)
+    )))
+    .bind(workspace)
+    .bind(now.micros())
+    .fetch_one(&mut *c)
+    .await
+}
+
+/// An observation that is wanted: by an owner now, or by a policy's schedule
+/// for the owner who approved it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    pub(crate) principal: &'a str,
+    pub(crate) workspace: &'a str,
+    pub(crate) asset_id: &'a str,
+    pub(crate) class: Class,
+    pub(crate) target: &'a str,
+    pub(crate) scheduled: bool,
 }
 
 /// Whether the workspace has recorded as many registrations, challenges and
@@ -655,7 +792,9 @@ async fn lock_site(
 ) -> Result<Option<PgRow>, sqlx::Error> {
     sqlx::query(
         "SELECT kind, target, state, epoch,
-                (extract(epoch FROM verified_until) * 1000000)::int8 AS until_micros
+                (extract(epoch FROM verified_until) * 1000000)::int8 AS until_micros,
+                (extract(epoch FROM proven_at) * 1000000)::int8 AS proven_micros,
+                (extract(epoch FROM renewal_tried_at) * 1000000)::int8 AS tried_micros
            FROM nv_asset_sites
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND ($3 = false OR state <> 'removed')
             FOR UPDATE",
@@ -672,12 +811,14 @@ fn state_of(row: &PgRow) -> Result<SiteState, sqlx::Error> {
 }
 
 /// A site's policy that is not revoked, as stored.
-struct StoredPolicy {
+pub(crate) struct StoredPolicy {
     policy_id: String,
     classes: Vec<Class>,
     interval_seconds: u32,
     daily_budget: u32,
     expires_at: Instant,
+    pub(crate) scheduled: bool,
+    pub(crate) approved_by: String,
 }
 
 impl StoredPolicy {
@@ -710,18 +851,20 @@ fn stored_policy(row: &PgRow) -> Result<Option<StoredPolicy>, sqlx::Error> {
         interval_seconds: unsigned("interval_seconds")?,
         daily_budget: unsigned("daily_budget")?,
         expires_at: Instant::from_micros(row.try_get("expires_micros")?),
+        scheduled: row.try_get("scheduled")?,
+        approved_by: row.try_get("approved_by")?,
     }))
 }
 
 /// The site's policy that is not revoked, if any. The site's row is locked
 /// already, and every change of a policy locks it first.
-async fn live_policy(
+pub(crate) async fn live_policy(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: &str,
 ) -> Result<Option<StoredPolicy>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT policy_id::text, classes, interval_seconds, daily_budget,
+        "SELECT policy_id::text, classes, interval_seconds, daily_budget, scheduled, approved_by::text,
                 (extract(epoch FROM expires_at) * 1000000)::int8 AS expires_micros
            FROM nv_asset_site_policies
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND revoked_at IS NULL",
@@ -850,6 +993,25 @@ impl Step<'_> {
             .execute(&mut *c)
             .await?;
             self.audit(c, "record", "site_policy_revoked").await?;
+        }
+        Ok(())
+    }
+
+    /// Stops the site's policy from being read on its own, when it was: whoever
+    /// approved that is no longer the owner it stood on. The policy stays.
+    pub(crate) async fn end_schedule(&self, c: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+        let ended = sqlx::query(
+            "UPDATE nv_asset_site_policies SET scheduled = false
+              WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND revoked_at IS NULL AND scheduled",
+        )
+        .bind(self.workspace)
+        .bind(self.asset)
+        .execute(&mut *c)
+        .await?
+        .rows_affected()
+            > 0;
+        if ended {
+            self.audit(c, "record", "site_schedule_ended").await?;
         }
         Ok(())
     }
@@ -1066,6 +1228,9 @@ impl AssetStore {
                 if !site::fits(method, kind) {
                     return Ok(Err(Refused::Site(Refusal::MethodUnfit)));
                 }
+                if suspended(c, &w, &target).await? {
+                    return Ok(Err(Refused::Site(Refusal::Suspended)));
+                }
                 if day_is_full(c, &w, now).await? {
                     return Ok(Err(Refused::Site(Refusal::DailyLimit)));
                 }
@@ -1126,10 +1291,11 @@ impl AssetStore {
             asset_id.to_owned(),
             correlation.to_owned(),
         );
+        let day = self.site_reads;
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
                 let step = Step { workspace: &w, asset: &a, correlation: &k, actor: Some(&p) };
-                count_reads(c, &w).await?;
+                count_reads(c).await?;
                 if lock_site(c, &w, &a, true).await?.is_none() {
                     return Ok(Err(Refused::Unknown));
                 }
@@ -1188,6 +1354,10 @@ impl AssetStore {
                 if of_name >= site::MAX_DAILY_READS_OF_NAME || of_all >= site::MAX_DAILY_READS {
                     step.audit(c, "deny", Refusal::VerificationLimit.reason()).await?;
                     return Ok(Ok(Err(Refused::Site(Refusal::VerificationLimit))));
+                }
+                if let Some(refusal) = held_back(c, &w, &target, Reading::Proof, day, now).await? {
+                    step.audit(c, "deny", refusal.reason()).await?;
+                    return Ok(Ok(Err(Refused::Site(refusal))));
                 }
                 if under_way(c, &w, now).await? >= site::MAX_READS_UNDER_WAY {
                     return Ok(Err(Refused::Site(Refusal::ReadsUnderWay)));
@@ -1301,7 +1471,7 @@ impl AssetStore {
                     let at = instant(5);
                     sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE nv_asset_sites
-                            SET state = 'verified', verified_method = $3, verified_at = {at},
+                            SET state = 'verified', verified_method = $3, verified_at = {at}, proven_at = {at},
                                 verified_until = {at} + $4::int8 * interval '1 microsecond', epoch = epoch + 1
                           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid"
                     )))
@@ -1346,6 +1516,7 @@ impl AssetStore {
             i32::try_from(terms.daily_budget).map_err(|_| StoreError::Configuration)?,
             i64::from(terms.lifetime_seconds),
         );
+        let scheduled = terms.scheduled;
         let (p, w, a, k) = (
             principal.to_owned(),
             workspace.to_owned(),
@@ -1369,9 +1540,9 @@ impl AssetStore {
                 let at = instant(8);
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget,
-                                                        approved_by, approved_at, expires_at)
+                                                        approved_by, approved_at, expires_at, scheduled)
                      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::text[], $4, $5, $6::uuid,
-                             {at}, {at} + $7::int8 * interval '1 second')"
+                             {at}, {at} + $7::int8 * interval '1 second', $9)"
                 )))
                 .bind(&w)
                 .bind(&a)
@@ -1381,9 +1552,14 @@ impl AssetStore {
                 .bind(&p)
                 .bind(lifetime)
                 .bind(now.micros())
+                .bind(scheduled)
                 .execute(&mut *c)
                 .await?;
                 step.audit(c, "allow", "site_policy_approved").await?;
+                if scheduled {
+                    // Its own row: reads nobody asks for are a consent of their own.
+                    step.audit(c, "allow", "site_schedule_approved").await?;
+                }
                 Ok(Ok(read_view(c, &w, &a, now).await?))
             })
         })
@@ -1469,7 +1645,7 @@ impl AssetStore {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE nv_asset_sites
                         SET state = 'removed', removed_at = {}, verified_method = NULL, verified_at = NULL,
-                            verified_until = NULL, epoch = epoch + 1
+                            verified_until = NULL, proven_at = NULL, epoch = epoch + 1
                       WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
                     instant(3)
                 )))
@@ -1517,26 +1693,60 @@ impl AssetStore {
         ticket: &str,
         correlation: &str,
     ) -> Outcome<Ticket> {
+        let wanted = Wanted {
+            principal,
+            workspace,
+            asset_id,
+            class,
+            target,
+            scheduled: false,
+        };
+        self.admit(&wanted, ticket, correlation).await
+    }
+
+    /// [`Self::admit_observation`], or the same admission made on a policy's
+    /// schedule, for the owner who approved it. One made on a schedule is the
+    /// service's act, so the audit names no person for it; and being refused is
+    /// no decision of anyone's, so it is not audited: the schedule only asks
+    /// again. An approver who is no longer the owner ends the schedule instead,
+    /// which leaves the policy to be used by hand.
+    #[allow(clippy::too_many_lines)] // one admission's facts, in the order they are held and judged
+    pub(crate) async fn admit(
+        &self,
+        asked: &Wanted<'_>,
+        ticket: &str,
+        correlation: &str,
+    ) -> Outcome<Ticket> {
         if !site::is_token(ticket) {
             return Err(StoreError::Configuration);
         }
         let digest = site::token_digest(ticket.as_bytes());
+        let (class, scheduled, day) = (asked.class, asked.scheduled, self.site_reads);
         let (p, w, a, wanted, k) = (
-            principal.to_owned(),
-            workspace.to_owned(),
-            asset_id.to_owned(),
-            target.to_owned(),
+            asked.principal.to_owned(),
+            asked.workspace.to_owned(),
+            asked.asset_id.to_owned(),
+            asked.target.to_owned(),
             correlation.to_owned(),
         );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
-                let step = Step { workspace: &w, asset: &a, correlation: &k, actor: Some(&p) };
-                count_reads(c, &w).await?;
+                let step = Step {
+                    workspace: &w,
+                    asset: &a,
+                    correlation: &k,
+                    actor: (!scheduled).then_some(p.as_str()),
+                };
+                count_reads(c).await?;
                 let Some(row) = lock_site(c, &w, &a, false).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
                 if !still_owner(c, &w, &p).await? {
-                    step.audit(c, "deny", "site_observation_not_owner").await?;
+                    if scheduled {
+                        step.end_schedule(c).await?;
+                    } else {
+                        step.audit(c, "deny", "site_observation_not_owner").await?;
+                    }
                     return Ok(Ok(Err(Refused::NotOwner)));
                 }
                 let now = clock(c).await?;
@@ -1569,20 +1779,34 @@ impl AssetStore {
                     admitted_in_window: u32::try_from(day_of(&read)?.len()).unwrap_or(u32::MAX),
                     now,
                 };
-                if let Err(denial) = site::admit(&facts) {
-                    step.audit(c, "deny", denial.reason()).await?;
-                    return Ok(Ok(Err(Refused::Site(Refusal::Denied(denial)))));
+                let mut refusal = site::admit(&facts).err().map(Refusal::Denied);
+                if refusal.is_none() {
+                    refusal = held_back(c, &w, &site_target, Reading::Monitoring, day, now).await?;
                 }
-                let Some(StoredPolicy { policy_id, .. }) = policy else {
+                if refusal.is_none() && observed_today(c, &w, now).await? >= site::MAX_DAILY_OBSERVATIONS {
+                    refusal = Some(Refusal::ReadLimit);
+                }
+                if let Some(refusal) = refusal {
+                    if scheduled {
+                        return Ok(Err(Refused::Site(refusal)));
+                    }
+                    step.audit(c, "deny", refusal.reason()).await?;
+                    return Ok(Ok(Err(Refused::Site(refusal))));
+                }
+                let Some(StoredPolicy { policy_id, scheduled: on_schedule, approved_by, .. }) = policy else {
                     return Err(decode("an admitted policy"));
                 };
+                // The schedule reads for who approved this very policy, or not at all.
+                if scheduled && !(on_schedule && approved_by == p) {
+                    return Ok(Err(Refused::Site(Refusal::Denied(site::Denial::NoPolicy))));
+                }
                 if under_way(c, &w, now).await? >= site::MAX_READS_UNDER_WAY {
                     return Ok(Ok(Err(Refused::Site(Refusal::ReadsUnderWay))));
                 }
                 let inserted: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch,
-                                                            ticket_digest, state, requested_by, admitted_at)
-                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'admitted', $7::uuid, {})
+                                                            ticket_digest, state, requested_by, admitted_at, scheduled)
+                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'admitted', $7::uuid, {}, $9)
                      ON CONFLICT (ticket_digest) DO NOTHING
                      RETURNING observation_id::text",
                     instant(8)
@@ -1595,6 +1819,7 @@ impl AssetStore {
                 .bind(&digest)
                 .bind(&p)
                 .bind(now.micros())
+                .bind(scheduled)
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(observation_id) = inserted else {
@@ -1660,7 +1885,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 let row = sqlx::query(
-                    "SELECT o.observation_id::text AS observation_id, o.state, o.epoch, o.requested_by::text AS requested_by,
+                    "SELECT o.observation_id::text AS observation_id, o.state, o.epoch, o.requested_by::text AS requested_by, o.scheduled,
                             p.revoked_at IS NOT NULL AS revoked,
                             (extract(epoch FROM p.expires_at) * 1000000)::int8 AS expires_micros
                        FROM nv_asset_site_observations o
@@ -1677,7 +1902,9 @@ impl AssetStore {
                 }
                 let observation: String = row.try_get("observation_id")?;
                 let by: Option<String> = row.try_get("requested_by")?;
-                let step = Step { workspace: &w, asset: &a, correlation: &k, actor: by.as_deref() };
+                // One made on a schedule is the service's act, for the owner it names.
+                let actor = by.as_deref().filter(|_| !row.try_get::<bool, _>("scheduled").unwrap_or(false));
+                let step = Step { workspace: &w, asset: &a, correlation: &k, actor };
                 // One admitted before 050 names nobody it could be kept for.
                 let owner = match &by {
                     Some(by) => still_owner(c, &w, by).await?,
@@ -1823,7 +2050,7 @@ impl AssetStore {
                 let (micros, id) = before.map(|cursor| (cursor.micros, cursor.event_id)).unzip();
                 let mut rows = sqlx::query(filled(
                     "SELECT o.observation_id::text AS observation_id, {ATTEMPT} AS shown, o.policy_id::text AS policy_id,
-                            o.epoch::int8 AS epoch, o.result::text AS result,
+                            o.epoch::int8 AS epoch, o.result::text AS result, o.scheduled,
                             to_char(o.admitted_at AT TIME ZONE 'UTC', {TIME}) AS admitted_text,
                             to_char(o.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_text,
                             (extract(epoch FROM o.admitted_at) * 1000000)::int8 AS admitted_micros,
@@ -1896,6 +2123,7 @@ fn past_of(row: &PgRow, class: Class, target: &str) -> Result<PastView, sqlx::Er
             admitted_at: row.try_get("admitted_text")?,
             ended_at: observed_at.filter(|_| state != "abandoned"),
             state,
+            scheduled: row.try_get("scheduled")?,
         },
         class: class.as_str().to_owned(),
         policy_id: row.try_get("policy_id")?,

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use nv_authority::connection::{ConnectionState, GrantRow, Revoke, proof_fresh};
 use nv_authority::session::Instant;
-use nv_authority::site;
+use nv_authority::site::{self, MAX_DAILY_READS_OF_ALL};
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgRow};
 use tokio::sync::watch;
@@ -168,6 +168,12 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         TableGrant {
             table: "nv_asset_site_observations",
             writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            // Read only: an operator's stop of site reads (055) is no process's to lift.
+            table: "nv_asset_site_suspensions",
+            writes: READ,
             row_security: true,
         },
         TableGrant {
@@ -431,6 +437,8 @@ pub struct AssetStore {
     moved: Arc<watch::Sender<bool>>,
     /// What the last claim of a scan found, in this process alone.
     pub(crate) queue: Arc<Mutex<QueueSeen>>,
+    /// The most reads of sites in a day, for everyone.
+    pub(crate) site_reads: i64,
 }
 
 impl AssetStore {
@@ -452,7 +460,19 @@ impl AssetStore {
             limits,
             moved: Arc::new(watch::Sender::new(false)),
             queue: Arc::default(),
+            site_reads: MAX_DAILY_READS_OF_ALL,
         })
+    }
+
+    /// The same store, which admits at most `daily` reads of sites in a day:
+    /// what an operator's approval allows, asked before a read is counted and
+    /// not found out from the prober's refusal of one that was.
+    #[must_use]
+    pub fn reading_at_most(self, daily: u32) -> Self {
+        Self {
+            site_reads: self.site_reads.min(daily.into()),
+            ..self
+        }
     }
 
     /// Whether the role holds exactly [`ASSET_WRITER`].

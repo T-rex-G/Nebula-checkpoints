@@ -1502,6 +1502,50 @@ test('domains & sites: an ended proof keeps what was last read, and what could n
   await expect(card.locator('.ws-neural-list')).toContainText('nothing found in what was read, not judged in full, not current');
 });
 
+test('domains & sites: reading on its own is the owner\'s to choose, and a suspension leaves only what was read', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  await serveSites(page, siteFixtures.siteStore());
+  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site).toContainText('Read only when you choose Observe now.');
+  await expect(site).toContainText('Prove it again before it ends');
+  /* Off until it is chosen, and it says what stops it. */
+  const own = site.getByRole('checkbox', { name: /^Read these checks on their own/ });
+  await expect(own).not.toBeChecked();
+  await expect(own).toHaveAccessibleDescription(/until the policy ends, you revoke it, you remove the site, or its proof ends/);
+  await own.check();
+  await site.getByRole('button', { name: 'Approve policy' }).click();
+  await expect(site).toContainText('Read on its own as often as that, and when you choose Observe now.');
+  await expect(site).toContainText('leave what you published in place');
+  await expect(site).toContainText('From Mar 20, 2027');
+  /* The form keeps the terms that stand, the choice among them. */
+  await expect(own).toBeChecked();
+  const history = site.locator('details').filter({ has: page.locator('summary[aria-label="History: TLS certificate"]') });
+  await history.locator('summary').click();
+  await history.getByRole('button', { name: 'Show older' }).click();
+  await expect(history.getByText('on its own', { exact: true })).toHaveCount(1);
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-scheduled');
+
+  await serveSites(page, siteFixtures.siteStore({ change: one => ({ ...one, suspended: one.assetId === siteFixtures.DOMAIN }) }));
+  await page.reload();
+  await expect(site).toContainText('The operator of this deployment has suspended reads of this site.');
+  await expect(site.getByText('Suspended', { exact: true })).toBeVisible();
+  for (const name of [/^Issue a/, /^Verify/, /^Observe now/]) await expect(site.getByRole('button', { name })).toHaveCount(0);
+  await expect(site.getByRole('button', { name: 'Revoke policy' })).toBeVisible();
+  await expect(site).toContainText('The certificate last read ends');
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-suspended');
+
+  /* A deployment that reads only some sites says so of the others, and asks nobody to publish anything for them. */
+  await serveSites(page, siteFixtures.siteStore({ change: one => ({ ...one, reads: one.assetId === siteFixtures.DOMAIN ? [] : ['control_proof', 'tls_certificate'] }) }));
+  await page.reload();
+  await expect(site).toContainText('This deployment does not read this site');
+  for (const name of [/^Issue a/, /^Verify/, /^Observe now/]) await expect(site.getByRole('button', { name })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
+  await expect(page.getByRole('region', { name: 'shop.example-fixture.com' }).getByRole('button', { name: 'Issue a challenge' })).toBeVisible();
+});
+
 test('domains & sites: a refusal reads the site again, and a late read never draws over a newer answer', async ({ page }) => {
   await openPopulated(page, '/workspace');
   const store = siteFixtures.siteStore();

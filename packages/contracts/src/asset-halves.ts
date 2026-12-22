@@ -5,13 +5,15 @@
  * nothing is named. A missing App never turns repositories off by itself: that would drop half the product over a typing
  * mistake, so only this setting does.
  */
+export const ASSET_HALVES_CONTRACT_VERSION = 1;
+
 export interface AssetHalves {
   readonly repositories: boolean;
   readonly sites: boolean;
 }
 
 const NEITHER: AssetHalves = Object.freeze({ repositories: false, sites: false });
-export const BOTH_HALVES = 'repositories,sites';
+const BOTH_HALVES ='repositories,sites';
 const NAMED: ReadonlyMap<string, AssetHalves> = new Map<string, AssetHalves>([
   [BOTH_HALVES, { repositories: true, sites: true }],
   ['repositories', { repositories: true, sites: false }],

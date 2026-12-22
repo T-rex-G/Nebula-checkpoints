@@ -14,6 +14,7 @@
 pub use nv_authority::clock::rfc3339_micros;
 use nv_authority::session::Instant;
 use nv_authority::site::Class;
+pub use nv_authority::site::covers;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -35,7 +36,7 @@ pub const EXPIRING_SOON_MICROS: i64 = 2_592_000_000_000;
 
 /// Which version of the rules below judged an observation. It moves with any
 /// change of what a rule shows, so a finding says which rules it came from.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
 
 /// How much a finding matters. Ordered high first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -152,10 +153,7 @@ pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
                         "certificate_start",
                     ),
                     (not_after(result).is_none(), "certificate_end"),
-                    (
-                        !result.get("names").is_some_and(Value::is_array),
-                        "certificate_names",
-                    ),
+                    (texts(result, "names").is_none(), "certificate_names"),
                 ],
                 Class::SecurityHeaders => vec![
                     (page_headers(result).is_none(), "home_page_status"),
@@ -170,9 +168,13 @@ pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
                         "fact_cut",
                     ),
                 ],
-                Class::DnsEmailPolicy => {
-                    vec![(is_cut(result, "spf") || is_cut(result, "dmarc"), "fact_cut")]
-                }
+                Class::DnsEmailPolicy => vec![
+                    (
+                        texts(result, "spf").is_none() || texts(result, "dmarc").is_none(),
+                        "email_records",
+                    ),
+                    (is_cut(result, "spf") || is_cut(result, "dmarc"), "fact_cut"),
+                ],
             };
             reasons
                 .into_iter()
@@ -195,6 +197,13 @@ fn is_cut(result: &Value, name: &str) -> bool {
         .get("cut")
         .and_then(Value::as_array)
         .is_some_and(|cut| cut.iter().any(|one| one.as_str() == Some(name)))
+}
+
+/// The list `name`, when it is there and every item is text: a list read only
+/// in part would show a name or a record missing that may be the part unread.
+fn texts<'a>(result: &'a Value, name: &str) -> Option<Vec<&'a str>> {
+    let list = result.get(name)?.as_array()?;
+    list.iter().map(Value::as_str).collect()
 }
 
 /// The certificate's time `name`, when it is there and reads as one.
@@ -239,29 +248,16 @@ fn certificate(target: &str, result: &Value, now: Instant) -> Vec<Shown> {
             found.push((rule, severity, format!("notAfter {text}")));
         }
     }
-    if let Some(names) = result.get("names").and_then(Value::as_array) {
-        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
-        if !names.iter().any(|name| covers(name, target)) {
-            found.push((
-                "certificate_name_mismatch",
-                Severity::High,
-                format!("{target} is not among: {}", names.join(", ")),
-            ));
-        }
+    if let Some(names) = texts(result, "names")
+        && !names.iter().any(|name| covers(name, target))
+    {
+        found.push((
+            "certificate_name_mismatch",
+            Severity::High,
+            format!("{target} is not among: {}", names.join(", ")),
+        ));
     }
     found
-}
-
-/// Whether a certificate's `name` covers `target`, ASCII case ignored: the
-/// same name, or `*.parent` for a target exactly one label below `parent`.
-#[must_use]
-pub fn covers(name: &str, target: &str) -> bool {
-    match name.strip_prefix("*.") {
-        Some(parent) => target
-            .split_once('.')
-            .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent)),
-        None => name.eq_ignore_ascii_case(target),
-    }
 }
 
 const HSTS: &str = "strict-transport-security";
@@ -380,21 +376,13 @@ fn directive<'a>(text: &'a str, name: &str, separator: fn(char) -> bool) -> Opti
     })
 }
 
-/// The domain's SPF and DMARC records, each list read only when it is one.
+/// The domain's SPF and DMARC records, each list read only when it is one. A
+/// record that was published and could not be kept is never a missing one.
 fn email_policy(result: &Value) -> Vec<Shown> {
-    let records = |key: &str| -> Option<Vec<&str>> {
-        Some(
-            result
-                .get(key)?
-                .as_array()?
-                .iter()
-                .filter_map(Value::as_str)
-                .collect(),
-        )
-    };
     let mut found = Vec::new();
-    if let Some(spf) = records("spf") {
+    if let Some(spf) = texts(result, "spf") {
         match spf.len() {
+            0 if is_cut(result, "spf") => {}
             0 => found.push(("spf_missing", Severity::Medium, "no SPF record".to_owned())),
             1 => {}
             more => found.push((
@@ -407,8 +395,9 @@ fn email_policy(result: &Value) -> Vec<Shown> {
             found.push(("spf_permissive", Severity::High, (*record).to_owned()));
         }
     }
-    if let Some(dmarc) = records("dmarc") {
+    if let Some(dmarc) = texts(result, "dmarc") {
         match dmarc.len() {
+            0 if is_cut(result, "dmarc") => {}
             0 => found.push((
                 "dmarc_missing",
                 Severity::Medium,

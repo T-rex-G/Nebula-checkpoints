@@ -24,14 +24,15 @@ assert.notEqual(record.ruleset, RELEASE);
 
 /* ---- Staged, it is the one recorded, outside this repository, and gone afterwards ------------- */
 {
-  const before = fs.readFileSync(RULESET, 'utf8');
+  const written = () => fs.statSync(RULESET, { bigint: true }).ctimeNs;
+  const before = written();
   const { root, digest, dispose } = staged();
   assert.equal(digest, record.ruleset);
   assert(path.relative(path.join(__dirname, '..'), root).startsWith('..'));
   assert.equal(require(path.join(root, 'apps/api/src/modules/uranus/domain/audit-catalog.ts')).ENGINE.version, '3.0.1');
   dispose();
   assert(!fs.existsSync(root), 'nothing of it is left');
-  assert.equal(fs.readFileSync(RULESET, 'utf8'), before);
+  assert.equal(written(), before, 'the pinned engine was not written to');
 }
 
 /* ---- Another patch is refused, by one byte ---------------------------------------------------- */

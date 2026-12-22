@@ -12,7 +12,7 @@ import type { Severity } from '../code-security/scan-model.ts';
 import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
 import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
-import { SITES_PAGE } from '../sites/sites-model.ts';
+import { SITES_PAGE, isRead, provable } from '../sites/sites-model.ts';
 import type { SiteList, SiteSeverity } from '../sites/sites-model.ts';
 
 export const RECENT_SCANS = 5;
@@ -144,6 +144,8 @@ export interface SiteFigures {
   readonly approved: number;
   readonly current: number;
   readonly findings: Readonly<Record<SiteSeverity, number>>;
+  /* Names nothing is read of any more here: suspended by the operator, or not among those this deployment reads. */
+  readonly stopped: number;
 }
 export function siteFigures(list: SiteList): SiteFigures {
   const kept = list.sites.filter(one => one.state !== 'removed');
@@ -157,16 +159,18 @@ export function siteFigures(list: SiteList): SiteFigures {
   const rated = (severity: SiteSeverity): number => sum(one => one.findings.filter(finding => finding.severity === severity).length);
   return {
     names: kept.length, proven: proven.length, approved: sum(one => one.allowed), current: sum(one => one.current),
-    findings: { high: rated('high'), medium: rated('medium'), low: rated('low') }
+    findings: { high: rated('high'), medium: rated('medium'), low: rated('low') }, stopped: kept.filter(one => !isRead(one)).length
   };
 }
 /* What the figures do and do not say, in a sentence. */
 export function siteSentence(figures: SiteFigures, checks: SiteList['checks']): string {
   if (checks === 'off') return 'This deployment does not read sites, so nothing here has been checked. That is not a clean result.';
-  if (!figures.approved) return 'No check is approved for a proven name, so nothing has been read of any site.';
+  const stopped = figures.stopped ? ` Nothing more is read of ${plural(figures.stopped, 'name', 'names')}: suspended by the operator, or not read by this deployment.` : '';
+  if (!figures.approved) return `No check is approved for a proven name, so nothing has been read of any site.${stopped}`;
   const missing = figures.approved - figures.current;
-  return missing ? `${plural(missing, 'approved check has', 'approved checks have')} no current answer, which is not a clean result.`
+  const said = missing ? `${plural(missing, 'approved check has', 'approved checks have')} no current answer, which is not a clean result.`
     : 'Every approved check has a current answer. They read only what a site publishes, not whether it can be attacked.';
+  return `${said}${stopped}`;
 }
 
 /* ---- The next steps ---------------------------------------------------------------------- */
@@ -279,7 +283,10 @@ function proveStep(input: StepInputs): Draft {
   const base = siteStep('prove', 'Prove you control it');
   if (!input.sites) return { ...base, ...notRead(SITES) };
   if (input.sites.checks === 'off') return { ...base, state: 'unavailable', detail: CHECKS_OFF, to: null, action: '' };
-  const kept = input.sites.sites.filter(one => one.state !== 'removed');
+  const all = input.sites.sites.filter(one => one.state !== 'removed');
+  /* Only a name read here can be proven here: a suspended one is not a step left for its owner to do. */
+  const kept = all.filter(provable);
+  if (all.length && !kept.length) return { ...base, state: 'unavailable', detail: 'None of the registered names can be proven here now. Open one to see why.', to: null, action: '' };
   const proven = kept.filter(one => one.state === 'verified').length;
   if (kept.some(one => one.state === 'expired')) return { ...base, state: 'attention', detail: 'A proof has lapsed, so its checks have stopped until control is proven again.', action: 'Prove again' };
   if (kept.length && proven === kept.length) return { ...base, state: 'done', detail: `${proven} of ${plural(kept.length, 'name', 'names')} proven.`, action: 'Manage' };

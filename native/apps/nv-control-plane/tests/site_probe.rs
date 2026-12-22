@@ -21,7 +21,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use nv_authority::clock::rfc3339_text;
-use nv_authority::public_read::{READ_PATH, SECRET_HEADER};
+use nv_authority::public_read::{READ_PATH, SEAL_HEADER, Sealed, is_sealed, seal};
 use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Answer, Class, Denial, Evidence, Method, Policy, Refusal, TargetRefusal,
@@ -307,7 +307,6 @@ fn public_reading_needs_every_part_of_it() {
         without(|s| s.port = Some("+80")),
         without(|s| s.secret = None),
         without(|s| s.secret = Some("short")),
-        without(|s| s.secret = Some("a-secret-of-the-lab\nof-32-letters")),
         without(|s| s.approval = None),
         without(|s| s.approval = Some("")),
         without(|s| s.approval = Some("{}")),
@@ -324,22 +323,45 @@ fn public_reading_needs_every_part_of_it() {
     }
 }
 
-type Asked = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+/// Each ask, and whether the plane sealed it.
+type Asked = Arc<Mutex<Vec<(bool, Value)>>>;
+
+/// How an answer to the ask made with a nonce is sealed.
+type Sealing = fn(&str, &[u8]) -> Option<String>;
 
 /// A stand-in for the prober: keeps what it is asked and answers `reply`.
 async fn prober(reply: (u16, Vec<u8>)) -> Result<(u16, Asked), Box<dyn Error + Send + Sync>> {
+    listening(reply, |nonce, body| {
+        seal(SECRET, Sealed::Answer, nonce, body)
+    })
+    .await
+}
+
+/// Whoever holds the prober's port, sealing as `sealing` does.
+async fn listening(
+    reply: (u16, Vec<u8>),
+    sealing: Sealing,
+) -> Result<(u16, Asked), Box<dyn Error + Send + Sync>> {
     let asked = Asked::default();
     let kept = Arc::clone(&asked);
     let answer = move |headers: HeaderMap, body: Bytes| {
-        let secret = headers
-            .get(SECRET_HEADER)
-            .and_then(|sent| sent.to_str().ok())
-            .map(ToOwned::to_owned);
+        let sent = headers.get(SEAL_HEADER).and_then(|sent| sent.to_str().ok());
+        let (nonce, claimed) = sent
+            .and_then(|sent| sent.split_once('.'))
+            .unwrap_or_default();
         if let Ok(mut kept) = kept.lock() {
-            kept.push((secret, serde_json::from_slice(&body).unwrap_or_default()));
+            kept.push((
+                is_sealed(SECRET, Sealed::Ask, nonce, &body, claimed),
+                serde_json::from_slice(&body).unwrap_or_default(),
+            ));
         }
         let status = StatusCode::from_u16(reply.0).unwrap_or_default();
-        std::future::ready((status, reply.1.clone()))
+        let mut sealed = HeaderMap::new();
+        let seal = sealing(nonce, &reply.1).and_then(|seal| seal.parse().ok());
+        if let Some(seal) = seal {
+            sealed.insert(SEAL_HEADER, seal);
+        }
+        std::future::ready((status, sealed, reply.1.clone()))
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -370,15 +392,9 @@ async fn the_prober_is_asked_what_was_approved_and_nothing_else() -> Outcome {
     let sites = reading(port, &approved(&all, 0))?;
     let probe = sites.probe.as_ref();
     let heard = || {
-        asked.lock().map_or_else(
-            |_| Vec::new(),
-            |mut heard| {
-                heard
-                    .drain(..)
-                    .map(|(secret, ask)| (secret.is_some_and(|sent| sent == SECRET), ask))
-                    .collect::<Vec<_>>()
-            },
-        )
+        asked
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut heard| std::mem::take(&mut *heard))
     };
     let ask = |read: Value| (true, json!({ "host": "www.shop.com", "read": read }));
     challenge(probe, Method::DnsTxt, "www.shop.com", ID).await;
@@ -413,6 +429,40 @@ async fn the_prober_is_asked_what_was_approved_and_nothing_else() -> Outcome {
         assert_eq!(observed, Observed::Unavailable, "{approval}");
     }
     assert_eq!(heard(), [], "the prober was not asked");
+    Ok(())
+}
+
+/// The port is loopback's, and another process may hold it while the prober is
+/// down: what it answers is believed only when it is sealed for the very ask,
+/// and it is never sent the secret that would let it.
+#[tokio::test]
+async fn an_answer_nobody_sealed_for_the_ask_is_nothing_read() -> Outcome {
+    let found = (200, br#"{"records":[[118,61]]}"#.to_vec());
+    let (port, _) = prober(found.clone()).await?;
+    let sites = reading(port, &approved(&["control_proof"], 0))?;
+    let name = "_nebulavisory-challenge.www.shop.com";
+    let read = sites.probe.txt("www.shop.com", name).await;
+    assert_eq!(read, Answer::Found(vec![b"v=".to_vec()]));
+    let impostors: [Sealing; 5] = [
+        |_, _| None,
+        |_, _| Some(String::new()),
+        |nonce, body| {
+            seal(
+                "another-secret-of-32-characters!",
+                Sealed::Answer,
+                nonce,
+                body,
+            )
+        },
+        |_, body| seal(SECRET, Sealed::Answer, "an-earlier-nonce", body),
+        |nonce, body| seal(SECRET, Sealed::Ask, nonce, body),
+    ];
+    for (at, impostor) in impostors.into_iter().enumerate() {
+        let (port, _) = listening(found.clone(), impostor).await?;
+        let sites = reading(port, &approved(&["control_proof"], 0))?;
+        let read = sites.probe.txt("www.shop.com", name).await;
+        assert_eq!(read, Answer::Unavailable, "impostor {at}");
+    }
     Ok(())
 }
 
@@ -1292,6 +1342,8 @@ fn every_site_refusal_has_its_code() {
             Refusal::VerificationUnderWay,
             Refusal::VerificationLimit,
             Refusal::ReadsUnderWay,
+            Refusal::ReadLimit,
+            Refusal::Suspended,
             Refusal::MethodUnfit,
             Refusal::Terms,
             Refusal::NotVerified,
@@ -1314,10 +1366,10 @@ fn every_site_refusal_has_its_code() {
             Refusal::Denied(Denial::TooSoon | Denial::BudgetSpent)
             | Refusal::DailyLimit
             | Refusal::VerificationLimit
+            | Refusal::ReadLimit
             | Refusal::ReadsUnderWay => StatusCode::TOO_MANY_REQUESTS,
-            Refusal::Denied(Denial::ScopeExpansion | Denial::ClassNotAllowed) => {
-                StatusCode::FORBIDDEN
-            }
+            Refusal::Denied(Denial::ScopeExpansion | Denial::ClassNotAllowed)
+            | Refusal::Suspended => StatusCode::FORBIDDEN,
             _ => StatusCode::CONFLICT,
         };
         assert_eq!(status, expected, "{code}");
@@ -1327,7 +1379,7 @@ fn every_site_refusal_has_its_code() {
         );
         assert!(codes.insert(code), "{code} is one refusal's only");
     }
-    assert_eq!(codes.len(), 35);
+    assert_eq!(codes.len(), 37);
 }
 
 #[test]

@@ -29,6 +29,7 @@ const TERMS: Terms<'static> = Terms {
     interval_seconds: 3600,
     daily_budget: 2,
     lifetime_seconds: 86_400,
+    scheduled: false,
 };
 /// What ends an owner's authority, for the principal `$1`.
 const ENDINGS: [&str; 2] = [

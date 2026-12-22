@@ -65,7 +65,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { assetHalves, BOTH_HALVES } = require('../packages/contracts/src/asset-halves.ts');
+const { assetHalves } = require('../packages/contracts/src/asset-halves.ts');
 
 const ROOT = path.resolve(__dirname, '..');
 const GRACE_MS = 10_000;
@@ -129,7 +129,7 @@ function publicRefusal(env, { sites, root, binary }) {
   if (!sites) return 'NV_SITE_PROBE=public reads sites, and this deployment serves none';
   if (!root) return 'NV_SITE_PROBE=public needs a root host, to run the site prober as a user of its own';
   if (!fs.existsSync(binary)) return 'NV_SITE_PROBE=public needs the site prober, which this image does not contain';
-  if (!env.NV_SITE_RESOLVER) return 'NV_SITE_PROBE=public needs the DNS resolver NV_SITE_RESOLVER names: it learns every name that is read';
+  if (!net.isIPv4(env.NV_SITE_RESOLVER ?? '')) return 'NV_SITE_PROBE=public needs the DNS resolver NV_SITE_RESOLVER names, by its IPv4 address: it learns every name that is read';
   const file = env.NV_SITE_PUBLIC_APPROVAL_FILE;
   if (!file || !fs.existsSync(file)) return 'NV_SITE_PROBE=public needs an approval, the file NV_SITE_PUBLIC_APPROVAL_FILE names';
   const { uid, mode } = fs.statSync(file);
@@ -197,7 +197,8 @@ function workerArguments(root = ROOT) {
 function serverEnvironment(env, plane) {
   const given = Object.fromEntries(Object.entries(env).filter(([name]) => !PLANE_ONLY.test(name) && !/^NV_(SCAN_|HOST_)/.test(name)));
   const { repositories, sites } = serves(env);
-  return repositories || sites ? { ...given, NV_NATIVE_ASSETS_URL: plane, NV_NATIVE_ASSETS_SERVES: env.NV_NATIVE_ASSETS_SERVES ?? BOTH_HALVES } : given;
+  const halves = [repositories && 'repositories', sites && 'sites'].filter(Boolean).join(',');
+  return halves ? { ...given, NV_NATIVE_ASSETS_URL: plane, NV_NATIVE_ASSETS_SERVES: halves } : given;
 }
 
 async function freePort() {

@@ -11,14 +11,16 @@
 
 use nv_authority::site::{
     Answer, Class, Denial, Evidence, Instructions, MAX_CHALLENGE_READS, MAX_DAILY_CHANGES,
-    MAX_LIVE_SITES, Method, Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict, token_digest,
+    MAX_DAILY_OBSERVATIONS, MAX_HOURLY_READS_OF_ANY_NAME, MAX_LIVE_SITES, Method, Policy, Refusal,
+    SiteKind, TargetRefusal, Terms, Verdict, token_digest,
 };
 use nv_authority_pg::Limits;
 use nv_authority_pg::activity::Cursor;
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
 use nv_authority_pg::site_findings::rfc3339_micros;
 use nv_authority_pg::sites::{
-    AttemptView, CheckView, History, Issued, Observed, OpenChallenge, Reservation, SiteView, Ticket,
+    AttemptView, CheckView, Due, History, Issued, Observed, OpenChallenge, Reservation, SiteView,
+    Ticket,
 };
 use sqlx::Connection;
 
@@ -209,6 +211,7 @@ const TERMS: Terms<'static> = Terms {
     interval_seconds: 3600,
     daily_budget: 2,
     lifetime_seconds: 86_400,
+    scheduled: false,
 };
 
 /// An id no challenge was issued under.
@@ -858,7 +861,7 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
         .map_err(fail)?
         .map_err(fail)?;
     sqlx::query(
-        "UPDATE nv_asset_sites SET verified_at = now() - interval '8 days', verified_until = now() - interval '1 day' WHERE asset_id = $1::uuid",
+        "UPDATE nv_asset_sites SET proven_at = now() - interval '8 days', verified_at = now() - interval '8 days', verified_until = now() - interval '1 day' WHERE asset_id = $1::uuid",
     )
     .bind(&site)
     .execute(&mut owner)
@@ -1136,6 +1139,7 @@ const ALL: Terms<'static> = Terms {
     interval_seconds: 3600,
     daily_budget: 24,
     lifetime_seconds: 86_400,
+    scheduled: false,
 };
 
 /// The state of the observation admitted under `seed`'s ticket.
@@ -1810,9 +1814,700 @@ async fn a_sites_history_is_paged_and_kept_ninety_days() -> Outcome {
     scratch.drop().await
 }
 
+/// Certificates and headers, read on their own every hour, for ninety days.
+const ON_ITS_OWN: Terms<'static> = Terms {
+    daily_budget: 6,
+    lifetime_seconds: 7_776_000,
+    scheduled: true,
+    ..TERMS
+};
+
+async fn approve(store: &AssetStore, who: &Account, asset: &str, terms: &Terms<'_>) -> Outcome {
+    store
+        .approve_policy(&who.principal, &who.workspace, asset, terms, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    Ok(())
+}
+
+async fn due(store: &AssetStore) -> Result<Vec<Due>, Failure> {
+    store
+        .due_observations(10, None)
+        .await
+        .map_err(fail)?
+        .map_err(fail)
+}
+
+async fn admit_due(store: &AssetStore, due: &Due, seed: char) -> Result<Option<Refused>, Failure> {
+    let admitted = store.admit_due(due, &token(seed), CORRELATION).await;
+    Ok(admitted.map_err(fail)?.err())
+}
+
+/// Runs `statement` on the site as the tables' owner: time passing, or an operator.
+async fn on_site(owner: &mut sqlx::PgConnection, statement: &str, asset: &str) -> Outcome {
+    sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+        .bind(asset)
+        .execute(&mut *owner)
+        .await?;
+    Ok(())
+}
+
+/// A policy whose owner said so is read on its own: each class once when its
+/// interval has passed, whoever else asks, in the owner's name and as the
+/// service's act; and a revocation leaves nothing to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_schedule_reads_what_is_due_once_and_nothing_after_a_revocation() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let (a, b) = (account(&mut owner).await?, account(&mut owner).await?);
+    let site = verified(&store, &a, 'B').await?;
+    let by_hand = verified(&store, &b, 'C').await?;
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    approve(&store, &b, &by_hand, &TERMS).await?;
+
+    let owed = due(&store).await?;
+    let said: Vec<(&str, &str, Class, &str)> = owed
+        .iter()
+        .map(|one| {
+            (
+                one.asset_id.as_str(),
+                one.target.as_str(),
+                one.class,
+                one.approved_by.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                site.as_str(),
+                DOMAIN,
+                Class::SecurityHeaders,
+                a.principal.as_str()
+            ),
+            (
+                site.as_str(),
+                DOMAIN,
+                Class::TlsCertificate,
+                a.principal.as_str()
+            ),
+        ],
+        "every class of the policy that says so, and nothing of the one that does not"
+    );
+    let [headers, certificate] = owed.as_slice() else {
+        return Err("two are owed".into());
+    };
+    // Eight planes that listed the same check at the same moment: one makes it.
+    let mut planes = tokio::task::JoinSet::new();
+    for seed in 'D'..='K' {
+        let (store, one) = (store.clone(), headers.clone());
+        planes.spawn(async move { store.admit_due(&one, &token(seed), CORRELATION).await });
+    }
+    let (mut made, mut later) = (0, 0);
+    for ended in planes.join_all().await {
+        match ended.map_err(fail)? {
+            Ok(_) => made += 1,
+            Err(Refused::Site(Refusal::Denied(Denial::TooSoon))) => later += 1,
+            Err(other) => return Err(fail(other)),
+        }
+    }
+    assert_eq!((made, later), (1, 7));
+    let (seed, by, scheduled): (String, String, bool) = sqlx::query_as(
+        "SELECT ticket_digest, requested_by::text, scheduled FROM nv_asset_site_observations WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!((by.as_str(), scheduled), (a.principal.as_str(), true));
+    let seed = ('D'..='K')
+        .find(|one| token_digest(token(*one).as_bytes()) == seed)
+        .ok_or("its ticket")?;
+    let blank = serde_json::json!({ "status": 200, "headers": {} });
+    assert_eq!(
+        record(&store, seed, Observed::Recorded(blank))
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+    let mine = view(&store, &a, &site).await?;
+    let read = check(&store, &a, &site, "security_headers").await?;
+    assert_eq!(
+        (
+            mine.policy.map(|policy| policy.scheduled),
+            last(&read).map(|one| one.scheduled)
+        ),
+        (Some(true), Some(true))
+    );
+    let service: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_audit WHERE asset_id = $1::uuid AND observation_id IS NOT NULL AND actor_principal_id IS NULL",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(
+        service, 2,
+        "admitted and recorded, by the service and no person"
+    );
+
+    // One that could not be read waits its interval like any other.
+    assert_eq!(admit_due(&store, certificate, 'L').await?, None);
+    assert_eq!(
+        record(&store, 'L', Observed::Unavailable)
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+    assert_eq!(due(&store).await?, []);
+    // Five intervals missed are one read owed, and the day's budget still counts them all.
+    age(&mut owner, seed, "5 hours").await?;
+    assert_eq!(due(&store).await?, std::slice::from_ref(headers));
+    assert_eq!(admit_due(&store, headers, 'M').await?, None);
+    assert_eq!(due(&store).await?, []);
+    age(&mut owner, 'M', "2 hours").await?;
+
+    // Listed, and revoked before it was asked for: refused, and nobody's decision.
+    assert_eq!(due(&store).await?, std::slice::from_ref(headers));
+    store
+        .revoke_policy(&a.principal, &a.workspace, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let decided = audit_rows(&mut owner).await?;
+    assert_eq!(
+        admit_due(&store, headers, 'N').await?,
+        Some(Refused::Site(Refusal::Denied(Denial::NoPolicy)))
+    );
+    // Approved again by hand only: what was listed under the other policy is not read.
+    let by_hand = Terms {
+        scheduled: false,
+        ..ON_ITS_OWN
+    };
+    approve(&store, &a, &site, &by_hand).await?;
+    assert_eq!(
+        admit_due(&store, headers, 'O').await?,
+        Some(Refused::Site(Refusal::Denied(Denial::NoPolicy)))
+    );
+    assert_eq!(due(&store).await?, []);
+    assert_eq!(
+        audit_rows(&mut owner).await?,
+        decided + 1,
+        "the approval alone"
+    );
+    assert_eq!(
+        record(&store, 'M', Observed::Unavailable)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Stale)),
+        "one sent before the revocation is not kept"
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A schedule stands on its approver's standing: when that ends, so does it,
+/// once and said, and the policy is left to be used by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_ends_with_its_approvers_standing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let site = verified(&store, &a, 'B').await?;
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    let owed = due(&store).await?;
+    let first = owed.first().ok_or("one is owed")?;
+    sqlx::query(
+        "UPDATE nv_identity_principals SET status = 'suspended' WHERE principal_id = $1::uuid",
+    )
+    .bind(&a.principal)
+    .execute(&mut owner)
+    .await?;
+    assert_eq!(
+        admit_due(&store, first, 'C').await?,
+        Some(Refused::NotOwner)
+    );
+    assert_eq!(due(&store).await?, [], "it does not come back");
+    let ended = audit(&mut owner, &a.workspace).await?;
+    let ended: Vec<&str> = ended.iter().map(|(_, reason)| reason.as_str()).collect();
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|reason| **reason == "site_schedule_ended")
+            .count(),
+        1
+    );
+    assert!(!ended.contains(&"site_observation_not_owner"));
+    let (scheduled, revoked): (bool, bool) = sqlx::query_as(
+        "SELECT scheduled, revoked_at IS NOT NULL FROM nv_asset_site_policies WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!((scheduled, revoked), (false, false));
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A scheduled site's proof goes on while its own record stays published, for
+/// ninety days at most, and ends by itself once the record is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome {
+    const ENDING: &str = "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
+            verified_until = now() + interval '1 day', renewal_tried_at = NULL WHERE asset_id = $1::uuid";
+    const RETRIED: &str = "UPDATE nv_asset_sites SET renewal_tried_at = now() - interval '7 hours' WHERE asset_id = $1::uuid";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let site = verified(&store, &a, 'B').await?;
+    let listed = async || {
+        let ending = store.renewals_due(10, None).await.map_err(fail)?;
+        ending.map_err(fail)
+    };
+    approve(&store, &a, &site, &TERMS).await?;
+    on_site(&mut owner, ENDING, &site).await?;
+    assert_eq!(
+        listed().await?,
+        [],
+        "not read on its own, so not renewed on its own"
+    );
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    let ending = listed().await?;
+    let [renewal] = ending.as_slice() else {
+        return Err(format!("one proof ends soon: {ending:?}").into());
+    };
+    let published = format!("nv1={}.{}", renewal.challenge_id, token('B')).into_bytes();
+    let reserve = async || {
+        store
+            .reserve_renewal(renewal, CORRELATION)
+            .await
+            .map_err(fail)
+    };
+    let settle = async |evidence: Evidence| {
+        let settled = store.settle_renewal(renewal, &evidence, CORRELATION).await;
+        settled.map_err(fail)
+    };
+    let until = view(&store, &a, &site).await?.verified_until;
+
+    assert_eq!(reserve().await?, Ok(()));
+    assert_eq!(
+        reserve().await?,
+        Err(Refused::Site(Refusal::NotVerified)),
+        "one look, then hours"
+    );
+    assert_eq!(listed().await?, []);
+    let elsewhere = Evidence {
+        location: "_nebulavisory-challenge.other.org".to_owned(),
+        ..dns(Answer::Found(vec![published.clone()]))
+    };
+    for evidence in [
+        dns(Answer::Absent),
+        dns(Answer::Unavailable),
+        dns(Answer::Found(vec![token('C').into_bytes()])),
+        elsewhere,
+    ] {
+        assert_eq!(settle(evidence).await?, Ok(false));
+    }
+    assert_eq!(
+        view(&store, &a, &site).await?.verified_until,
+        until,
+        "the proof ends on its own date"
+    );
+
+    // Still there, hours later; and a read under way is not made stale by it.
+    on_site(&mut owner, RETRIED, &site).await?;
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'D')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(listed().await?.len(), 1);
+    assert_eq!(reserve().await?, Ok(()));
+    assert_eq!(
+        settle(dns(Answer::Found(vec![published.clone()]))).await?,
+        Ok(true)
+    );
+    assert_eq!(
+        record(&store, 'D', Observed::Unavailable)
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+    let days: i64 = sqlx::query_scalar(
+        "SELECT round(extract(epoch FROM verified_until - now()) / 86400)::int8 FROM nv_asset_sites WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(days, 7);
+    assert_eq!(listed().await?, [], "nothing ends soon any more");
+
+    // Revoked between the look and its answer: the site's epoch moved, so nothing is renewed.
+    on_site(&mut owner, ENDING, &site).await?;
+    assert_eq!(reserve().await?, Ok(()));
+    store
+        .revoke_policy(&a.principal, &a.workspace, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        settle(dns(Answer::Found(vec![published.clone()]))).await?,
+        Ok(false)
+    );
+
+    // Suspended after it was listed, it is not looked for.
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    on_site(&mut owner, ENDING, &site).await?;
+    let ending = listed().await?;
+    let last = ending.first().ok_or("it ends soon again")?;
+    on_site(
+        &mut owner,
+        "INSERT INTO nv_asset_site_suspensions(target, reason) SELECT target, 'x' FROM nv_asset_sites WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    assert_eq!(listed().await?, []);
+    let look = store.reserve_renewal(last, CORRELATION).await;
+    assert_eq!(look.map_err(fail)?, Err(Refused::Site(Refusal::Suspended)));
+    sqlx::query("UPDATE nv_asset_site_suspensions SET lifted_at = now()")
+        .execute(&mut owner)
+        .await?;
+
+    // One answer keeps a site proven for ninety days and no longer: the last
+    // renewal ends with them, and after it the owner answers a new challenge.
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET proven_at = now() - interval '88 days' WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    let look = store.reserve_renewal(last, CORRELATION).await;
+    assert_eq!(look.map_err(fail)?, Ok(()));
+    let evidence = dns(Answer::Found(vec![published]));
+    let renewed = store.settle_renewal(last, &evidence, CORRELATION).await;
+    assert_eq!(renewed.map_err(fail)?, Ok(true));
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET renewal_tried_at = now() - interval '7 hours' WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    let whole: bool = sqlx::query_scalar(
+        "SELECT verified_until = proven_at + interval '90 days' FROM nv_asset_sites WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert!(whole, "to the moment");
+    assert_eq!(listed().await?, [], "nothing is left to gain");
+    let beyond = on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET verified_until = verified_until + interval '1 second' WHERE asset_id = $1::uuid",
+        &site,
+    );
+    assert!(beyond.await.is_err(), "055 allows no more");
+    let shown = view(&store, &a, &site).await?;
+    assert!(
+        shown.proven_at < shown.verified_at,
+        "the owner's own answer is told from the last look"
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// An operator's suspension stops the next read of what it covers, however it
+/// is asked for, until it is lifted; and the store may not write one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_suspension_stops_every_read_it_covers_until_it_is_lifted() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let address = scratch.role(&WRITES).await?;
+    let store = AssetStore::connect_lazy_in(&address, "public", Limits::DEFAULT).map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let (a, b) = (account(&mut owner).await?, account(&mut owner).await?);
+    let site = verified(&store, &a, 'B').await?;
+    let other = verified(&store, &b, 'C').await?;
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    approve(&store, &b, &other, &ON_ITS_OWN).await?;
+    issue(&store, &a, &site, 'D', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let stopped = Some(Refused::Site(Refusal::Suspended));
+    for (workspace, target, stops_b) in [
+        (Some(a.workspace.as_str()), None, false),
+        (Some(a.workspace.as_str()), Some(DOMAIN), false),
+        (None, Some(DOMAIN), true),
+        (None, None, true),
+    ] {
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO nv_asset_site_suspensions(workspace_id, target, reason) VALUES ($1::uuid, $2, 'a report of abuse')
+             RETURNING suspension_id::text",
+        )
+        .bind(workspace)
+        .bind(target)
+        .fetch_one(&mut owner)
+        .await?;
+        let covers = format!("{workspace:?} {target:?}");
+        let asked = admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'E').await;
+        assert_eq!(asked.map_err(fail)?.err(), stopped, "{covers}");
+        assert_eq!(
+            reserve(&store, &a, &site).await.map_err(fail)?.err(),
+            stopped,
+            "{covers}"
+        );
+        let issued = issue(&store, &a, &site, 'F', Method::DnsTxt).await;
+        assert_eq!(issued.map_err(fail)?.err(), stopped, "{covers}");
+        let owed = due(&store).await?;
+        let of = |who: &Account| owed.iter().any(|one| one.workspace_id == who.workspace);
+        assert_eq!((of(&a), of(&b)), (false, !stops_b), "{covers}");
+        let shown = view(&store, &a, &site).await?;
+        assert!(
+            shown.suspended
+                && shown
+                    .checks
+                    .iter()
+                    .all(|check| !check.due && check.next_due.is_none())
+        );
+        assert_eq!(
+            view(&store, &b, &other).await?.suspended,
+            stops_b,
+            "{covers}"
+        );
+        sqlx::query(
+            "UPDATE nv_asset_site_suspensions SET lifted_at = now() WHERE suspension_id = $1::uuid",
+        )
+        .bind(&id)
+        .execute(&mut owner)
+        .await?;
+        assert!(!view(&store, &a, &site).await?.suspended, "{covers}");
+    }
+    assert_eq!(due(&store).await?.len(), 4);
+    let read = admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'G').await;
+    assert!(read.map_err(fail)?.is_ok(), "lifted, it is read again");
+    let mut role = sqlx::PgConnection::connect(&address).await?;
+    for refused in [
+        "INSERT INTO nv_asset_site_suspensions(reason) VALUES ('x')",
+        "UPDATE nv_asset_site_suspensions SET lifted_at = now()",
+    ] {
+        assert!(
+            sqlx::query(refused).execute(&mut role).await.is_err(),
+            "{refused}"
+        );
+    }
+    role.close().await?;
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A name is read so often an hour for everyone together, a workspace's sites
+/// so often a day, and a deployment's so often a day; and what is read for
+/// proofs, which anyone may ask for, never uses up what is read of the names
+/// that were proven.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_everyone_reads_and_a_workspace_are_bounded_together() -> Outcome {
+    const READS: &str = "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest,
+                                               state, admitted_at, observed_at)
+         SELECT gen_random_uuid(), p.workspace_id, p.asset_id, p.policy_id, 'tls_certificate', 1,
+                encode(sha256(convert_to($1 || n::text, 'UTF8')), 'hex'), 'unavailable', now() - $3::interval, now()
+           FROM nv_asset_site_policies p, generate_series(1, $2::int4) n WHERE p.asset_id = $1::uuid AND p.revoked_at IS NULL";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let (a, b) = (account(&mut owner).await?, account(&mut owner).await?);
+    let site = verified(&store, &a, 'B').await?;
+    let other = verified(&store, &b, 'C').await?;
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
+    approve(&store, &b, &other, &TERMS).await?;
+    issue(&store, &a, &site, 'D', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let reads =
+        async |owner: &mut sqlx::PgConnection, asset: &str, count: i64, ago: &str| -> Outcome {
+            sqlx::query(READS)
+                .bind(asset)
+                .bind(i32::try_from(count)?)
+                .bind(ago)
+                .execute(owner)
+                .await?;
+            Ok(())
+        };
+    let limit = Some(Refused::Site(Refusal::ReadLimit));
+    // Somebody who proved nothing spends the hour's proofs of the name: its
+    // owner's checks are read as before, and a proof of it waits.
+    let c = account(&mut owner).await?;
+    let claimed = register(&store, &c, &c.workspace, DOMAIN, Policy::Customer).await;
+    let claimed = claimed.map_err(fail)?.map_err(fail)?.asset_id;
+    for seed in ['1', '2', '3'] {
+        let issued = issue(&store, &c, &claimed, seed, Method::DnsTxt).await;
+        issued.map_err(fail)?.map_err(fail)?;
+        on_site(
+            &mut owner,
+            "UPDATE nv_asset_site_challenges SET reads = 20, answered_reads = 20, last_read_at = now()
+              WHERE asset_id = $1::uuid AND consumed_at IS NULL",
+            &claimed,
+        )
+        .await?;
+    }
+    assert_eq!(reserve(&store, &a, &site).await.map_err(fail)?.err(), limit);
+    let asked = admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'I').await;
+    assert!(asked.map_err(fail)?.is_ok(), "monitoring is counted apart");
+    assert_eq!(
+        record(&store, 'I', Observed::Unavailable)
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+
+    // Another workspace that proved it makes up the hour's checks.
+    reads(
+        &mut owner,
+        &other,
+        MAX_HOURLY_READS_OF_ANY_NAME - 1,
+        "59 minutes",
+    )
+    .await?;
+    let asked = admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'E').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit);
+    let owed = due(&store).await?;
+    assert_eq!(
+        admit_due(&store, owed.first().ok_or("one is owed")?, 'F').await?,
+        limit
+    );
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_site_observations SET admitted_at = admitted_at - interval '2 minutes' WHERE asset_id = $1::uuid",
+        &other,
+    )
+    .await?;
+    let asked = admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'G').await;
+    assert!(
+        asked.map_err(fail)?.is_ok(),
+        "an hour on, it may be read again"
+    );
+
+    // The workspace's own day, spent on another of its sites.
+    let spare = register(&store, &a, &a.workspace, "spare.org", Policy::Customer).await;
+    let spare = spare.map_err(fail)?.map_err(fail)?.asset_id;
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET state = 'verified', verified_method = 'dns_txt', verified_at = now(), proven_at = now(),
+                verified_until = now() + interval '7 days' WHERE asset_id = $1::uuid",
+        &spare,
+    )
+    .await?;
+    approve(&store, &a, &spare, &TERMS).await?;
+    let before = due(&store).await?.len();
+    reads(&mut owner, &spare, MAX_DAILY_OBSERVATIONS - 2, "3 hours").await?;
+    age(&mut owner, 'I', "2 hours").await?;
+    let asked = admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'H').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit);
+    assert_eq!(
+        (before, due(&store).await?.len()),
+        (0, 0),
+        "a workspace whose day is over is owed nothing"
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A deployment under an approval of so many reads a day makes no more, three
+/// in ten of them for proofs; and what may not be read is not listed, so it
+/// takes no other's place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approvals_day_and_names_hold_before_anything_is_read() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let (a, b) = (account(&mut owner).await?, account(&mut owner).await?);
+    let site = verified(&store, &a, 'B').await?;
+    let other = verified(&store, &b, 'C').await?;
+    let every = Terms {
+        classes: ALL.classes,
+        ..ON_ITS_OWN
+    };
+    approve(&store, &a, &site, &every).await?;
+    approve(&store, &b, &other, &every).await?;
+    assert!(
+        audit(&mut owner, &a.workspace)
+            .await?
+            .contains(&("allow".to_owned(), "site_schedule_approved".to_owned()))
+    );
+
+    // Two proofs were made: of ten reads a day a third is left, and seven checks.
+    let ten = store.clone().reading_at_most(10);
+    let five = store.clone().reading_at_most(5);
+    issue(&store, &a, &site, 'D', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let limit = Err(Refused::Site(Refusal::ReadLimit));
+    assert_eq!(reserve(&five, &a, &site).await.map_err(fail)?, limit);
+    assert!(reserve(&ten, &a, &site).await.map_err(fail)?.is_ok());
+    // An email policy is two reads: of five in a day three are for checks.
+    let asked = admit(&five, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'E').await;
+    assert!(asked.map_err(fail)?.is_ok());
+    let asked = admit(&five, &a, &site, Class::TlsCertificate, DOMAIN, 'F').await;
+    assert!(asked.map_err(fail)?.is_ok());
+    let asked = admit(&five, &b, &other, Class::TlsCertificate, DOMAIN, 'G').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit.clone().err());
+    // A look for a proof is counted as all a day can hold: three and four are the seven of ten.
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET renewal_tried_at = now() - interval '2 hours' WHERE asset_id = $1::uuid",
+        &other,
+    )
+    .await?;
+    let asked = admit(&ten, &b, &other, Class::TlsCertificate, DOMAIN, 'H').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit.err());
+
+    // The workspace read least comes first; and only what may be read is listed.
+    let owed = due(&store).await?;
+    assert_eq!(
+        owed.iter()
+            .map(|one| one.workspace_id == b.workspace)
+            .collect::<Vec<_>>(),
+        [true, true, true, false]
+    );
+    let only = [(DOMAIN.to_owned(), Class::SecurityHeaders)];
+    let listed = store.due_observations(1, Some(&only)).await;
+    let listed = listed.map_err(fail)?.map_err(fail)?;
+    assert_eq!(
+        listed.first().map(|one| one.class),
+        Some(Class::SecurityHeaders)
+    );
+    let elsewhere = [("other.org".to_owned(), Class::SecurityHeaders)];
+    for none in [&elsewhere[..], &[]] {
+        let listed = store.due_observations(10, Some(none)).await;
+        assert_eq!(listed.map_err(fail)?, Ok(vec![]));
+    }
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET verified_until = now() + interval '1 day', renewal_tried_at = NULL WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    for (names, count) in [(vec![DOMAIN.to_owned()], 1), (vec![], 0)] {
+        let listed = store.renewals_due(10, Some(&names)).await;
+        assert_eq!(listed.map_err(fail)?.map_err(fail)?.len(), count);
+    }
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
 /// A workspace's reads under way are bounded together, for proofs and under
 /// policies alike, and so are its changes of a day; neither bound ever keeps
 /// it from revoking or removing.
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workspaces_reads_and_changes_are_bounded() -> Outcome {
     let mut scratch = Scratch::new().await?;

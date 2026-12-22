@@ -13,12 +13,12 @@ use crate::StoreError;
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "054_scan_read_policy";
+pub const SCHEMA: &str = "055_site_schedule";
 
 /// Every migration up to [`SCHEMA`], in order: the SHA-256 of their
 /// `id:checksum` lines, a checksum being the SHA-256 the runner records.
 /// `tests/scan_races.rs` works it out from `db/migrations` again.
-pub const SCHEMA_DIGEST: &str = "31cf1ce68c8a1759c3500c5ee7ab70eb69d06aaa7907a5c6ff1bd8085cfe30ee";
+pub const SCHEMA_DIGEST: &str = "e639369771e2eb0d5562deba3c861ff99aea1f062d29b6b223d370946561c185";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `migrations.ts`).

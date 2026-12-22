@@ -359,7 +359,7 @@ async function main() {
     assert.deepEqual(Object.keys(RUNTIME_TABLES).filter(table => /^nv_(asset_|code_scan|code_finding|dependency_)/.test(table)), [],
       'the list names no table of the native asset store');
     await assert.rejects(runtime.query('SELECT 1 FROM nv_asset_connections LIMIT 1'), /permission denied/, 'the runtime role reads no connected asset');
-    for (const table of ['nv_asset_sites', 'nv_asset_site_challenges', 'nv_asset_site_policies', 'nv_asset_site_observations']) {
+    for (const table of ['nv_asset_sites', 'nv_asset_site_challenges', 'nv_asset_site_policies', 'nv_asset_site_observations', 'nv_asset_site_suspensions']) {
       await assert.rejects(runtime.query(`SELECT 1 FROM ${table} LIMIT 1`), /permission denied/, `the runtime role reads nothing of a site (048): ${table}`);
     }
     await assert.rejects(runtime.query('SELECT 1 FROM nv_code_scan_components LIMIT 1'), /permission denied/, 'nor a scan\'s component inventory (044)');

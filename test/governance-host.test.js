@@ -39,12 +39,12 @@ const { createGovernanceHost } = require('../apps/api/src/modules/kepler/index.t
 const SECRET = 's'.repeat(40);
 const POOL = { pool: 'pg' };
 
-function host({ databaseConfigured = true, ready = [true], failureMode = 'block', shuttingDown = false } = {}) {
+function host({ databaseConfigured = true, deliversWebhooks = true, ready = [true], failureMode = 'block', shuttingDown = false } = {}) {
   const state = { calls: [], drained: Promise.resolve('delivered'), asked: 0 };
   globalThis.__governanceHost = state;
   const answers = ready.slice();
   const life = createGovernanceHost({
-    databaseConfigured, auditSecret: SECRET, runtimeFailureMode: failureMode,
+    databaseConfigured, deliversWebhooks, auditSecret: SECRET, runtimeFailureMode: failureMode,
     ready: async () => { state.asked += 1; return answers.length > 1 ? answers.shift() : answers[0]; },
     pool: () => POOL,
     shuttingDown: () => shuttingDown
@@ -112,6 +112,15 @@ process.on('exit', code => { if (!finished && code === 0) { console.error('the g
     await assert.rejects(late.life.governanceService());
     const served = await late.life.governanceService();
     assert.deepStrictEqual(served, { service: late.life.ensureGovernanceStore().id }, 'and served once it does');
+  }
+
+  /* ---- Where the deployment delivers no webhooks ------------------------------------------------------ */
+  {
+    const { life, state, built } = host({ deliversWebhooks: false });
+    await life.bootstrapGovernanceDelivery();
+    assert.strictEqual(state.asked, 1, 'the database is still asked for at boot: its upkeep starts with the first answer');
+    await life.governanceService();
+    assert.deepStrictEqual([built('store').length, built('worker').length, life.stop()], [1, 0, null], 'a store and its service, and nothing that claims a delivery');
   }
 
   /* ---- Delivery at boot ----------------------------------------------------------------------------- */

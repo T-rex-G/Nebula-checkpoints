@@ -32,6 +32,8 @@ const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
+const { loadRelease, loadSettings } = require('../apps/api/src/composition/configuration.ts');
+const { composeCore } = require('../apps/api/src/composition/core.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 
 const root = path.join(__dirname, '..');
@@ -125,6 +127,11 @@ async function main() {
     const G = github.cookie;
     assert.equal((await plain('/api/me', { cookie: G })).body.login, 'isolation-third', 'a GitHub session, begun where GitHub sign-in is the deployment\'s own');
     children[0].kill('SIGTERM');
+    /* What that profile leaves to be sent: a webhook, and a delivery that is due. Section 9 finds it untouched. */
+    await owner.query(`INSERT INTO nv_governance_webhooks(webhook_id, scope_key, provider, authority, owner, repo, name, endpoint_url, event_types, secret_salt, created_by_identity_key, created_by_login)
+      VALUES (gen_random_uuid(), 'github:github.com:acme/demo', 'github', 'github.com', 'acme', 'demo', 'left behind', 'https://hooks.fixture.invalid/in', '["policy.created"]', repeat('a', 64), repeat('b', 64), 'isolation-third')`);
+    await owner.query(`INSERT INTO nv_governance_event_outbox(source_kind, source_seq, source_id, scope_key, event_type, occurred_at)
+      VALUES ('lifecycle', 1, gen_random_uuid(), 'github:github.com:acme/demo', 'policy.created', now())`);
 
     /* 2. With Clerk named, as the runtime role. */
     const port = await freePort();
@@ -424,6 +431,18 @@ async function main() {
       const gammaPrincipal = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject = 'user_fixtureGamma'`)).rows[0].principal_id;
       assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gammaPrincipal])).rows[0].n, 0, 'nothing of the session is left');
     }
+
+    /*
+     * 9. What the earlier profile left is not taken up where accounts sign in: its webhook deliveries are not claimed,
+     * and its queued scans, which would read GitHub with a session it stored, have no worker to claim them.
+     */
+    assert.deepEqual((await owner.query('SELECT status, attempt_count FROM nv_governance_webhook_deliveries')).rows, [{ status: 'pending', attempt_count: 0 }]);
+    const scans = env => {
+      const given = { DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_DB_INSECURE: '1', SESSION_SECRET: SHARED_SECRET, ...env };
+      return composeCore(loadRelease(root, given), loadSettings(given), { parallaxJobs: () => null, httpServer: () => null }).exposure.exposureScanningAvailable();
+    };
+    const accounts = { NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS };
+    assert.deepEqual([scans({}), scans(accounts)], [true, false], 'a worker where GitHub signs people in, and none where accounts do');
 
     console.log('account session server regressions passed');
   } finally {

@@ -159,6 +159,11 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
   }
   await assert.rejects(main({ PORT: '10000' }), /authority role/, 'the plane needs its authority role');
   await assert.rejects(main({ PORT: '10000', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://b' }), /authority role/, 'assets without the authority role are refused');
+  /* Without its identity provider a production server would serve the earlier profile, which asks for a GitHub token and for no staging access. */
+  for (const provider of [undefined, '', 'off', ' OFF ', 'clerck']) {
+    await assert.rejects(main({ PORT: '10000', NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NODE_ENV: 'production', NV_IDENTITY_PROVIDER: provider }),
+      /NV_IDENTITY_PROVIDER must be clerk/, `NV_IDENTITY_PROVIDER ${JSON.stringify(provider)} is refused`);
+  }
   /* With assets connected and no worker secret mounted, the host writes one to a private temporary directory: if that cannot be made, it refuses before starting anything. */
   const tmp = process.env.TMPDIR;
   process.env.TMPDIR = '/nonexistent-nv-host-tmp';
@@ -189,7 +194,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
     const key = path.join(originals, 'key.pem');
     fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
     const env = async () => ({ PORT: String(await free()), NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1',
-      NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', DATABASE_URL: 'postgresql://r' });
+      NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', NV_IDENTITY_PROVIDER: 'clerk', DATABASE_URL: 'postgresql://r' });
     try {
       const calls = [];
       const owned = [];
@@ -506,7 +511,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       host = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'genesis-host.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: {
         PATH: '/usr/bin:/bin', HOME: '/root', PORT: String(await free()), NV_HOST_PLANE_BINARY: stub, NV_HOST_SERVER_ENTRY: server,
         NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://plane:authority@db/nv',
-        NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://plane:assets@db/nv', NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production' } });
+        NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://plane:assets@db/nv', NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', NV_IDENTITY_PROVIDER: 'clerk' } });
       let out = '';
       host.stdout.on('data', chunk => { out += chunk; });
       /* What the host has said, once it says it; refused if the host exits first. */

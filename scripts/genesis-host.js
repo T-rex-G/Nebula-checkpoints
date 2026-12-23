@@ -309,6 +309,10 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   if (!env.NV_NATIVE_AUTHORITY_DATABASE_URL) {
     throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL names the plane\'s authority role');
   }
+  /* Left out, it reads as off, and the server would serve the earlier profile: a GitHub token to sign in with, and no staging access asked for. */
+  if (env.NODE_ENV === 'production' && String(env.NV_IDENTITY_PROVIDER || '').trim().toLowerCase() !== 'clerk') {
+    throw new Error('NV_IDENTITY_PROVIDER must be clerk: a Genesis deployment signs accounts in');
+  }
   const { repositories, sites } = serves(env);
   log('host-isolation', { users: root });
   /* The worker reads untrusted code; and, with or without one, the server faces the public while the plane holds the asset store's address. */

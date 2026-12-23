@@ -1361,6 +1361,14 @@ Each was made to happen in a test before it was corrected. None needed a migrati
 **Still held (A6).** An analysis installs nothing and runs nothing of what it reads, the lease and the checks under it are
 unchanged, and so is Uranus 3.0.0 with its digest.
 
+**What the earlier profile leaves behind.** Asked by the owner after `4b8262f0`, and shown on a synthetic database that
+the earlier profile had used: where accounts sign in, the server still sent that profile's due webhook deliveries, and
+still took up a scan it had queued, opened the GitHub session stored for it and asked GitHub. And a production host started
+without `NV_IDENTITY_PROVIDER` served the earlier profile itself, which asks for no staging access. Now neither worker
+starts where accounts sign in, such rows stay as they are, and the host refuses any value but `clerk`. Held by
+`account-session-server.test.js`, `governance-host.test.js` and `genesis-host.test.js`. The development database had no such
+row on 23 December, so nothing of this happened there. The 177 refused routes stayed refused, however they were spelled.
+
 ### 16.2 Asking about our own stack
 [SELF_AUDIT](../../operations/SELF_AUDIT.md) has the components, sources, ages, and who does what. `npm run audit:self`
 asks now. The daily workflow is written and **not active**: a schedule runs from `main` only, and no notice has ever
@@ -1513,7 +1521,9 @@ of 16.6, as first written, would have been refused at the migration.
 done. The platform keeps them for seven days. Then say whether each of the five entries was you, and whether you know what
 the service did on the evening of the 18th. Their times are given to you apart from this file.
 
-**Then one approval:** groups 1 and 2 of 16.4, the backup and its isolated restore. Nothing else can move before it.
+**Then one approval:** groups 1 and 2 of 16.4, the backup and its isolated restore. Nothing else can move before it. The
+provider holds one snapshot of the source since 23 December, which the owner approved: a first point to go back to, and
+neither a backup kept elsewhere nor a restore that was shown.
 
 After those, in this order: group 3; the migration and deployment of 16.6; the walk on the iPhone; the merge. The other
 decisions of 15.10 stand as they are. Of its two smaller ones, the line in `app.env.example` is done, and the daily audit

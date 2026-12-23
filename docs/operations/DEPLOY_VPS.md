@@ -488,8 +488,9 @@ refused.
    Ownership is checked by role, not by name (`pg_has_role(current_user, relowner, …)`
    in the migrations), and the grant statements take the names, so keeping the names keeps
    the procedure the same. Then run the grants as in §8 step 5.
-3. **Freeze.** Set `NV_MAINTENANCE_MODE=1` on Render, or suspend the service, so that
-   nothing more is written to Neon.
+3. **Freeze.** Suspend the service on Render, so that nothing more is written to Neon.
+   `NV_MAINTENANCE_MODE=1` is not enough: it refuses requests, and the retention sweep and
+   the plane still write.
 4. **Export.** From the workstation, take the gate's backup of Neon on its direct host
    (`alpha-db.js backup`, then `verify`). Keep it as the way back. Then copy the data
    with no plaintext on disk:

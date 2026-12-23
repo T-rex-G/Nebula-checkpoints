@@ -210,7 +210,13 @@ In the order that looks useful. None is promised.
    - *before customers:* a sign-in's body is read up to 30 MB (NX0 §11.7); a pattern with many
      wildcards in a CODEOWNERS file or a protection rule can take long, and TypeScript and Rust
      have to change together; the older code audit of the GitHub-session profile reads waiver
-     lines with no bound. The last two are closed where accounts sign in.
+     lines with no bound. The last two are closed where accounts sign in. And a webhook delivery is
+     counted under the hook id its sender writes, before its signature is checked, while nothing
+     calls the sweep that removes old counters: one network can add rows by the minute.
+8. Cleanup set aside by the owner on 23 December, each a small pull request of its own once NX-6 is
+   accepted: the earlier frontend; the 177 routes refused where accounts sign in, and their
+   handlers; the image's broad copy of the checkout; the generated documents that still name NX-3;
+   and the tests and packaging that only hold the earlier implementation in place.
 
 Not in any backlog without a separate decision: autonomous attack agents, unrestricted network or
 shell tools, tests of other people's systems, and monitoring of customers' agents.

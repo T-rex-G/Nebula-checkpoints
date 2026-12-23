@@ -40,6 +40,7 @@ import { readSessionSettings, settingDifferences } from '../platform/persistence
 import { createDurableStores } from '../platform/rate-limit/durable-stores.ts';
 import { APP_VERSION, PRODUCT_NAME } from '../platform/release/version.ts';
 import { DEPLOYMENT_PROFILE, type Release, type Settings } from './configuration.ts';
+import { withdrawEveryCapability } from './withdrawn-capabilities.ts';
 import * as path from 'node:path';
 
 /* What is built after the core, and reached from it only once the server is running. */
@@ -148,7 +149,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   });
   /* Governance's life in this process: the runtime's policy decisions, the API service and webhook delivery. */
   const governance = createGovernanceHost({
-    databaseConfigured, ready, pool, auditSecret: env.governanceAuditSecret,
+    databaseConfigured, deliversWebhooks: !accountIdentity.enabled, ready, pool, auditSecret: env.governanceAuditSecret,
     runtimeFailureMode: env.governanceRuntimeFailureMode, shuttingDown
   });
   /* The gateway is handed its policy port here, the one place both are built; it imports no policy module. */
@@ -171,9 +172,13 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   const authorizationResolver = createAuthorizationResolver({ request: async ({ account, apiPath }) => github.gh(account, apiPath) });
   /* The alpha's privacy retention, started once the store is ready. */
   const alphaPrivacyRetention = createAlphaPrivacyRetention({ config: alphaConfig, store: alphaPrivacySweeps });
-  /* Exposure scanning's life in this process: the worker, a scan's session, and the store the routes read. */
+  /*
+   * Exposure scanning's life in this process: the worker, a scan's session, and the store the routes read. Where accounts
+   * sign in there is no worker: a scan the earlier profile queued would read GitHub with a session it stored.
+   */
   const exposure = createExposureHost({
-    databaseConfigured, pool, backgroundPool: background, capabilityDocument: release.capabilityDocument, deployment: DEPLOYMENT_PROFILE,
+    databaseConfigured, pool, backgroundPool: background, deployment: DEPLOYMENT_PROFILE,
+    capabilityDocument: accountIdentity.enabled ? withdrawEveryCapability(release.capabilityDocument) : release.capabilityDocument,
     fingerprintKey: secrets.keys.exposureFingerprint, shuttingDown,
     session: {
       unseal, identityKey, providerAuthority, resolveAccount, alphaEnabled: alphaConfig.enabled,

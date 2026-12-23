@@ -1294,7 +1294,9 @@ whole, on `44f0ad3a`, each half in a checkout of its own, and pass. In CI each p
   image, which is the VPS profile's too, sorts by `en_US`, where a hyphen counts for less. The test sorts what it compares
   now. The whole Rust suite was then run here on that image, every program of it, and passes.
 - The 3.0.1 candidate was staged from a commit, and an unpacked release has none, so its test failed there. It copies the
-  release's own files now. This gate had run no test from the unpacked release; CI's own qualifier was then run here on one.
+  release's own files now. This gate had run no test from the unpacked release, so CI's own qualifier was run here on one.
+  Of its 495 programs 494 pass. The last, `genesis-host.test.js`, starts other users when it is root, as here, and they
+  could not enter the qualifier's private directory. It passes from the same release as an ordinary user, which CI is.
 
 ### 15.10 Owner decisions
 These replace the list in 14.7. None is taken by this branch. Each group waits for the one before it.

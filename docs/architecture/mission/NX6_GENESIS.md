@@ -1540,8 +1540,18 @@ The state of each legacy system, by its code, tests, CI job, evidence on the hos
 [NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).
 
 ### 16.8 Qualification
-With Node 26.15.1, on `7addcdf4`. After it came one test (`09db8a1f`) and this section; that test, what reads it and the
-release were run again. CI and the archive's own qualification of the pushed commit are in the pull request.
+**The evening's corrections** (16.1) were qualified on `75581306`, after which came only this paragraph. The whole local
+gate passes: the lines of the table below but the last two, with 462 unit programs and none failing alone, 388 and 241
+Rust tests on PostgreSQL 17 and 16, the way back on both with the second fallback, and the VPS profile on a Docker daemon.
+The browser's build is byte for byte the one of the table, so its 2,020 tests were not run again by hand; CI runs them.
+**The upgrade was rehearsed with the images themselves**, on synthetic data and in a network that holds nothing else: the
+fallback's image writes at 042; the migration is refused until the default privileges are taken back, and then until the
+planes of 042 are fenced; it applies 043 to 055; the fallback's image no longer starts; and the release's image answers
+200 at 055 and serves the session, the findings and the record that the other one wrote.
+
+**The table**, of the day's first qualification: with Node 26.15.1, on `7addcdf4`. After it came one test (`09db8a1f`) and
+this section; that test, what reads it and the release were run again. CI and the archive's own qualification of the pushed
+commit are in the pull request.
 
 | What | Result |
 |---|---|

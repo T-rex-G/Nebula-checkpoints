@@ -321,7 +321,8 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     maintenanceStarted = true;
     cleanup().catch(() => {});
     every(RETENTION_INTERVAL_MS, () => cleanup().catch(() => {}));
-    every(COUNTER_INTERVAL_MS, () => cleanup(rules.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}));
+    /* Only while the store is ready: with nobody asking, a database that sleeps is left to. */
+    every(COUNTER_INTERVAL_MS, () => (readiness.state === 'connected' ? cleanup(rules.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}) : Promise.resolve()));
     every(RECHECK_INTERVAL_MS, recheck);
   }
 

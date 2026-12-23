@@ -325,7 +325,7 @@ function ownershipDependencies(overrides = {}) {
       readBackupRecordImpl: async () => ({ record: { backupFile: 'backup.nvxenc', sourceSha256 }, manifest: { metadata: { createdAt: new Date().toISOString() } } }),
       withVerifiedPlaintextImpl: async () => assert.fail('a backup that opens nothing is not read'),
       connectDatabaseImpl: async () => assert.fail('no database is asked')
-    }), /is not of the database/, `a backup of ${what}`);
+    }), /was not taken through the address/, `a backup of ${what}`);
   }
   /* The migration lock is a session's, and Neon's pooler keeps none: the same endpoint is asked by its own name, with everything else as it was given. */
   const direct = sourceDatabaseUrl.replace('ep-source-pooler.', 'ep-source.');

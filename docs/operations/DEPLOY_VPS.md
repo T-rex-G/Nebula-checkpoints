@@ -80,7 +80,10 @@ restore, measured in hours. If either must be smaller, this profile does not mee
    `deploy/vps/app.env` and fill it in. Put `NV_SITE_ADDRESS=<domain>` in
    `deploy/vps/.env`, and `NV_IMAGE_TAG=<commit>`, the commit checked out in step 4: every
    compose command reads that file, so an image is always built and started under the
-   commit it is of. Point the domain's A/AAAA records at the VPS.
+   commit it is of. Point the domain's A record at the VPS, and leave AAAA out: the profile's
+   network is IPv4 only, and what address the app would see for a visitor over IPv6 has not
+   been tested. That network is 172.30.250.0/24; on a host that uses this range already,
+   change it in both places `compose.yaml` names it.
 7. Start the database alone (`docker compose up -d postgres`) and create the roles and
    the database (§8, "First install"). Then migrate with the gate and grant (§8), and
    start everything: `docker compose up -d --build`.
@@ -88,7 +91,8 @@ restore, measured in hours. If either must be smaller, this profile does not mee
    closed, every other path answers 401 without an operator's credential, `/readyz` too.
    Issue one and set its entry as [DEPLOY_RENDER_NEON.md](DEPLOY_RENDER_NEON.md) says
    ("Staging access boundary"), then read `/readyz` with the `x-nv-staging-token` header:
-   it names the latest migration. `docker compose ps` shows every service healthy.
+   it answers 200, with the database `connected` and the latest migration's name (a 503 names
+   it too). `docker compose ps` shows every service healthy.
    `docker compose exec app-net nft list table inet nv_worker_egress` shows the rules.
    `ss -tlnp` on the VPS shows only 22, 80 and 443 listening beyond loopback.
 
@@ -404,8 +408,10 @@ been moved to another ("Going back").
    schema gate cannot connect while they hold it. Then
    `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"`. It refuses,
    and applies nothing:
-   - without a fresh backup that decrypts, and that is of this very database: one of a copy, or
-     of the database it was copied from, opens nothing;
+   - without a fresh backup that decrypts, taken through this same address (host, port and
+     database name): one of a copy, or of the database it was copied from, opens nothing. Two
+     machines behind the same tunnel port look alike to it, so after you point the tunnel at
+     another one, take a new backup;
    - when the database's record of migrations is not this release's own;
    - when a default privilege would give another role the tables it is about to make: run
      the statements it prints;

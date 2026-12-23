@@ -6,8 +6,11 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const { createServer } = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
@@ -696,15 +699,48 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
      * spaces where a version should be. Nothing on that thread could end it, so another does, and says so. A worker that
      * only waits, for work or for its analysis thread, is left alone.
      */
-    const watched = then => spawnSync(process.execPath, ['-e', `
-      require(${JSON.stringify(require.resolve('../apps/api/src/modules/uranus/application/scan-worker.ts'))}).watchMainThread(1500);
-      ${then}`], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGTERM' });
-    const held = watched(`const { pomPackages } = require(${JSON.stringify(require.resolve('../apps/api/src/modules/uranus/domain/ecosystems.ts'))});
-      pomPackages({ path: 'pom.xml', text: '<project><version>' + ' '.repeat(20000) + '<x></project>' });`);
-    assert.equal(held.signal, 'SIGKILL', `a held worker was not ended: ${held.stderr}`);
-    assert.match(held.stderr, /\{"event":"scan-worker-stalled","ms":1500\}/);
-    const waiting = watched(`setTimeout(() => process.stdout.write('still here'), 4000);`);
-    assert.deepEqual([waiting.status, waiting.stdout], [0, 'still here'], waiting.stderr);
+    const pom = `<project><version>${' '.repeat(20000)}<x></project>`;
+    const asked = [];
+    const plane = createServer((req, res) => {
+      asked.push(req.url);
+      const answer = req.url.endsWith('/claim') ? { scanId: 's1', leaseToken: 'lease-token-0123456789abcdef0123456789', commit: COMMIT, budget: { files: 100, bytes: 1048576, seconds: 600, attempts: 3 } }
+        : req.url.endsWith('/tree') ? { entries: [{ path: 'pom.xml', sha: sha(1), size: pom.length }], skipped: [], truncated: false }
+          : req.url.includes('/blob/') ? { text: pom } : {};
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(answer));
+    });
+    await new Promise(resolve => plane.listen(0, '127.0.0.1', resolve));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-stalled-'));
+    const secret = path.join(folder, 'secret');
+    fs.writeFileSync(secret, 's'.repeat(48));
+    const worker = JSON.stringify(require.resolve('../apps/api/src/modules/uranus/application/scan-worker.ts'));
+    const run = script => {
+      const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, NV_SCAN_BROKER_URL: `http://127.0.0.1:${plane.address().port}/`, NV_SCAN_WORKER_SECRET_FILE: secret } });
+      const said = { out: '', err: '' };
+      child.stdout.on('data', chunk => { said.out += chunk; });
+      child.stderr.on('data', chunk => { said.err += chunk; });
+      const late = setTimeout(() => child.kill('SIGTERM'), 25_000);
+      return { child, said, ended: new Promise(resolve => child.once('exit', (code, signal) => { clearTimeout(late); resolve({ code, signal }); })) };
+    };
+    try {
+      const held = run(`require(${worker}).main(process.env, 1500);`);
+      const waiting = run(`require(${worker}).watchMainThread(1500); process.stdout.write('watched'); setTimeout(() => process.stdout.write(', still here'), 6000);`);
+      /* And a machine that was paused for longer than that, and goes on. */
+      while (!waiting.said.out) await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 500));
+      waiting.child.kill('SIGSTOP');
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      waiting.child.kill('SIGCONT');
+      assert.deepEqual(await held.ended, { code: null, signal: 'SIGKILL' }, `a held worker was not ended: ${held.said.err}`);
+      assert.match(held.said.err, /\{"event":"scan-worker-stalled","ms":1500\}/);
+      assert(asked.some(url => url.includes('/blob/')) && !asked.some(url => url.endsWith('/publish') || url.endsWith('/end')), `it was held by what it read, and published nothing: ${asked}`);
+      assert.deepEqual([await waiting.ended, waiting.said.out], [{ code: 0, signal: null }, 'watched, still here'], waiting.said.err);
+    } finally {
+      await new Promise(resolve => { plane.closeAllConnections(); plane.close(resolve); });
+      fs.rmSync(secret);
+      fs.rmdirSync(folder);
+    }
     assert.deepEqual([memoryOf({ NV_SCAN_MEMORY_BYTES: '536870912' }), memoryOf({}), memoryOf({ NV_SCAN_MEMORY_BYTES: 'lots' }), memoryOf({ NV_SCAN_MEMORY_BYTES: '-1' })],
       [536870912, null, null, null]);
     assert.equal(scanBudget(-5).hardMs, afterTrace);
@@ -868,11 +904,17 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       'a literal': `const pad = 'nv-audit-ignore  b'; const wide = '${' '.repeat(12)}';`,
       'a reason that names the directive': `f(); // nv-audit-ignore SEC-005 -- see nv-audit-ignore in the guide${' '.repeat(40)}`
     })) assert.equal(await given(`${line}\n`), `${line}\n`, `${what} is not touched`);
+    /* A reason has room for the directive thirteen times over; with a fourteenth it is too long to be one, for the engine too. */
+    for (const [times, waived] of [[13, true], [14, false]]) {
+      const line = `f(); // nv-audit-ignore SEC-005: ${'nv-audit-ignore'.repeat(times)}xxxxx${' '.repeat(40)}`;
+      assert.equal(await given(line) === line, waived, `${times} times`);
+      assert.equal(suppression([await given(line)], 1, 'SEC-005') !== null, waived);
+    }
 
     /* As the engine answers, on lines short enough to ask it: the same waiver or none, and nothing moved. */
     const random = (state => () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; })(20261223);
     const pick = list => list[Math.floor(random() * list.length)];
-    const pieces = ['nv-audit-ignore', 'nv-audit-ignore SEC-005', 'SEC-005', ' SEC-005, SEC-009', 'SEC-0051', '--', ':', '\u2014', '*/', '-->', '*', ',', 'x', 'why not', '\t', ' ', '  ', ' '.repeat(16), ' '.repeat(18), 'y'.repeat(198), 'z'.repeat(60)];
+    const pieces = ['nv-audit-ignore', 'nv-audit-ignore SEC-005', 'SEC-005', ' SEC-005, SEC-009', 'SEC-0051', '--', ':', '\u2014', '*/', '-->', '*', ',', 'x', 'why not', '\t', '\r', '\u2028', '\u00a0', ' ', '  ', ' '.repeat(16), ' '.repeat(18), 'y'.repeat(198), 'z'.repeat(60)];
     let waived = 0;
     let unwritten = 0;
     for (let n = 0; n < 20000; n += 1) {

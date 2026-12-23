@@ -11,6 +11,7 @@
  * It works on a copy of deploy/vps with throwaway secrets, under a project name of its own, and removes that project
  * and its volumes. Two things differ from the committed profile, and are said here: the proxy's port is a free one on
  * loopback, and the identity provider is a fixture. No GitHub, identity provider or other host is asked for anything.
+ * The profile's network has a fixed range (172.30.250.0/24), so no other copy of the profile can be up on the daemon.
  *
  *   NV_VPS_RESTART_DAEMON="<command>"   a command that restarts the daemon, as a stand-in for a reboot. Name one only
  *                                       for a daemon that runs nothing else. Without it that part says "not run".

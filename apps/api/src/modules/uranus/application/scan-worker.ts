@@ -292,9 +292,11 @@ const BATCH_TOO_LARGE = 413;
  * A released text as the scan reads it: as it was committed, but for one word on a line made to be slow to read. The pinned
  * engine's expression for a waiver takes time that grows with the cube of the spaces after a directive (400 spaces, 8
  * seconds) when the line is no waiver in the end, and it starts again at each directive, so one committed line could hold
- * this worker to the deadline. Whether a directive waives is decided here in one pass. One that does not has no effect, so
- * on such a line it is unwritten, with a word of its own length: the engine finds no waiver, as it would have, and at once.
- * No character moves, and a waiver, however it is spaced, is left as it is.
+ * this worker to the deadline. Whether a directive waives is decided here in one pass. On such a line one that does not is
+ * unwritten, with a word of its own length: the engine finds no waiver, as it would have, and at once. No character moves,
+ * and a waiver, however it is spaced, is left as it is. Two things follow, on such lines only. In a file whose comments the
+ * engine reads as words (YAML, SQL, a Dockerfile), a finding on the line gets another id. And a line ends at a line feed
+ * here, as for the engine: in a file with bare carriage returns the credential pass may list what such a line meant to waive.
  */
 const WAIVER = 'nv-audit-ignore';
 const UNWRITTEN = 'nv-audit-passed';
@@ -697,27 +699,30 @@ export function sizeAnalysisThreads(memoryBytes: number | null): void {
 /*
  * The worker's own thread, watched. It reads the manifests, renews the lease, keeps the scan's time and hears a stop: a
  * manifest made to be slow to read holds all of that, and every workspace's scans, for hours. A thread beside it hears from
- * it every few seconds. After STALLED_MS of silence, past the lease and so past any use of the attempt, it says so and ends
- * the process: the host starts another (scripts/genesis-host.js, sustain), and the plane gives a scan up after three.
+ * it, and counts how often it does not. After STALLED_MS of silence, past the plane's lease of a minute and so past any use
+ * of the attempt, it says so and ends the process: the host starts another (scripts/genesis-host.js, sustain), and the
+ * plane gives a scan up after three. It counts rather than times, so a machine that was paused is one silence, not many.
  */
 export const STALLED_MS = 90_000;
-const SIGN_OF_LIFE_MS = 5000;
+const LOOKS = 18;
 const WATCH = `
-  const { parentPort, workerData: ms } = require('node:worker_threads');
-  const end = () => {
+  const { parentPort, workerData: { ms, looks } } = require('node:worker_threads');
+  let silent = 0;
+  parentPort.on('message', () => { silent = 0; });
+  setInterval(() => {
+    silent += 1;
+    if (silent <= looks) return;
     try { require('node:fs').writeSync(2, JSON.stringify({ event: 'scan-worker-stalled', ms }) + '\\n'); } catch {}
     process.kill(process.pid, 'SIGKILL');
-  };
-  let timer = setTimeout(end, ms);
-  parentPort.on('message', () => { clearTimeout(timer); timer = setTimeout(end, ms); });`;
+  }, ms / looks);`;
 export function watchMainThread(ms: number = STALLED_MS): void {
-  const watcher = new Worker(WATCH, { eval: true, env: {}, workerData: ms });
+  const watcher = new Worker(WATCH, { eval: true, env: {}, workerData: { ms, looks: LOOKS } });
   watcher.unref();
-  setInterval(() => { watcher.postMessage(null); }, Math.min(SIGN_OF_LIFE_MS, ms / 3)).unref();
+  setInterval(() => { watcher.postMessage(null); }, ms / LOOKS).unref();
 }
 
-/* The process: one scan at a time, until it is told to stop. */
-export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+/* The process: one scan at a time, until it is told to stop. A test shortens how long it may be silent. */
+export async function main(env: NodeJS.ProcessEnv = process.env, stalledMs: number = STALLED_MS): Promise<void> {
   const secretFile = env.NV_SCAN_WORKER_SECRET_FILE;
   if (!secretFile || !env.NV_SCAN_BROKER_URL) throw new Error('NV_SCAN_BROKER_URL and NV_SCAN_WORKER_SECRET_FILE are required');
   const broker = createBroker({ base: env.NV_SCAN_BROKER_URL, secret: readFileSync(secretFile, 'utf8').trim() });
@@ -726,7 +731,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const quit = (): void => { running = false; };
   process.once('SIGTERM', quit);
   process.once('SIGINT', quit);
-  watchMainThread();
+  watchMainThread(stalledMs);
   const memoryBytes = memoryOf(env);
   sizeAnalysisThreads(memoryBytes);
   console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));

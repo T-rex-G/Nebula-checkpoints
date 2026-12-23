@@ -179,6 +179,9 @@ async function main() {
       world.timers[1].callback();
       await h.settle('query', nothing);
       assert.deepStrictEqual(swept().slice(13), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
+      lifecycle.invalidate('unavailable');
+      world.timers[1].callback();
+      assert.strictEqual(swept().length, 14, 'a store nobody has made ready again is not woken for them');
       world.timers[0].callback();
       assert.strictEqual(swept().length, 15, 'and the round after a finished one runs');
       assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');

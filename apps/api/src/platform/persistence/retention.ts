@@ -82,7 +82,8 @@ const SINGLE_USE_GUARDS = `WITH doomed AS (
  * for each number they invent. Every window is a minute (API_RATE_WINDOW_MS,
  * and the webhook limiter's): one opened ten minutes ago is closed, by a
  * margin no clock or slow request spans, and its caller's next request opens
- * another as it would have.
+ * another as it would have. That request may wait for the batch its old row
+ * is in: a fraction of a second, for ten thousand.
  */
 const RATE_COUNTERS = `WITH doomed AS (
     SELECT ctid FROM nv_rate_limit_buckets WHERE window_started_at < now() - interval '10 minutes' LIMIT $1 FOR UPDATE SKIP LOCKED

@@ -29,7 +29,7 @@ No backup records how many rows a table held. With the service still stopped, ru
 
 In the Neon console, confirm the cohort and restore project/branch IDs and that the restore branch is isolated. Both database URLs must explicitly use `sslmode=verify-full`. On the trusted workstation only, set a transient `NEON_API_KEY`; the CLI uses Neon’s [official connection-URI endpoint](https://api-docs.neon.tech/reference/getconnectionuri) to bind both declared branches to the configured URLs and opens the target to verify its database and role.
 
-`DATABASE_URL` is always the database the backup came from, with its owner's role, and `NV_RESTORE_DATABASE_URL` always the new one. The commands connect to Neon by the endpoint's own name even where `DATABASE_URL` names its pooler, which cannot hold the lock a backup needs. A restore into the database its backup was taken from is refused, also when the two addresses have been exchanged. A backup made before 23 December 2026 does not say which database it is of, and is restored into an empty one only.
+`DATABASE_URL` is always the database the backup came from, with its owner's role, and `NV_RESTORE_DATABASE_URL` always the new one. The commands connect to Neon by the endpoint's own name even where `DATABASE_URL` names its pooler, which cannot hold the lock a backup needs. A restore into the database its backup was taken from is refused, also when the two addresses have been exchanged. A backup made before 23 December 2026 does not say which database it is of: it is restored into an empty one only, and opens no migration.
 
 The required environment is `DATABASE_URL`, `NV_RESTORE_DATABASE_URL`, `NV_BACKUP_KEY_BASE64`, `PGSSLROOTCERT` set to an absolute trusted-CA file, `NEON_API_KEY`, `NV_COHORT_NEON_PROJECT_ID`, `NV_COHORT_NEON_BRANCH_ID`, `NV_RESTORE_NEON_PROJECT_ID`, `NV_RESTORE_NEON_BRANCH_ID`, and `NV_RESTORE_TARGET_KIND=isolated-neon-branch`. Run `restore-target` with `NV_RESTORE_TARGET_FINGERPRINT` unset, retain its sanitized JSON externally, compare every printed identity with the Neon console, and record its exact `fingerprint`. Only then set `NV_RESTORE_TARGET_FINGERPRINT` to that reviewed value. The destructive restore recomputes the fingerprint and repeats control-plane and live-session verification before decryption. Stop on any API, TLS, live-session, URL, project, branch, kind, or fingerprint mismatch. Unset `NEON_API_KEY` after the rehearsal.
 
@@ -112,9 +112,9 @@ node scripts/alpha-smoke.js
 This changes the source, and the release that ran on it before no longer does.
 It needs the owner's approval of this migration and the restore above proven.
 
-`migrate` refuses a backup older than 60 minutes, or one of any database but the
-one it is about to change (the restored copy's, say). The proof takes longer. So
-with the service still stopped, open a new shell, take and verify a fresh backup
+`migrate` refuses a backup older than 60 minutes, and the proof takes longer. It
+also refuses one taken through any address but the one it is about to change, the
+restored copy's for instance. So with the service still stopped, open a new shell, take and verify a fresh backup
 with the first block of this page, and record the counts again: that backup is
 the way back. Before 043, give the plane's reader and writer the grant that
 [NX0 12.6](../../architecture/mission/NX0_RECONCILIATION.md), item 4, names, or
@@ -136,7 +136,8 @@ What a backup and a restore hold to:
 - A restore brings back the version the backup is of, checks the restored
   record of migrations against it, checksum by checksum, and prints it as
   `migration`. It does not migrate. A backup taken before an upgrade is
-  therefore served by the release before it, or migrated again.
+  therefore served by the release before it, or migrated again, which needs a
+  fresh backup of the restored database itself.
 - Restore into an empty database, or over one at the same version or behind
   it. A restore replaces the tables the backup holds and leaves any other, so
   a target further on than the backup is refused before anything is replaced.

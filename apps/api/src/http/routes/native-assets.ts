@@ -70,13 +70,14 @@ export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>)
 }
 
 /*
- * A delivery is held in memory until the plane has answered, before anyone knows who sent it, so few are held at once: from
- * one network as many as the plane serves at a time, and 64 in all, 64 MiB. A sender keeps its place from before it is
- * counted, so what waits for the database is as bounded. One past either is refused at once, unread; one whose body has not
- * come in ten seconds, when GitHub too has given up on it, is dropped.
+ * A delivery is held in memory until the plane has answered, before anyone knows who sent it. A network has 32 under way at
+ * most, twice what the plane serves at a time: from before one is counted, so what waits for the database is as bounded,
+ * until the work on it ends, whether or not its sender is still there. One more is refused at once, unread. All together
+ * hold 64 MiB: one that would pass it is dropped, and so is one whose body has not come in ten seconds, when GitHub too has
+ * given up on it. That bound is of bytes that came, not of senders, so those that only wait keep no other network's out.
  */
-const PLACES_A_NETWORK = 16;
-const PLACES = 64;
+const UNDER_WAY_A_NETWORK = 32;
+const HELD_BYTES = 64 * WEBHOOK_LIMIT;
 const DELIVERY_MS = 10000;
 
 /* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
@@ -84,26 +85,6 @@ export interface NativeAssetWebhookDeps extends NativeAssetRouteDeps {
   readonly allow?: (req: Request) => Promise<boolean>;
   /* How long a delivery's body may take to come: ten seconds, unless a test shortens it. */
   readonly deliveryMs?: number;
-}
-
-/* Takes a place for a delivery until its response closes, however it ends; false where none is free. */
-function places(): (req: Request, res: Response) => boolean {
-  const held = new Map<string, number>();
-  let all = 0;
-  return (req, res) => {
-    const network = rateLimitNetwork(req.ip).network || 'unattributed';
-    const theirs = held.get(network) ?? 0;
-    if (all >= PLACES || theirs >= PLACES_A_NETWORK) return false;
-    all += 1;
-    held.set(network, theirs + 1);
-    res.once('close', () => {
-      all -= 1;
-      const left = (held.get(network) ?? 1) - 1;
-      if (left) held.set(network, left);
-      else held.delete(network);
-    });
-    return true;
-  };
 }
 
 interface Outgoing {
@@ -234,15 +215,28 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
   const forward = bridge(deps);
   const readDelivery = express.raw({ type: () => true, limit: WEBHOOK_LIMIT, inflate: false });
   const allow = deps.allow ?? (async () => true);
-  const takePlace = places();
+  const underWay = new Map<string, number>();
+  let heldBytes = 0;
   app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
-    /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
-    if (!takePlace(req, res) || !(await allow(req).catch(() => false))) {
-      sendFailure(res, RATE_LIMITED());
-      return;
-    }
-    const late = setTimeout(() => { req.destroy(); }, deps.deliveryMs ?? DELIVERY_MS);
-    readDelivery(req, res, (error?: unknown) => {
+    const network = rateLimitNetwork(req.ip).network || 'unattributed';
+    const theirs = (underWay.get(network) ?? 0) + 1;
+    underWay.set(network, theirs);
+    let size = 0;
+    try {
+      /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
+      if (theirs > UNDER_WAY_A_NETWORK || !(await allow(req).catch(() => false))) {
+        sendFailure(res, RATE_LIMITED());
+        return;
+      }
+      const late = setTimeout(() => { req.destroy(); }, deps.deliveryMs ?? DELIVERY_MS);
+      req.on('data', (chunk: Buffer) => {
+        /* Past the limit nothing is kept (express.raw), and nothing is counted. */
+        const kept = Math.min(chunk.length, WEBHOOK_LIMIT - size);
+        size += kept;
+        heldBytes += kept;
+        if (heldBytes > HELD_BYTES) req.destroy();
+      });
+      const error = await new Promise<unknown>(resolve => { readDelivery(req, res, resolve); });
       clearTimeout(late);
       if (error) {
         sendFailure(res, member(error, 'status') === PAYLOAD_TOO_LARGE ? TOO_LARGE() : error);
@@ -250,7 +244,12 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
       }
       const headers = Object.fromEntries(WEBHOOK_HEADERS.map(name => [name, req.headers[name]])
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-      void forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
-    });
+      await forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
+    } finally {
+      heldBytes -= size;
+      const left = (underWay.get(network) ?? 1) - 1;
+      if (left) underWay.set(network, left);
+      else underWay.delete(network);
+    }
   });
 }

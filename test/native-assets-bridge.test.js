@@ -283,39 +283,63 @@ const BROWSER = {
 
   /*
    * ---- What unsigned senders may hold ----
-   * A delivery is in memory before anyone knows who sent it, so few are at once: sixteen from a network and sixty-four in
-   * all. One past either is answered at once, neither counted nor read; one whose body does not come is dropped, and its
-   * place is free again. Each address of 127/8 is a network of its own here.
+   * A delivery is in memory before anyone knows who sent it. A network has thirty-two under way at most: one more is
+   * answered at once, neither counted nor read. One whose body does not come is dropped, and its place is free again. One
+   * whose sender hangs up keeps its place until the work on it ends. All together hold 64 MiB of what was sent, so those
+   * that only wait keep nobody else out. Each address of 127/8 is a network of its own here.
    */
-  const answering = await listen((req, res) => { req.resume(); req.on('end', () => { res.writeHead(202); res.end(); }); });
+  let waiting = null;
+  const answering = await listen((req, res) => { req.resume(); req.on('end', () => { const answer = () => { res.writeHead(202); res.end(); }; if (waiting) waiting.push(answer); else answer(); }); });
   try {
     let admitted = 0;
     const held = await bridgeTo(answering.origin, { allow: async () => { admitted += 1; return true; }, deliveryMs: 2500 });
     const port = Number(new URL(held.origin).port);
-    const deliver = (from, { sent, said = sent }) => new Promise(resolve => {
+    const deliver = (from, { sent, said = sent, leaves }) => new Promise(resolve => {
       const began = Date.now();
       const socket = net.connect({ port, host: '127.0.0.1', localAddress: from });
       let answer = '';
       const done = () => { socket.destroy(); resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(answer)?.[1] ?? 0), ms: Date.now() - began }); };
       socket.on('data', chunk => { answer += chunk; done(); }).on('close', done).on('error', () => {}).setTimeout(8000, done);
       socket.write(`POST /integrations/github/webhook HTTP/1.1\r\nHost: bridge\r\nContent-Type: application/json\r\nContent-Length: ${said}\r\n\r\n${'x'.repeat(sent)}`);
+      if (leaves) leaves.then(done);
     });
-    const stall = (from, n) => Array.from({ length: n }, () => deliver(from, { sent: 100, said: MIB }));
-    const until = async (wanted, what) => { for (let i = 0; admitted < wanted && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(admitted, wanted, what); };
+    const many = (from, n, delivery) => Array.from({ length: n }, () => deliver(from, delivery));
+    const until = async (reached, what) => { for (let i = 0; !reached() && i < 200; i += 1) await new Promise(resolve => setTimeout(resolve, 10)); assert(reached(), what); };
+    const idle = { sent: 100, said: MIB };
     try {
-      const stalled = stall('127.0.0.2', 16);
-      await until(16, 'sixteen are waited for');
-      const past = await deliver('127.0.0.2', { sent: 100, said: MIB });
-      assert.equal(past.status, 429, 'the seventeenth is refused');
+      const stalled = many('127.0.0.2', 32, idle);
+      await until(() => admitted === 32, 'thirty-two are waited for');
+      const past = await deliver('127.0.0.2', idle);
+      assert.equal(past.status, 429, 'the thirty-third is refused');
       assert(past.ms < 1000, `and at once, not after ${past.ms} ms`);
-      assert.equal(admitted, 16, 'without asking the counter');
-      assert.equal((await deliver('127.0.0.3', { sent: 20 })).status, 202, 'another network\'s is heard meanwhile');
-      stalled.push(...['127.0.0.3', '127.0.0.4', '127.0.0.5'].flatMap(from => stall(from, 16)));
-      await until(65, 'as are sixteen each from three more');
-      assert.equal((await deliver('127.0.0.6', { sent: 20 })).status, 429, 'past sixty-four in all, nobody\'s is');
+      assert.equal(admitted, 32, 'without asking the counter');
+      stalled.push(...['127.0.0.3', '127.0.0.4', '127.0.0.5', '127.0.0.6'].flatMap(from => many(from, 32, idle)));
+      await until(() => admitted === 160, 'as are thirty-two each from four more');
+      assert.equal((await deliver('127.0.0.7', { sent: 20 })).status, 202, 'and none of them keeps another network\'s out');
       const dropped = await Promise.all(stalled);
       assert(dropped.every(({ status, ms }) => status === 0 && ms >= 2000 && ms < 6000), `each is dropped unanswered: ${JSON.stringify(dropped.slice(0, 3))}`);
-      for (const from of ['127.0.0.2', '127.0.0.6']) assert.equal((await deliver(from, { sent: 20 })).status, 202, 'and its place is free');
+      assert.equal((await deliver('127.0.0.2', { sent: 20 })).status, 202, 'and its place is free');
+
+      /* Whole deliveries whose senders leave while the plane has not answered. */
+      waiting = [];
+      const [leaves, leave] = (() => { let go; return [new Promise(resolve => { go = resolve; }), go]; })();
+      const left = many('127.0.0.8', 32, { sent: 2000, leaves });
+      await until(() => waiting.length === 32, 'thirty-two are with the plane');
+      leave();
+      await Promise.all(left);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal((await deliver('127.0.0.8', { sent: 20 })).status, 429, 'a sender that has left holds what it left behind');
+      const answers = waiting;
+      waiting = null;
+      for (const answer of answers) answer();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal((await deliver('127.0.0.8', { sent: 20 })).status, 202, 'until the plane has answered');
+
+      /* Seventy that send all but a byte: what would pass 64 MiB is dropped at once, the rest when their time is up. */
+      const heavy = await Promise.all(['127.0.0.9', '127.0.0.10', '127.0.0.11'].flatMap((from, n) => many(from, n < 2 ? 32 : 6, { sent: MIB - 1, said: MIB })));
+      const early = heavy.filter(({ ms }) => ms < 2000).length;
+      assert(early >= 5 && early < 40 && heavy.every(({ status }) => status === 0), `${early} of 70 were dropped before their time`);
+      assert.equal((await deliver('127.0.0.9', { sent: MIB })).status, 202, 'and all that memory is free again');
     } finally {
       await held.close();
     }

@@ -52,7 +52,7 @@
       "originalGate": "Before customer exposure (constitution 1.1)",
       "originalDate": "not recorded",
       "status": "unverified",
-      "evidence": "No test or record measures payload or decompression resource cost. The code applies a global 30mb JSON limit. R1 counts sign-ins that are over 16 KB or undeclared at arrival, and again at subject admission.",
+      "evidence": "No test or record measures payload or decompression resource cost. The code applies a global 30mb JSON limit; since 23 December 2026 it is 32 KiB where accounts sign in, a compressed body included (test/account-route-policy-server.test.js). R1 counts sign-ins that are over 16 KB or undeclared at arrival, and again at subject admission.",
       "nx": "NX-2 (account-first route policy) with NX-3 parity; must close before customer exposure (NX-8)",
       "notes": "Open verification item, not a confirmed vulnerability (constitution 1.1)."
     },

@@ -202,17 +202,29 @@ In the order that looks useful. None is promised.
    snapshots of tags; organization installations; approvals and a merge gate; signed exports and
    outbound webhooks; findings in nested archives; and tracing languages other than TypeScript
    through path guards. (The second press of Back on a phone was corrected on 23 December.)
-7. Known gaps found on 23 December, none reachable in a deployment today, each to be closed before
-   what it belongs to is switched on or offered to customers:
+7. Known gaps found on 23 December, each to be closed before what it belongs to is switched on or
+   offered. What a stranger or one account could use on the current build was closed the same day
+   ([NX6_GENESIS](NX6_GENESIS.md) 16.1):
    - *before the public prober:* the host does not look for the prober's kernel rules, nor hold its
      program to a digest; a sealed ask can be repeated within its life; a changed approval file is
      read again only at a restart (an operator's stop acts at once);
-   - *before customers:* a sign-in's body is read up to 30 MB (NX0 §11.7); a pattern with many
-     wildcards in a CODEOWNERS file or a protection rule can take long, and TypeScript and Rust
-     have to change together; the older code audit of the GitHub-session profile reads waiver
-     lines with no bound. The last two are closed where accounts sign in. And a webhook delivery is
-     counted under the hook id its sender writes, before its signature is checked, while nothing
-     calls the sweep that removes old counters: one network can add rows by the minute.
+   - *with the engine's next version*, whose digest covers them: five expressions that read
+     manifests take cubic time (`ecosystems.ts`: a version and a property in `pom.xml`, a group in a
+     Gemfile, an open array in TOML, a version in `*.csproj`), a property in `pom.xml` can grow
+     without a bound, and two that read YAML and Dockerfiles take quadratic time. Since 23 December
+     such a file costs its own scan and at most some minutes of the others';
+   - *before the credential pass is switched on:* `CLOSING` in `scan-exposure.ts` takes quadratic
+     time on a long run of closing brackets;
+   - *before dependency lookups are switched on:* in the plane, a project's version in `pom.xml` is
+     kept at any length and copied into each dependency, and a file's text is copied once for each
+     path it stands at: a small repository could take gigabytes, and the plane with it;
+   - *before the GitHub-session profile is offered again:* a pattern with many wildcards in a
+     CODEOWNERS file or a protection rule can take long, and TypeScript and Rust have to change
+     together; its code audit reads waiver lines with no bound; and a body is read up to 30 MB.
+     All three are closed where accounts sign in;
+   - *before customers:* many networks sending whole webhook bodies at once can keep the provider's
+     deliveries out, which is for the platform's edge; and on the VPS profile nobody has tested
+     what address the app sees for a visitor over IPv6.
 8. Cleanup set aside by the owner on 23 December, each a small pull request of its own once NX-6 is
    accepted: the earlier frontend; the 177 routes refused where accounts sign in, and their
    handlers; the image's broad copy of the checkout; the generated documents that still name NX-3;

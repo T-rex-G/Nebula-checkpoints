@@ -268,6 +268,8 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
       setPath(window.location.pathname);
       setVisit(n => n + 1);
     };
+    /* The page says where it stands after a move, and what takes the focus is brought into view. Left to itself the browser scrolls back after that, and away from it. */
+    window.history.scrollRestoration = 'manual';
     window.addEventListener('popstate', moved);
     return () => window.removeEventListener('popstate', moved);
   }, []);

@@ -230,13 +230,16 @@ export function repositorySla(audit: unknown, observed: Observed, treeTruncated:
 /* The engine this worker runs, as it declares it at claim and at publication: the broker refuses any other. */
 const DECLARED = Object.freeze({ name: ENGINE.name, version: ENGINE.version, ruleset: ENGINE.ruleset });
 
+/* The most severe first and, of one severity, what is known before what is only a lead. */
+const bySeverity = (a: FindingRow, b: FindingRow): number => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)
+  || Number(a.verdict === 'needs-validation') - Number(b.verdict === 'needs-validation');
 /*
  * The publication under the bound: the least severe findings are held back first, and the coverage says so. Each row
  * is measured once, with the comma that joins it, against what the envelope leaves: one pass, so a large publication
  * never holds the thread (and the lease's heartbeat) for a stringify per row held back.
  */
 export function boundPublication(findings: readonly FindingRow[], coverage: ScanCoverage, limit = PUBLICATION_LIMIT_BYTES): { findings: FindingRow[]; coverage: ScanCoverage } {
-  const sorted = [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+  const sorted = [...findings].sort(bySeverity);
   let total = Buffer.byteLength(JSON.stringify({ engine: DECLARED, findings: [], coverage }));
   const kept: FindingRow[] = [];
   for (const row of sorted) {

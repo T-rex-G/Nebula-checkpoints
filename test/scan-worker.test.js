@@ -367,6 +367,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const next = [...many].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))[bounded.findings.length];
     assert(size(bounded.findings) <= PUBLICATION_LIMIT_BYTES && size([...bounded.findings, next]) > PUBLICATION_LIMIT_BYTES, 'as many as fit, measured as published');
     assert.deepEqual(boundPublication(many.slice(0, 40), cover).findings.length, 40, 'what fits is all kept');
+    /* Of one severity, what is only a lead goes first: a test file full of made-up tokens takes no confirmed finding's place. */
+    const leads = many.map(row => ({ ...row, severity: 'serious', verdict: 'needs-validation' }));
+    const sure = { ...leads[0], findingId: 'sure', verdict: 'confirmed' };
+    assert.equal(boundPublication([...leads, sure], cover).findings[0].findingId, 'sure');
     /* The plane takes at most MAX_PUBLISHED_FINDINGS rows, however small: one more is held back, and the coverage says so. */
     const small = Array.from({ length: MAX_PUBLISHED_FINDINGS + 1 }, (_, n) => ({ ...rows[0], findingId: `s${n}`, severity: 'warning', evidence: null }));
     const capped = boundPublication(small, cover);

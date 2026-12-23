@@ -1352,11 +1352,11 @@ Each was made to happen in a test before it was corrected. None needed a migrati
 
 | | Verdict | Now | Held by | What stays |
 |---|---|---|---|---|
-| F1 A renewal went on under a permission that had ended | **Reproduced**: a policy that expired, was replaced, or was suspended while the answer was under way still renewed the proof. An owner's **revocation was already refused**: it moves the site's epoch | The settlement asks again, under the lock and by the database's clock, for the same policy, still scheduled and in date, its approver still the owner, no suspension and no later look (ADR-122, amended). No transaction spans the network | `sites.rs` `a_look_renews_nothing_once_its_permission_ended`; `site_races.rs`, PostgreSQL 16 and 17 | A read already sent when an operator stops may still come back within seconds. It is kept as the last one made and renews nothing |
-| F2 A read was admitted at one and cost two | **Reproduced**: an email check asks two questions, and a name's hour, a workspace's day and an approval's day could each end over | A read is admitted only if all it costs fits. The unit is a question for a record, or one exchange with the site. Two last changes of a day made at once are one after another | `a_read_is_admitted_only_if_all_of_it_fits`, `the_last_change_of_a_day_is_made_once` | An approval of one read a day never admits an email check |
-| F3 A credential in a test file was only counted | **Reproduced**: a scan with one could read as "none found" | It is a finding, held at serious, "a lead to validate". Where one is waived or only counted, the scan says that not all is listed, and no page says none. Pass version 2, so no old scan is compared with a new one as if they had looked alike (ADR-120, 5 to 7) | `scan-exposure.test.js`, `scan-model.test.js`, `scan_races.rs` | Off until the owner approves it, now on the VPS profile too, which used to switch it on by itself. Key stores and passwords in addresses are counted in test paths, not listed |
+| F1 A renewal went on under a permission that had ended | **Reproduced**: a policy that expired, a schedule that ended, or a name an operator suspended, while the answer was under way, still renewed the proof. An owner's **revocation was already refused**, and so was a replaced policy: each moves the site's epoch | The settlement asks again, under the lock and by the database's clock, for the same policy, still scheduled and in date, its approver still the owner, no suspension and no later look (ADR-122, amended). No transaction spans the network | `sites.rs` `a_look_renews_nothing_once_its_permission_ended` | A read already sent when an operator stops may still come back within seconds. It is kept as the last one made and renews nothing |
+| F2 A read was admitted at one and cost two | **Reproduced**: an email check asks two questions, so a name's hour and a deployment's or an approval's day could each end one over. And two changes made at once on two sites could put a workspace's day of changes one over | A read is admitted only if all it costs fits. The unit is a question for a record, or one exchange with the site; a workspace's 300 a day are observations. Two last changes of a day are one after another | `sites.rs` `a_read_is_admitted_only_if_all_of_it_fits`; `site_races.rs` `the_last_change_of_a_day_is_made_once` | An approval needs two reads a day for a check of one read, three for an email check |
+| F3 A credential in a test file was only counted | **Reproduced**: a scan with one could read as "none found" | It is a finding, held at serious, "a lead to validate". Where one is waived or only counted, the scan says that not all is listed, and wherever a page says that nothing is open it says beside it that values were set aside. Pass version 2, so no old scan is compared with a new one as if they had looked alike (ADR-120, 5 to 7) | `scan-exposure.test.js`, `scan-model.test.js`, `standing-model.test.js`, `scan_races.rs` | Off until the owner approves it, now on the VPS profile too, which used to switch it on by itself. Key stores and passwords in addresses are counted in test paths, not listed |
 | F4 The prober's kernel test never ran in CI | **Confirmed**: no prober was built, so it skipped and passed | The `native` job builds the release program, loads the rules, runs it under them and prints its digest. Asked for and unable to run, it fails | `site-probe-namespace.test.js`, `native-ci-contract.test.js` | The host does not look for those rules itself. Public mode is in no image and off |
-| F5 Back needed two presses on a phone | **Reproduced** in Chromium at phone size, on Findings and on Domains & sites; Neural had its own answer | Closing a record goes back over the step that opened it, on all three | `account-workspace.spec.js`, "a record closed leaves no step behind for Back to cross" | Shown in Chromium. The owner's iPhone is G4 |
+| F5 Back needed two presses on a phone | **Reproduced** in Chromium at phone size, on Findings and on Domains & sites; Neural had the same defect in a copy of its own | Closing a record goes back over the step that opened it, on all three, and what takes the focus stays in view | `account-workspace.spec.js`, "a record closed leaves no step behind for Back to cross" | Shown in Chromium. The owner's iPhone is G4 |
 
 **Still held (A6).** An analysis installs nothing and runs nothing of what it reads, the lease and the checks under it are
 unchanged, and so is Uranus 3.0.0 with its digest.
@@ -1404,9 +1404,10 @@ restore replaced the original; through the provider's pooler the backup's lock h
 whole dump unencrypted; the grants were to be run on the source; and no list named the secrets the rows were written
 under. All are corrected, and tests hold them (`663bdadb`).
 
-**What approval is asked for**, in groups. Each is a separate yes. The identifiers are given to the owner apart from this
-public file. The owner runs it on a computer of their own, because the database's password and the backup's key must not
-pass through this session.
+**What approval is asked for**, in groups. Each is a separate yes. The steps, with their identifiers, are given to the
+owner apart from this public file; the names of the project and of some services already stand in sections 2, 5 and 13 and
+in its history, and are no credentials. The owner runs it on a computer of their own, because the database's password and
+the backup's key must not pass through this session.
 
 | | What it does | Writes to the source | Cost |
 |---|---|---|---|
@@ -1442,14 +1443,18 @@ A proposal. It needs groups 1 to 3 done, and an approval of its own.
 
 1. Set `NV_SCAN_RULESET_DIGEST` to `fe842418…` and leave the credential pass, lookups and site checks off, with the
    service still suspended.
-2. Take one more backup. Then migrate 043 to 055, **while it is suspended**. After that the old build cannot serve even if
-   it is resumed: it stops at start on a database that knows more than it does (16.4).
-3. Add the plane's grants for 055, and check the three roles.
+2. Migrate 043 to 055, **while it is suspended**, in the order of [NX0 12.6](NX0_RECONCILIATION.md), item 4: the grant that
+   fences every earlier plane; one more backup; the default privileges the runner asks to have taken back; then the
+   migration, within the hour. Without the first and third it refuses and changes nothing. After it the old build cannot
+   serve even if it is resumed: it stops at start on a database that knows more than it does (16.4).
+3. Run the statements of all three roles again, the server's, the reader's and the writer's, and the check.
 4. Resume, and at once deploy the exact qualified commit by its SHA, with automatic deploys off. The platform's guide says
    that a deploy may name a commit. It does **not** say whether a suspended service can be deployed first, so this expects
    that it cannot, and step 2 is what makes that safe.
-5. Read `/readyz` with the site's credential: 055, the commit, Node 26.15.1. Anything else: suspend, keep what it said, and
-   do not try again in a loop.
+5. With the site's credential, read `/readyz`, which must name 055, and `/api/version`, whose `releaseTreeSha256` must be the
+   qualified release's (16.8). The commit is in the platform's own record of the deploy. No route names Node: the image
+   refuses to be built on another than the pinned one, and the build's log shows it. Anything else: suspend, keep what it
+   said, and do not try again in a loop.
 6. Then the owner's own walk through the workspace, on a computer and on the iPhone.
 
 If step 2 is not wanted, the alternative is a second service from the new commit, and the old one never resumed. That
@@ -1461,7 +1466,7 @@ They are records of their day and stay as they were. These sentences are no long
 | Where | It says | It is |
 |---|---|---|
 | NX0 §3, items 5 and 7 | No provider id is stored and no installation event handled | True of the older GitHub-session path. The native one has both since NX-4 |
-| NX0 §1 (A7), §11.1, §11.7 items 7 and 9 | TLS to the database is not built, or only logged | Both programs refuse a remote database without `verify-full` since NX-4. Channel binding (A6) is still only observed |
+| NX0 §1 (A7), §11.1, §11.7 items 7 and 9 | TLS to the database is not built, or only logged | Since NX-4 the plane refuses a remote database without `verify-full`. The server sets it on every address, and in production refuses `disable` unless `NV_DB_INSECURE=1`. Channel binding (A6) is still only observed |
 | **NX0 §11.7, item 9** | A sign-in's body is bounded at 16 KiB | **Never so.** That number decides how a request is counted. The body's bound is 30 MB. A1-V1 stays unverified, and is due before customers |
 | NX0 §12 | The ledger is unchanged | Its §13 added the capability rows the same day |
 | NX0 §12.5 | A finding's line is not held to exist | It is, since migration 041 |
@@ -1479,3 +1484,30 @@ They are records of their day and stay as they were. These sentences are no long
 
 The state of each legacy system, by its code, tests, CI job, evidence on the hosted service and switch, is in
 [NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).
+
+### 16.9 What is asked of the owner
+**First, and it has a date:** save the platform's raw logs from 17 to 22 December in storage of your own, if that is not
+done. The platform keeps them for seven days. Then say whether each of the five entries was you, and whether you know what
+the service did on the evening of the 18th. Their times are given to you apart from this file.
+
+**Then one approval:** groups 1 and 2 of 16.4, the backup and its isolated restore. Nothing else can move before it.
+
+After those, in this order: group 3; the migration and deployment of 16.6; the walk on the iPhone; the merge. The other
+decisions of 15.10 stand as they are. Of its two smaller ones, the line in `app.env.example` is done, and the daily audit
+is written and starts with the merge, unless its file is left out. The connector that read the platform's logs can also
+change things there. It was used to read only, and can be disconnected now.
+
+### 16.10 The exit gates
+
+| Gate | State | Whose, and what |
+|---|---|---|
+| G1 Source and security | **PASS** | F1 to F5 are closed, the runtime is patched in every pin, and the audit answers with nothing blocking. Known gaps are listed in NX7_HANDOFF, backlog 7: none is reachable in a deployment today |
+| G2 Code security | **PASS** in isolation; on the real provider **BLOCKED** | GitHub was a simulator. The owner: the deployment |
+| G3 Domains and sites | **PASS** on loopback; public checks **DISABLED** | In no image, and refused at start. The owner: a target, dates and limits |
+| G4 Product | **PASS** on desktop and phone sizes; the owner's iPhone **BLOCKED** | The owner: after the deployment |
+| G5 Operations | Local recovery **PASS**; the hosted backup and restore **BLOCKED**; the incident is open for want of evidence; the VPS **NOT APPLICABLE** until there is one | The owner: 16.9 |
+| G6 Release | The local gate **PASS** (16.8); CI on the pushed commit is reported in the pull request | The four live and hosted jobs of alpha.17 are skipped, which is not a pass |
+| G7 Acceptance | **BLOCKED** | The owner |
+
+**NOT READY for acceptance**, for the same reason as before: acceptance is on the deployed build, and nothing may be
+migrated or deployed before the backup is proven. What could be done without the owner is done.

@@ -136,7 +136,7 @@ async function genesisLab({ work, simulator }) {
       async run(root, addresses) {
         const planePort = freePort();
         /* The engine this checkout's plane is told to accept is its own, as the runbook asks: with another's, the release before stops the whole service. */
-        const [, ruleset] = /RULESET_DIGEST = '([0-9a-f]{64})'/.exec(fs.readFileSync(path.join(root, 'apps/api/src/modules/uranus/domain/uranus-ruleset.ts'), 'utf8'));
+        const { RULESET_DIGEST: ruleset } = require(path.join(root, 'apps/api/src/modules/uranus/domain/uranus-ruleset.ts'));
         const host = start('the stack', process.execPath, [path.join(root, 'scripts', 'genesis-host.js')], {
           ...given, NV_SCAN_RULESET_DIGEST: ruleset, NV_HOST_PLANE_BINARY: path.join(root, 'target', 'release', 'nv-control-plane'), NV_HOST_PLANE_PORT: String(planePort),
           NV_NATIVE_AUTHORITY_DATABASE_URL: addresses.reader, NV_NATIVE_ASSETS_DATABASE_URL: addresses.writer, DATABASE_URL: addresses.runtime

@@ -9,7 +9,7 @@
  */
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { limitShort, shortCommit } from './scan-model.ts';
+import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
 export type Source = (typeof SOURCES)[number];
@@ -194,7 +194,7 @@ export function coverageLines(coverage: DependencyCoverage, allowed: boolean): r
 export function scopeLines(scan: InventoryScan): readonly string[] {
   const lines: string[] = [];
   if (!scan.coverageComplete) {
-    const limits = scan.coverageLimits.map(limitShort);
+    const limits = scan.coverageLimits.filter(limit => !setsAside([limit])).map(limitShort);
     lines.push(`The scan did not read the whole repository${limits.length ? ` (${limits.join(', ')})` : ''}, so packages may be missing.`);
   }
   if (scan.kept < scan.listed) lines.push(`The scan listed ${packages(scan.listed)} and kept ${scan.kept}; the rest are not shown or checked.`);

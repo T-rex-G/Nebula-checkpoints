@@ -21,7 +21,7 @@ node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKU
 
 Continue every remaining phase in this same trusted shell so the readonly paths
 remain bound to that exact backup result. Do not retype the paths or create a
-second backup between verification, restore, migration, and evidence capture.
+second backup between verification, restore, and evidence capture.
 
 No backup records how many rows a table held. With the service still stopped, run the query of [runbook 06](06-failed-deploy-rollback.md), "Back across a migration", item 5, on the source, and keep its answer beside the backup.
 
@@ -29,7 +29,7 @@ No backup records how many rows a table held. With the service still stopped, ru
 
 In the Neon console, confirm the cohort and restore project/branch IDs and that the restore branch is isolated. Both database URLs must explicitly use `sslmode=verify-full`. On the trusted workstation only, set a transient `NEON_API_KEY`; the CLI uses Neon’s [official connection-URI endpoint](https://api-docs.neon.tech/reference/getconnectionuri) to bind both declared branches to the configured URLs and opens the target to verify its database and role.
 
-`DATABASE_URL` is always the database the backup came from, with its owner's role, and `NV_RESTORE_DATABASE_URL` always the new one. The commands connect to Neon by the endpoint's own name even where `DATABASE_URL` names its pooler, which cannot hold the lock a backup needs. A restore into the database its backup was taken from is refused, also when the two addresses have been exchanged.
+`DATABASE_URL` is always the database the backup came from, with its owner's role, and `NV_RESTORE_DATABASE_URL` always the new one. The commands connect to Neon by the endpoint's own name even where `DATABASE_URL` names its pooler, which cannot hold the lock a backup needs. A restore into the database its backup was taken from is refused, also when the two addresses have been exchanged. A backup made before 23 December 2026 does not say which database it is of, and is restored into an empty one only.
 
 The required environment is `DATABASE_URL`, `NV_RESTORE_DATABASE_URL`, `NV_BACKUP_KEY_BASE64`, `PGSSLROOTCERT` set to an absolute trusted-CA file, `NEON_API_KEY`, `NV_COHORT_NEON_PROJECT_ID`, `NV_COHORT_NEON_BRANCH_ID`, `NV_RESTORE_NEON_PROJECT_ID`, `NV_RESTORE_NEON_BRANCH_ID`, and `NV_RESTORE_TARGET_KIND=isolated-neon-branch`. Run `restore-target` with `NV_RESTORE_TARGET_FINGERPRINT` unset, retain its sanitized JSON externally, compare every printed identity with the Neon console, and record its exact `fingerprint`. Only then set `NV_RESTORE_TARGET_FINGERPRINT` to that reviewed value. The destructive restore recomputes the fingerprint and repeats control-plane and live-session verification before decryption. Stop on any API, TLS, live-session, URL, project, branch, kind, or fingerprint mismatch. Unset `NEON_API_KEY` after the rehearsal.
 
@@ -110,13 +110,22 @@ node scripts/alpha-smoke.js
 ### Only for an approved upgrade
 
 This changes the source, and the release that ran on it before no longer does.
-It needs the owner's approval of this migration, a backup of the last hour, and
-the restore above proven:
+It needs the owner's approval of this migration and the restore above proven.
+
+`migrate` refuses a backup older than 60 minutes, and the proof takes longer. So
+with the service still stopped, open a new shell, take and verify a fresh backup
+with the first block of this page, and record the counts again: that backup is
+the way back. Before 043, give the plane's reader and writer the grant that
+[NX0 12.6](../../architecture/mission/NX0_RECONCILIATION.md), item 4, names, or
+the migration is refused with the statement it lacks. Within the hour, in that shell:
 
 ```bash
 set -euo pipefail
 node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"
 ```
+
+Then the grants of the three roles again, by this release's statements, and the
+check. A backup carries none, and neither does a migration.
 
 What a backup and a restore hold to:
 
@@ -156,7 +165,7 @@ set -euo pipefail
 sha256sum "$NV_BACKUP_FILE" "$NV_BACKUP_MANIFEST"
 git status --short
 # No dump was left in the open: this prints nothing.
-find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'nvx-alpha-db-*'
+find "$(node -p 'os.tmpdir()')/" -maxdepth 1 -name 'nvx-alpha-db-*'
 ```
 
 For the protected Alpha.17 live-qualification workflow, configure the

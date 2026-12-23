@@ -161,8 +161,12 @@ for (const row of ledger.parity) {
  * cites its code and its tests, one that is not cites neither, and whatever is not served says what it lacks and whose that is.
  */
 const ciJobs = new Set([...fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8').matchAll(/^ {2}([a-z][\w-]*):$/gm)].map(match => match[1]));
+/* The job of ci.yml that runs a test, by where the test is: a job is named only for a test of its own. */
+const JOBS = [[/^test\/e2e\/.+\.spec\.js$/, 'browser'], [/^test\/integration\//, 'integration'], [/^test\/[\w-]+\.test\.js$/, 'verify'],
+  [/^native\/slice\//, 'native-slice'], [/\.rs$/, 'native'], [/^test\/site-probe-namespace\.test\.js$/, 'native']];
+const jobsOf = tests => [...new Set(tests.flatMap(test => JOBS.filter(([where]) => where.test(test)).map(([, job]) => job)))].sort();
 const HOSTED = new Set(['shown at 042', 'not shown', 'not known']);
-const STATES = new Set(['suspended with the service', 'off until approved', 'operator tool', 'withdrawn', 'research only', 'not built']);
+const STATES = new Set(['suspended with the service', 'never deployed', 'off until approved', 'operator tool', 'withdrawn', 'research only', 'not built']);
 assert.match(ledger.currentBasis.recordedOn, /^\d{4}-\d{2}-\d{2}$/);
 assert.match(ledger.currentBasis.hostedCommit, /^[0-9a-f]{40}$/);
 const currentIds = new Set();
@@ -177,6 +181,7 @@ for (const row of ledger.current) {
     citesText(row.id, row.implemented);
     assert.ok(row.tests.length > 0 && row.tests.every(test => fs.existsSync(path.join(ROOT, test))), `${row.id} names tests that exist`);
     assert.ok(row.ci.every(job => ciJobs.has(job)), `${row.id} names jobs of ci.yml (${row.ci})`);
+    assert.deepStrictEqual([...row.ci].sort(), jobsOf(row.tests), `${row.id} names the jobs that run its tests`);
     assert.ok(typeof row.switch === 'string' && row.switch.length > 0, `${row.id} says what turns it on`);
   }
   assert.ok(row.missing && NEEDS.has(row.missing.kind), `${row.id} names the kind of what it lacks`);

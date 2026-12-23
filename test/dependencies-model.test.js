@@ -106,7 +106,8 @@ assert.equal(model.allows({ ...read.consent, sources: [], registry: true }, 'reg
 assert.equal(model.allows({ ...read.consent, sources: ['deps_dev'] }, 'advisory'), false, 'OSV not ticked: no consent for advisories');
 assert.equal(model.allows(null, 'advisory'), false, 'none given');
 assert.deepEqual(scopeLines(read.scan), []);
-assert.deepEqual(scopeLines({ ...read.scan, coverageComplete: false, coverageLimits: ['skipped_budget'], listed: 5, kept: 4 }), [
+/* A credential set aside is no file left unread, so it is no reason for a package to be missing. */
+assert.deepEqual(scopeLines({ ...read.scan, coverageComplete: false, coverageLimits: ['skipped_budget', 'secrets_not_listed'], listed: 5, kept: 4 }), [
   'The scan did not read the whole repository (files past the budget not read), so packages may be missing.',
   'The scan listed 5 packages and kept 4; the rest are not shown or checked.'
 ]);

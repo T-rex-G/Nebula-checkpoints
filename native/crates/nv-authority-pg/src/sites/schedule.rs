@@ -265,13 +265,13 @@ impl AssetStore {
                 if row.try_get::<i32, _>("epoch")? != asked.epoch {
                     return Ok(Err(Refused::Site(Refusal::NotVerified)));
                 }
-                // The first look of a day is counted as all the site can have in it, and the others are in that.
+                // A look costs the one read it sends. Once made it is counted as all its day can hold, and the others are in that.
                 let counted = tried.is_some_and(|tried| {
                     now.micros().saturating_sub(tried.micros()) < site::BUDGET_WINDOW_MICROS
                 });
                 let cost = Cost {
                     of_name: 1,
-                    of_all: if counted { 0 } else { site::MAX_DAILY_RENEWAL_LOOKS },
+                    of_all: i64::from(!counted),
                 };
                 if let Some(refusal) = held_back(c, w, &asked.target, Reading::Monitoring, cost, day, now).await? {
                     return Ok(Err(Refused::Site(refusal)));

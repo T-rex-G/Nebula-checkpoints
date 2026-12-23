@@ -6,9 +6,10 @@
  *   node scripts/self-audit.js          the table, for a person (and for the run's summary page, in CI)
  *   node scripts/self-audit.js --json   the same answer for a program
  *
- * The gate in CI (audit-production.js) asks when something is pushed. An advisory that appears in a quiet week is seen by
- * nobody until the next push: CVE-2026-143945 stood four days. This asks the same, and of the Rust crates too, whenever it is
- * run: every day once .github/workflows/self-audit.yml is on main, and by hand until then (docs/operations/SELF_AUDIT.md).
+ * CVE-2026-143945 stood four days while CI passed, for nothing asked about Node. The gate in CI (audit-production.js) asks
+ * now, when something is pushed; an advisory that appears in a quiet week would still wait for the next push. This asks the
+ * same, and of the Rust crates too, whenever it is run: every day once .github/workflows/self-audit.yml is on main, and by
+ * hand until then (docs/operations/SELF_AUDIT.md).
  *
  * It exits 0 only when every required question was answered with nothing blocking, 1 when something is affected, and 2 when
  * a required question got no answer that can be trusted. What it prints and how it exits are made of the same rows by one
@@ -23,7 +24,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { MAX_TOTAL_BUDGET_MS, auditSettings, blockingCounts, countsText, obtain, runAudit, runtimeReport } = require('./audit-production.js');
+const { MAX_TOTAL_BUDGET_MS, REGISTRY, auditSettings, blockingCounts, countsText, obtain, runAudit, runControl, runtimeReport } = require('./audit-production.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const DAY_MS = 86_400_000;
@@ -43,9 +44,10 @@ const plain = text => String(text).replace(/[\r\n|<>`]+/g, ' ').slice(0, 300);
 
 /* ---- The packages and the runtime, as the gate asks ------------------------------------------- */
 
-function npmRow(component, includeDev, settings, deadline) {
+/* The registry by its name, whatever the shell sets; and believed of the packages only when it knows what it must know of the runtime (`control`). */
+function npmRow(component, includeDev, control, settings, deadline) {
   const lock = JSON.parse(read('package-lock.json'));
-  const { report, failures } = obtain(timeoutMs => runAudit({ cwd: ROOT, includeDev, timeoutMs }), settings, deadline);
+  const { report, failures } = control.report ? obtain(timeoutMs => runAudit({ cwd: ROOT, includeDev, registry: REGISTRY, timeoutMs }), settings, deadline) : control;
   const row = { component, required: true, identity: `package-lock.json, ${Object.keys(lock.packages).length - 1} packages in all, ${digestOf('package-lock.json')}`,
     source: 'npm registry advisories', asOf: 'asked now', scope: includeDev ? 'every package' : 'packages a deployment has', owner: 'repository owner' };
   if (!report) return { ...row, status: STATUS.unknown, detail: failures.at(-1), next: 'Run it again; an audit that cannot be read is not a pass.' };
@@ -60,13 +62,13 @@ function nodePins() {
   const images = ['deploy/genesis/Dockerfile', 'deploy/vps/app-net.Dockerfile'].flatMap(file => [...read(file).matchAll(/^FROM node:(\d+\.\d+\.\d+)-/gm)].map(([, version]) => [file, version]));
   return [['package.json', JSON.parse(read('package.json')).engines.node], ['.nvmrc', read('.nvmrc').trim()], ...images];
 }
-function nodeRow(settings, deadline) {
+function nodeRow(control, settings, deadline) {
   const pins = nodePins();
   const versions = [...new Set(pins.map(([, version]) => version))];
   const row = { component: 'Node runtime', required: true, identity: versions.join(' and '), source: 'npm registry advisories, and the release index of nodejs.org', asOf: 'unknown',
     scope: 'the pinned version', owner: 'repository owner: a new runtime moves the engine\'s digest, so it is approved by name' };
   if (versions.length !== 1) return { ...row, status: STATUS.unknown, detail: `the pins disagree: ${pins.map(pin => pin.join(' ')).join(', ')}`, next: 'Make every pin the same, then ask again.' };
-  const { failures, counts, found, blocked, newest } = runtimeReport(settings, deadline);
+  const { failures, counts, found, blocked, newest } = runtimeReport(settings, deadline, control);
   if (failures) return { ...row, status: STATUS.unknown, detail: failures.at(-1), next: 'Run it again; an audit that cannot be read is not a pass.' };
   /* One that is affected is said to be, however old the index. */
   if (blocked) return { ...row, asOf: newest ?? 'unknown', status: STATUS.affected, detail: found.join('; ') || countsText(counts), next: 'Pin the patched release: propose its digest to the owner.' };
@@ -86,6 +88,8 @@ function runDeny(cwd, args, timeoutMs) {
     const said = lines.find(line => line.type === 'log' && line.fields?.level === 'ERROR')?.fields.message;
     return { ok: false, reason: `cargo deny gave no answer: ${plain(said ?? (result.stderr.trim() || `it exited with ${result.status}`))}` };
   }
+  /* A warning to cargo deny, and half an answer here. */
+  if (lines.some(line => line.fields?.code === 'index-failure')) return { ok: false, reason: 'cargo deny could not read whether a crate was withdrawn' };
   return { ok: true, errors, found: lines.filter(line => line.type === 'diagnostic' && line.fields?.severity === 'error').map(({ fields }) => `${fields.advisory?.id ?? fields.code}: ${fields.message}`) };
 }
 /* Whether the database, as cargo deny reads it here, knows of an advisory that is certainly in it. */
@@ -94,6 +98,8 @@ function runDenyControl(timeoutMs) {
   try {
     fs.mkdirSync(path.join(directory, 'src'));
     fs.writeFileSync(path.join(directory, 'src', 'lib.rs'), '');
+    /* Under the toolchain the crates are asked with: a machine may have no other. */
+    fs.copyFileSync(path.join(ROOT, 'rust-toolchain.toml'), path.join(directory, 'rust-toolchain.toml'));
     fs.writeFileSync(path.join(directory, 'Cargo.toml'), `[package]\nname = "control"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n${VULNERABLE_CRATE}\n`);
     const report = runDeny(directory, [], timeoutMs);
     return !report.ok || report.errors > 0 ? report : { ok: false, reason: 'cargo deny finds nothing in time 0.1.43, which has RUSTSEC-2020-0071, so its silence says nothing' };
@@ -112,7 +118,7 @@ function rustsecDate() {
 function rustRow(settings, deadline) {
   const crates = read('Cargo.lock').match(/^\[\[package\]\]$/gm).length;
   const row = { component: 'Rust crates', required: true, identity: `Cargo.lock, ${crates} packages, ${digestOf('Cargo.lock')}`, source: 'RustSec advisory database, by cargo deny', asOf: 'unknown',
-    scope: 'the locked graph: vulnerable, unsound, unmaintained and withdrawn crates (deny.toml)', owner: 'repository owner' };
+    scope: 'the locked graph: vulnerable, unsound and unmaintained crates (deny.toml); withdrawn ones only as this machine\'s copy of the index has them', owner: 'repository owner' };
   const [control, own] = [runDenyControl, timeoutMs => runDeny(ROOT, ['--locked'], timeoutMs)].map(look => obtain(look, settings, deadline));
   const missing = [control, own].find(answer => !answer.report);
   if (missing) return { ...row, status: STATUS.unknown, detail: missing.failures.at(-1), next: 'Install the toolchain (ci/install-rust.sh) or run it again; an audit that cannot be read is not a pass.' };
@@ -170,9 +176,10 @@ function main(args = process.argv.slice(2), env = process.env) {
   }
   const settings = auditSettings(env);
   const within = () => Date.now() + MAX_TOTAL_BUDGET_MS;
+  const control = obtain(runControl, settings, within());
   const components = [
-    nodeRow(settings, within()), npmRow('npm packages, production', false, settings, within()), npmRow('npm packages, development', true, settings, within()), rustRow(settings, within()),
-    ...notAsked()
+    nodeRow(control, settings, within()), npmRow('npm packages, production', false, control, settings, within()), npmRow('npm packages, development', true, control, settings, within()),
+    rustRow(settings, within()), ...notAsked()
   ];
   const verdict = verdictOf(components);
   const checkedAt = new Date().toISOString();
@@ -182,6 +189,14 @@ function main(args = process.argv.slice(2), env = process.env) {
   process.exitCode = verdict.exit;
 }
 
-if (require.main === module) main();
+/* What keeps it from asking at all is no advisory: it exits as a question with no answer does, and prints no table. */
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    process.stderr.write(`self-audit could not run: ${error.message}\n`);
+    process.exitCode = 2;
+  }
+}
 
 module.exports = Object.freeze({ STATUS, verdictOf, headline });

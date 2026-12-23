@@ -175,8 +175,8 @@ function counts(extra) {
   );
   assert.equal(result.code, 0, 'a development tree with no high or critical advisories must pass');
   assert.deepEqual(JSON.parse(result.stdout), { metadata: { vulnerabilities: expected } });
-  assert.deepEqual(result.invocations, ['audit --json'],
-    'the development gate must include development dependencies');
+  assert.deepEqual(result.invocations, ['audit --include=dev --json'],
+    'the development gate must include development dependencies, and say so: npm leaves them out for some settings of the shell');
 }
 
 /* Counts of the packages alone would read as a pass beside a runtime that is not patched, so the production pass gives none. */

@@ -295,7 +295,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
 
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
-    counted: 8, withResult: 3, complete: 2, notCounted: 1, truncated: false,
+    counted: 8, withResult: 3, complete: 2, setAside: 0, notCounted: 1, truncated: false,
     byStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 },
     shortByStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 0, findings: 0 }
   });
@@ -315,6 +315,10 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const whole = model.assess(model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('gone', { ...done(0), selected: false })])), NOW);
   assert.equal(model.nothingOpenText(whole), 'Nothing is open in 1 repository scanned, each read in full.');
   assert.equal(model.coverageCaveat(whole), null);
+  /* A credential that a scan found and did not list is said beside it, whatever else is open: nobody decided about one that was only counted. */
+  const aside = over => model.nothingOpenText(model.assess(model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('aside', done(0, { limits: ['secrets_not_listed'], ...over }))])), NOW));
+  assert.equal(aside(), 'Nothing is open in 2 repositories scanned, each read in full. In 1 of them, values that look like credentials were found and set aside.');
+  assert.match(aside({ complete: false, read: 10 }), /not a clean result\. In 1 of them, values that look like credentials were found and set aside\.$/);
   const cut = model.assess({ ...model.readStanding(answer([], [], 1, false, [asset('clean', done(0))])), assetsTruncated: true }, NOW);
   assert.ok(!/Nothing is open/.test(model.nothingOpenText(cut)), 'an assessment cut short is not all of them');
   /* No result anywhere: what happened instead. */

@@ -477,7 +477,7 @@ async function spawnChecked(command, args, env) {
   });
 }
 
-/* It holds the dump in the open while a command runs, so it goes when the process does, however that ends but by SIGKILL. */
+/* It holds the dump in the open while a command runs, so it goes when the process does: at its end, or by any signal answered below. SIGKILL and a power cut leave it. */
 function createTemporaryRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-alpha-db-'));
   fs.chmodSync(root, 0o700);
@@ -709,14 +709,16 @@ async function migrateCommand(args, env, dependencies = {}) {
  * A restore replaces the tables its backup holds and leaves any other, so over
  * a database that has gone further it leaves two releases' tables under the
  * earlier one's record. Read before anything is replaced: such a target is
- * refused, and an empty database is what going back needs.
+ * refused, and an empty database is what going back needs. So is one that holds
+ * anything when the backup does not say which database it is of.
  */
-async function assertTargetNotAhead(targetUrl, schemaVersion, env, connect) {
+async function assertTargetNotAhead(targetUrl, schemaVersion, sourceSha256, env, connect) {
   const client = await connect(targetUrl, DATABASE_VERIFICATION_OPTIONS, env);
   try {
     const versioned = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned`)).rows[0]?.versioned;
     const at = versioned ? (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id : undefined;
     if (at && at > schemaVersion) throw new Error(`Restore refused: the target is at ${at} and the backup is of ${schemaVersion}. Restore into an empty database`);
+    if (versioned && !/^[0-9a-f]{64}$/.test(sourceSha256)) throw new Error('Restore refused: this backup does not say which database it is of, so the target may be that one. Restore into an empty database');
   } finally {
     await client.end().catch(() => {});
   }
@@ -747,7 +749,7 @@ async function restoreCommand(args, env, dependencies = {}) {
   if (!loadMigrations(directory).some(migration => migration.id === schemaVersion)) {
     throw new Error(`Restore refused: this release has no migration ${schemaVersion}, so it could not check what it restored. Use the release the backup was taken with, or a later one`);
   }
-  await assertTargetNotAhead(targetUrl, schemaVersion, env, dependencies.connectDatabaseImpl || connectDatabase);
+  await assertTargetNotAhead(targetUrl, schemaVersion, String(record?.sourceSha256), env,dependencies.connectDatabaseImpl || connectDatabase);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath: args.backup, manifest, key },
     async plaintextPath => {
@@ -827,7 +829,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
 
 if (require.main === module) {
   /* Node ends on these at once, and runs nothing: through an exit the plaintext goes too (createTemporaryRoot). */
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(1));
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) process.once(signal, () => process.exit(1));
   main().catch(error => {
     const secrets = [
       process.env.DATABASE_URL,

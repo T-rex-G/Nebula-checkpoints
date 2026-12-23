@@ -5,9 +5,10 @@ whether something is publicly known against it, and says which components it can
 about. It changes nothing. It needs Node, npm, curl, git and, for the crates, the
 repository's Rust with `cargo deny` (`ci/install-rust.sh`). It takes about a minute.
 
-CI asks part of this on every push (`scripts/audit-production.js`, `cargo deny`). An advisory
-that appears while nothing is pushed was therefore seen by nobody: CVE-2026-143945, in Node
-26.0.0 to 26.15.0, stood four days in December 2026.
+CVE-2026-143945, in Node 26.0.0 to 26.15.0, stood four days in December 2026 while CI passed:
+nothing asked about Node. CI asks now, on every push (`scripts/audit-production.js`,
+`cargo deny`). An advisory that appears while nothing is pushed would still be seen by nobody
+until the next push, and that is what this is for.
 
 ## State, 23 December 2026
 
@@ -44,7 +45,7 @@ crate `time` 0.1.43. If they do not know of that one, their silence about ours i
 | --- | --- | --- | --- |
 | Node runtime | npm registry advisories, and the release index of nodejs.org with a release of the last 60 days | Yes | The owner approves the new image digest by name: `.nvmrc` is part of the engine's own digest. Then every pin moves together |
 | npm packages, production and development | npm registry advisories, asked at that moment | Yes, high and critical block | A pull request that updates the lock file |
-| Rust crates | RustSec database, changed in the last 30 days, by `cargo deny` | Yes, as `deny.toml` says | A pull request that updates `Cargo.lock` |
+| Rust crates | RustSec database, changed in the last 30 days, by `cargo deny` | Yes, as `deny.toml` says. Whether a crate was **withdrawn** is read from this machine's copy of Cargo's index, whose age is not known | A pull request that updates `Cargo.lock` |
 | Rust toolchain | Its security announcements | **Unknown** | Read them when the toolchain is changed |
 | Packages inside the base images | Debian's security tracker | **Unknown** | Before a deployment, resolve each tag again: a newer digest carries Debian's fixes |
 | Caddy | Its GitHub advisories | **Unknown**; VPS profile only, a tag until a machine pins it | Read them when a machine is set up, then monthly |

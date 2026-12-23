@@ -6651,7 +6651,7 @@
       "system": "Uranus",
       "what": "A scan of one connected repository at a pinned commit, its history, findings, and SARIF, CSV and JSON reports.",
       "implemented": "native/apps/nv-control-plane/src/scans.rs#async fn list_findings",
-      "tests": ["native/crates/nv-authority-pg/tests/scan_races.rs", "native/apps/nv-control-plane/tests/assets_flow.rs", "test/scan-worker.test.js", "test/assessment-export.test.js"],
+      "tests": ["native/crates/nv-authority-pg/tests/scan_races.rs", "native/apps/nv-control-plane/tests/assets_flow.rs", "test/scan-worker.test.js", "test/assessment-export.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
       "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "shown at 042",
       "state": "suspended with the service",
@@ -6664,10 +6664,10 @@
       "system": "Uranus",
       "what": "Where each dependency comes from, read by the plane from the manifests, and a CycloneDX 1.5 document.",
       "implemented": "native/apps/nv-control-plane/src/dependencies.rs#pub fn cyclonedx",
-      "tests": ["native/crates/nv-manifests/tests/golden.rs", "test/native-manifests.test.js", "test/dependencies-model.test.js", "native/crates/nv-authority-pg/tests/scan_races.rs"],
+      "tests": ["native/crates/nv-manifests/tests/golden.rs", "test/native-manifests.test.js", "test/dependencies-model.test.js", "native/crates/nv-authority-pg/tests/scan_races.rs", "test/e2e/account-workspace.spec.js"],
       "ci": ["verify", "browser", "native"],
       "hosted": "not shown",
-      "state": "suspended with the service",
+      "state": "never deployed",
       "switch": "None of its own: it comes with repositories",
       "record": "ADR-114; migrations 044, 047 and 051",
       "missing": { "kind": "authority", "what": "Migrations 043 to 055 on the hosted database. SPDX is not offered", "owner": "repository owner", "gate": "G2" }
@@ -6703,7 +6703,7 @@
       "system": "Pulsar",
       "what": "One signed webhook for the App, whose events only ever narrow authority, and the workspace's activity.",
       "implemented": "native/apps/nv-control-plane/src/assets.rs#async fn webhook(",
-      "tests": ["native/apps/nv-control-plane/tests/assets_flow.rs", "native/crates/nv-authority-pg/tests/assets.rs", "test/activity-model.test.js"],
+      "tests": ["native/apps/nv-control-plane/tests/assets_flow.rs", "native/crates/nv-authority-pg/tests/assets.rs", "test/activity-model.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
       "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "not known",
       "state": "suspended with the service",
@@ -6716,7 +6716,7 @@
       "system": "Kepler",
       "what": "Decisions on findings, kept in order and lapsing, and the day each open finding is due. No model takes part.",
       "implemented": "native/crates/nv-authority-pg/src/findings.rs#pub async fn decide_finding(",
-      "tests": ["native/crates/nv-authority-pg/tests/assets.rs", "test/standing-model.test.js", "test/code-audit-policy.test.js"],
+      "tests": ["native/crates/nv-authority-pg/tests/assets.rs", "test/standing-model.test.js", "test/code-audit-policy.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
       "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "not shown",
       "state": "suspended with the service",
@@ -6729,7 +6729,7 @@
       "system": "Parallax",
       "what": "Domains and sites without GitHub: register, prove by DNS or HTTPS, approve a policy, observe, renew on a schedule, stop.",
       "implemented": "native/apps/nv-control-plane/src/sites.rs#async fn observe(",
-      "tests": ["native/crates/nv-authority-pg/tests/sites.rs", "native/crates/nv-authority-pg/tests/site_races.rs", "native/apps/nv-control-plane/tests/sites_flow.rs", "test/sites-model.test.js"],
+      "tests": ["native/crates/nv-authority-pg/tests/sites.rs", "native/crates/nv-authority-pg/tests/site_races.rs", "native/apps/nv-control-plane/tests/sites_flow.rs", "test/sites-model.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
       "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "not shown",
       "state": "off until approved",
@@ -6773,7 +6773,7 @@
       "hosted": "not shown",
       "state": "withdrawn",
       "switch": "None. The tests hold the refusal",
-      "record": "The defer rows of Corona above, and NX6_GENESIS.md 15.2: the workspace says in words what going back would change, and offers to do nothing",
+      "record": "The defer rows of Corona above. The workspace says in words what going back would change, and offers to do nothing (apps/web/src/features/code-security/changes-model.ts, previewLines)",
       "missing": { "kind": "authority", "what": "Write access for the App, a design with consent and approval, and a write action in asset.rs. The read-only App is deliberate", "owner": "repository owner", "gate": "A decision of its own after NX-7 begins" }
     },
     {
@@ -6781,10 +6781,10 @@
       "system": "Neural",
       "what": "Two maps of the records, for Code Security and for Security Assessments, each also a list and a timeline.",
       "implemented": "apps/web/src/features/neural/NeuralPage.tsx#export function NeuralPage(",
-      "tests": ["test/relationships-model.test.js", "test/assessment-graph.test.js", "test/workspace-graph.test.js", "native/crates/nv-authority-pg/tests/relationships_assemble.rs"],
+      "tests": ["test/relationships-model.test.js", "test/assessment-graph.test.js", "test/workspace-graph.test.js", "native/crates/nv-authority-pg/tests/relationships_assemble.rs", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
       "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "not shown",
-      "state": "suspended with the service",
+      "state": "never deployed",
       "switch": "None of its own: each comes with its half of the assets",
       "record": "ADR-116, ADR-119. hostedCommit has only the page's name, not the views",
       "missing": { "kind": "authority", "what": "The deployed build, on the owner's phone. Relations between repositories, or from a site to one, are left out by design", "owner": "repository owner", "gate": "G4" }
@@ -6799,7 +6799,7 @@
       "hosted": "not shown",
       "state": "research only",
       "switch": "None: no route, table or page uses it",
-      "record": "NX6_GENESIS.md section 8, and NX7_HANDOFF.md for the Node.js incident as its first real scenario",
+      "record": "NX6_GENESIS.md section 7, and NX7_HANDOFF.md for the Node.js incident as its first real scenario",
       "missing": { "kind": "data", "what": "Real events, kept, and a judge that does not share the function's own rules", "owner": "repository owner", "gate": "NX-7" }
     },
     {
@@ -6815,7 +6815,7 @@
       "system": "Quasar",
       "what": "Credentials in commit history and in archives inside archives.",
       "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
-      "record": "ADR-120, Limits",
+      "record": "ADR-120, Limits. Not built for a connected repository; the GitHub-session path has a search of history (quasar.history-scan above)",
       "missing": { "kind": "qualification", "what": "A broker read for history, and bounds on time and on what an archive unpacks to", "owner": "repository owner", "gate": "NX-7" }
     },
     {
@@ -6823,7 +6823,7 @@
       "system": "Pulsar",
       "what": "Events related to one another, and an incident played back.",
       "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
-      "record": "NX0_RECONCILIATION.md 12.5: the App subscribes to repository events alone",
+      "record": "NX0_RECONCILIATION.md 12.6, item 2: the App subscribes to repository events alone",
       "missing": { "kind": "data", "what": "Events with an order and an identity, kept long enough. What was lacking for our own incident is in NX6_GENESIS.md 16.3", "owner": "repository owner", "gate": "NX-7" }
     },
     {
@@ -6847,7 +6847,7 @@
       "system": "Corona",
       "what": "Who has access at the provider, installations owned by an organization, and providers other than GitHub.",
       "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
-      "record": "ADR-117: one contract, with a synthetic second provider in the tests",
+      "record": "ADR-117: one contract, with a synthetic second provider in the tests. Not built for a connected repository; the GitHub-session path has the access surface (corona.access-surface above)",
       "missing": { "kind": "authority", "what": "More read permissions, and a proof of the person's role in the organization", "owner": "repository owner", "gate": "NX-7" }
     },
     {
@@ -6855,7 +6855,7 @@
       "system": "Parallax",
       "what": "Checks of a rendered application, an API or infrastructure, and any act that contains or restores.",
       "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
-      "record": "ADR-118: a site's checks are passive",
+      "record": "ADR-118: a site's checks are passive. Not built for a registered site; the GitHub-session path has a rendered audit (parallax.rendered-audit above)",
       "missing": { "kind": "authority", "what": "Consent and an approval for one target, and somewhere isolated to run it", "owner": "repository owner", "gate": "After NX-7's boundary for execution" }
     },
     {

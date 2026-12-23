@@ -41,7 +41,9 @@ const PROGRAMS = {
   npm: `#!/usr/bin/env bash
 if grep -qs '"name":"runtime"' package-lock.json; then
   if grep -q '"node_modules/node":{"version":"26.15.0"' package-lock.json; then answer=control; else answer=runtime; fi
-elif [[ "$*" == *--omit=dev* ]]; then answer=packages; else answer=development; fi
+# Of the packages it is asked by name of the registry, and of the development ones by name too: a shell's own settings can leave either out.
+elif [[ "$*" != *--registry=https://registry.npmjs.org/* ]]; then exit 9
+elif [[ "$*" == *--omit=dev* ]]; then answer=packages; elif [[ "$*" == *--include=dev* ]]; then answer=development; else exit 9; fi
 cat "$NV_FAKE/$answer"
 grep -q '"total":0' "$NV_FAKE/$answer" || exit 1
 `,
@@ -110,7 +112,9 @@ try {
   const unreachable = JSON.stringify({ type: 'log', fields: { level: 'ERROR', message: 'failed to fetch advisory database' } });
   const only = version => text => text.replaceAll(PINNED, version);
   for (const [what, name, answers, options, says] of [
-    ['the registry is silent about a version it must know', 'Node runtime', { control: npm() }, {}, /its silence says nothing/],
+    /* One source, one trust: what it does not know of the runtime makes its silence about the packages worth as little. */
+    ['the registry is silent about a version it must know', ['Node runtime', 'npm packages, production', 'npm packages, development'], { control: npm() }, {}, /its silence says nothing/],
+    ['whether a crate was withdrawn cannot be read', 'Rust crates', { crates: deny(0, { type: 'diagnostic', fields: { severity: 'warning', message: 'unable to check for yanked crates', code: 'index-failure' } }) }, {}, /withdrawn/],
     ['the release index cannot be read', 'Node runtime', { releases: '' }, {}, /release index/],
     ['the release index is an old copy', 'Node runtime', { releases: JSON.stringify([{ version: `v${PINNED}`, date: day(61), security: false }]) }, {}, /old copy/],
     ['the release index gives no date', 'Node runtime', { releases: JSON.stringify([{ version: `v${PINNED}`, security: false }]) }, {}, /old copy: its newest release is of no known date/],
@@ -125,9 +129,12 @@ try {
     ['there is no cargo', 'Rust crates', {}, { missing: ['cargo'] }, /could not be run|no answer/]
   ]) {
     const open = audit(answers, options);
-    assert.deepEqual([open.status, open.answer.affected, open.answer.unanswered], [2, [], [name]], `${what}: ${JSON.stringify(open.answer.unanswered)}`);
-    assert.equal(open.of(name).status, STATUS.unknown);
-    assert.match(open.of(name).detail, says, what);
+    const names = [name].flat();
+    assert.deepEqual([open.status, open.answer.affected, open.answer.unanswered], [2, [], names], `${what}: ${JSON.stringify(open.answer.unanswered)}`);
+    for (const one of names) {
+      assert.equal(open.of(one).status, STATUS.unknown);
+      assert.match(open.of(one).detail, says, what);
+    }
     assert.match(open.text, /^Self-audit of \S+\. NOT KNOWN, which is not a pass\./);
   }
   /* Both at once: affected, and the rest still open. */
@@ -140,6 +147,9 @@ try {
   assert.equal(verdictOf([{ component: 'a', required: false, status: STATUS.unknown }]).exit, 2);
   assert.match(headline(verdictOf([])), /NOT KNOWN/);
   assert.equal(spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'self-audit.js'), '--quiet'], { encoding: 'utf8' }).status, 2, 'an option it does not have is refused');
+  const misset = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'self-audit.js')], { encoding: 'utf8', env: { ...process.env, NV_AUDIT_ATTEMPTS: '9' } });
+  assert.deepEqual([misset.status, misset.stdout], [2, ''], 'a setting it cannot use is no advisory');
+  assert.match(misset.stderr, /^self-audit could not run: NV_AUDIT_ATTEMPTS/);
 
   /*
    * The workflow. It asks and it tells, and can do nothing else: it reads the repository, holds no secret, pins what it

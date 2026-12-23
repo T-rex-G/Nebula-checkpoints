@@ -2378,7 +2378,26 @@ async fn a_look_renews_nothing_once_its_permission_ended() -> Outcome {
     scratch.drop().await
 }
 
-/// A read is admitted only if all it costs still fits: an email policy is two reads, and a first look for a proof a day's.
+/// So many checks of `asset` made `ago`, as if its owner had asked for them.
+async fn reads(owner: &mut sqlx::PgConnection, asset: &str, count: i64, ago: &str) -> Outcome {
+    sqlx::query(
+        "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest,
+                                               state, admitted_at, observed_at)
+         SELECT gen_random_uuid(), p.workspace_id, p.asset_id, p.policy_id, 'tls_certificate', 1,
+                encode(sha256(convert_to($1 || n::text, 'UTF8')), 'hex'), 'unavailable', now() - $3::interval, now()
+           FROM nv_asset_site_policies p, generate_series(1, $2::int4) n WHERE p.asset_id = $1::uuid AND p.revoked_at IS NULL",
+    )
+    .bind(asset)
+    .bind(i32::try_from(count)?)
+    .bind(ago)
+    .execute(owner)
+    .await?;
+    Ok(())
+}
+
+/// A read is admitted only if all it costs still fits, of a deployment's day and of a name's hour: an email policy is two
+/// reads. A look for a proof costs the one it sends, though it is counted as all its day can hold once it is made: a proof
+/// whose record stands is not let go for reads that nobody makes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_is_admitted_only_if_all_of_it_fits() -> Outcome {
     let mut scratch = Scratch::new().await?;
@@ -2402,7 +2421,7 @@ async fn a_read_is_admitted_only_if_all_of_it_fits() -> Outcome {
     }
     let asked = admit(&five, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'G').await;
     assert_eq!(asked.map_err(fail)?.err(), limit, "three, and not four");
-    // A first look takes all a day of looks can: of seven checks a day five are left.
+    // Two are made, so a look is over the two of three and within the three of five.
     on_site(
         &mut owner,
         "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
@@ -2416,16 +2435,36 @@ async fn a_read_is_admitted_only_if_all_of_it_fits() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     let renewal = ending.first().ok_or("it ends soon")?;
-    let seven = store.clone().reading_at_most(7);
-    let look = seven.reserve_renewal(renewal, CORRELATION).await;
-    assert_eq!(
-        look.map_err(fail)?.err(),
-        limit,
-        "two and four are over the four of seven"
+    let three = store.clone().reading_at_most(3);
+    let look = three.reserve_renewal(renewal, CORRELATION).await;
+    assert_eq!(look.map_err(fail)?.err(), limit, "the day of three is over");
+    let look = five.reserve_renewal(renewal, CORRELATION).await;
+    assert!(
+        look.map_err(fail)?.is_ok(),
+        "one read is left of the day, and it is the look"
     );
-    let ten = store.clone().reading_at_most(10);
-    let look = ten.reserve_renewal(renewal, CORRELATION).await;
-    assert!(look.map_err(fail)?.is_ok(), "and within the seven of ten");
+    // The name's hour: three are made here and 56 by who else proved it, so two more are one too many.
+    let b = account(&mut owner).await?;
+    let other = verified(&store, &b, 'C').await?;
+    approve(&store, &b, &other, &TERMS).await?;
+    reads(
+        &mut owner,
+        &other,
+        MAX_HOURLY_READS_OF_ANY_NAME - 4,
+        "30 minutes",
+    )
+    .await?;
+    let asked = admit(&store, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'H').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit, "sixty, and not 61");
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_site_observations SET admitted_at = admitted_at - interval '1 hour'
+          WHERE observation_id = (SELECT observation_id FROM nv_asset_site_observations WHERE asset_id = $1::uuid LIMIT 1)",
+        &other,
+    )
+    .await?;
+    let asked = admit(&store, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'I').await;
+    assert!(asked.map_err(fail)?.is_ok(), "and both of the last two");
     owner.close().await?;
     scratch.drop().await
 }
@@ -2436,11 +2475,6 @@ async fn a_read_is_admitted_only_if_all_of_it_fits() -> Outcome {
 /// that were proven.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_everyone_reads_and_a_workspace_are_bounded_together() -> Outcome {
-    const READS: &str = "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest,
-                                               state, admitted_at, observed_at)
-         SELECT gen_random_uuid(), p.workspace_id, p.asset_id, p.policy_id, 'tls_certificate', 1,
-                encode(sha256(convert_to($1 || n::text, 'UTF8')), 'hex'), 'unavailable', now() - $3::interval, now()
-           FROM nv_asset_site_policies p, generate_series(1, $2::int4) n WHERE p.asset_id = $1::uuid AND p.revoked_at IS NULL";
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch).await?;
     let mut owner = scratch.owner().await?;
@@ -2453,16 +2487,6 @@ async fn a_name_everyone_reads_and_a_workspace_are_bounded_together() -> Outcome
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    let reads =
-        async |owner: &mut sqlx::PgConnection, asset: &str, count: i64, ago: &str| -> Outcome {
-            sqlx::query(READS)
-                .bind(asset)
-                .bind(i32::try_from(count)?)
-                .bind(ago)
-                .execute(owner)
-                .await?;
-            Ok(())
-        };
     let limit = Some(Refused::Site(Refusal::ReadLimit));
     // Somebody who proved nothing spends the hour's proofs of the name: its
     // owner's checks are read as before, and a proof of it waits.

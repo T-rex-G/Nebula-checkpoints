@@ -694,8 +694,12 @@ const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
-/* The one limit that is no gap in what was read, with its numbers where the scan kept them. */
+/* The one limit that is no gap in what was read: credentials found and set aside. */
 const NOT_LISTED = 'secrets_not_listed';
+export const setsAside = (limits: readonly string[]): boolean => limits.includes(NOT_LISTED);
+/* A scan with no credential pass has the engine's own findings, which pass over these without a word. */
+const SILENT = 'Credentials in test files, and those waived in the source, are not reported by this scan.';
+/* The limit with its numbers, where the scan kept them. */
 function notListedText({ secrets }: Coverage): string {
   const parts = [
     ...(secrets?.waived ? [`${secrets.waived} waived in the source`] : []),
@@ -748,7 +752,10 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const others = skipped.filter(([key]) => key !== NOT_ELIGIBLE && !UNREAD[key]);
   const unfollowed = others.map(([key, count]) => NOT_FOLLOWED[key]?.(count) ?? `${count} skipped as ${key}`);
   const notFollowed = others.length ? `${joined(unfollowed)} in the tree ${was(others.reduce((sum, [, count]) => sum + count, 0))} not followed.` : null;
-  const limits = coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limit => (limit === NOT_LISTED ? notListedText(coverage) : limitText(limit)));
+  const limits = [
+    ...(coverage.secrets || setsAside(coverage.limits) ? [] : [SILENT]),
+    ...coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limit => (limit === NOT_LISTED ? notListedText(coverage) : limitText(limit)))
+  ];
   if (isComplete(coverage) && !notFollowed) {
     return { complete: true, headline: 'Complete: every eligible file was read.', details: [counted, ...outside, ...limits] };
   }
@@ -789,7 +796,7 @@ export function resultSummary(detail: ScanDetail): string | null {
   const count = detail.findings.length;
   const complete = detail.coverage !== null && coverageStatement(detail.coverage).complete;
   if (count === 0) {
-    if (complete && detail.coverage?.limits.includes(NOT_LISTED)) {
+    if (complete && detail.coverage && setsAside(detail.coverage.limits)) {
       return 'No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.';
     }
     if (complete) return 'No findings. Every eligible file was read.';

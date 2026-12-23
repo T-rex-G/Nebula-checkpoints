@@ -8,7 +8,7 @@
  * with a result (the standing's own rule): a failed scan does not wipe out what an earlier one found, and a finding the
  * latest scan did not see is not counted as fixed. Every count is given with what it is out of.
  */
-import type { Severity } from '../code-security/scan-model.ts';
+import { setsAside, type Severity } from '../code-security/scan-model.ts';
 import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
 import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
@@ -258,11 +258,12 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   const open = standing.tracked.filter(one => statusOf(one) === 'open').length;
   const decided = standing.tracked.length - open;
   if (open) return { ...base, state: 'todo', detail: `${plural(open, 'open finding', 'open findings')} to decide on; ${decided} decided.`, action: 'Review findings' };
-  const partly = (input.rows ?? []).some(one => !one.complete);
-  return {
-    ...base, state: partly ? 'attention' : 'done', action: 'Open Findings',
-    detail: partly ? 'Nothing open in what was read; not every repository was read in full.' : `Nothing open at the latest scans; ${decided} decided.`
-  };
+  const rows = input.rows ?? [];
+  const look = { ...base, state: 'attention' as const, action: 'Open Findings' };
+  if (rows.some(one => !one.complete)) return { ...look, detail: 'Nothing open in what was read; not every repository was read in full.' };
+  const aside = rows.filter(one => setsAside(one.result?.coverage.limits ?? [])).length;
+  if (aside) return { ...look, detail: `Nothing open at the latest scans, but values that look like credentials were set aside in ${plural(aside, 'repository', 'repositories')}.` };
+  return { ...look, state: 'done', detail: `Nothing open at the latest scans; ${decided} decided.` };
 }
 
 const SITES = 'the domains and sites';

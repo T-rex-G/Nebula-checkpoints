@@ -148,9 +148,11 @@ assert.equal(shortCommit(COMMIT), '3f78685');
 
 /* Coverage from its own numbers, with the worker's limits said in words (apps/api/src/modules/uranus/application/scan-worker.ts). */
 const ADVISORIES = 'Dependencies were listed but not checked against any advisory database.';
+/* The engine alone, with no credential pass beside it, passes over these without a word: the page has it. */
+const SILENT = 'Credentials in test files, and those waived in the source, are not reported by this scan.';
 assert.deepEqual(coverageStatement(coverage({ limits: ['skipped_excluded', 'dependency_advisories_not_checked'] })), {
   complete: true, headline: 'Complete: every eligible file was read.',
-  details: ['80 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
+  details: ['80 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', SILENT, ADVISORIES]
 });
 const partial = coverage({
   read: 65, unreadable: 1, skipped: { excluded: 40, oversize: 2, budget: 12 }, complete: false,
@@ -159,7 +161,7 @@ const partial = coverage({
 assert.deepEqual(coverageStatement(partial), {
   complete: false,
   headline: 'Incomplete: 15 files were not analysed because 2 were too large to read, 12 were past the scan\'s file budget and 1 could not be read.',
-  details: ['65 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
+  details: ['65 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', SILENT, ADVISORIES]
 });
 /* Credentials found and set aside are said, with their numbers where the scan kept them, and an empty list is not called clean for them. */
 {
@@ -168,6 +170,7 @@ assert.deepEqual(coverageStatement(partial), {
   assert.deepEqual(aside.coverage.secrets, { waived: 1, inTestPaths: 2 });
   const said = coverageStatement(aside.coverage);
   assert.equal(said.complete, true, 'nothing was left unread');
+  assert(!said.details.includes(SILENT), 'the pass says what it set aside itself');
   assert.equal(said.details.at(-1), 'Values that look like credentials were found and are not listed as findings: 1 waived in the source and 2 in test files that may be made up.');
   assert.equal(resultSummary(aside), 'No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.');
   assert.match(coverageStatement(coverage({ limits: ['secrets_not_listed'] })).details.at(-1), /^Values that look like credentials were found and are not listed as findings\.$/);
@@ -187,7 +190,7 @@ assert.equal(coverageStatement(coverage({ complete: false, limits: ['findings_tr
   'Incomplete: Not every finding could be published: the least severe were held back.');
 assert.deepEqual(coverageStatement(coverage({ read: 79, skipped: { sampling: 1 }, complete: false, limits: ['skipped_sampling', 'new_limit'] })), {
   complete: false, headline: 'Incomplete: 1 file was not analysed.',
-  details: ['79 of 80 eligible files were read, from 120 files in the repository\'s tree.', '1 skipped as sampling in the tree was not followed.', 'Limit recorded: new_limit']
+  details: ['79 of 80 eligible files were read, from 120 files in the repository\'s tree.', '1 skipped as sampling in the tree was not followed.', SILENT, 'Limit recorded: new_limit']
 });
 assert.equal(coverageStatement(coverage({ complete: false })).headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.');
 /* Every file read, but the trace stopped at a limit: incomplete, and the limit said in words. */

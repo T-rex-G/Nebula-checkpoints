@@ -136,6 +136,10 @@ const whole = repositoryRows(decided, NOW).filter(row => row.assetId === payment
 const done = nextSteps({ open: all, overview: assets, rows: whole, standing: decided })[3];
 assert.deepEqual([done.state, done.detail], ['done', 'Nothing open at the latest scans; 7 decided.']);
 assert.deepEqual([nextSteps({ open: all, overview: assets, rows: whole, standing: decided })[2].state], ['done'], 'one repository read in full is a scan step done');
+/* A credential found and not listed: the step is not done without a word about it. */
+const aside = whole.map(row => ({ ...row, result: { ...row.result, coverage: { ...row.result.coverage, limits: ['secrets_not_listed'] } } }));
+const reviewed = nextSteps({ open: all, overview: assets, rows: aside, standing: decided })[3];
+assert.deepEqual([reviewed.state, reviewed.detail], ['attention', 'Nothing open at the latest scans, but values that look like credentials were set aside in 1 repository.']);
 
 /* ---- Domains and sites: their own steps where they are served alone, and figures never called clean ------------- */
 const { siteFigures, siteSentence } = overview;

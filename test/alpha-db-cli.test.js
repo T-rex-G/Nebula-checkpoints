@@ -332,8 +332,8 @@ function ownershipDependencies(overrides = {}) {
   /* What the target is at before the restore: nothing recorded, unless a case says so. */
   let targetAt = null;
   let backupOf = restoredAt;
-  /* Which database the backup says it is of; one made before backups said so names none. */
-  let backupFrom;
+  /* Which database the backup says it is of. */
+  let backupFrom = backupSourceSha256(sourceDatabaseUrl);
   let replaced = 0;
   const restoring = verification => restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
@@ -404,6 +404,14 @@ function ownershipDependencies(overrides = {}) {
   backupFrom = backupSourceSha256(sourceDatabaseUrl);
   await restoring({ missing: behind });
   assert.strictEqual(replaced, 1, 'another database is restored into');
+  /* One made before backups said so names none, so a target that holds anything may be the one it is of. */
+  for (backupFrom of [undefined, 'not a digest']) {
+    targetAt = restoredAt;
+    await assert.rejects(restoring({ missing: behind }), /does not say which database it is of, so the target may be that one\. Restore into an empty database/);
+    targetAt = null;
+    await restoring({ missing: behind });
+  }
+  assert.strictEqual(replaced, 3, 'and an empty one is not');
   assert(!backupSourceSha256(sourceDatabaseUrl).includes('ep-source'), 'the manifest names no address');
   for (const options of observedVerificationOptions) {
     assert.deepStrictEqual(options, DATABASE_VERIFICATION_OPTIONS,
@@ -551,7 +559,7 @@ function ownershipDependencies(overrides = {}) {
     for (const directory of [bin, temporary]) fs.mkdirSync(directory);
     fs.writeFileSync(path.join(bin, 'pg_restore'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 });
     const left = () => fs.readdirSync(temporary).flatMap(name => fs.readdirSync(path.join(temporary, name)));
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
       const running = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'alpha-db.js'), 'verify', '--backup', backup, '--manifest', manifestPath],
         { stdio: 'ignore', env: { PATH: `${bin}:/usr/bin:/bin`, TMPDIR: temporary, NV_BACKUP_KEY_BASE64: key.toString('base64') } });
       const ended = new Promise(resolve => running.once('exit', (code, by) => resolve(by ?? code)));

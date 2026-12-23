@@ -248,15 +248,27 @@ const WRITTEN_BREAK = /\\[nrt]/g;
 /* What is not the key's own base64: spaces, quotes, dashes. https://regex101.com/?flavor=javascript&regex=%5B%5EA-Za-z0-9%2B%2F%3D%5D%2B&testString=MII%20E */
 const NOT_KEY = /[^A-Za-z0-9+/=]+/g;
 const lettersOf = (text: string): string => text.replace(WRITTEN_BREAK, '').replace(NOT_KEY, '');
-/* The base64 of the shortest private key there is, an Ed25519 one, is 64 letters. */
-const SHORTEST_KEY = 64;
-/* A key's header and all that follows it to its end; with no end in reach, all that is in reach. */
+/* Where a header's own text is over: the next one, or an end. https://regex101.com/?flavor=javascript&regex=-----%28%3F%3ABEGIN%7CEND%29%7CPrivate-MAC&testString=-----BEGIN%20CERTIFICATE----- */
+const NEXT_MARK = /-----(?:BEGIN|END)|Private-MAC/;
+/* A line of a key: the shortest key there is, PuTTY's of an Ed25519 one, is a single line of 48 letters. https://regex101.com/?flavor=javascript&regex=%5BA-Za-z0-9%2B%2F%5D%7B48%2C%7D&testString=AAAAIGh5cGhlbnMgYXJlIG5vdCBpbiBhIGtleSBsaW5lIGF0 */
+const KEY_LINE = /[A-Za-z0-9+/]{48,}/g;
+/* How far from the header its first line may stand: what an encrypted PEM or a PGP key says of itself comes before. */
+const KEY_STARTS = 1024;
+/* A digit or a plus, as "MC4CAQAw" has and "MCQCAQAw" has not. https://regex101.com/?flavor=javascript&regex=%5B%5Cd%2B%5D&testString=MC4CAQAw */
+const NUMBERED = /[\d+]/;
+/* Random letters have both cases and a digit among them; a long path or a word of the code beside a bare header has not. */
+const holdsKey = (text: string): boolean => (text.slice(0, KEY_STARTS).match(KEY_LINE) ?? [])
+  .some(line => line !== line.toLowerCase() && line !== line.toUpperCase() && NUMBERED.test(line));
+/* A key's header and all that follows it to its end; with no end in reach, all that is in reach. It is hollow where no key follows it: neither in its text nor, where that was read from one piece of base64, in the pieces after. */
 const ofKey: Read = (text, beyond) => {
   const near = text.slice(0, KEY_TEXT);
   const end = KEY_END.exec(near);
   const body = lettersOf(near.slice(0, end?.index).split('Private-Lines:').at(-1) ?? '');
   const named = `${body}\n${end ? '' : lettersOf(beyond.slice(0, KEY_TEXT))}`;
-  return [{ named, bare: named, hollow: !end || body.length < SHORTEST_KEY }];
+  /* Without its first dash the header is no mark itself. */
+  const [own = ''] = (near.slice(1).split('Private-Lines:').at(-1) ?? '').split(NEXT_MARK);
+  const pieces = end ? '' : beyond.slice(WRAPPED_RUN.exec(beyond)?.[0].length ?? 0);
+  return [{ named, bare: named, hollow: !holdsKey(own) && !holdsKey(pieces) }];
 };
 const READ: ReadonlyMap<string, Read> = new Map<string, Read>([
   [WEB_URL, ofUrls], ['database-url-password', text => [ofUrl(text)]], ['contextual-provider-secret', text => [ofVariable(text)]],
@@ -329,12 +341,14 @@ function credentialsOf(candidates: readonly DetectedCandidate[], lines: readonly
 /*
  * Made-up credentials are common in test files, and so are real ones. What is listed from there is what tells of itself: a
  * value in the form its issuer gives real ones that is no known placeholder, or a whole private key, whose random letters
- * are not asked for a placeholder's words, for one key in a thousand has them by chance. The rest is counted: a test-mode
- * or public key (the engine calls it a warning), an address of the machine itself, a header with no key after it, and what
- * has no issuer's form, a password in a URL, a named variable or a Docker login.
+ * are not asked for a placeholder's words, for one key in a thousand has them by chance. The rest is counted: a public key
+ * or one of a test mode (the engine calls it a warning, or it says so itself), an address of the machine itself, a header
+ * with no key after it, and what has no issuer's form, a password in a URL, a named variable or a Docker login.
  */
 const telling = ({ rule, bare, hollow }: Credential, hit: SecretHit | undefined): boolean => hit !== undefined && hit.severity !== 'warning'
-  && (HEADERS.has(rule) ? !hollow : !READ.has(rule) && plausibleSecret(bare));
+  && (HEADERS.has(rule) ? !hollow : !READ.has(rule) && !SANDBOXED.some(prefix => bare.startsWith(prefix)) && plausibleSecret(bare));
+/* The test modes whose keys the engine's own rule takes with the real ones. */
+const SANDBOXED = Object.freeze(['shippo_test_', 'access-sandbox-', 'FLWSECK_TEST-']);
 const IN_TEST = Object.freeze({
   verdict: 'needs-validation', evidence: 'pattern',
   blocker: 'It is in a test file, where made-up credentials are common. It has the form its issuer gives real ones and is no known placeholder, so the text alone cannot say which it is. Its severity is held at serious until someone has looked.',

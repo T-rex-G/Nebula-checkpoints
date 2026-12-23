@@ -112,7 +112,7 @@ revision. Nothing here is run, installed or copied.
 
 | Source | Type | What it is for here | A safe test | Limits, and what comes first |
 |---|---|---|---|---|
-| Node.js, `nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability`, and GHSA-9fqx-7xv3-gj58 | Vendor's advisory | The scenario above | The fixture above | Read here on 22 December. First: a record of deployments |
+| Node.js, `nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability` (CVE-2026-143945; GHSA-x786-6gw9-p85p in npm's registry) | Vendor's advisory | The scenario above | The fixture above | Read here on 22 December. First: a record of deployments |
 | `github.com/piomin/repo-index` | Project | Dependency upkeep for many repositories, with CI fixes helped by a model. It is no code index | An inert lockfile with one old package: a proposal appears, and nothing merges | Licence not checked. First: who may propose a change |
 | NIST SP 800-218, `csrc.nist.gov/Pubs/sp/800/218/Final` | Standard | Practices to compare ours with | none | Not a certification |
 | CycloneDX, `cyclonedx.org/specification/overview/`, `/capabilities/cbom/` | Standard | An inventory of cryptography, later | A synthetic manifest | We make 1.5 of components only, and no CBOM |
@@ -154,7 +154,8 @@ capability of its own and not a filter on prompts.
 **Links for the names kept above**, from the owner's missions of 20 to 22 December, not opened:
 Strix `github.com/usestrix/strix`; Shannon `github.com/KeygraphHQ/shannon`; ARES
 `github.com/Mafifrizi/ARES`; ARTEX-Killa `github.com/thinkst/artex-killa` and
-`blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html`; AboutARTEX `aboutartex.ai`; AntiFox
+`blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html`; Baldur on ARTEX
+`baldur.dk/blog/artex-go-hack-yourself/`, given with GHSA-9fqx-7xv3-gj58; AboutARTEX `aboutartex.ai`; AntiFox
 `github.com/zooyeon/antifox`; Agentic IR `agenticir.si`; Hunt.io
 `hunt.io/blog/hunting-ai-offensive-frameworks`; LASR `github.com/Nextron-Labs/LASR`; Vigil
 `github.com/Vigil-soc/vigil`; Superagent Site Guard `superagent.sh/products/site-guard`; BrutJS

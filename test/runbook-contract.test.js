@@ -353,7 +353,11 @@ assert(!restoreBlocks.some(block => /psql "\$DATABASE_URL"/.test(block)), 'and n
 const restoreOrder = ['alpha-db.js restore-target', 'alpha-db.js restore --backup', 'Compare each table', 'psql "$NV_RESTORE_DATABASE_URL" --single-transaction', 'db-role-grants.js check', ...END_SESSIONS,
   'UPDATE nv_governance_webhooks SET enabled = false', 'alpha-smoke.js'].map(step => databaseRestore.indexOf(step));
 assert(restoreOrder.every((at, step) => at > 0 && (step === 0 || at > restoreOrder[step - 1])), `the restore is in order: ${restoreOrder}`);
-assert.match(databaseRestore, /nvx-alpha-db-\*/, 'and looks for a dump left in the open');
+assert.match(databaseRestore, /find "\$\(node -p 'os\.tmpdir\(\)'\)\/" -maxdepth 1 -name 'nvx-alpha-db-\*'/, 'and looks for a dump left in the open where the tool puts it');
+/* The proof takes longer than the hour a migration's backup may be old: the upgrade takes one of its own, in a shell of its own, for the paths of the first are readonly. */
+const upgrade = databaseRestore.slice(databaseRestore.indexOf('### Only for an approved upgrade'));
+assert(/new shell/.test(upgrade) && /60 minutes/.test(upgrade), 'the upgrade takes a fresh backup');
+assert.match(wayBack, /`NV_NATIVE_ASSETS_SERVES`/, 'accounts alone start only with neither of the two set');
 
 const securityDeployment = fs.readFileSync(path.join(root, '..', 'SECURITY_DEPLOYMENT.md'), 'utf8');
 const compatibilityStep = securityDeployment.indexOf('NV_SNAPSHOT_LEGACY_KEYS_JSON` compatibility keyring');

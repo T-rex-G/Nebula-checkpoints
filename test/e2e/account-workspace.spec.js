@@ -2123,6 +2123,16 @@ test('a record closed leaves no step behind for Back to cross', async ({ page },
       }
       await page.goBack();
       await expect(page, `${what}: one Back`).toHaveURL(/\/workspace$/);
+      if (!phone) continue;
+      /* From far down a long list: what takes the focus stays in view, for the browser does not scroll back on its own after it. */
+      await page.goto(address);
+      await page.addStyleTag({ content: 'main li{margin-top:1200px}' });
+      await row.click();
+      await expect(page).toHaveURL(gone);
+      await shut();
+      await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+      await expect(page.locator(':focus'), `${what}: the way back from far down`).toBeInViewport();
+      await page.goto('/workspace');
     }
   }
   /* A record the address named has no list of this visit before it: closing it shows the list in its place, and Back leaves. */

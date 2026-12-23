@@ -17,7 +17,7 @@
  */
 import type { Look } from '../assets/assets-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
-import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit } from './scan-model.ts';
+import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, setsAside, severityLabel, shortCommit } from './scan-model.ts';
 
 export const FINDINGS_PATH = '/api/code-security/v1/findings';
 export const findingsPath = (assetId?: string): string => (assetId ? `${FINDINGS_PATH}?assetId=${encodeURIComponent(assetId)}` : FINDINGS_PATH);
@@ -477,6 +477,8 @@ export interface Assessment {
   readonly byStatus: Readonly<Record<AssetStatus, number>>;
   /* The counted assets with no result read in full (counted - complete), by status: a last scan that failed after one read in full is not here. */
   readonly shortByStatus: Readonly<Record<AssetStatus, number>>;
+  /* The counted assets whose result found credentials it did not list. */
+  readonly setAside: number;
   /* Selected before, or scanned, and no longer selected or listed: shown with their status, not counted. */
   readonly notCounted: number;
   readonly truncated: boolean;
@@ -491,7 +493,7 @@ export function assess(standing: Standing, now: Date): Assessment {
   const short = counted.filter(one => !one.asset.latestSucceeded || !coverageComplete(one.asset.latestSucceeded.coverage));
   return {
     counted: counted.length, withResult: withResult.length, complete: counted.length - short.length,
-    byStatus: tally(counted), shortByStatus: tally(short), notCounted: all.length - counted.length, truncated: standing.assetsTruncated
+    byStatus: tally(counted), shortByStatus: tally(short), setAside: counted.filter(one => setsAside(one.asset.latestSucceeded?.coverage.limits ?? [])).length, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
   };
 }
 
@@ -547,13 +549,15 @@ const repositories = (count: number): string =>`${count} ${count === 1 ? 'reposi
 /*
  * What to say when nothing is open: "nothing is open" only when every counted repository's latest result read it in
  * full (and the list was not cut short); otherwise that nothing open was found in what was read, which is not clean.
+ * Either way, with the credentials that were found and are in no list.
  */
 export function nothingOpenText(assessment: Assessment): string {
-  const { counted, withResult, complete, truncated } = assessment;
+  const { counted, withResult, complete, setAside, truncated } = assessment;
   if (withResult === 0) return 'No repository has a finished scan, so nothing can be called open or clean.';
-  if (!truncated && counted > 0 && complete === counted) return `Nothing is open in ${repositories(counted)} scanned, each read in full.`;
+  const aside = setAside > 0 ? ` In ${setAside} of them, values that look like credentials were found and set aside.` : '';
+  if (!truncated && counted > 0 && complete === counted) return `Nothing is open in ${repositories(counted)} scanned, each read in full.${aside}`;
   const short = counted - complete;
-  return `No open findings in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.`;
+  return `No open findings in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.${aside}`;
 }
 
 /* What is missing from the numbers, or null when every counted repository was read in full. */

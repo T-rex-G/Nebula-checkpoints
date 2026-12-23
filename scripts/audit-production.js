@@ -74,7 +74,8 @@ function runAudit(options = {}) {
     ? DEFAULT_ATTEMPT_TIMEOUT_MS
     : options.timeoutMs;
   const args = ['audit'];
-  if (options.includeDev !== true) args.push('--omit=dev');
+  /* Said either way: with NODE_ENV=production, or a setting of the shell's, npm would leave the development packages out and count none of them. */
+  args.push(options.includeDev === true ? '--include=dev' : '--omit=dev');
   if (options.registry) args.push(`--registry=${options.registry}`);
   args.push('--json');
   const result = spawnSync('npm', args, {
@@ -223,11 +224,10 @@ const countsText = counts => Object.entries(counts)
   .map(([severity, count]) => `${count} ${severity}`)
   .join(', ');
 
-/* The pinned runtime, by both sources: what stands against it, or why one of them could not be asked. */
-function runtimeReport(settings, deadline) {
+/* The pinned runtime, by both sources: what stands against it, or why one of them could not be asked. `control` is given by who asked the registry already. */
+function runtimeReport(settings, deadline, control = obtain(runControl, settings, deadline)) {
   const version = pinnedNode();
-  const [control, advisories, releases] = [
-    runControl,
+  const [advisories, releases] = [
     timeoutMs => runRuntimeAudit(version, timeoutMs),
     timeoutMs => readReleases(version, timeoutMs)
   ].map(look => obtain(look, settings, deadline));
@@ -360,6 +360,8 @@ if (require.main === module) main();
 module.exports = Object.freeze({
   runAudit,
   runtimeReport,
+  runControl,
+  REGISTRY,
   obtain,
   blockingCounts,
   countsText,

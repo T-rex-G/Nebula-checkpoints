@@ -41,15 +41,20 @@ const identityOf = root => {
  * The candidate's own tree. The directory's real path is used: the digest leaves out what lies outside its root, and a
  * temporary directory reached through a link would look as if everything did.
  */
-function stage({ patch = PATCH, revision = 'HEAD' } = {}) {
+function stage({ patch = PATCH } = {}) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-candidate-')));
   const dispose = () => fs.rmSync(directory, { recursive: true, force: true });
   try {
-    const archive = path.join(directory, 'tree.tar');
-    execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', archive, revision]);
     const root = path.join(directory, 'tree');
-    fs.mkdirSync(root);
-    execFileSync('tar', ['-xf', archive, '-C', root]);
+    if (fs.existsSync(path.join(ROOT, '.git'))) {
+      const archive = path.join(directory, 'tree.tar');
+      execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', archive, 'HEAD']);
+      fs.mkdirSync(root);
+      execFileSync('tar', ['-xf', archive, '-C', root]);
+    } else {
+      /* A release that was unpacked has no commit to ask: it is the commit's files, and what was installed beside them. */
+      fs.cpSync(ROOT, root, { recursive: true, filter: from => path.relative(ROOT, from) !== 'node_modules' });
+    }
     fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'));
     /* Applied to plain files: no repository is looked for above the directory, and none is made. */
     execFileSync('git', ['apply', '--whitespace=nowarn', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });

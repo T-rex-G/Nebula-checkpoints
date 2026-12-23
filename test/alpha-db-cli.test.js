@@ -1,7 +1,12 @@
 'use strict';
 
 const assert = require('assert');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { encryptBackupFile } = require('../apps/api/src/platform/persistence/backup-format.ts');
 const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const {
   DATABASE_VERIFICATION_OPTIONS,
@@ -14,6 +19,8 @@ const {
   redactErrorMessage,
   restoreTargetFingerprint,
   withBackupSchema,
+  backupSourceSha256,
+  directDatabaseUrl,
   migrateCommand,
   restoreCommand
 } = require('../scripts/alpha-db');
@@ -277,7 +284,9 @@ function ownershipDependencies(overrides = {}) {
     },
     async end() {}
   };
-  const connectDatabaseImpl = async (_databaseUrl, options) => {
+  const asked = [];
+  const connectDatabaseImpl = async (databaseUrl, options) => {
+    asked.push(databaseUrl);
     observedVerificationOptions.push(options);
     return fakeClient;
   };
@@ -306,6 +315,11 @@ function ownershipDependencies(overrides = {}) {
     false, { command: 'migrate', applied: [], migration: '015_alpha_privacy' },
     true, { command: 'migrate', applied: [], migration: '015_alpha_privacy', activeWriterCheck: 'overridden' }
   ]);
+  /* The migration lock is a session's, and Neon's pooler keeps none: the same endpoint is asked by its own name, with everything else as it was given. */
+  const direct = sourceDatabaseUrl.replace('ep-source-pooler.', 'ep-source.');
+  assert.deepStrictEqual(asked, [direct, direct]);
+  assert.strictEqual(directDatabaseUrl('postgresql://a%40b:p%2Fw@ep-x-pooler.eu-1.aws.neon.tech:5432/db?sslmode=verify-full&options=x'), 'postgresql://a%40b:p%2Fw@ep-x.eu-1.aws.neon.tech:5432/db?sslmode=verify-full&options=x');
+  for (const own of [direct, 'postgresql://u@localhost/db', 'postgresql://u@db-pooler/db']) assert.strictEqual(directDatabaseUrl(own), own, own);
   /*
    * A restored database is held to its backup's version, not to this
    * release's: one taken before an upgrade comes back as it was. A record
@@ -318,6 +332,8 @@ function ownershipDependencies(overrides = {}) {
   /* What the target is at before the restore: nothing recorded, unless a case says so. */
   let targetAt = null;
   let backupOf = restoredAt;
+  /* Which database the backup says it is of; one made before backups said so names none. */
+  let backupFrom;
   let replaced = 0;
   const restoring = verification => restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
@@ -336,7 +352,7 @@ function ownershipDependencies(overrides = {}) {
   }, {
     assertIsolatedRestoreTargetImpl: async () => true,
     decodeBackupKeyImpl: () => Buffer.alloc(32),
-    readBackupRecordImpl: async () => ({ manifest: { metadata: { schemaVersion: backupOf } } }),
+    readBackupRecordImpl: async () => ({ record: { sourceSha256: backupFrom }, manifest: { metadata: { schemaVersion: backupOf } } }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
     spawnCheckedImpl: async (command, options) => {
       replaced += 1;
@@ -375,6 +391,20 @@ function ownershipDependencies(overrides = {}) {
     await assert.rejects(restoring(record), /its record is not the backup's \(042_finding_decisions\)/);
   }
   assert.strictEqual(restored.length, 1);
+  /*
+   * With the two addresses and their branches exchanged, everything Neon confirms is still true, and the target is the
+   * database the backup was taken from: refused before anything is replaced, by its pooled name as by its own.
+   */
+  replaced = 0;
+  for (const own of [restoreDatabaseUrl, restoreDatabaseUrl.replace('ep-restore.', 'ep-restore-pooler.')]) {
+    backupFrom = backupSourceSha256(own);
+    await assert.rejects(restoring({ missing: behind }), /the target is the database this backup was taken from/);
+  }
+  assert.strictEqual(replaced, 0, 'nothing was replaced');
+  backupFrom = backupSourceSha256(sourceDatabaseUrl);
+  await restoring({ missing: behind });
+  assert.strictEqual(replaced, 1, 'another database is restored into');
+  assert(!backupSourceSha256(sourceDatabaseUrl).includes('ep-source'), 'the manifest names no address');
   for (const options of observedVerificationOptions) {
     assert.deepStrictEqual(options, DATABASE_VERIFICATION_OPTIONS,
       'migrate and restore must inject the finite database verification timeouts');
@@ -508,6 +538,32 @@ function ownershipDependencies(overrides = {}) {
     ),
     /live restore session identity/i
   );
+
+  /* Interrupted while the dump lies in the open, by the keyboard, a closed terminal or a supervisor, it takes the dump with it. */
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-alpha-db-interrupted-'));
+  try {
+    const [dump, backup, manifestPath, bin, temporary] = ['a.dump', 'a.dump.nvxenc', 'a.nvxbackup.json', 'bin', 'tmp'].map(name => path.join(scratch, name));
+    const key = crypto.randomBytes(32);
+    fs.writeFileSync(dump, 'every row of the database');
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      ...(await encryptBackupFile({ inputPath: dump, outputPath: backup, key, metadata: { format: 'postgres-custom', schemaVersion: restoredAt, createdAt: new Date().toISOString() } })), backupFile: path.basename(backup)
+    }));
+    for (const directory of [bin, temporary]) fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(bin, 'pg_restore'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 });
+    const left = () => fs.readdirSync(temporary).flatMap(name => fs.readdirSync(path.join(temporary, name)));
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      const running = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'alpha-db.js'), 'verify', '--backup', backup, '--manifest', manifestPath],
+        { stdio: 'ignore', env: { PATH: `${bin}:/usr/bin:/bin`, TMPDIR: temporary, NV_BACKUP_KEY_BASE64: key.toString('base64') } });
+      const ended = new Promise(resolve => running.once('exit', (code, by) => resolve(by ?? code)));
+      for (let turn = 0; turn < 200 && !left().includes('verified.dump'); turn += 1) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.deepStrictEqual(left(), ['verified.dump'], 'the dump is decrypted, and being read');
+      running.kill(signal);
+      assert.strictEqual(await ended, 1, signal);
+      assert.deepStrictEqual(fs.readdirSync(temporary), [], `${signal} leaves nothing of it behind`);
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 
   console.log('alpha database CLI tests passed');
 })().catch(error => {

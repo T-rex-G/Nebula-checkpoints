@@ -40,7 +40,7 @@ node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKU
 
 ## Recovery
 
-Roll back in Render only when compatibility is recorded: the release you go back to knows every migration the database holds. Otherwise follow "Back across a migration" below. Run smoke twice after recovery.
+Roll back in Render only when compatibility is recorded: the release you go back to knows every migration the database holds. Otherwise follow "Back across a migration" below. Run smoke twice after recovery. A site that `NV_STAGING_ACCESS` closes answers its smoke, and the `/readyz` above, with 401: there, `/healthz` and `/readyz` read twice with the credential of step 7 below take its place.
 
 ### Back across a migration
 
@@ -59,7 +59,8 @@ Have these in hand **before** the upgrade. If one is missing, do not migrate.
    WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname \gexec
    ```
 
-6. No critical advisory against that release. An older one can bring back a hole that was closed since: build it again on a patched base first, or do not go back to it. `ca2e4f1e`, the release of 20 December 2026, builds on Node 26.15.0, which has CVE-2026-143945.
+6. No critical advisory against that release. An older one can bring back a hole that was closed since. If it does, patch it first: a commit of its own on top of that release, on a branch the platform can build. That commit is then the release of item 1, with its own archive digest and its own engine digest, and the one the rehearsal below is run with. Otherwise do not go back to it: a suspended service is the fallback. `ca2e4f1e`, the release of 20 December 2026, runs on Node 26.15.0, which has CVE-2026-143945, and one committed line can hold its scan worker until somebody stops the service. Never start it as it is.
+7. The secrets its rows were written under, which no backup holds. For a service on Render, copy these from its environment into the operator's password manager, apart from the dump and from the dump's key: `SESSION_SECRET`, and where they are set `NV_GOVERNANCE_AUDIT_SECRET`, `NV_SNAPSHOT_SIGNING_SECRET` with its `NV_SNAPSHOT_SIGNING_KEY_ID`, `NV_EVIDENCE_RETIRED_SESSION_SECRETS_JSON`, `NV_EVIDENCE_LEGACY_SESSION_KEY`, `NV_SNAPSHOT_RETIRED_KEYS_JSON`, `NV_SNAPSHOT_LEGACY_KEYS_JSON`, `NV_ALPHA_INVITE_PEPPER`, and the file `NV_SCAN_SECRET_KEY_FILE` names. A new service made from `render.yaml` draws new ones: every evidence record then reads as tampered with, and stored webhook secrets cannot be opened. On the VPS they are the secrets directory ([DEPLOY_VPS](../DEPLOY_VPS.md) §1). The GitHub App's own secrets can be made again at GitHub, for the same App.
 
 Then:
 
@@ -79,7 +80,12 @@ Then:
    DELETE FROM nv_sessions;
    UPDATE nv_alpha_sessions SET revoked_at = now() WHERE revoked_at IS NULL;
    ```
-7. **Start exactly that release** on the new database. `/readyz` must name the backup's migration. Sign in, and read a scan and a decision you know from before. In a drill, refuse the service's outbound network first: queued scans run and pending webhook deliveries are sent as soon as it starts.
+7. **Start exactly that release** on the new database.
+   - `DATABASE_URL`, `NV_NATIVE_AUTHORITY_DATABASE_URL` and `NV_NATIVE_ASSETS_DATABASE_URL` all name the new database, each with its own role and `sslmode=verify-full`. `NV_DATABASE_MIGRATION_MODE` stays `verify`.
+   - Set `NV_SCAN_RULESET_DIGEST` to the value in that release's own `apps/api/src/modules/uranus/domain/uranus-ruleset.ts`, or leave it out. With another release's value its worker is refused, and a release before 21 December 2026 then stops the whole service, again at each restart.
+   - Leave `NV_NATIVE_ASSETS_DATABASE_URL` out for a first start without scans: accounts work, the repositories' pages say that they are not available, and no worker runs.
+   - `/readyz` must name the backup's migration. On a closed site read it with a current credential in the `x-nv-staging-token` header, taken from a variable or a file and never typed into the command. Then sign in, and read a scan and a decision you know from before.
+   - In a drill, refuse the service's outbound network first, all but DNS and the new database's own host: queued scans run and pending webhook deliveries are sent as soon as it starts. Where the platform has no such rule, as Render has none, run the drill on the operator's machine.
 8. **Move the traffic, and the backups.** The daily backup names its database: point it at the new one and take a first backup of it. Keep the migrated database until its lost writes have been read.
 
 The restore on Neon, in the trusted shell and with the environment runbook 07 lists, `NV_RESTORE_DATABASE_URL` naming the new database. The first command changes nothing. Compare each identity it prints with the Neon console before you set the fingerprint for the second:

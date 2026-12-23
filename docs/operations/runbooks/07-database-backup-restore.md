@@ -6,7 +6,9 @@ Use this runbook before migration, for the weekly backup rehearsal, or when data
 
 ## Containment
 
-Freeze new invitations and mutations. Use a trusted workstation with `pg_dump` and `pg_restore`; never create plaintext backup material on Render. The restore target must be an isolated Neon branch, never the cohort database.
+Freeze new invitations and mutations. Use a trusted workstation with `pg_dump` and `pg_restore`; never create plaintext backup material on Render. The restore target must be an isolated Neon branch, never the cohort database. While a command runs, the dump lies unencrypted in a directory of its own under `TMPDIR`: point that at an encrypted disk or at memory. It goes when the command ends or is interrupted; a power cut or `kill -9` can leave it.
+
+Taking a backup, proving it and restoring it change nothing in the database it came from. Only an approved upgrade does, and that is the one section below which names it. Recovery evidence and the weekly rehearsal leave that section out.
 
 ```bash
 set -euo pipefail
@@ -19,11 +21,15 @@ node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKU
 
 Continue every remaining phase in this same trusted shell so the readonly paths
 remain bound to that exact backup result. Do not retype the paths or create a
-second backup between verification, migration, restore, and evidence capture.
+second backup between verification, restore, migration, and evidence capture.
+
+No backup records how many rows a table held. With the service still stopped, run the query of [runbook 06](06-failed-deploy-rollback.md), "Back across a migration", item 5, on the source, and keep its answer beside the backup.
 
 ## Verification
 
-Verify the fresh backup before migration and apply/verify migrations through the operator CLI. In the Neon console, confirm the cohort and restore project/branch IDs and that the restore branch is isolated. Both database URLs must explicitly use `sslmode=verify-full`. On the trusted workstation only, set a transient `NEON_API_KEY`; the CLI uses Neon’s [official connection-URI endpoint](https://api-docs.neon.tech/reference/getconnectionuri) to bind both declared branches to the configured URLs and opens the target to verify its database and role.
+In the Neon console, confirm the cohort and restore project/branch IDs and that the restore branch is isolated. Both database URLs must explicitly use `sslmode=verify-full`. On the trusted workstation only, set a transient `NEON_API_KEY`; the CLI uses Neon’s [official connection-URI endpoint](https://api-docs.neon.tech/reference/getconnectionuri) to bind both declared branches to the configured URLs and opens the target to verify its database and role.
+
+`DATABASE_URL` is always the database the backup came from, with its owner's role, and `NV_RESTORE_DATABASE_URL` always the new one. The commands connect to Neon by the endpoint's own name even where `DATABASE_URL` names its pooler, which cannot hold the lock a backup needs. A restore into the database its backup was taken from is refused, also when the two addresses have been exchanged.
 
 The required environment is `DATABASE_URL`, `NV_RESTORE_DATABASE_URL`, `NV_BACKUP_KEY_BASE64`, `PGSSLROOTCERT` set to an absolute trusted-CA file, `NEON_API_KEY`, `NV_COHORT_NEON_PROJECT_ID`, `NV_COHORT_NEON_BRANCH_ID`, `NV_RESTORE_NEON_PROJECT_ID`, `NV_RESTORE_NEON_BRANCH_ID`, and `NV_RESTORE_TARGET_KIND=isolated-neon-branch`. Run `restore-target` with `NV_RESTORE_TARGET_FINGERPRINT` unset, retain its sanitized JSON externally, compare every printed identity with the Neon console, and record its exact `fingerprint`. Only then set `NV_RESTORE_TARGET_FINGERPRINT` to that reviewed value. The destructive restore recomputes the fingerprint and repeats control-plane and live-session verification before decryption. Stop on any API, TLS, live-session, URL, project, branch, kind, or fingerprint mismatch. Unset `NEON_API_KEY` after the rehearsal.
 
@@ -39,38 +45,77 @@ set -euo pipefail
 : "${NV_RESTORE_NEON_PROJECT_ID:?set the restore project ID}"
 : "${NV_RESTORE_NEON_BRANCH_ID:?set the restore branch ID}"
 test "${NV_RESTORE_TARGET_KIND:?set the restore kind}" = "isolated-neon-branch"
-node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"
 unset NV_RESTORE_TARGET_FINGERPRINT
 node scripts/alpha-db.js restore-target
 ```
 
 After the sanitized preview has been reviewed and its exact fingerprint has
-been set out of band, expose a separately approved application deployment whose
-database connection is the isolated restore branch. Record its immutable deploy
-ID and origin as `NV_RESTORE_APP_DEPLOY_ID` and `NV_RESTORE_APP_BASE_URL`; never
-run the smoke check against the cohort application. Then continue in the same
-trusted shell:
+been set out of band, restore. No application uses the new database yet:
 
 ```bash
 set -euo pipefail
 : "${NV_RESTORE_TARGET_FINGERPRINT:?set only the exact reviewed fingerprint from restore-target}"
+node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKUP_MANIFEST"
+unset NEON_API_KEY
+```
+
+Then, before anything is started on it, and always by the new database's own
+address:
+
+1. Compare each table's row count with the one recorded from the source, by the
+   same query. A server that starts removes old rows, and the count is lost.
+2. Grant. A backup carries no privileges, so the role the service runs as holds
+   on every table what it holds on a new one. In a new project the roles do not
+   exist yet: create them first
+   ([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
+   Write the statements with the tool of the release that will run
+   (`db-role-grants.js sql <runtime role> <owner role> <restored database>`, and
+   `native <reader> <writer>` for a native plane's two), read them, and run them
+   on the restored database. The check, with the service's own role on that
+   database, must exit 0 and name it:
+
+   ```bash
+   set -euo pipefail
+   : "${NV_RESTORE_RUNTIME_URL:?the service role's address on the restored database}"
+   psql "$NV_RESTORE_DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -c 'SELECT current_database()' -f grants.sql
+   DATABASE_URL="$NV_RESTORE_RUNTIME_URL" node scripts/db-role-grants.js check
+   ```
+3. End every session: one signed out of since the backup is open again in it.
+   In a rehearsal, also silence the governance webhooks, or what was waiting is
+   sent to its real receivers a second time. A database that is to become the
+   service keeps them on.
+
+   ```sql
+   DELETE FROM nv_account_sessions;
+   DELETE FROM nv_sessions;
+   UPDATE nv_alpha_sessions SET revoked_at = now() WHERE revoked_at IS NULL;
+   UPDATE nv_governance_webhooks SET enabled = false; -- a rehearsal only
+   ```
+
+Only then expose a separately approved application deployment whose database
+connection is the restored database. Record its immutable deploy ID and origin
+as `NV_RESTORE_APP_DEPLOY_ID` and `NV_RESTORE_APP_BASE_URL`; never run the smoke
+check against the cohort application. Continue in the same trusted shell:
+
+```bash
+set -euo pipefail
 : "${NV_RESTORE_APP_DEPLOY_ID:?set the approved restore-backed application deploy ID}"
 : "${NV_RESTORE_APP_BASE_URL:?set the approved restore-backed application origin}"
 export NV_ALPHA_BASE_URL="$NV_RESTORE_APP_BASE_URL"
 readonly NV_ALPHA_BASE_URL NV_RESTORE_APP_DEPLOY_ID
-node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKUP_MANIFEST"
 node scripts/alpha-smoke.js
-unset NEON_API_KEY
 ```
 
-Where the service runs as a role that owns nothing, a restore leaves that
-role the privileges of a new table on every table, because a backup carries
-none. Run the role's statements and its check again on the restored database
-([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
-A native plane's reader and writer need theirs again too:
-`node scripts/db-role-grants.js native <reader> <writer>` writes them for this
-release's schema. A database restored for an earlier release takes that
-release's own.
+### Only for an approved upgrade
+
+This changes the source, and the release that ran on it before no longer does.
+It needs the owner's approval of this migration, a backup of the last hour, and
+the restore above proven:
+
+```bash
+set -euo pipefail
+node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"
+```
 
 What a backup and a restore hold to:
 
@@ -109,6 +154,8 @@ Record source commit, backup/manifest paths, non-secret digests, the backup's `s
 set -euo pipefail
 sha256sum "$NV_BACKUP_FILE" "$NV_BACKUP_MANIFEST"
 git status --short
+# No dump was left in the open: this prints nothing.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'nvx-alpha-db-*'
 ```
 
 For the protected Alpha.17 live-qualification workflow, configure the

@@ -42,6 +42,8 @@ async function check(env, connect) {
   if (!url) throw new Error('DATABASE_URL is required');
   const client = await connect(url);
   try {
+    /* Named in the answer: after a restore the same role may stand on two databases, and the check has to be of the right one. */
+    const { rows: [{ database }] } = await client.query('SELECT current_database() AS database');
     const standing = await readRuntimeStanding(client);
     const { excess, missing } = runtimeDifferences(standing);
     /* Whether a session of this role may stop triggers firing for itself: asked for, and undone whatever the answer. */
@@ -53,7 +55,7 @@ async function check(env, connect) {
     } catch { /* refused, as it should be */ }
     await client.query('ROLLBACK');
     const all = triggersOff && !excess.includes(TRIGGERS_OFF) ? [...excess, TRIGGERS_OFF] : [...excess];
-    return { command: 'check', ok: all.length === 0 && missing.length === 0, role: standing.role, excess: all, missing };
+    return { command: 'check', ok: all.length === 0 && missing.length === 0, database, role: standing.role, excess: all, missing };
   } finally { await client.end(); }
 }
 

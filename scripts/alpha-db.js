@@ -157,6 +157,22 @@ function databaseIdentity(raw) {
   return `${url.hostname.toLowerCase()}:${url.port || '5432'}/${database}`;
 }
 
+/*
+ * The same Neon endpoint by its own name, where the address names its pooler. The migration lock is a session's, and the
+ * pooler keeps no session: through it a backup would hold a lock that is nobody's, and could leave it held.
+ */
+function directDatabaseUrl(raw) {
+  const { url } = parseDatabaseUrl(raw);
+  if (!url.hostname.toLowerCase().endsWith('.neon.tech')) return raw;
+  const [endpoint, ...rest] = url.hostname.split('.');
+  if (!endpoint.endsWith('-pooler')) return raw;
+  url.hostname = [endpoint.slice(0, -'-pooler'.length), ...rest].join('.');
+  return url.href;
+}
+
+/* Which database a backup is of, by a digest of its address: a restore tells its own source by it, whatever the variables call it. */
+const backupSourceSha256 = raw => crypto.createHash('sha256').update(databaseIdentity(directDatabaseUrl(raw)), 'utf8').digest('hex');
+
 function assertRestoreTargetDifferent(source, target) {
   if (databaseIdentity(source) === databaseIdentity(target)) {
     throw new TypeError('NV_RESTORE_DATABASE_URL must differ from DATABASE_URL');
@@ -461,9 +477,11 @@ async function spawnChecked(command, args, env) {
   });
 }
 
+/* It holds the dump in the open while a command runs, so it goes when the process does, however that ends but by SIGKILL. */
 function createTemporaryRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-alpha-db-'));
   fs.chmodSync(root, 0o700);
+  process.once('exit', () => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
 
@@ -523,7 +541,7 @@ async function withVerifiedPlaintext({ backupPath, manifest, key }, operation) {
 }
 
 async function backupCommand(args, env, now = new Date()) {
-  const databaseUrl = requireEnvironment(env, 'DATABASE_URL');
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
   const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const outputDir = assertSafeOutputDirectory(args.outputDir);
   await fsp.mkdir(outputDir, { recursive: true, mode: 0o700 });
@@ -558,7 +576,8 @@ async function backupCommand(args, env, now = new Date()) {
     });
     await writeJsonExclusive(manifestPath, {
       ...manifest,
-      backupFile: path.basename(backupPath)
+      backupFile: path.basename(backupPath),
+      sourceSha256: backupSourceSha256(databaseUrl)
     });
     printResult({
       command: 'backup',
@@ -648,7 +667,7 @@ function recordIsAt(verification, version, directory) {
 }
 
 async function migrateCommand(args, env, dependencies = {}) {
-  const databaseUrl = requireEnvironment(env, 'DATABASE_URL');
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
   databaseEnvironment(databaseUrl, env);
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const { record, manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.backupManifest);
@@ -716,7 +735,11 @@ async function restoreCommand(args, env, dependencies = {}) {
     }
   );
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
-  const { manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
+  const { record, manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
+  /* With source and target exchanged, every identity Neon confirms is still right. The backup knows which one it is of. */
+  if (record?.sourceSha256 === backupSourceSha256(targetUrl)) {
+    throw new Error('Restore refused: the target is the database this backup was taken from. Check which address is DATABASE_URL and which is NV_RESTORE_DATABASE_URL');
+  }
   const target = parseDatabaseUrl(targetUrl, 'NV_RESTORE_DATABASE_URL');
   const directory = path.join(__dirname, '..', 'db', 'migrations');
   const { schemaVersion } = manifest.metadata;
@@ -803,6 +826,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
 }
 
 if (require.main === module) {
+  /* Node ends on these at once, and runs nothing: through an exit the plaintext goes too (createTemporaryRoot). */
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(1));
   main().catch(error => {
     const secrets = [
       process.env.DATABASE_URL,
@@ -832,6 +857,8 @@ module.exports = {
   redactErrorMessage,
   restoreTargetFingerprint,
   withBackupSchema,
+  backupSourceSha256,
+  directDatabaseUrl,
   migrateCommand,
   restoreCommand,
   main

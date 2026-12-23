@@ -108,7 +108,9 @@ umask 077
 mkdir -p secrets/env secrets/github secrets/scan
 openssl rand -hex 32 > secrets/env/SESSION_SECRET
 openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
-# The scans' credential fingerprints are made under it (ADR-120). Make it once.
+# The scans' credential fingerprints are made under it (ADR-120). Make it once. It lies
+# unused until the owner approves the pass: then app.env gets the line
+# NV_SCAN_SECRET_KEY_FILE=/run/secrets/scan/secret-key, once a copy of the key is offline.
 openssl rand -hex 32 > secrets/scan/secret-key
 openssl rand -hex 32 > secrets/pg_superuser_password
 # Empty is accounts only. The first is for either half of the connected assets; the

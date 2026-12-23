@@ -212,7 +212,7 @@ Before public exposure:
 
 - Use a private source repository.
 - Configure the existing Neon pooled `DATABASE_URL`.
-- Keep `SESSION_SECRET` only in Render.
+- Keep `SESSION_SECRET` in Render, and one copy in the operator's password manager. Without it a restored database's evidence and stored webhook secrets cannot be read ([runbook 06](runbooks/06-failed-deploy-rollback.md), item 7).
 - Verify repository connections are GitHub-only and retired-provider inputs fail before credential use or outbound requests.
 - Tune `NV_LIVE_CLIENTS_PER_REPO`, `NV_LIVE_CLIENTS_TOTAL`, and snapshot retention only after measuring the Render Free instance.
 - Connect webhooks only for repositories that need live monitoring.

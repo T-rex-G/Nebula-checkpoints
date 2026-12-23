@@ -145,8 +145,8 @@ services:
       NV_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github/client-secret
       NV_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github/private-key.pem
       NV_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github/webhook-secret
-      # The master of the scans' credential fingerprints (ADR-120): the plane's alone.
-      NV_SCAN_SECRET_KEY_FILE: /run/secrets/scan/secret-key
+      # The keyed credential pass (ADR-120) is off until the owner approves it:
+      # its key is mounted below, and app.env names it (DEPLOY_VPS.md 1).
     entrypoint:
       - /bin/sh
       - /etc/nv/app-entrypoint.sh

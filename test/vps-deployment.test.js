@@ -188,7 +188,7 @@ assert(ignored.includes('deploy/vps/secrets/') && ignored.includes('deploy/vps/a
 /* The app's image is built from the repository root, which holds the secrets, app.env and .env: its build context leaves them out. */
 assert.equal(path.resolve(DIR, services.app.build.context), ROOT, 'the app is built from the repository root');
 const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8').split('\n');
-for (const entry of ['deploy/vps/secrets', 'deploy/vps/app.env', 'deploy/vps/.env', '**/.env', '**/.env.*', '**/*.pem']) {
+for (const entry of ['deploy/vps/secrets', 'deploy/vps/app.env', 'deploy/vps/.env', '**/.env', '**/.env.*', '**/*.pem', 'target', 'bin']) {
   assert(dockerignore.includes(entry), `.dockerignore leaves ${entry} in the app's build context`);
 }
 /* Each value the entrypoint exports is a secret file named after its variable. */
@@ -286,6 +286,8 @@ assert.match(rules, /accept\n\s+meta skuid \d+ counter reject\n\s+\}/);
   const probing = /nv-site-probe|site-probe-egress|NV_SITE_PROBE=public|NV_SITE_PROBE: *["']?public/;
   const image = fs.readFileSync(path.join(DIR, '..', 'genesis', 'Dockerfile'), 'utf8');
   assert.match(image, /cargo build --locked --release -p nv-control-plane --bin nv-control-plane$/m, 'one program is built');
+  /* And one is taken: a build of the whole workspace, copied as a directory, would bring the prober without naming it. */
+  assert.deepEqual(image.match(/^COPY --from=native .*$/gm), ['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane']);
   for (const [name, text] of [['Dockerfile', image], ...['compose.yaml', 'app-entrypoint.sh', 'app.env.example'].map(file => [file, read(file)])]) {
     assert(!probing.test(text), `${name} has nothing of the prober`);
   }

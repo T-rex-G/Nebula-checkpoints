@@ -4,6 +4,8 @@
 .git
 node_modules
 target
+# Where the host looks for its programs: the image's own are made in it.
+bin
 dist
 test-results
 playwright-report

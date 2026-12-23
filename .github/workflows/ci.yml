@@ -409,6 +409,15 @@ jobs:
       - run: cargo deny --locked check
       - run: node ci/native-dependency-policy.js
       - run: cargo build --release --locked -p nv-control-plane --bin nv-control-plane
+      # The public site prober, which no deployment has, as it would be built,
+      # under its kernel rules in a network namespace with no way out. Naming
+      # the program asks for the run: what it needs and lacks is a failure.
+      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe
+      - run: bash ci/install-nftables.sh
+        timeout-minutes: 5
+      - run: node test/site-probe-namespace.test.js
+        env:
+          NV_SITE_PROBE_BINARY: target/release/nv-site-probe
       - run: cargo build --release --locked -p nv-contracts --examples
       - run: cargo build --release --locked -p nv-codeowners --examples
       - run: node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl
@@ -416,7 +425,7 @@ jobs:
       # No package's install script runs in the job that saves the crate cache.
       - run: npm ci --ignore-scripts
       - run: node native/differential/authority.cjs
-      - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
+      - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
       - name: Keep the crates.io downloads for the next run
         if: always() && steps.cargo-downloads.outputs.cache-hit != 'true'
         timeout-minutes: 5

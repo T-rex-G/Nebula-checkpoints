@@ -6,14 +6,17 @@
  * network namespace that has loopback and nothing else: no packet can leave the machine.
  *
  *   - it reads an approved site over DNS and HTTPS, by the site's own name, with the certificate verified;
- *   - a name that leads to a metadata, private or loopback address is refused, and nothing there is connected to;
+ *   - a name that leads to a metadata, private or loopback address is refused by the prober itself: the kernel, which would
+ *     refuse it too, counts no packet it had to;
  *   - it answers only who has its secret, and only for what the approval names;
+ *   - it does not start without each of its settings, an approval it accepts, or a secret of the least length;
  *   - its user may reach the resolver's port and public addresses' port 443, and nothing else on the machine, the
- *     plane's port and the database's included; the other users are not matched.
+ *     plane's port and the database's included, all of which another user reaches.
  *
- * It needs root, nft, unshare, perl, bash and openssl, and the built prober (NV_SITE_PROBE_BINARY, or the workspace's
- * target directory); without them it says so and is skipped. The same reads are held without any of those by the
- * crate's own tests, against a lab on loopback.
+ * It needs root (its own, or sudo without a password), nft, unshare, perl, bash and openssl, and the built prober. Naming
+ * the prober in NV_SITE_PROBE_BINARY asks for the run, as the native job of CI does: what is missing is then a failure.
+ * Unasked, it takes the one in the workspace's target directory, and where something is missing it says so and is skipped.
+ * The same reads are held without any of those by the crate's own tests, against a lab on loopback.
  */
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -24,8 +27,8 @@ const { USERS } = require('../scripts/genesis-host.js');
 
 const ROOT = path.join(__dirname, '..');
 const target = process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target');
-const binary = [process.env.NV_SITE_PROBE_BINARY, path.join(target, 'debug', 'nv-site-probe'), path.join(target, 'release', 'nv-site-probe')]
-  .find(file => file && fs.existsSync(file));
+const asked = process.env.NV_SITE_PROBE_BINARY;
+const binary = (asked ? [path.resolve(ROOT, asked)] : ['debug', 'release'].map(kind => path.join(target, kind, 'nv-site-probe'))).find(file => fs.existsSync(file));
 const tools = ['nft', 'unshare', 'perl', 'bash', 'openssl'].every(tool => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0);
 
 /* Runs as root in the namespace: `home` holds the certificates, the approval, the secret and the prober. */
@@ -66,9 +69,10 @@ function insideNamespace() {
     return Buffer.concat([Buffer.from([message.length >> 8, message.length & 255]), message]);
   };
   const listen = (server, port, address) => new Promise(resolve => server.listen(port, address, () => resolve(server)));
-  /* A visit is a connection, whatever comes of it. */
-  const visits = [];
-  const closed = (port, address) => listen(tcp.createServer(socket => { visits.push(`${address}:${port}`); socket.end(); }), port, address);
+  /* What the prober's user may not reach: each listens, so a connection refused is the kernel's rules at work. */
+  const inside = { sitesOtherPort: [SITE, 80], metadata: ['169.254.169.254', 443], private: ['10.0.0.5', 443], database: ['10.0.0.5', 5432], here: ['127.0.0.1', 443], plane: ['127.0.0.1', 7810] };
+  /* The packets the rules refused the prober's user so far. */
+  const refusedPackets = () => Number(/packets (\d+)/.exec(run('nft', ['list', 'table', 'inet', 'nv_site_probe_egress'], { encoding: 'utf8' }))[1]);
   const reach = (uid, host, port) => new Promise(resolve => {
     spawn('bash', ['-c', `exec 3<>/dev/tcp/${host}/${port}`], { uid, gid: uid, timeout: 5000, stdio: 'ignore' }).on('exit', code => resolve(code === 0));
   });
@@ -100,15 +104,28 @@ function insideNamespace() {
         socket.end('HTTP/1.1 200 OK\r\nstrict-transport-security: max-age=1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n');
       });
     }).on('tlsClientError', () => {}), 443, SITE);
-    for (const [port, address] of [[80, SITE], [443, '169.254.169.254'], [443, '10.0.0.5'], [5432, '10.0.0.5'], [443, '127.0.0.1'], [7810, '127.0.0.1']]) await closed(port, address);
+    for (const [address, port] of Object.values(inside)) await listen(tcp.createServer(socket => socket.end()), port, address);
 
-    const child = spawn(join(home, 'nv-site-probe'), [], {
-      uid: prober, gid: prober, stdio: ['ignore', 'pipe', 'inherit'],
-      env: {
-        NV_SITE_PUBLIC_PORT: '7820', NV_SITE_RESOLVER: RESOLVER, NV_SITE_PUBLIC_SECRET_FILE: join(home, 'secret'),
-        NV_SITE_PUBLIC_APPROVAL_FILE: join(home, 'approval.json'), SSL_CERT_FILE: join(home, 'lab.pem')
-      }
-    });
+    const settings = {
+      NV_SITE_PUBLIC_PORT: '7820', NV_SITE_RESOLVER: RESOLVER, NV_SITE_PUBLIC_SECRET_FILE: join(home, 'secret'),
+      NV_SITE_PUBLIC_APPROVAL_FILE: join(home, 'approval.json'), SSL_CERT_FILE: join(home, 'lab.pem')
+    };
+    const start = env => spawn(join(home, 'nv-site-probe'), [], { uid: prober, gid: prober, stdio: ['ignore', 'pipe', 'inherit'], env });
+    /* How each start without what it needs ends: its code, or null for one that had to be stopped. */
+    const startsWithout = {};
+    for (const [what, value] of [
+      ...['NV_SITE_PUBLIC_PORT', 'NV_SITE_RESOLVER', 'NV_SITE_PUBLIC_SECRET_FILE', 'NV_SITE_PUBLIC_APPROVAL_FILE'].map(name => [name, undefined]),
+      ['NV_SITE_PUBLIC_PORT', '0'], ['NV_SITE_RESOLVER', 'dns.example'], ['NV_SITE_RESOLVER', '2620:fe::fe'],
+      ['NV_SITE_PUBLIC_SECRET_FILE', join(home, 'short')], ['NV_SITE_PUBLIC_APPROVAL_FILE', join(home, 'refused.json')], ['SSL_CERT_FILE', join(home, 'short')]
+    ]) {
+      const { [what]: _without, ...rest } = settings;
+      const child = start(value === undefined ? rest : { ...rest, [what]: value });
+      child.stdout.resume();
+      const late = setTimeout(() => child.kill('SIGKILL'), 5000);
+      startsWithout[`${what}=${value === undefined ? '' : value.split('/').pop()}`] = await new Promise(resolve => child.on('exit', resolve));
+      clearTimeout(late);
+    }
+    const child = start(settings);
     await new Promise((resolve, reject) => {
       child.stdout.on('data', chunk => { if (String(chunk).includes('listening')) resolve(); });
       child.on('exit', code => reject(new Error(`the prober ended: ${code}`)));
@@ -123,24 +140,25 @@ function insideNamespace() {
       unapproved: await ask({ host: 'other.shop.com', read: 'page' }),
       stranger: await ask({ host: 'www.shop.com', read: 'page' }, 'not-the-secret-of-this-lab-at-all'),
       requests: [...requests],
-      visits: [...visits]
+      startsWithout,
+      refusedByTheKernel: refusedPackets()
     };
-    seen.proberReaches = {
-      resolver: await reach(prober, RESOLVER, 53),
-      site: await reach(prober, SITE, 443),
-      sitesOtherPort: await reach(prober, SITE, 80),
-      metadata: await reach(prober, '169.254.169.254', 443),
-      private: await reach(prober, '10.0.0.5', 443),
-      database: await reach(prober, '10.0.0.5', 5432),
-      plane: await reach(prober, '127.0.0.1', 7810)
+    const reaches = async (user, places) => {
+      const found = {};
+      for (const [name, [address, port]] of Object.entries(places)) found[name] = await reach(user, address, port);
+      return found;
     };
-    seen.planeReaches = { database: await reach(plane, '10.0.0.5', 5432), prober: await reach(plane, '127.0.0.1', 7820) };
-    child.removeAllListeners('exit').on('exit', () => { console.log(JSON.stringify(seen)); process.exit(0); });
+    seen.proberReaches = await reaches(prober, { resolver: [RESOLVER, 53], site: [SITE, 443], ...inside });
+    seen.refusedThen = refusedPackets();
+    seen.planeReaches = await reaches(plane, { ...inside, prober: ['127.0.0.1', 7820] });
+    child.removeAllListeners('exit').on('exit', code => { console.log(JSON.stringify({ ...seen, stopped: code })); process.exit(0); });
     child.kill('SIGTERM');
   })().catch(error => { console.error(error); process.exit(1); });
 }
 
-if (process.getuid() !== 0 || !tools || !binary) {
+const root = process.getuid() === 0;
+assert(!asked || (tools && binary), `NV_SITE_PROBE_BINARY asks for the namespace run, and ${binary ? 'a tool it needs' : asked} is not here`);
+if (!(root || asked) || !tools || !binary) {
   console.log('site prober: the namespace run needs root, nft, unshare, perl, bash, openssl and the built nv-site-probe, and is skipped');
 } else {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-site-probe-ns-'));
@@ -160,11 +178,15 @@ if (process.getuid() !== 0 || !tools || !binary) {
       purposes: ['control_proof', 'tls_certificate', 'security_headers'], notBefore: at(-day), notAfter: at(day), dailyReads: 20,
       approvedBy: 'This test', reference: 'a lab with no way out'
     }));
+    fs.writeFileSync(path.join(home, 'refused.json'), '{"version":1}');
+    fs.writeFileSync(path.join(home, 'short'), 'a-secret-of-less-than-32');
     fs.writeFileSync(path.join(home, 'secret'), 'a-secret-of-this-lab-of-32-letters');
     fs.copyFileSync(binary, path.join(home, 'nv-site-probe'));
     fs.chmodSync(path.join(home, 'nv-site-probe'), 0o755);
 
-    const run = spawnSync('unshare', ['-n', process.execPath, '-e', `const [prober, plane] = [${USERS.prober}, ${USERS.plane}]; process.argv.push(prober, plane); (${insideNamespace})()`,
+    /* A process of root's is not this user's to stop, so through sudo the limit is kept by a program of root's. */
+    const [command, ...first] = [...(root ? [] : ['sudo', '-n', 'timeout', '50']), 'unshare', '-n', process.execPath];
+    const run = spawnSync(command, [...first, '-e', `const [prober, plane] = [${USERS.prober}, ${USERS.plane}]; process.argv.push(prober, plane); (${insideNamespace})()`,
       home, path.join(ROOT, 'deploy', 'vps', 'site-probe-egress.nft')], { encoding: 'utf8', timeout: 60_000 });
     assert.equal(run.status, 0, `${run.stderr}\n${run.stdout}`);
     const seen = JSON.parse(run.stdout.trim().split('\n').pop());
@@ -175,9 +197,14 @@ if (process.getuid() !== 0 || !tools || !binary) {
     assert.deepEqual(seen.unapproved, [200, { unavailable: 'not_approved' }]);
     assert.deepEqual(seen.stranger, [401, '']);
     assert.deepEqual(seen.requests, ['GET / HTTP/1.1'], 'one page was asked for, and the certificate without a request');
-    assert.deepEqual(seen.visits, [], 'nothing inside was connected to');
-    assert.deepEqual(seen.proberReaches, { resolver: true, site: true, sitesOtherPort: false, metadata: false, private: false, database: false, plane: false });
-    assert.deepEqual(seen.planeReaches, { database: true, prober: true }, 'the others are not matched, and the plane is answered');
+    assert.equal(seen.refusedByTheKernel, 0, 'the prober tried nothing the kernel had to refuse: it judged each address itself');
+    for (const [without, code] of Object.entries(seen.startsWithout)) assert.equal(code, 1, `the prober does not start: ${without}`);
+    assert.equal(Object.keys(seen.startsWithout).length, 10);
+    const inside = answered => ({ sitesOtherPort: answered, metadata: answered, private: answered, database: answered, here: answered, plane: answered });
+    assert.deepEqual(seen.proberReaches, { resolver: true, site: true, ...inside(false) });
+    assert(seen.refusedThen >= 6, `and the kernel counts what it refuses (${seen.refusedThen})`);
+    assert.deepEqual(seen.planeReaches, { ...inside(true), prober: true }, 'another user reaches each of them, and the plane is answered');
+    assert.equal(seen.stopped, 0, 'asked to stop, it ends as it should');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

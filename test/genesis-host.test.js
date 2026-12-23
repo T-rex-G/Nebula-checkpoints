@@ -254,14 +254,19 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
         fs.writeFileSync(approval, '{"version":1}', { mode: 0o644 });
         await refused({ ...whole, NODE_ENV: 'development' }, /needs a root host/, false);
         await refused({ ...whole, NV_NATIVE_ASSETS_SERVES: 'repositories' }, /serves none/);
-        for (const mode of [0o664, 0o646, 0o666]) {
-          fs.chmodSync(approval, mode);
+        /* Who owns the approval is the test's to say, whoever runs it: its mode is its own, so each of the two is refused on its own account. */
+        const { statSync } = fs;
+        const ownedBy = uid => { fs.statSync = (file, ...rest) => (file === approval ? { mode: statSync(file).mode, uid } : statSync(file, ...rest)); };
+        try {
+          ownedBy(0);
+          for (const mode of [0o664, 0o646, 0o666]) {
+            fs.chmodSync(approval, mode);
+            await refused(whole, /written by others/);
+          }
+          fs.chmodSync(approval, 0o644);
+          ownedBy(1000);
           await refused(whole, /written by others/);
-        }
-        fs.chmodSync(approval, 0o644);
-        if (process.getuid() !== 0) {
-          await refused(whole, /written by others/);
-        } else {
+          ownedBy(0);
           const given = [];
           const made = [];
           const run = fake(given);
@@ -282,6 +287,8 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
           }
           assert.match(fs.readFileSync(first.NV_SITE_PUBLIC_SECRET_FILE, 'utf8'), /^[0-9a-f]{96}$/);
           assert(!Object.keys(third).some(name => name.startsWith('NV_SITE_')), 'the server is told of none of it');
+        } finally {
+          fs.statSync = statSync;
         }
       }
 
@@ -526,6 +533,10 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       denied('server', `cat /proc/${given.pid}/environ`, 'nor may the server');
       const dir = path.dirname(path.dirname(given.key));
       denied('worker', `ls ${dir} ${dir}/plane`, 'nor list what the others hold');
+      /* The user the public site prober would run as, which no deployment starts: it is kept out of all of it too. */
+      for (const [command, what] of [[`cat ${given.key}`, 'the key'], [`cat ${dir}/worker/worker-secret`, 'the worker\'s secret'], [`cat /proc/${given.pid}/environ`, 'the plane\'s environment'], [`kill -0 ${given.pid}`, 'the plane\'s process']]) {
+        denied('prober', command, `the prober's user and ${what}`);
+      }
       const own = as('worker', `cat ${path.join(dir, 'worker', 'worker-secret')}`);
       assert.equal(own.status, 0, own.stderr);
       assert.equal(own.stdout, as('plane', `cat ${given.secret}`).stdout, 'each reads its own copy of the one secret');

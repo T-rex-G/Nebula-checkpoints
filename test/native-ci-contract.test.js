@@ -26,14 +26,19 @@ const GATE_STEPS = [
   'cargo deny --locked check',
   'node ci/native-dependency-policy.js',
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
+  'cargo build --release --locked -p nv-site-probe --bin nv-site-probe',
+  'bash ci/install-nftables.sh',
+  'node test/site-probe-namespace.test.js',
   'cargo build --release --locked -p nv-contracts --examples',
   'cargo build --release --locked -p nv-codeowners --examples',
   'node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl',
   'node native/differential/contracts.cjs',
   'npm ci --ignore-scripts',
   'node native/differential/authority.cjs',
-  'sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
+  'sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
+/* The prober's run under the kernel's rules is skipped where nobody asked for it; naming the program built above is what asks. */
+const PROBER_ASKED = '      - run: node test/site-probe-namespace.test.js\n        env:\n          NV_SITE_PROBE_BINARY: target/release/nv-site-probe\n';
 /* What the native slice must run, whatever else it does. */
 const SLICE_STEPS = [
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
@@ -119,6 +124,7 @@ function problems(workflow, install, gates = GATES) {
     }
   }
   if (JSON.stringify(runs) !== JSON.stringify(GATE_STEPS)) found.push(`the native gates are not the required ones in order: ${JSON.stringify(runs)}`);
+  if (!job.includes(PROBER_ASKED)) found.push('the prober\'s run under the kernel\'s rules may be skipped');
 
   if (!/^set -euo pipefail$/m.test(install)) found.push('the install script does not stop at the first failure');
   if (!/^readonly RUSTUP_VERSION=\d+\.\d+\.\d+$/m.test(install)) found.push('rustup is not pinned to a version');
@@ -153,6 +159,8 @@ const workflowMutations = {
   'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
   'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
   'install scripts run before the crate cache is saved': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
+  'prober not built': text => replace(text, '      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe\n', ''),
+  'prober\'s run free to skip': text => replace(text, PROBER_ASKED, '      - run: node test/site-probe-namespace.test.js\n'),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
   'differential excused': text => replace(text, 'run: node native/differential/contracts.cjs', 'run: node native/differential/contracts.cjs || true'),
   'golden check dropped': text => replace(text, 'codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl', 'codeowners.cjs'),

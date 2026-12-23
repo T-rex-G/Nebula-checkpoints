@@ -672,6 +672,8 @@ async function migrateCommand(args, env, dependencies = {}) {
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const { record, manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.backupManifest);
   assertFreshBackup(manifest);
+  /* The way back is a backup of this database: a fresh one of another, a restored copy's say, holds nothing of what is migrated here. */
+  if (record?.sourceSha256 !== backupSourceSha256(databaseUrl)) throw new Error('Migration refused: this backup is not of the database DATABASE_URL names. Take one of it, then migrate');
   const backupPath = backupPathFromRecord(args.backupManifest, record);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath, manifest, key },

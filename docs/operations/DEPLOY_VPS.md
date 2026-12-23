@@ -404,7 +404,8 @@ been moved to another ("Going back").
    schema gate cannot connect while they hold it. Then
    `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"`. It refuses,
    and applies nothing:
-   - without a fresh backup that decrypts;
+   - without a fresh backup that decrypts, and that is of this very database: one of a copy, or
+     of the database it was copied from, opens nothing;
    - when the database's record of migrations is not this release's own;
    - when a default privilege would give another role the tables it is about to make: run
      the statements it prints;
@@ -426,8 +427,9 @@ been moved to another ("Going back").
 6. **Check the runtime role**, with the service's own credential:
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.
-7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` names the new
-   migration (with the operator's credential while the site is closed), and the plane's log shows that it verified its roles: it refuses a role that
+7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` answers 200 with
+   the database `connected` and the new migration's name (with the operator's credential while the
+   site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
 
@@ -458,8 +460,8 @@ order, and what is lost. Its steps that are this machine's own:
    it does not, `docker compose build app` makes it, from that checkout and no other.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
-5. `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must name the
-   backup's migration.
+5. `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must answer 200 and
+   name the backup's migration.
 6. Run `nv-backup` as in step 3 with `nebulavisory_back` as its database, and put that name
    in the timer's command. Without it the timer goes on backing up the database that was
    left.
@@ -491,8 +493,9 @@ refused.
 3. **Freeze.** Suspend the service on Render, so that nothing more is written to Neon.
    `NV_MAINTENANCE_MODE=1` is not enough: it refuses requests, and the retention sweep and
    the plane still write.
-4. **Export.** From the workstation, take the gate's backup of Neon on its direct host
-   (`alpha-db.js backup`, then `verify`). Keep it as the way back. Then copy the data
+4. **Export.** From the workstation, take a backup of Neon on its direct host
+   (`alpha-db.js backup`, then `verify`). Keep it as the way back. It does not open the migration
+   of the copy on the VPS, which needs a backup of its own (§8 step 3). Then copy the data
    with no plaintext on disk:
    `pg_dump --format=custom --no-owner --no-privileges "$NEON_OWNER_URL" | pg_restore --no-owner --no-privileges --role=<owner> --exit-on-error -d "$VPS_OWNER_URL"`,
    with the VPS reached through the tunnel of §8.

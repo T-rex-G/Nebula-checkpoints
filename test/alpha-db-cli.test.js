@@ -299,7 +299,7 @@ function ownershipDependencies(overrides = {}) {
   }, {
     decodeBackupKeyImpl: () => Buffer.alloc(32),
     readBackupRecordImpl: async () => ({
-      record: { backupFile: 'backup.nvxenc' },
+      record: { backupFile: 'backup.nvxenc', sourceSha256: backupSourceSha256(sourceDatabaseUrl) },
       manifest: { metadata: { createdAt: new Date().toISOString() } }
     }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
@@ -315,6 +315,18 @@ function ownershipDependencies(overrides = {}) {
     false, { command: 'migrate', applied: [], migration: '015_alpha_privacy' },
     true, { command: 'migrate', applied: [], migration: '015_alpha_privacy', activeWriterCheck: 'overridden' }
   ]);
+  /*
+   * The backup opens the migration of the database it is of, and of no other: with a restored copy beside the source, a
+   * fresh backup of the copy is at hand too, and says nothing of what the source holds. One that names no database opens none.
+   */
+  for (const [what, sourceSha256] of [['another database', backupSourceSha256(restoreDatabaseUrl)], ['none', undefined]]) {
+    await assert.rejects(migrateCommand({ backupManifest: '/tmp/nvx-backups/backup.nvxbackup.json' }, { DATABASE_URL: sourceDatabaseUrl, NV_BACKUP_KEY_BASE64: 'fixture-key' }, {
+      decodeBackupKeyImpl: () => Buffer.alloc(32),
+      readBackupRecordImpl: async () => ({ record: { backupFile: 'backup.nvxenc', sourceSha256 }, manifest: { metadata: { createdAt: new Date().toISOString() } } }),
+      withVerifiedPlaintextImpl: async () => assert.fail('a backup that opens nothing is not read'),
+      connectDatabaseImpl: async () => assert.fail('no database is asked')
+    }), /is not of the database/, `a backup of ${what}`);
+  }
   /* The migration lock is a session's, and Neon's pooler keeps none: the same endpoint is asked by its own name, with everything else as it was given. */
   const direct = sourceDatabaseUrl.replace('ep-source-pooler.', 'ep-source.');
   assert.deepStrictEqual(asked, [direct, direct]);

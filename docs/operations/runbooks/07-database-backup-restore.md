@@ -112,7 +112,8 @@ node scripts/alpha-smoke.js
 This changes the source, and the release that ran on it before no longer does.
 It needs the owner's approval of this migration and the restore above proven.
 
-`migrate` refuses a backup older than 60 minutes, and the proof takes longer. So
+`migrate` refuses a backup older than 60 minutes, or one of any database but the
+one it is about to change (the restored copy's, say). The proof takes longer. So
 with the service still stopped, open a new shell, take and verify a fresh backup
 with the first block of this page, and record the counts again: that backup is
 the way back. Before 043, give the plane's reader and writer the grant that

@@ -6,7 +6,7 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
@@ -14,11 +14,12 @@ const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus
 const { analyse } = require('../apps/api/src/modules/uranus/application/audit-engine.ts');
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
-  advisoryClaims, MAX_ADVISORIES, boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
+  advisoryClaims, MAX_ADVISORIES, boundPublication, brokerReader, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
   SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
+const { suppression } = require('../apps/api/src/modules/uranus/domain/audit-text.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
 const { POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
@@ -690,6 +691,20 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       const made = heapOf(memory);
       assert(made >= heap && made < heap * 1.5, `a host of ${memory} bytes: a thread of ${made} MiB for a budget of ${heap}`);
     }
+    /*
+     * The worker's own thread is watched. It reads the manifests, and a crafted one holds it for hours: twenty thousand
+     * spaces where a version should be. Nothing on that thread could end it, so another does, and says so. A worker that
+     * only waits, for work or for its analysis thread, is left alone.
+     */
+    const watched = then => spawnSync(process.execPath, ['-e', `
+      require(${JSON.stringify(require.resolve('../apps/api/src/modules/uranus/application/scan-worker.ts'))}).watchMainThread(1500);
+      ${then}`], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGTERM' });
+    const held = watched(`const { pomPackages } = require(${JSON.stringify(require.resolve('../apps/api/src/modules/uranus/domain/ecosystems.ts'))});
+      pomPackages({ path: 'pom.xml', text: '<project><version>' + ' '.repeat(20000) + '<x></project>' });`);
+    assert.equal(held.signal, 'SIGKILL', `a held worker was not ended: ${held.stderr}`);
+    assert.match(held.stderr, /\{"event":"scan-worker-stalled","ms":1500\}/);
+    const waiting = watched(`setTimeout(() => process.stdout.write('still here'), 4000);`);
+    assert.deepEqual([waiting.status, waiting.stdout], [0, 'still here'], waiting.stderr);
     assert.deepEqual([memoryOf({ NV_SCAN_MEMORY_BYTES: '536870912' }), memoryOf({}), memoryOf({ NV_SCAN_MEMORY_BYTES: 'lots' }), memoryOf({ NV_SCAN_MEMORY_BYTES: '-1' })],
       [536870912, null, null, null]);
     assert.equal(scanBudget(-5).hardMs, afterTrace);
@@ -826,6 +841,62 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const stopping = broker({ componentsStatus: 409, componentsBody: { code: 'SCAN_STOPPED', reason: 'cancelled' } });
     assert.equal(await runOnce({ broker: stopping, worker: 'test-worker', log: () => {} }), 'stopped');
     assert(!stopping.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a scan stopped at its inventory publishes and ends nothing');
+  }
+
+  /*
+   * Waiver lines. The engine is given the text that was committed. Only on a line made to be slow to read is a directive
+   * that waives nothing unwritten, by a word of its own length, and the engine answers each line as it does the original.
+   */
+  {
+    const given = async text => (await brokerReader({ call: async () => ({ status: 200, body: { text } }) }, 's1', 'lease', COMMIT, {}).readBlob({ sha: sha(1) })).text;
+    /* A comment on a block's header, sixteen spaces deep: without them, the lines after it would be read as inside it. */
+    const nested = [
+      'import sqlite3', 'from flask import Flask, request', 'app = Flask(__name__)', "db = sqlite3.connect('x')", '', "@app.route('/find')", 'def find():',
+      "    name = request.args.get('name')", '    for part in range(2):', '        if part:', '            with db:',
+      '                if len(name) > 5:  # nv-audit-ignore SEC-009 -- reviewed', "                    name = 'fixed'",
+      `                db.execute("SELECT * FROM users WHERE name = '" + name + "'")`, "    return 'ok'", ''
+    ].join('\n');
+    assert.equal(await given(nested), nested, 'indentation is the program, and stays');
+    const python = broker({ files: { [sha(1)]: { path: 'src/app.py', text: nested } } });
+    assert.equal(await runOnce({ broker: python, worker: 'test-worker' }), 'published');
+    const injection = python.calls.find(call => call.path.endsWith('/publish')).body.findings.find(({ ruleId }) => ruleId === 'SEC-001');
+    assert.deepEqual([injection.line, injection.verdict], [14, 'confirmed'], 'a comment about another rule does not weaken what is found under it');
+
+    for (const [what, line] of Object.entries({
+      'a waiver aligned to the right': `f();${' '.repeat(60)}// nv-audit-ignore SEC-005 -- a demo`,
+      'one with many spaces of its own': `f(); // nv-audit-ignore SEC-005${' '.repeat(300)}-- a demo${' '.repeat(300)}`,
+      'a literal': `const pad = 'nv-audit-ignore  b'; const wide = '${' '.repeat(12)}';`,
+      'a reason that names the directive': `f(); // nv-audit-ignore SEC-005 -- see nv-audit-ignore in the guide${' '.repeat(40)}`
+    })) assert.equal(await given(`${line}\n`), `${line}\n`, `${what} is not touched`);
+
+    /* As the engine answers, on lines short enough to ask it: the same waiver or none, and nothing moved. */
+    const random = (state => () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; })(20261223);
+    const pick = list => list[Math.floor(random() * list.length)];
+    const pieces = ['nv-audit-ignore', 'nv-audit-ignore SEC-005', 'SEC-005', ' SEC-005, SEC-009', 'SEC-0051', '--', ':', '\u2014', '*/', '-->', '*', ',', 'x', 'why not', '\t', ' ', '  ', ' '.repeat(16), ' '.repeat(18), 'y'.repeat(198), 'z'.repeat(60)];
+    let waived = 0;
+    let unwritten = 0;
+    for (let n = 0; n < 20000; n += 1) {
+      const line = Array.from({ length: 1 + Math.floor(random() * 9) }, () => pick(pieces)).join('');
+      const read = await given(line);
+      const before = suppression([line], 1, 'SEC-005');
+      assert.deepEqual(suppression([read], 1, 'SEC-005'), before, JSON.stringify(line));
+      assert.equal(read.replaceAll('nv-audit-passed', 'nv-audit-ignore'), line, 'only the directive\'s own word');
+      waived += before ? 1 : 0;
+      unwritten += read === line ? 0 : 1;
+    }
+    assert(waived > 1000 && unwritten > 1000, `both kinds were asked: ${waived} waivers, ${unwritten} unwritten`);
+
+    /* And at once on the lines it is for: spaces by the thousand, directives by the thousand, and both. */
+    const slow = [`const token = Math.random(); // nv-audit-ignore SEC-005:${' '.repeat(5000)}*x`,
+      `const token = Math.random(); // ${`nv-audit-ignore SEC-005:${' '.repeat(15)}`.repeat(5000)}*x`,
+      `const token = Math.random(); // ${`nv-audit-ignore SEC-005:${' '.repeat(400)}*`.repeat(500)} nv-audit-ignore SEC-005 -- a demo`];
+    const held = broker({ files: { [sha(1)]: { path: 'src/token.js', text: `${slow.join('\n')}\n` } } });
+    const from = performance.now();
+    assert.equal(await runOnce({ broker: held, worker: 'test-worker' }), 'published');
+    const took = Math.round(performance.now() - from);
+    assert(took < 8000, `three lines held the worker for ${took} ms`);
+    const found = held.calls.find(call => call.path.endsWith('/publish')).body.findings.filter(({ ruleId }) => ruleId === 'SEC-005').map(({ line }) => line);
+    assert.deepEqual(found, [1, 2], 'the first two waive nothing, and the last one does');
   }
 
   console.log('scan worker tests passed');

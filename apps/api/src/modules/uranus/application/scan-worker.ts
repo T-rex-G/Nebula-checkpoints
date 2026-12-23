@@ -25,6 +25,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
+import { Worker } from 'node:worker_threads';
 import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
 import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
 import type { AuditTransport } from '../client/advisory-lookup.ts';
@@ -287,24 +288,59 @@ export const MAX_TEXTS_PER_QUERY = 100;
 /* The broker's answer to a batch whose blobs carry more than one batch may: nothing was reserved, so ask for fewer. */
 const BATCH_TOO_LARGE = 413;
 
-/* The reader Uranus reads through: the broker, and nothing else. */
-const WAIVER = 'nv-audit-ignore';
 /*
- * A released text as the scan reads it: on a line that names the waiver directive, a run of 16 or more spaces is one, and
- * a directive further than 512 characters from the line's end is unwritten: one waives only when it ends its line, and a
- * reason is at most 200. The pinned engine's expression for a waiver takes time that grows with the cube of such a run (800
- * spaces, 12 seconds), and starts again at each directive, so one committed line could hold this worker, and every scan
- * waiting for it, to the deadline. No other line is changed, and no line moves. "a                b" has a run of 16; "a  b"
- * has none.
- * https://regex101.com/?flavor=javascript&regex=%5Cs%7B16%2C%7D&testString=a%20%20b
+ * A released text as the scan reads it: as it was committed, but for one word on a line made to be slow to read. The pinned
+ * engine's expression for a waiver takes time that grows with the cube of the spaces after a directive (400 spaces, 8
+ * seconds) when the line is no waiver in the end, and it starts again at each directive, so one committed line could hold
+ * this worker to the deadline. Whether a directive waives is decided here in one pass. One that does not has no effect, so
+ * on such a line it is unwritten, with a word of its own length: the engine finds no waiver, as it would have, and at once.
+ * No character moves, and a waiver, however it is spaced, is left as it is.
  */
-const LONG_SPACE = /\s{16,}/g;
-/* "nv-audit-ignore" and 512 characters or more; not one that ends its line. https://regex101.com/?flavor=javascript&regex=nv-audit-ignore%28%3F%3D%5B%5E%5D%7B512%7D%29&testString=nv-audit-ignore%20SEC-005 */
-const FAR_WAIVER = /nv-audit-ignore(?=[^]{512})/g;
+const WAIVER = 'nv-audit-ignore';
 const UNWRITTEN = 'nv-audit-passed';
-const readLine = (line: string): string => (line.includes(WAIVER) ? line.replace(LONG_SPACE, ' ').replace(FAR_WAIVER, UNWRITTEN) : line);
+/* What a line has after its first directive when it may be slow: 16 spaces in a row, or more than 512 characters. "a  b" has neither. https://regex101.com/?flavor=javascript&regex=%5Cs%7B16%7D&testString=a%20%20b */
+const LONG_SPACE = /\s{16}/;
+const LONG_TAIL = 512;
+/* What the engine reads after a directive (domain/audit-text.ts): the rules, " SEC-005, SEC-009"; then, if a mark follows, a reason; then the comment's end. https://regex101.com/?flavor=javascript&regex=%5Cs%2B%5BA-Z%5D%7B3%7D-%5Cd%7B3%7D%28%3F%3A%5Cs*%2C%5Cs*%5BA-Z%5D%7B3%7D-%5Cd%7B3%7D%29*&testString=%20SEC-005%2C%20SEC-009 */
+const WAIVED_RULES = /\s+[A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*/y;
+const REASON_MARKS: readonly string[] = ['--', ':', '\u2014'];
+const COMMENT_ENDS: readonly string[] = ['', '*/', '-->'];
+const MAX_REASON = 200;
+/* A reason has room for 13 more directives: one with more after it on its line does not reach the line's end. */
+const LAST_DIRECTIVES = 14;
+
+function waives(after: string): boolean {
+  WAIVED_RULES.lastIndex = 0;
+  const rules = WAIVED_RULES.exec(after);
+  if (!rules) return false;
+  const rest = after.slice(rules[0].length);
+  return COMMENT_ENDS.some(end => {
+    const trimmed = rest.trimEnd();
+    if (!trimmed.endsWith(end)) return false;
+    const said = (end ? trimmed.slice(0, -end.length) : rest).trimStart();
+    if (!said) return true;
+    const mark = REASON_MARKS.find(each => said.startsWith(each));
+    if (!mark) return false;
+    const given = said.slice(mark.length);
+    const reason = given.trim();
+    /* Spaces alone after a mark are a reason of one space to the engine. */
+    return reason ? reason.length <= MAX_REASON && !reason.includes('*') : given.length > 0;
+  });
+}
+
+function readLine(line: string): string {
+  const at = line.indexOf(WAIVER);
+  if (at < 0 || (line.length - at <= LONG_TAIL && !LONG_SPACE.test(line.slice(at)))) return line;
+  const parts = line.split(WAIVER);
+  /* The engine takes the first directive that waives, with all that follows it. */
+  const from = Math.max(1, parts.length - LAST_DIRECTIVES);
+  const found = parts.findIndex((_, index) => index >= from && waives(parts.slice(index).join(WAIVER)));
+  const first = found < 0 ? parts.length : found;
+  return [parts.slice(0, first).join(UNWRITTEN), ...parts.slice(first)].join(WAIVER);
+}
 const readText = (text: string): string => (text.includes(WAIVER) ? text.split('\n').map(readLine).join('\n') : text);
 
+/* The reader Uranus reads through: the broker, and nothing else. */
 export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed, window?: ReadWindow): AuditReader {
   /* Each path's blob, as the tree listed it: a batch names blobs, never paths. */
   const shaOf = new Map<string, string>();
@@ -658,6 +694,28 @@ export function sizeAnalysisThreads(memoryBytes: number | null): void {
   setFlagsFromString(`--max-old-space-size=${analysisHeapMb(memoryBytes)}`);
 }
 
+/*
+ * The worker's own thread, watched. It reads the manifests, renews the lease, keeps the scan's time and hears a stop: a
+ * manifest made to be slow to read holds all of that, and every workspace's scans, for hours. A thread beside it hears from
+ * it every few seconds. After STALLED_MS of silence, past the lease and so past any use of the attempt, it says so and ends
+ * the process: the host starts another (scripts/genesis-host.js, sustain), and the plane gives a scan up after three.
+ */
+export const STALLED_MS = 90_000;
+const SIGN_OF_LIFE_MS = 5000;
+const WATCH = `
+  const { parentPort, workerData: ms } = require('node:worker_threads');
+  const end = () => {
+    try { require('node:fs').writeSync(2, JSON.stringify({ event: 'scan-worker-stalled', ms }) + '\\n'); } catch {}
+    process.kill(process.pid, 'SIGKILL');
+  };
+  let timer = setTimeout(end, ms);
+  parentPort.on('message', () => { clearTimeout(timer); timer = setTimeout(end, ms); });`;
+export function watchMainThread(ms: number = STALLED_MS): void {
+  const watcher = new Worker(WATCH, { eval: true, env: {}, workerData: ms });
+  watcher.unref();
+  setInterval(() => { watcher.postMessage(null); }, Math.min(SIGN_OF_LIFE_MS, ms / 3)).unref();
+}
+
 /* The process: one scan at a time, until it is told to stop. */
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const secretFile = env.NV_SCAN_WORKER_SECRET_FILE;
@@ -668,6 +726,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const quit = (): void => { running = false; };
   process.once('SIGTERM', quit);
   process.once('SIGINT', quit);
+  watchMainThread();
   const memoryBytes = memoryOf(env);
   sizeAnalysisThreads(memoryBytes);
   console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));

@@ -356,11 +356,13 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     const both = Array.from({ length: 20 }, () => `//registry.corp.example/:_authToken=${token} https://svc:${token}@registry.corp.example/ # nv-audit-ignore SCR-001`);
     const past = await read('web/.npmrc', `${both.join('\n')}\n\nregistry=https://svc:${token}@registry.corp.example/\n`);
     assert.equal(past.complete, false, 'a twenty-first place that only one of the two knows was not judged');
-    /* A directive that does not end its line within 512 characters is not read as one, by the engine or by the pass. */
+    /* A long directive is read as the engine reads it: one that names seventy more rules waives, and one with a reason too long to be one does not. */
     const rules = Array.from({ length: 70 }, (_, n) => `SEC-${100 + n}`).join(', ');
     for (const key of [lent('one asset'), null]) {
-      const far = await scan([plain, { path: 'config/far.env', text: `K=${stripe()} # nv-audit-ignore SCR-001, ${rules}\n` }], { key });
-      assert.equal(far.credentials.length, 1);
+      for (const [directive, listed] of [[`SCR-001, ${rules}`, 0], [`SCR-001, ${rules} -- ${'a'.repeat(201)}`, 1]]) {
+        const far = await scan([plain, { path: 'config/far.env', text: `K=${stripe()} # nv-audit-ignore ${directive}\n` }], { key });
+        assert.equal(far.credentials.length, listed, directive.slice(-12));
+      }
     }
   }
 

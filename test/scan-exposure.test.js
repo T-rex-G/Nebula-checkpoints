@@ -147,39 +147,34 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
   /* ---- A test file: what is made up is told from what has its issuer's form, and nothing is dropped without a word -------- */
   {
     const live = stripe();
+    const hex = length => crypto.randomBytes(length).toString('hex').slice(0, length);
+    const [begin, finish] = [`${'-----BEGIN'} PRIVATE KEY-----`, `${'-----END'} PRIVATE KEY-----`];
+    /* What is made up, or may well be: the last three are test-mode keys, which say so themselves, whatever the engine's catalogue rates their rules. */
     const madeUp = [
       ['ghp', 'x'.repeat(36)].join('_'), `${['sk', 'test'].join('_')}_${random(24)}`, `mysql://app:${random(16)}@localhost/app`,
-      `mysql://reports:${random(20)}@db.reports-host.example/app`, `${'-----BEGIN'} PRIVATE KEY-----\nMIIfixture\n${'-----END'} PRIVATE KEY-----`
+      `mysql://reports:${random(20)}@db.reports-host.example/app`, `${begin}\nMIIfixture\n${finish}`,
+      `${['shippo', 'test'].join('_')}_${hex(40)}`, `${['access', 'sandbox'].join('-')}-${crypto.randomUUID()}`, `${['FLWSECK', 'TEST'].join('_')}-${hex(32)}-X`
     ];
-    for (const value of madeUp) {
-      const quiet = await scan([plain, { path: 'test/a.js', text: `const made = \`${value}\`;\n` }]);
-      assert.deepEqual([quiet.credentials.length, quiet.secrets.inTestPaths, quiet.body.coverage.complete], [0, 1, true], `counted, and not listed: ${value.slice(0, 8)}`);
-      assert(quiet.limits.includes(SECRET_LIMITS.notListed));
-      unsaid(quiet.said, value.split('\n')[0].length > 30 ? value : value.slice(-20), 'one made up');
-    }
-    /* A test-mode key says so itself, whatever its catalogue rates the rule. */
-    const hex = length => crypto.randomBytes(length).toString('hex').slice(0, length);
-    for (const value of [`${['shippo', 'test'].join('_')}_${hex(40)}`, `${['access', 'sandbox'].join('-')}-${crypto.randomUUID()}`, `${['FLWSECK', 'TEST'].join('_')}-${hex(32)}-X`]) {
-      const sandboxed = await scan([plain, { path: 'test/pay.test.js', text: `const token = '${value}';\n` }]);
-      assert.deepEqual([sandboxed.credentials.length, sandboxed.secrets.inTestPaths], [0, 1], `a test-mode key is counted: ${value.slice(0, 11)}`);
-    }
     /* What is a key's own text, and what only stands beside its header. */
-    const listed = async (path, body) => { const { credentials, secrets } = await scan([plain, { path, text: body }]); return [credentials.length, secrets.inTestPaths]; };
-    const [begin, finish] = [`${'-----BEGIN'} PRIVATE KEY-----`, `${'-----END'} PRIVATE KEY-----`];
     const code = Array.from({ length: 10 }, (_, n) => `const thing${n} = load('../../apps/api/src/modules/uranus/application/scanexposurereader${n}');`).join('\n');
-    assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\nconst FOOT = '${finish}';\n`), [0, 1], 'code between a header and an end is no key');
-    assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\n${certificate}`), [0, 1], 'nor is a certificate after it');
-    assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\n`), [0, 1], 'nor a header with no end');
+    const bare = Buffer.from(`${'-----BEGIN'} OPENSSH PRIVATE KEY-----`).toString('base64');
+    const noKey = {
+      'test/code-between.js': `const HEAD = '${begin}';\n${code}\nconst FOOT = '${finish}';\n`, 'test/certificate-after.js': `const HEAD = '${begin}';\n${code}\n${certificate}`,
+      'test/no-end.js': `const HEAD = '${begin}';\n${code}\n`, 'test/header-in-base64.js': `const head = "${bare}";\n${code}\n`
+    };
     let blob;
     do blob = Buffer.concat([Buffer.from([0, 0, 0, 32]), crypto.randomBytes(32)]).toString('base64'); while (!/\d/.test(blob));
     const putty = `PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: deploy\nPublic-Lines: 2\n${random(64)}\n${random(16)}\nPrivate-Lines: 1\n${blob}\nPrivate-MAC: ${hex(64)}\n`;
-    assert.deepEqual(await listed('test/keys/deploy.ppk', putty), [1, 0], 'PuTTY\'s Ed25519 key is one line of 48');
     const ring = `-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${random(40_000).match(/.{1,64}/g).join('\n')}\n-----END PGP PRIVATE KEY BLOCK-----\n`;
-    assert.deepEqual(await listed('test/keys/ring.pem', ring), [1, 0], 'one whose end is out of reach');
     const quoted = Buffer.from(pem()).toString('base64').match(/.{1,76}/g).join('" +\n  "');
-    assert.deepEqual(await listed('test/key.js', `const key = "${quoted}";\n`), [1, 0], 'and one in base64, in quoted pieces');
-    const bare = Buffer.from(`${'-----BEGIN'} OPENSSH PRIVATE KEY-----`).toString('base64');
-    assert.deepEqual(await listed('test/key.js', `const head = "${bare}";\n${code}\n`), [0, 1], 'where a header alone is none');
+    /* PuTTY's key of one line of 48, one whose end is out of reach, and one in base64, in quoted pieces. */
+    const keys = { 'test/keys/deploy.ppk': putty, 'test/keys/ring.pem': ring, 'test/quoted.js': `const key = "${quoted}";\n` };
+    const filesOf = texts => Object.entries(texts).map(([path, body]) => ({ path, text: body }));
+    const told = await scan([plain, ...madeUp.map((value, n) => ({ path: `test/made-up-${n}.js`, text: `const made = \`${value}\`;\n` })), ...filesOf(noKey), ...filesOf(keys)]);
+    assert.deepEqual(told.credentials.map(({ path }) => path).sort(), Object.keys(keys).sort(), 'the keys are listed, and nothing else');
+    assert.deepEqual([told.secrets.inTestPaths, told.body.coverage.complete, told.limits.includes(SECRET_LIMITS.notListed)], [madeUp.length + Object.keys(noKey).length, true, true], 'the rest is counted, and said');
+    for (const value of madeUp) unsaid(told.said, value.split('\n')[0].length > 30 ? value : value.slice(-20), 'one made up');
+    for (const value of [blob, ring, quoted]) unsaid(told.said, value, 'a key in a test file');
     const clean = await scan([plain, { path: 'test/a.js', text: 'export const nothing = 1;\n' }]);
     assert(!clean.limits.includes(SECRET_LIMITS.notListed), 'with nothing set aside, nothing is said to be');
     const aside = await scan([plain, { path: 'test/a.js', text: `const key = '${live}'; // nv-audit-ignore SCR-001 -- revoked\n` }]);

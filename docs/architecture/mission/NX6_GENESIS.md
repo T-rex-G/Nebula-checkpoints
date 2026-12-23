@@ -1288,6 +1288,11 @@ profile, and on the last commit the unit programs, the static checks and the rel
 when it starts, under the other's feet, and the machine was loaded besides. The three parts they were in were run again
 whole, on `44f0ad3a`, each half in a checkout of its own, and pass. In CI each part has a machine of its own.
 
+**What CI found and this gate had not,** on the first push of it, `e3a46bd0`: one Rust test compared findings of one place
+in the order the database sorts text. The databases here sort by bytes; CI's image, which is the VPS profile's too, sorts
+by `en_US`, where a hyphen counts for less. The answer was right and only its order differed, so the test sorts what it
+compares. The whole Rust suite was then run here on that image, every program of it, and passes.
+
 ### 15.10 Owner decisions
 These replace the list in 14.7. None is taken by this branch. Each group waits for the one before it.
 

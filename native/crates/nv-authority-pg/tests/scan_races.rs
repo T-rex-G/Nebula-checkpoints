@@ -4094,11 +4094,13 @@ async fn a_credential_is_compared_only_under_its_own_scheme() -> Outcome {
             .iter()
             .map(|one| format!("{} {}", one.finding.finding_id, one.trend))
             .collect();
-        let gone: Vec<String> = standing
+        let mut gone: Vec<String> = standing
             .resolved
             .iter()
             .map(|one| format!("{} {}", one.finding_id, one.state))
             .collect();
+        // At one place they come in the database's own text order, which a hyphen moves from one locale to another.
+        gone.sort();
         Ok::<_, Failure>((tracked, gone))
     };
     let mut scan = async |n: u32, scheme: Option<&str>, ids: &[&str]| {

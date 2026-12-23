@@ -1460,13 +1460,14 @@ three seconds, and nothing sent off the machine. **It says nothing of the hosted
 - **Suspension is the fallback today.** The build that was live must not be started again: Node 26.15.0, and one committed
   line of 800 spaces holds its scan worker for ten seconds, growing with the cube of the spaces.
 - **A patched one exists as a local candidate, now a second one.** The first, `3b275d62`, had Node 26.15.1 in every pin and
-  that line bounded, but by collapsing spaces, which could weaken a finding (16.1). The second is two commits on it,
-  `55a38c89` and `b68ff72f`: the committed text is read, the three limits on strangers of 16.1, no worker of the earlier
-  profile, and no production start without the identity provider. No migration, grant, native file or engine digest
-  (`fe842418…`) differs. **The first is not to be used.**
-- **Shown for `b68ff72f`:** 443 unit programs; 16.4; the same archive twice, SHA-256
-  `74a4b8441b905edca5f6a054d405c450f849c221a9598e1c5932e66c9e8b090f`.
-- **Shown for the image built from it** (local digest `f6661ba7…`; another machine's will differ), read-only, as an
+  that line bounded, but by collapsing spaces, which could weaken a finding (16.1). It also kept `parse5` 7.3.0, which has
+  a high advisory (GHSA-wp8c-jm64-5g84) that nobody had said of it: no page it reads can reach the fault. The second is
+  three commits on it, up to `acb657e96d71867cfb55db818c1a189ead6bfa1f`: the committed text is read, the three limits on
+  strangers of 16.1, no worker of the earlier profile, no production start without the identity provider, and `parse5`
+  8.1.1. No migration, grant, native file or engine digest (`fe842418…`) differs. **The first is not to be used.**
+- **Shown for `acb657e9`:** 443 unit programs; 16.4; nothing known against its production packages on 23 December; the
+  same archive twice, SHA-256 `1b24f4737028d3aa3f579fa4bb1cbc1c4436f8ba095495447b1b6243774d79f4`.
+- **Shown for the image built from it** (local digest `f565853b…`; another machine's will differ), read-only, as an
   ordinary user, on a synthetic 042 database and a simulated GitHub, in a network that holds nothing else: Node 26.15.1
   inside; the worker is given no database, session or provider setting; the database sees its three roles only; sign in,
   connect, select, scan, findings, decision, webhook and disconnect in a browser; a scan cancelled; the container killed
@@ -1540,7 +1541,7 @@ The state of each legacy system, by its code, tests, CI job, evidence on the hos
 [NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).
 
 ### 16.8 Qualification
-**The evening's corrections** (16.1) were qualified on `75581306`, after which came only this paragraph. The whole local
+**The evening's corrections** (16.1) were qualified on `75581306`, after which came only this record. The whole local
 gate passes: the lines of the table below but the last two, with 462 unit programs and none failing alone, 388 and 241
 Rust tests on PostgreSQL 17 and 16, the way back on both with the second fallback, and the VPS profile on a Docker daemon.
 The browser's build is byte for byte the one of the table, so its 2,020 tests were not run again by hand; CI runs them.

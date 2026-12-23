@@ -179,6 +179,13 @@ function counts(extra) {
     'the development gate must include development dependencies');
 }
 
+/* Counts of the packages alone would read as a pass beside a runtime that is not patched, so the production pass gives none. */
+{
+  const result = runGate({ vulnerabilities: {}, metadata: { vulnerabilities: counts({}) } }, { args: ['--json'], runtime: CONTROL });
+  assert.deepEqual([result.code, result.stdout, result.invocations], [2, '', []]);
+  assert.match(result.stderr, /CONFIGURATION ERROR — --json is for --include-dev only/);
+}
+
 /* High and critical fail, and are named rather than merely counted. */
 for (const severity of ['high', 'critical']) {
   const result = runGate({

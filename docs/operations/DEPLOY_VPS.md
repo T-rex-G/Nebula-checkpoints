@@ -226,8 +226,9 @@ namespace. `app-net` loads it, and the app starts only once `app-net` is healthy
   which is an outage.
 - **Images.** Every base is pinned by digest. Once a month, and on any advisory that
   touches Node, Rust, Debian, PostgreSQL or Caddy, resolve the digests again. Record why,
-  rebuild, and deploy as in §7. CI asks about Node by itself, each time it runs
-  (`scripts/audit-production.js`), and about none of the others: read their advisories.
+  rebuild, and deploy as in §7. The self-audit asks about Node, the npm packages and the
+  Rust crates, and lists the others as unknown: read their advisories
+  ([SELF_AUDIT.md](SELF_AUDIT.md)).
 - **PostgreSQL.** A 17.x update is a new digest: back up (§5), then
   `docker compose up -d postgres`. A major version is a dump and restore into a new
   volume, planned on its own.

@@ -188,7 +188,9 @@ function readReleases(version, timeoutMs) {
   let index = null;
   try { index = JSON.parse(result.stdout); } catch { /* Not JSON: said below, as an index that does not name the version. */ }
   const later = laterSecurityReleases(version, index);
-  return later ? { ok: true, later } : { ok: false, reason: `the release index does not name ${version}` };
+  /* When the project last released anything, by which an old copy of the index is told. */
+  return later ? { ok: true, later, newest: index.map(release => String(release.date ?? '')).sort().at(-1) || null }
+    : { ok: false, reason: `the release index does not name ${version}` };
 }
 
 /* What a source answers, asked again as the settings say and never past the gate's one budget; or why it never did. */
@@ -221,8 +223,8 @@ const countsText = counts => Object.entries(counts)
   .map(([severity, count]) => `${count} ${severity}`)
   .join(', ');
 
-/* The pinned runtime, by both sources: what the registry counts against it when nothing is in the way, else null. */
-function auditRuntime(settings, deadline) {
+/* The pinned runtime, by both sources: what stands against it, or why one of them could not be asked. */
+function runtimeReport(settings, deadline) {
   const version = pinnedNode();
   const [control, advisories, releases] = [
     runControl,
@@ -230,15 +232,23 @@ function auditRuntime(settings, deadline) {
     timeoutMs => readReleases(version, timeoutMs)
   ].map(look => obtain(look, settings, deadline));
   const missing = [control, advisories, releases].find(answer => !answer.report);
-  if (missing) { unavailable(`Node ${version} runtime`, missing.failures); return null; }
+  if (missing) return { version, failures: missing.failures };
+  const { counts } = advisories.report;
   const found = [
-    ...(blockingCounts(advisories.report.counts).length ? Object.values(advisories.report.advisories)
+    ...(blockingCounts(counts).length ? Object.values(advisories.report.advisories)
       .flatMap(entry => (Array.isArray(entry.via) ? entry.via : []))
       .filter(advisory => advisory && BLOCKING_SEVERITIES.includes(advisory.severity))
       .map(advisory => `${advisory.severity}: ${advisory.title} (${advisory.url}), affected ${advisory.range}`) : []),
     ...releases.report.later.map(later => `security release ${later} is newer`)
   ];
-  if (!found.length && !blockingCounts(advisories.report.counts).length) return advisories.report.counts;
+  return { version, counts, found, blocked: found.length > 0 || blockingCounts(counts).length > 0, newest: releases.report.newest };
+}
+
+/* The same as the gate says it: what the registry counts against the runtime when nothing is in the way, else null. */
+function auditRuntime(settings, deadline) {
+  const { version, failures, counts, found, blocked } = runtimeReport(settings, deadline);
+  if (failures) { unavailable(`Node ${version} runtime`, failures); return null; }
+  if (!blocked) return counts;
   process.stderr.write(`runtime audit FAILED — the pinned Node ${version} is not patched\n${found.map(line => `  ${line}\n`).join('')}`);
   process.exitCode = 1;
   return null;
@@ -287,6 +297,8 @@ function parseOptions(args) {
   if (unknown.length || new Set(args).size !== args.length) {
     throw new TypeError(`unsupported audit option${unknown.length === 1 ? '' : 's'}: ${unknown.join(', ') || 'duplicate option'}`);
   }
+  /* The counts are of packages alone: beside a runtime that failed, they would read as a pass. scripts/self-audit.js says both in one answer. */
+  if (args.includes('--json') && !args.includes('--include-dev')) throw new TypeError('--json is for --include-dev only: the production pass also judges the runtime, which its counts do not name');
   return Object.freeze({
     includeDev: args.includes('--include-dev'),
     json: args.includes('--json')
@@ -347,10 +359,15 @@ if (require.main === module) main();
 
 module.exports = Object.freeze({
   runAudit,
+  runtimeReport,
+  obtain,
+  blockingCounts,
+  countsText,
   pinnedNode,
   laterSecurityReleases,
   parseOptions,
   auditSettings,
+  MAX_TOTAL_BUDGET_MS,
   BLOCKING_SEVERITIES,
   VULNERABILITY_COUNT_KEYS
 });

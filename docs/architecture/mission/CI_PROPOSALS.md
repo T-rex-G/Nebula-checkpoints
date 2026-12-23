@@ -116,11 +116,18 @@ produced. They wait for the owner's decision ([NX6 §3.5](NX6_GENESIS.md)).
    it again against the archive.
    *Assurance.* No spec stops running on any pull request. Only a check disappears,
    which is why the owner decides.
-6. **Run the audit every day**, by a schedule on `main`. CI asks about the packages and
-   the runtime only when something is pushed. An advisory that appears in a quiet week is
-   seen at the next push, and what is deployed meanwhile is not asked about at all.
-   *Assurance.* It adds a run and takes none away.
+6. **Run the audit every day**, by a schedule on `main`. **Prepared on 23 December 2026, not
+   active:** `.github/workflows/self-audit.yml` and `scripts/self-audit.js` are on the NX-6
+   branch, and GitHub runs a schedule from the default branch only. CI asks about the
+   packages and the runtime only when something is pushed. An advisory that appears in a
+   quiet week is seen at the next push, and what is deployed meanwhile is not asked about
+   at all.
+   *Assurance.* It adds a run and takes none away. It can read the repository and nothing
+   else, holds no secret and is no required check.
    *Why the owner decides.* It is a new trigger, and somebody has to receive its failure.
+   Merging the branch turns it on. To merge without it, leave the file out.
+   *After the merge.* [SELF_AUDIT.md](../../operations/SELF_AUDIT.md) says who is told, how to
+   prove the first run, and what to do when a run is missing.
 
 What stays in every case: the Uranus 3.0.0 ruleset digest
 `fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`, every test, the

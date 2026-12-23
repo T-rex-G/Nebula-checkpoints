@@ -17,7 +17,7 @@ import type { ReactElement, ReactNode } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, motionAllowed, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, motionAllowed, succeeded, useRecordAddress, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
@@ -747,7 +747,8 @@ function NoLongerListed({ standing }: { readonly standing: Standing }): ReactEle
 
 const keyOf = (finding: Tracked): string => `${finding.assetId}/${finding.findingId}`;
 /* From this width a finding opened stands beside the list (workspace.css says the same); below it, it is the page. */
-const SIDE_BY_SIDE = '(min-width: 1200px)';
+const sideBySide = (): boolean => window.matchMedia('(min-width: 1200px)').matches;
+const findingIn = (search: string): string | null => addressFilters(search).finding;
 
 export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope?: FindingsScope }): ReactElement {
   const send = useSend(deps);
@@ -757,15 +758,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   const [filters, setFilters] = useState<Filters>(start.filters);
   const [selected, setSelected] = useState<string | null>(start.finding);
   const opened = useRef(false);
-  useEffect(() => {
-    const search = filtersSearch(scope ? { ...filters, category: NO_FILTERS.category } : filters, selected);
-    if (search === window.location.search) return;
-    const address = `${window.location.pathname}${search}${window.location.hash}`;
-    /* On a narrow screen a finding opened from the list is a page of its own, so the system's back returns to the list. */
-    const opensPage = selected !== null && addressFilters(window.location.search).finding === null && !window.matchMedia(SIDE_BY_SIDE).matches;
-    if (opensPage) window.history.pushState(window.history.state, '', address);
-    else window.history.replaceState(window.history.state, '', address);
-  }, [filters, selected, scope]);
+  useRecordAddress(filtersSearch(scope ? { ...filters, category: NO_FILTERS.category } : filters, selected), selected, findingIn, sideBySide);
   /*
    * A finding opened: its detail brought into view under the top bar, gliding only for a reader who allows motion,
    * and its heading focused, so a screen reader says what opened. A decision reloads the list, not this. One opened by
@@ -774,8 +767,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   const ready = standing.kind === 'ready';
   useEffect(() => {
     if (!selected || !ready) return;
-    const wide = window.matchMedia(SIDE_BY_SIDE).matches;
-    if (!wide || !opened.current) document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() && opened.current ? 'smooth' : 'auto' });
+    if (!sideBySide() || !opened.current) document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() && opened.current ? 'smooth' : 'auto' });
     document.getElementById('wsFindingTitle')?.focus({ preventScroll: true });
     opened.current = true;
   }, [selected, ready]);

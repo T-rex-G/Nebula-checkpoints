@@ -13,7 +13,7 @@ import type { FormEvent, ReactElement, RefObject } from 'react';
 
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
-import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useReturn, useSend } from '../assets/AssetPages.tsx';
+import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import { siteInNeural } from '../neural/neural-address.ts';
@@ -29,8 +29,8 @@ import type { Challenge, CheckClass, HistoryPage, Method, PastAttempt, PolicyFie
 /* A site id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
 const MINTED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const namedSite = (): string | null => {
-  const value = new URLSearchParams(window.location.search).get('site');
+const siteIn = (search: string): string | null => {
+  const value = new URLSearchParams(search).get('site');
   return value && MINTED.test(value) ? value : null;
 };
 /* A browser's timer holds a signed 32-bit count of milliseconds: a longer wait would end at once. */
@@ -703,12 +703,12 @@ function Register({ first, open, onOpen, children }: { readonly first: boolean; 
 /* From this many sites, the list can be searched. */
 const SEARCHED_FROM = 10;
 /* From this width a site opened stands beside the list (workspace.css says the same); below it, it is the page. */
-const SIDE_BY_SIDE = '(min-width: 1200px)';
+const sideBySide = (): boolean => window.matchMedia('(min-width: 1200px)').matches;
 
 export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const list = useHeld(send, SITES_PATH, takeSites);
-  const [open, setOpen] = useState<string | null>(namedSite);
+  const [open, setOpen] = useState<string | null>(() => siteIn(window.location.search));
   const [query, setQuery] = useState('');
   const [said, setSaid] = useState('');
   const [registering, setRegistering] = useState(false);
@@ -730,14 +730,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
     returning.current = false;
     listHeading.current?.focus();
   }, [open]);
-  /* The site opened is kept in the address, without adding to history; but on a narrow screen it is a page of its own, so there the system's Back returns to the list. */
-  useEffect(() => {
-    const search = open ? `?site=${open}` : '';
-    if (search === window.location.search) return;
-    const address = `${window.location.pathname}${search}`;
-    if (open && namedSite() === null && !window.matchMedia(SIDE_BY_SIDE).matches) window.history.pushState(window.history.state, '', address);
-    else window.history.replaceState(window.history.state, '', address);
-  }, [open]);
+  useRecordAddress(open ? `?site=${open}` : '', open, siteIn, sideBySide);
 
   const { read } = list;
   const sites = read.kind === 'ready' ? read.value.sites : [];

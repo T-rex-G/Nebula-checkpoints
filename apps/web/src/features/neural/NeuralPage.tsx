@@ -18,7 +18,7 @@ import { flushSync } from 'react-dom';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Answer, Overview } from '../assets/assets-model.ts';
-import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, useHeld, useReturn, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, useHeld, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Held, Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { SCAN_STATES, SEVERITIES, categoryLabel, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
@@ -46,22 +46,7 @@ const takeSites = (answer: Answer | null): Loaded<SiteList> => readAnswer(answer
 const ALL = 'all';
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
-/*
- * What is shown, kept in the address without adding to history; but on a narrow screen a record opened takes the place
- * of the views, so there it is a step of its own and the system's Back returns to them.
- */
-function useAddress(search: string, node: string | null): void {
-  useEffect(() => {
-    if (search === window.location.search) return;
-    const address = `${window.location.pathname}${search}`;
-    const opensPage = node !== null && neuralAddress(window.location.search).node === null && !sideBySide();
-    /* Safari refuses an address changed a hundred times in a short while, as a held key can. The address then waits for the next change; the page goes on. */
-    try {
-      if (opensPage) window.history.pushState(window.history.state, '', address);
-      else window.history.replaceState(window.history.state, '', address);
-    } catch { /* As said above. */ }
-  }, [search, node]);
-}
+const nodeIn = (search: string): string | null => neuralAddress(search).node;
 
 /* What stands above the views while a record is in focus: what is shown of the rest, and the way back to all of it. */
 function FocusLine({ name, count, onLeave }: { readonly name: string; readonly count: number; readonly onLeave: () => void }): ReactElement {
@@ -278,7 +263,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     setWaiting([]);
   }, [hub, waiting, open]);
   const opened = waiting.length ? waiting : openedFor([...documents.keys()], [graph.nodes.find(one => one.id === toward)?.assetId, node?.assetId]);
-  useAddress(codeSearch({ view: chosenView, query, filters, opened, node: selected, toward }), selected);
+  useRecordAddress(codeSearch({ view: chosenView, query, filters, opened, node: selected, toward }), selected, nodeIn, sideBySide);
 
   const choose = useCallback((id: string) => {
     const next = graph.nodes.find(one => one.id === id);
@@ -433,7 +418,7 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
     return { nodes: within.nodes.filter(one => kept.has(one.id)), edges: within.edges.filter(edge => kept.has(edge.source) && kept.has(edge.target)) };
   }, [graph, visible, node]);
   const matches = useMemo(() => (query.trim() ? searchNodes(shown.nodes, query) : null), [shown, query]);
-  useAddress(assessmentsSearch({ view: chosenView, query, sites: filters, node: selected }), selected);
+  useRecordAddress(assessmentsSearch({ view: chosenView, query, sites: filters, node: selected }), selected, nodeIn, sideBySide);
   const choose = useCallback((id: string) => {
     const next = graph.nodes.find(one => one.id === id);
     setSelected(id);

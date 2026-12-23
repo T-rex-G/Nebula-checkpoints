@@ -37,7 +37,7 @@ import {
   GROUP_LABELS, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, documentTitle, explanation, navigationView, pagesOf, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
-import { AssetsPage, Callout, IntegrationsPage, StatusChip } from '../features/assets/AssetPages.tsx';
+import { AssetsPage, Callout, IntegrationsPage, StatusChip, ownWayBack } from '../features/assets/AssetPages.tsx';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
@@ -261,6 +261,7 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
   /* Back and forward. The account entry is not a page of the workspace: while it is open, it stands for the overview. */
   useEffect(() => {
     const moved = (): void => {
+      if (ownWayBack()) return;
       const to = addressWhenOpen(window.location.pathname, null);
       if (to) window.history.replaceState(null, '', to);
       setMenu(false);

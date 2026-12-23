@@ -2077,6 +2077,62 @@ for (const [served, features, elsewhere, neural, closed] of [
   });
 }
 
+/* Closing a record goes back over the step that opened it, so one Back after it leaves the page: on a phone at both widths, and on a desktop, where opening adds no step. */
+test('a record closed leaves no step behind for Back to cross', async ({ page }, info) => {
+  const phone = isPhone(info);
+  await openPopulated(page, '/workspace');
+  const steps = () => page.evaluate(() => window.history.length);
+  for (const width of phone ? [320, 390] : [null]) {
+    if (width) await page.setViewportSize({ width, height: 800 });
+    /* On a desktop the record stands beside the list: a finding's own row closes it, and Neural shows everything again. */
+    const finding = page.locator('[data-finding$="/f-key-website"]');
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const [address, row, close, gone] of [
+      ['/workspace/findings?severity=serious', finding, phone ? button('Back to the list') : finding, /finding=/],
+      ['/workspace/assets/sites', button('Open shop.example-fixture.com'), button('Close'), /site=/],
+      ['/workspace/neural?view=list', page.locator('.ws-neural-list button').filter({ hasText: /octo-owner\/payments-api/ }).first(), button(phone ? 'Back to the records' : 'Show everything'), /node=/]
+    ]) {
+      const what = `${address} at ${width ?? 'desktop'}`;
+      const shut = async () => {
+        /* Pressed twice in a hurry, it goes back once. */
+        if (phone) await close.evaluate(one => { one.click(); one.click(); });
+        else await close.click();
+        await expect(page).not.toHaveURL(gone);
+        await expect(row).toBeVisible();
+      };
+      await page.goto('/workspace');
+      await page.goto(address);
+      await expect(row).toBeVisible();
+      const before = await steps();
+      for (let time = 0; time < 2; time += 1) {
+        await row.click();
+        await expect(page).toHaveURL(gone);
+        await shut();
+        if (phone) {
+          await expect(address.endsWith('sites') ? page.getByRole('heading', { name: 'Your sites' }) : row).toBeFocused();
+          await expect(page.locator(':focus')).toBeInViewport();
+        }
+      }
+      expect(await steps(), `${what}: at most the way forward is kept`).toBe(before + (phone ? 1 : 0));
+      /* Forward opens it again, a reload keeps it, and closing it then goes back all the same. */
+      if (phone) {
+        await page.goForward();
+        await expect(page).toHaveURL(gone);
+        await page.reload();
+        await shut();
+      }
+      await page.goBack();
+      await expect(page, `${what}: one Back`).toHaveURL(/\/workspace$/);
+    }
+  }
+  /* A record the address named has no list of this visit before it: closing it shows the list in its place, and Back leaves. */
+  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page).toHaveURL(/\/workspace\/assets\/sites$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workspace$/);
+});
+
 test('domains & sites and the assessments neural reflow at 390 and 320 pixels', async ({ page }, info) => {
   test.skip(isPhone(info), 'the sizes are set here; once is enough');
   await page.emulateMedia({ reducedMotion: 'reduce' });

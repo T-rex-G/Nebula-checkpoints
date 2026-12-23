@@ -97,6 +97,42 @@ export function useReturn({ at, busy }: Pick<Held<unknown>, 'at' | 'busy'>, agai
   }, [at, busy, again]);
 }
 
+/*
+ * A list and the record opened from it, kept in the address without adding to history. On a narrow screen the record
+ * takes the list's place, so opening it there is a step of its own, marked as ours: the system's Back returns to the
+ * list, and closing the record goes back over the same step, or the next Back would show the list twice. A record the
+ * address named has no such step, and closing it rewrites the address. `recordIn` and `beside` are constant.
+ */
+let landing: (() => void) | null = null;
+/* Whether a Back the shell hears of is a record's own way back, which is not a move to another page: the page stays as it is drawn. Told once. */
+export function ownWayBack(): boolean {
+  const land = landing;
+  landing = null;
+  land?.();
+  return land !== null;
+}
+export function useRecordAddress(search: string, record: string | null, recordIn: (search: string) => string | null, beside: () => boolean): void {
+  const [landed, setLanded] = useState(0);
+  useEffect(() => () => { landing = null; }, []);
+  /* Read again on landing: what was chosen on the way is written over the list's address, not the record's. */
+  useEffect(() => {
+    if (landing || search === window.location.search) return;
+    const before = recordIn(window.location.search);
+    const state = window.history.state as { readonly opened?: boolean } | null;
+    if (before && !record && state?.opened) {
+      landing = () => { setLanded(count => count + 1); };
+      window.history.back();
+      return;
+    }
+    const address = `${window.location.pathname}${search}${window.location.hash}`;
+    /* Safari refuses an address changed a hundred times in a short while, as a held key can. The address then waits for the next change; the page goes on. */
+    try {
+      if (!before && record && !beside()) window.history.pushState({ opened: true }, '', address);
+      else window.history.replaceState(state, '', address);
+    } catch { /* As said above. */ }
+  }, [search, record, landed, recordIn, beside]);
+}
+
 /* One address read when the page opens and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
 export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
   const [held, setHeld] = useState<Held<T>>(UNREAD);

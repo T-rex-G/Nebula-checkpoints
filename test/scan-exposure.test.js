@@ -166,7 +166,7 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     /* What is a key's own text, and what only stands beside its header. */
     const listed = async (path, body) => { const { credentials, secrets } = await scan([plain, { path, text: body }]); return [credentials.length, secrets.inTestPaths]; };
     const [begin, finish] = [`${'-----BEGIN'} PRIVATE KEY-----`, `${'-----END'} PRIVATE KEY-----`];
-    const code = Array.from({ length: 10 }, (_, n) => `import { thing${n} } from '../../apps/api/src/modules/uranus/application/scanexposurereader${n}';`).join('\n');
+    const code = Array.from({ length: 10 }, (_, n) => `const thing${n} = load('../../apps/api/src/modules/uranus/application/scanexposurereader${n}');`).join('\n');
     assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\nconst FOOT = '${finish}';\n`), [0, 1], 'code between a header and an end is no key');
     assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\n${certificate}`), [0, 1], 'nor is a certificate after it');
     assert.deepEqual(await listed('test/pem.test.js', `const HEAD = '${begin}';\n${code}\n`), [0, 1], 'nor a header with no end');

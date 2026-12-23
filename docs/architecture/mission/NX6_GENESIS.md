@@ -1452,7 +1452,7 @@ A proposal. It needs groups 1 to 3 done, and an approval of its own.
    that a deploy may name a commit. It does **not** say whether a suspended service can be deployed first, so this expects
    that it cannot, and step 2 is what makes that safe.
 5. With the site's credential, read `/readyz`, which must name 055, and `/api/version`, whose `releaseTreeSha256` must be the
-   qualified release's (16.8). The commit is in the platform's own record of the deploy. No route names Node: the image
+   qualified release's, as the pull request gives it. The commit is in the platform's own record of the deploy. No route names Node: the image
    refuses to be built on another than the pinned one, and the build's log shows it. Anything else: suspend, keep what it
    said, and do not try again in a loop.
 6. Then the owner's own walk through the workspace, on a computer and on the iPhone.
@@ -1484,6 +1484,28 @@ They are records of their day and stay as they were. These sentences are no long
 
 The state of each legacy system, by its code, tests, CI job, evidence on the hosted service and switch, is in
 [NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).
+
+### 16.8 Qualification
+With Node 26.15.1, on `7addcdf4`. After it came one test (`09db8a1f`) and this section; that test, what reads it and the
+release were run again. CI and the archive's own qualification of the pushed commit are in the pull request.
+
+| What | Result |
+|---|---|
+| Unit | 462 programs. Two failed when run two at a time. One rewrites a file of the checkout for a moment while another reads it, which cannot happen in CI, where they run in turn; it passes alone. The other was a sample of code in a new test, read as an import by the archive's qualifier: corrected in `09db8a1f` |
+| Rust, on PostgreSQL 17 and 16 | 388 and 241 tests pass, none ignored, on the database images CI uses; clippy, format, licences and advisories pass. The run on 16 is by hand |
+| The prober under its kernel rules | passes with the release build, as CI's new step runs it |
+| Server on PostgreSQL 17 | migrations, resilience, several instances, exposure, history, governance, composition, restore and the compiled server pass |
+| Whole path (`native-slice`) | passes against a simulated GitHub |
+| Way back, on 17 and 16 | passes, with the patched fallback of 16.5 |
+| VPS profile on a Docker daemon | passes from this build's image, the daemon's restart and the way back among it |
+| Browser, Chromium | 2,112 tests: 2,020 pass and 92 are skipped, nearly all of them for the other screen size. None failed |
+| Audit | 23 December, 12:36 UTC: nothing blocking; 12 moderate advisories in development packages |
+
+**The second reading.** Four readers with no tool but reading looked for what this closure had broken or overstated, and
+others tried to refute them. Of 39 findings 37 stood and are corrected (`7addcdf4`). The ones that mattered: a nearly full
+day let a proof end whose record still stood; a one-line private key in a test file was called made up; a phone lost its
+place in a long list after a record was closed; the self-audit could believe a mirror about the packages; and the order
+of 16.6, as first written, would have been refused at the migration.
 
 ### 16.9 What is asked of the owner
 **First, and it has a date:** save the platform's raw logs from 17 to 22 December in storage of your own, if that is not

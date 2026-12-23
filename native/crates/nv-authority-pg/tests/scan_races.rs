@@ -4154,6 +4154,15 @@ async fn a_credential_is_compared_only_under_its_own_scheme() -> Outcome {
     // The first key again: its names are known, and nothing says the credential left.
     scan(6, Some(KEYED), &["c", "s2"]).await?;
     assert_eq!(read().await?.0, ["c persisting", "s2 first_reported"]);
+    // A pass that lists others than the last did: what both hold stands, and the rest is neither new nor gone.
+    scan(7, Some("xs1:0a1b2c3d:r4:e3:p2"), &["c", "s2", "s7"]).await?;
+    assert_eq!(
+        read().await?.0,
+        ["c persisting", "s2 persisting", "s7 first_reported"]
+    );
+    scan(8, Some("xs1:0a1b2c3d:r4:e3:p3"), &["c"]).await?;
+    let (_, gone) = read().await?;
+    assert!(gone.contains(&"s7 rules_changed".to_owned()), "{gone:?}");
     owner.close().await?;
     scratch.drop().await
 }

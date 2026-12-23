@@ -101,6 +101,8 @@ export interface Coverage {
   /* Coverage by class (NX-6): null for a scan published before it was counted. */
   readonly classes: readonly CoverageClass[] | null;
   readonly ineligible: Readonly<Record<string, number>> | null;
+  /* What looks like a credential and is not listed as a finding (ADR-120): null for a scan that was lent no key to name them. */
+  readonly secrets: { readonly waived: number; readonly inTestPaths: number } | null;
 }
 
 /* One class of the engine's selection, as the scanner counts it: how many of its files the tree holds, and how many it was given. The store holds the totals, not each class, to the broker's record. */
@@ -213,9 +215,12 @@ function readCoverage(one: unknown): Coverage | null {
     : null;
   if (classes !== undefined && (counted === null || counted.length !== Object.keys(classes as object).length)) return null;
   const reasons = isRecord(ineligible) && Object.values(ineligible).every(isCount) ? { ...ineligible } as Record<string, number> : null;
+  const { secrets } = one;
+  const setAside = isRecord(secrets) && isCount(secrets.waived) && isCount(secrets.inTestPaths) ? { waived: secrets.waived, inTestPaths: secrets.inTestPaths } : null;
+  if (secrets !== undefined && !setAside) return null;
   return {
     filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[],
-    classes: counted, ineligible: reasons
+    classes: counted, ineligible: reasons, secrets: setAside
   };
 }
 
@@ -684,16 +689,26 @@ const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   findings_truncated: 'Not every finding could be published: the least severe were held back.',
   secrets_truncated: 'The credential search of a file, or of the repository, stopped at its bound: there may be more credentials than are listed.',
   secrets_files_not_read: 'Some key files, such as .pem or .npmrc, were found by name and not searched for credentials.',
+  secrets_not_listed: 'Values that look like credentials were found and are not listed as findings.',
   analysis_time_limit: 'The data-flow trace stopped at its time limit: files it did not reach were checked against the rules only.',
   analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+/* The one limit that is no gap in what was read, with its numbers where the scan kept them. */
+const NOT_LISTED = 'secrets_not_listed';
+function notListedText({ secrets }: Coverage): string {
+  const parts = [
+    ...(secrets?.waived ? [`${secrets.waived} waived in the source`] : []),
+    ...(secrets?.inTestPaths ? [`${secrets.inTestPaths} in test files that may be made up`] : [])
+  ];
+  return parts.length ? `${limitText(NOT_LISTED).replace('.', ':')} ${joined(parts)}.` : limitText(NOT_LISTED);
+}
 /* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */
 const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
   skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
   unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked',
   dependency_advisories_incomplete: 'advisory check incomplete', findings_truncated: 'least severe findings held back',
-  secrets_truncated: 'credential search cut short', secrets_files_not_read: 'key files not searched'
+  secrets_truncated: 'credential search cut short', secrets_files_not_read: 'key files not searched', secrets_not_listed: 'credentials set aside'
 });
 export const limitShort = (limit: string): string => LIMIT_SHORT[limit] ?? limit.replaceAll('_', ' ');
 
@@ -733,7 +748,7 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const others = skipped.filter(([key]) => key !== NOT_ELIGIBLE && !UNREAD[key]);
   const unfollowed = others.map(([key, count]) => NOT_FOLLOWED[key]?.(count) ?? `${count} skipped as ${key}`);
   const notFollowed = others.length ? `${joined(unfollowed)} in the tree ${was(others.reduce((sum, [, count]) => sum + count, 0))} not followed.` : null;
-  const limits = coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limitText);
+  const limits = coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limit => (limit === NOT_LISTED ? notListedText(coverage) : limitText(limit)));
   if (isComplete(coverage) && !notFollowed) {
     return { complete: true, headline: 'Complete: every eligible file was read.', details: [counted, ...outside, ...limits] };
   }
@@ -774,6 +789,9 @@ export function resultSummary(detail: ScanDetail): string | null {
   const count = detail.findings.length;
   const complete = detail.coverage !== null && coverageStatement(detail.coverage).complete;
   if (count === 0) {
+    if (complete && detail.coverage?.limits.includes(NOT_LISTED)) {
+      return 'No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.';
+    }
     if (complete) return 'No findings. Every eligible file was read.';
     return detail.coverage === null
       ? 'No findings were reported, but coverage was not, so this is not a clean result.'

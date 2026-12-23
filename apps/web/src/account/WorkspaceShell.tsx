@@ -159,7 +159,7 @@ const SECRETS: FindingsScope = Object.freeze({
       <p className="ws-text ws-muted">Evidence is redacted: no credential's value is kept or shown. Earlier commits are not searched, and no secret is tried against its service to see whether it still works.</p>
     </>
   ),
-  none: 'No secret was found in the files the latest scans read. Code review says how much of each repository that was.'
+  none: 'No credential is listed from the files the latest scans read. One waived in the source, or in a test file and perhaps made up, is not listed here. Code review says how much of each repository was read, and what was set aside.'
 });
 const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),

@@ -21,7 +21,7 @@ const pem = () => crypto.generateKeyPairSync('ed25519').privateKey.export({ type
 /* A broker of the test's own. Files are {path, text} or {path, binary}, with a size of their own when it matters. */
 function broker(files, { key = lent('one asset'), budget = {}, heartbeat = 200, blobDelayMs = 0 } = {}) {
   const calls = [];
-  const shaOf = file => crypto.createHash('sha1').update(`${file.path}\0${file.text ?? 'binary'}`).digest('hex');
+  const shaOf = file => file.sha ?? crypto.createHash('sha1').update(`${file.path}\0${file.text ?? 'binary'}`).digest('hex');
   const bySha = new Map(files.map(file => [shaOf(file), file]));
   const contentOf = sha => { const file = bySha.get(sha); return typeof file?.text === 'string' ? { text: file.text } : { binary: true }; };
   return {
@@ -81,11 +81,12 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     { path: 'deploy/id_ed25519', text: deployKey },
     { path: 'web/.npmrc', text: `//registry.npmjs.org/:_authToken=${uuid}\n` },
     { path: 'android/release.keystore', binary: true },
+    /* In a test file, in the form its issuer gives real ones: a lead to look at, not a confirmed credential. */
+    { path: 'test/fixtures/keys.js', text: `export const key = '${tested}';\n` },
     /* None of these is a finding. */
     { path: 'deploy/chain.pem', text: certificate },
     { path: '.env.example', text: 'STRIPE_SECRET_KEY=\nTOKEN=your-token-here\n' },
     { path: 'config/local.yaml', text: `url: ${localUrl}\n` },
-    { path: 'test/fixtures/keys.js', text: `export const key = '${tested}';\n` },
     { path: 'test/fixtures/old.p12', binary: true },
     { path: 'src/demo.js', text: `// nv-audit-ignore SCR-001 -- a revoked key the demo shows\nexport const key = '${waived}';\n` },
     { path: 'docs/notes.md', text: `A key: ${stripe()}\n` }
@@ -99,15 +100,17 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     ['deploy/id_ed25519', 1, 'private-key'],
     ['deploy/secret.yaml', 3, 'stripe-live-key'],
     ['deploy/server.pem', 1, 'private-key'],
+    ['test/fixtures/keys.js', 1, 'stripe-live-key'],
     ['web/.npmrc', 1, 'npmrc-auth-token']
   ]);
+  const toValidate = ['android/release.keystore', 'test/fixtures/keys.js'];
   for (const { findingId, evidence, fix, verdict, path, category } of first.credentials) {
     assert.match(findingId, /^xs1-[0-9a-f]{64}$/, 'named by the keyed fingerprint');
     assert.equal(category, 'secrets');
     assert.deepEqual(Object.keys(evidence.secret).filter(name => !['rule', 'count', 'lines', 'encoding'].includes(name)), []);
     assert.match(fix, /^Revoke or replace the credential with its provider first/);
     assert.match(fix, /earlier commits, which this scan does not read/, 'the scan does not claim to have searched the history');
-    assert.equal(verdict, path === 'android/release.keystore' ? 'needs-validation' : 'confirmed');
+    assert.equal(verdict, toValidate.includes(path) ? 'needs-validation' : 'confirmed');
   }
   const byPath = Object.fromEntries(first.credentials.map(finding => [finding.path, finding]));
   assert.equal(byPath['deploy/secret.yaml'].evidence.secret.encoding, 'base64', 'the line shows no credential, so the evidence says how it was wrapped');
@@ -116,10 +119,15 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
   assert.match(byPath['android/release.keystore'].evidence.blocker, /was not opened/);
   assert(!first.held.read().includes('android/release.keystore'), 'a keystore is named, never read');
   assert(!first.held.read().includes('docs/notes.md'), 'nor is what the scan does not read said to be searched');
-  /* What the pass counted: twelve texts searched (not the two stores, nor the .md), one credential waived in the source, and two in test files. */
-  assert.deepEqual(first.secrets, { scheme: schemeOf(lent('any')), read: 12, truncated: 0, waived: 1, inTestPaths: 2, keyFiles: 4, keyFilesNotRead: 0 });
-  assert.match(first.secrets.scheme, /^xs1:0a1b2c3d:r\d+:e\d+:p\d+$/);
+  const inTest = byPath['test/fixtures/keys.js'];
+  assert.equal(inTest.severity, 'serious', 'held under a confirmed live key\'s severity until someone has looked');
+  assert.match(inTest.evidence.blocker, /^It is in a test file/);
+  assert.match(inTest.evidence.check, /If its issuer ever gave it out, replace it/);
+  /* What the pass counted: twelve texts searched (not the two stores, nor the .md), one credential waived in the source, and the store in a test directory. */
+  assert.deepEqual(first.secrets, { scheme: schemeOf(lent('any')), read: 12, truncated: 0, waived: 1, inTestPaths: 1, keyFiles: 4, keyFilesNotRead: 0 });
+  assert.match(first.secrets.scheme, /^xs1:0a1b2c3d:r\d+:e\d+:p2$/, 'a pass that lists others than the first did is another version, so nothing reads as new or gone between them');
   assert.equal(first.body.coverage.complete, true, JSON.stringify(first.body.coverage));
+  assert(first.limits.includes(SECRET_LIMITS.notListed), 'what was found and is not listed is said, and is no gap in what was read');
   for (const [what, value] of Object.entries({ token, wrapped, waived, tested, url, localUrl, uuid, serverKey, deployKey, key: lent('one asset').key })) unsaid(first.said, value, what);
 
   /* ---- The same credential is the same finding; another value, another file or another asset's key is not ------ */
@@ -135,6 +143,47 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
   assert(Object.keys(elsewhere).every(path => elsewhere[path] !== idsOf(first)[path]), 'under another asset\'s key nothing is named the same');
   const copied = await scan([...files, { path: 'config/copy.env', text: `STRIPE=${token}\n` }]);
   assert.notEqual(idsOf(copied)['config/copy.env'], idsOf(copied)['config/app.env'], 'the same credential in two files is two findings: each is decided on its own');
+
+  /* ---- A test file: what is made up is told from what has its issuer's form, and nothing is dropped without a word -------- */
+  {
+    const live = stripe();
+    const madeUp = [
+      ['ghp', 'x'.repeat(36)].join('_'), `${['sk', 'test'].join('_')}_${random(24)}`, `mysql://app:${random(16)}@localhost/app`,
+      `mysql://reports:${random(20)}@db.reports-host.example/app`, `${'-----BEGIN'} PRIVATE KEY-----\nMIIfixture\n${'-----END'} PRIVATE KEY-----`
+    ];
+    for (const value of madeUp) {
+      const quiet = await scan([plain, { path: 'test/a.js', text: `const made = \`${value}\`;\n` }]);
+      assert.deepEqual([quiet.credentials.length, quiet.secrets.inTestPaths, quiet.body.coverage.complete], [0, 1, true], `counted, and not listed: ${value.slice(0, 8)}`);
+      assert(quiet.limits.includes(SECRET_LIMITS.notListed));
+      unsaid(quiet.said, value.split('\n')[0].length > 30 ? value : value.slice(-20), 'one made up');
+    }
+    const clean = await scan([plain, { path: 'test/a.js', text: 'export const nothing = 1;\n' }]);
+    assert(!clean.limits.includes(SECRET_LIMITS.notListed), 'with nothing set aside, nothing is said to be');
+    const aside = await scan([plain, { path: 'test/a.js', text: `const key = '${live}'; // nv-audit-ignore SCR-001 -- revoked\n` }]);
+    assert.deepEqual([aside.credentials.length, aside.secrets.waived, aside.secrets.inTestPaths], [0, 1, 0], 'one its source waives is counted as waived there too');
+    /* The same value in the product and in its test, and one blob under both paths: each place is a finding of its own, and only the test's is in doubt. */
+    const [text, sha] = [`KEY=${live}\n`, 'd'.repeat(40)];
+    for (const both of [[{ path: 'config/a.env', text }, { path: 'test/a.env', text }], [{ path: 'config/a.env', text, sha }, { path: 'test/a.env', text, sha }]]) {
+      const twice = await scan([plain, ...both]);
+      assert.deepEqual(twice.credentials.map(({ path, verdict, severity }) => [path, verdict, severity]).sort(), [['config/a.env', 'confirmed', 'critical'], ['test/a.env', 'needs-validation', 'serious']]);
+      assert.equal(new Set(twice.credentials.map(finding => finding.findingId)).size, 2, 'a decision about one never covers the other');
+    }
+    const rotated = async value => (await scan([plain, { path: 'test/a.env', text: `KEY=${value}\n` }])).credentials[0].findingId;
+    assert.equal(await rotated(live), await rotated(live));
+    assert.notEqual(await rotated(live), await rotated(stripe()), 'a replaced one is another finding');
+    /* Key files are read there as anywhere, after the product's own, and one that could not be is said. */
+    const key = pem();
+    const certs = await scan([plain, { path: 'test/certs/server.pem', text: key }]);
+    assert.deepEqual(certs.credentials.map(({ path, verdict, evidence }) => [path, verdict, evidence.secret.rule]), [['test/certs/server.pem', 'needs-validation', 'private-key']]);
+    unsaid(certs.said, key, 'a key in a test directory');
+    const unread = await scan([plain, { path: 'test/certs/server.key', binary: true }]);
+    assert.deepEqual([unread.secrets.keyFilesNotRead, unread.body.coverage.complete], [1, false]);
+    const crowded = await scan([plain, ...['a', 'b'].map(name => ({ path: `test/${name}.pem`, text: pem() })), { path: 'z/server.pem', text: pem() }], { budget: { remainingFiles: 10 } });
+    assert.deepEqual([crowded.credentials.map(({ path }) => path), crowded.secrets.keyFilesNotRead], [['z/server.pem'], 2], 'the product\'s are read first');
+    /* A search cut short there leaves the scan incomplete too: what it lists may not be all there is. */
+    const dump = await scan([plain, { path: 'test/fixtures/dump.js', text: Array.from({ length: MAX_CANDIDATES_PER_FILE + 1 }, (_, n) => `const k${n} = '${stripe()}';`).join('\n') }]);
+    assert.deepEqual([dump.secrets.truncated, dump.body.coverage.complete, dump.limits.includes(SECRET_LIMITS.truncated)], [1, false, true]);
+  }
 
   /* ---- Places: one finding a credential, however often it stands ------------------------------- */
   {

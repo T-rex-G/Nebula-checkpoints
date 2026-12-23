@@ -20,7 +20,7 @@ import { setImmediate as breathe } from 'node:timers/promises';
 import { isUtf8 } from 'node:buffer';
 import { isSha256Hex } from '../../../../../../packages/contracts/src/ids.ts';
 import {
-  DETECTION_ENGINE_VERSION, MAX_CANDIDATES_PER_FILE, MAX_MATCHES_PER_FILE, MAX_OCCURRENCES_PER_CANDIDATE, RULES_VERSION, detectInPath, detectInText, fingerprintFor,
+  DETECTION_ENGINE_VERSION, MAX_CANDIDATES_PER_FILE, MAX_MATCHES_PER_FILE, MAX_OCCURRENCES_PER_CANDIDATE, RULES_VERSION, detectInPath, detectInText, fingerprintFor, plausibleSecret,
   type DetectedCandidate, type DetectionResult, type Location
 } from '../../quasar/domain.ts';
 import { EXCLUDED_DIR, EXCLUDED_FILE, LIMITS, baseName, extensionOf, isTestPath, type AuditLimits } from '../domain/audit-files.ts';
@@ -52,9 +52,10 @@ export function exposureOf(claim: Readonly<Record<string, unknown>>): ExposureKe
 /*
  * The scheme a scan's credentials are named and found under: this key, these detectors, and which files the pass reads. Two
  * scans compare only under one scheme (nv-authority-pg findings.rs), so a new detector or another key never reads as a
- * credential fixed. A pass that reads other files is another PASS_VERSION.
+ * credential fixed. A pass that reads other files, or lists others, is another PASS_VERSION: the second lists what test
+ * files hold in its issuer's form, and reads their key files.
  */
-const PASS_VERSION = 1;
+const PASS_VERSION = 2;
 export const schemeOf = ({ keyId }: ExposureKey): string => `xs1:${keyId}:r${RULES_VERSION}:e${DETECTION_ENGINE_VERSION}:p${PASS_VERSION}`;
 /* The fingerprint's own versions stay 1 whatever the detectors' are: a decision about a credential outlives an update of them. */
 const FINGERPRINT_VERSION = 1;
@@ -91,14 +92,15 @@ export interface SecretCoverage {
   /* Files searched, and files whose credentials were not all found or kept: past the detectors' bounds, or this pass's. */
   readonly read: number;
   readonly truncated: number;
-  /* Credentials the source itself waives (nv-audit-ignore), and those in test files: neither is a finding. */
+  /* What is not a finding: credentials the source itself waives (nv-audit-ignore), and those in test files that may be made up, or a store there, known by name only. */
   readonly waived: number;
   readonly inTestPaths: number;
   /* Key files read, and those that were not: past the share, past the time, or not text. */
   readonly keyFiles: number;
   readonly keyFilesNotRead: number;
 }
-export const SECRET_LIMITS = Object.freeze({ truncated: 'secrets_truncated', notRead: 'secrets_files_not_read' } as const);
+/* The last is no gap in what was read: something that looks like a credential was found and is counted, not listed. */
+export const SECRET_LIMITS = Object.freeze({ truncated: 'secrets_truncated', notRead: 'secrets_files_not_read', notListed: 'secrets_not_listed' } as const);
 
 interface Entry {
   readonly path: string;
@@ -122,11 +124,12 @@ const within = (entries: readonly Entry[], share: Share): string[] => entries.re
 /*
  * The engine's own judgement of a credential (audit-secrets.ts): its severity and kind in words, and nothing for a
  * connection string to the machine itself. The engine asks that of the whole line a URL stands on; here it is asked of
- * the credential's own address, so another URL beside it, or a package named @redis/client, decides nothing.
+ * the credential's own address, so another URL beside it, or a package named @redis/client, decides nothing. It is not told
+ * the path, for it judges nothing in a test file; this pass does (`telling`).
  */
 const FIRST_PLACE: readonly Location[] = Object.freeze([Object.freeze({ line: 1, column: 1 })]);
-function hitsOf(path: string, candidate: DetectedCandidate, address = ''): SecretHit[] {
-  const file = { path, text: address, ext: extensionOf(path), base: baseName(path) };
+function hitsOf(candidate: DetectedCandidate, address = ''): SecretHit[] {
+  const file = { path: '', text: address, ext: '', base: '' };
   const [hit] = secretFindings(file, { ...AUDIT_PORTS, detectSecrets: () => [{ ...candidate, occurrences: FIRST_PLACE }] });
   return hit ? candidate.occurrences.map(({ line }) => ({ ...hit, line })) : [];
 }
@@ -164,7 +167,7 @@ function detect(text: string): Pick<DetectionResult, 'candidates' | 'truncated'>
  * header, the same for every key. So the credential is read from the file, from where the match starts to where its writer
  * ended it. `named` is what the finding's name is made from; `bare` is the credential alone, by which two detectors that
  * know one credential name it once; `address` is a URL's host, by which one to this machine is told; `more` says there may
- * be another credential here that was not named.
+ * be another credential here that was not named; `hollow` says a key's header stands with no key after it.
  * Where the end cannot be told, the name takes in the text that follows. An edit there asks for a decision again; a name
  * made from less would give a new credential the decision made about the old one.
  */
@@ -173,6 +176,7 @@ interface Held {
   readonly bare: string;
   readonly address?: string;
   readonly more?: boolean;
+  readonly hollow?: boolean;
 }
 /* The text at a match, and, for one found inside base64, the file from the encoded run on. */
 type Read = (text: string, beyond: string) => readonly Held[];
@@ -244,13 +248,15 @@ const WRITTEN_BREAK = /\\[nrt]/g;
 /* What is not the key's own base64: spaces, quotes, dashes. https://regex101.com/?flavor=javascript&regex=%5B%5EA-Za-z0-9%2B%2F%3D%5D%2B&testString=MII%20E */
 const NOT_KEY = /[^A-Za-z0-9+/=]+/g;
 const lettersOf = (text: string): string => text.replace(WRITTEN_BREAK, '').replace(NOT_KEY, '');
+/* The base64 of the shortest private key there is, an Ed25519 one, is 64 letters. */
+const SHORTEST_KEY = 64;
 /* A key's header and all that follows it to its end; with no end in reach, all that is in reach. */
 const ofKey: Read = (text, beyond) => {
   const near = text.slice(0, KEY_TEXT);
   const end = KEY_END.exec(near);
-  const body = near.slice(0, end?.index).split('Private-Lines:').at(-1) ?? '';
-  const named = `${lettersOf(body)}\n${end ? '' : lettersOf(beyond.slice(0, KEY_TEXT))}`;
-  return [{ named, bare: named }];
+  const body = lettersOf(near.slice(0, end?.index).split('Private-Lines:').at(-1) ?? '');
+  const named = `${body}\n${end ? '' : lettersOf(beyond.slice(0, KEY_TEXT))}`;
+  return [{ named, bare: named, hollow: !end || body.length < SHORTEST_KEY }];
 };
 const READ: ReadonlyMap<string, Read> = new Map<string, Read>([
   [WEB_URL, ofUrls], ['database-url-password', text => [ofUrl(text)]], ['contextual-provider-secret', text => [ofVariable(text)]],
@@ -320,6 +326,21 @@ function credentialsOf(candidates: readonly DetectedCandidate[], lines: readonly
   }, new Map()).values()];
 }
 
+/*
+ * Made-up credentials are common in test files, and so are real ones. What is listed from there is what tells of itself: a
+ * value in the form its issuer gives real ones that is no known placeholder, or a whole private key, whose random letters
+ * are not asked for a placeholder's words, for one key in a thousand has them by chance. The rest is counted: a test-mode
+ * or public key (the engine calls it a warning), an address of the machine itself, a header with no key after it, and what
+ * has no issuer's form, a password in a URL, a named variable or a Docker login.
+ */
+const telling = ({ rule, bare, hollow }: Credential, hit: SecretHit | undefined): boolean => hit !== undefined && hit.severity !== 'warning'
+  && (HEADERS.has(rule) ? !hollow : !READ.has(rule) && plausibleSecret(bare));
+const IN_TEST = Object.freeze({
+  verdict: 'needs-validation', evidence: 'pattern',
+  blocker: 'It is in a test file, where made-up credentials are common. It has the form its issuer gives real ones and is no known placeholder, so the text alone cannot say which it is. Its severity is held at serious until someone has looked.',
+  check: 'Find where the value came from. If its issuer ever gave it out, replace it: a test file is as readable as any other. If it was made up for the test, mark this a false positive, or waive the line with a reason.'
+});
+
 /* Lines end as the detectors count them (exposure-detection.ts createLocator): "a\r\nb\rc" is three. https://regex101.com/?flavor=javascript&regex=%5Cr%5Cn%7C%5Cr%7C%5Cn&testString=a */
 const LINE_END = /\r\n|\r|\n/;
 
@@ -367,7 +388,9 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
   /* One credential of one file: its places, less those the source waives and those that are no exposure. */
   const keep = (path: string, isWaived: (line: number) => boolean, credential: Credential): Record<string, unknown>[] => {
     const { rule, named, occurrences, occurrenceCount, truncated, decodedFrom } = credential;
-    const hits = hitsOf(path, credential, credential.address);
+    const tested = isTestPath(path);
+    const hits = hitsOf(credential, credential.address);
+    if (tested && !telling(credential, hits[0])) { counts.inTestPaths += 1; return []; }
     const standing = hits.filter(hit => !isWaived(hit.line));
     const [first] = standing;
     if (!first) {
@@ -378,11 +401,11 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
     }
     const at = [...new Set(standing.map(hit => hit.line))].sort((a, b) => a - b);
     const without = occurrences.length - standing.length;
-    return [finding(path, named, first, at[0] ?? null, {
+    return [finding(path, named, tested ? { ...first, severity: 'serious' } : first, at[0] ?? null, {
       /* Past the places named, a count is only of matches: where some place does not stand, those are not counted. */
       rule, count: truncated && without ? standing.length : occurrenceCount - without, lines: at,
       ...(truncated ? { truncated } : {}), ...(decodedFrom ? { encoding: decodedFrom } : {})
-    })];
+    }, tested ? IN_TEST : {})];
   };
 
   /* One released text. It yields to the event loop when done, so the lease's renewals keep their time. */
@@ -392,18 +415,15 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
     const { candidates, truncated } = detect(text);
     const lines = candidates.length ? text.split(LINE_END) : [];
     const credentials = credentialsOf(candidates, lines);
-    if (isTestPath(path)) counts.inTestPaths += credentials.length;
-    else {
-      if (truncated || credentials.some(({ more }) => more)) cut.add(path);
-      /* Each line is read for a waiver once, however many credentials stand on it. */
-      const waived = new Map<number, boolean>();
-      const isWaived = (line: number): boolean => {
-        const known = waived.get(line) ?? Boolean(suppression(lines, line, SECRET_RULE));
-        waived.set(line, known);
-        return known;
-      };
-      record(path, credentials.flatMap(credential => keep(path, isWaived, credential)));
-    }
+    if (truncated || credentials.some(({ more }) => more)) cut.add(path);
+    /* Each line is read for a waiver once, however many credentials stand on it. */
+    const waived = new Map<number, boolean>();
+    const isWaived = (line: number): boolean => {
+      const known = waived.get(line) ?? Boolean(suppression(lines, line, SECRET_RULE));
+      waived.set(line, known);
+      return known;
+    };
+    record(path, credentials.flatMap(credential => keep(path, isWaived, credential)));
     await breathe();
   };
   const searchAll = (texts: readonly (readonly [string, unknown])[]): Promise<void> => texts.reduce(async (before: Promise<void>, [path, text]) => {
@@ -415,13 +435,13 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
   const name = ({ path, sha }: Entry): void => detectInPath({ path, sha }).candidates.forEach(candidate => {
     stores.add(path);
     if (isTestPath(path)) { counts.inTestPaths += 1; return; }
-    const [hit] = hitsOf(path, candidate);
+    const [hit] = hitsOf(candidate);
     if (hit) record(path, [finding(path, candidate.secret, hit, null, { rule: candidate.rule, count: 1, lines: [] }, NOT_OPENED)]);
   });
 
-  /* The key files, first: the share of the budget is theirs, and nothing the engine reads is later for it. */
+  /* The key files, first: the share of the budget is theirs, and nothing the engine reads is later for it. The product's come before those of its tests. */
   const keyFiles = async (entries: readonly Entry[], read: (paths: string[]) => Promise<ReadonlyMap<string, { readonly text?: unknown }>>): Promise<void> => {
-    const wanted = entries.filter(entry => holdsKeys(entry) && !isTestPath(entry.path)).sort(byPath);
+    const wanted = entries.filter(holdsKeys).sort((a, b) => Number(isTestPath(a.path)) - Number(isTestPath(b.path)) || byPath(a, b));
     const paths = late() ? [] : within(wanted.filter(readable), share);
     const texts = paths.length ? await read(paths) : new Map<string, { readonly text?: unknown }>();
     await searchAll([...texts].map(([path, blob]) => [path, blob.text] as const));
@@ -462,8 +482,9 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
     },
     account: coverage => {
       const stopped = [...(cut.size ? [SECRET_LIMITS.truncated] : []), ...(counts.keyFilesNotRead ? [SECRET_LIMITS.notRead] : [])];
+      const setAside = counts.waived + counts.inTestPaths ? [SECRET_LIMITS.notListed] : [];
       return {
-        ...coverage, complete: coverage.complete && !stopped.length, limits: [...coverage.limits, ...stopped],
+        ...coverage, complete: coverage.complete && !stopped.length, limits: [...coverage.limits, ...stopped, ...setAside],
         secrets: { scheme: schemeOf(lent), read: searched.size, truncated: cut.size, ...counts }
       };
     }

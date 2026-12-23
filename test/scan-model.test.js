@@ -45,8 +45,8 @@ assert.deepEqual(readScans({ scans: [] }), []);
 for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }
-/* As read: coverage published before it was counted by class has no classes. */
-const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null });
+/* As read: coverage published before it was counted by class has no classes, and one of a scan with no key for credentials no count of them. */
+const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null, secrets: null });
 assert.deepEqual(readScanDetail(detail()), { ...detail(), coverage: read(), broker: null }, 'a scan published before the broker kept its record has none');
 const classed = readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: 2, released: 1 } }, ineligible: { excluded: 3 } } })).coverage;
 assert.deepEqual([classed.classes, classed.ineligible], [[{ name: 'application_source', inTree: 2, released: 1 }], { excluded: 3 }], 'coverage by class is read');
@@ -161,6 +161,18 @@ assert.deepEqual(coverageStatement(partial), {
   headline: 'Incomplete: 15 files were not analysed because 2 were too large to read, 12 were past the scan\'s file budget and 1 could not be read.',
   details: ['65 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
 });
+/* Credentials found and set aside are said, with their numbers where the scan kept them, and an empty list is not called clean for them. */
+{
+  const setAside = coverage({ limits: ['secrets_not_listed'], secrets: { scheme: 'xs1:0a1b2c3d:r4:e3:p2', read: 9, truncated: 0, waived: 1, inTestPaths: 2, keyFiles: 0, keyFilesNotRead: 0 } });
+  const aside = readScanDetail(detail({ coverage: setAside }));
+  assert.deepEqual(aside.coverage.secrets, { waived: 1, inTestPaths: 2 });
+  const said = coverageStatement(aside.coverage);
+  assert.equal(said.complete, true, 'nothing was left unread');
+  assert.equal(said.details.at(-1), 'Values that look like credentials were found and are not listed as findings: 1 waived in the source and 2 in test files that may be made up.');
+  assert.equal(resultSummary(aside), 'No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.');
+  assert.match(coverageStatement(coverage({ limits: ['secrets_not_listed'] })).details.at(-1), /^Values that look like credentials were found and are not listed as findings\.$/);
+  assert.equal(readScanDetail(detail({ coverage: { ...setAside, secrets: { waived: -1 } } })), null, 'counts that are none refuse the scan');
+}
 /* A scan whose time ran short publishes what it read: the rest said as unread for time, never as not followed. */
 assert.equal(coverageStatement(coverage({ read: 70, skipped: { budget: 4, time_budget: 6 }, complete: false, limits: ['skipped_budget', 'skipped_time_budget'] })).headline,
   'Incomplete: 10 files were not analysed because 4 were past the scan\'s file budget and 6 were left unread when the scan\'s time ran short.');

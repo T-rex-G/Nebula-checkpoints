@@ -153,26 +153,34 @@ async function main() {
       await h.settle('query', nothing);
       assert.deepStrictEqual(swept().slice(4), [['nv_single_use_guards', [RETENTION_BATCH]]]);
       await h.settle('query', nothing);
-      assert.strictEqual(swept().length, 5, 'events and sessions past retention, idempotency keys past their day, and account sessions and guards past their end');
-      assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true], [60 * 1000, true]], 'the sweep and the look at a ready store');
+      assert.deepStrictEqual(swept().slice(5), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
+      await h.settle('query', nothing);
+      assert.strictEqual(swept().length, 6, 'events and sessions past retention, idempotency keys past their day, account sessions and guards past their end, and closed counters');
+      assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true], [10 * 60 * 1000, true], [60 * 1000, true]],
+        'the sweep, the counters\' own, and the look at a ready store');
       assert.strictEqual(h.readyCalls(), 1);
       assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
       assert.strictEqual(world.logs.filter(entry => entry[0] === 'log').length, 2, 'a round with no backlog says nothing');
 
       /* The timer runs the upkeep again. A table with a backlog is swept until a statement finds less than a batch, and the log says so. */
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 6);
+      assert.strictEqual(swept().length, 7);
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 6, 'a round that finds the last one still running leaves it to finish');
+      world.timers[1].callback();
+      assert.strictEqual(swept().length, 7, 'a round that finds the last one still running leaves it to finish');
       await h.settle('query', { rows: [{ found: RETENTION_BATCH, removed: RETENTION_BATCH }] });
-      assert.deepStrictEqual(swept().slice(6), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
+      assert.deepStrictEqual(swept().slice(7), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
       await h.settle('query', { rows: [{ found: 12, removed: 12 }] });
-      assert.deepStrictEqual(swept().slice(7), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      assert.deepStrictEqual(swept().slice(8), [['nv_sessions', [RETENTION_BATCH, 35]]]);
       const backlog = world.logs.filter(entry => entry[0] === 'log').map(json).at(-1);
       assert.deepStrictEqual({ ...backlog, t: undefined }, { t: undefined, event: 'database-retention-backlog', table: 'nv_intelligence_events', removed: RETENTION_BATCH + 12, statements: 2 });
-      for (let rest = 0; rest < 4; rest += 1) await h.settle('query', nothing);
+      for (let rest = 0; rest < 5; rest += 1) await h.settle('query', nothing);
+      /* The counters' own round, between two of the others, asks for nothing else. */
+      world.timers[1].callback();
+      await h.settle('query', nothing);
+      assert.deepStrictEqual(swept().slice(13), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 12, 'and the round after a finished one runs');
+      assert.strictEqual(swept().length, 15, 'and the round after a finished one runs');
       assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');
       assert.strictEqual(calls.filter(call => call[0] === 'open-background').length, 1, 'one background pool, however many rounds');
     }
@@ -194,6 +202,7 @@ async function main() {
       assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions']);
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
       assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions', 'nv_single_use_guards']);
+      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
     }
 
@@ -262,7 +271,7 @@ async function main() {
       assert.strictEqual(await third, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
       assert.strictEqual(h.readyCalls(), 1);
-      assert.strictEqual(world.timers.length, 2, 'upkeep starts with readiness');
+      assert.strictEqual(world.timers.length, 3, 'upkeep starts with readiness');
       assert.strictEqual(h.lifecycle.ready(), third, 'a ready store is not asked again');
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1], ['release', 2], ['release', 3]], 'each look gives its client back');
       assert(!h.calls.some(call => call[0] === 'run'), 'looking again never migrates');
@@ -307,7 +316,7 @@ async function main() {
       assert.strictEqual(await second, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
       assert.deepStrictEqual(said().at(-1), { t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: [], missing: ['UPDATE on nv_sessions'] });
-      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 2]);
+      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 3]);
 
       /* A development or test server, which may run as the owner, says the excess and is ready: only production refuses it. */
       reset();
@@ -530,7 +539,7 @@ async function main() {
         h.lifecycle.invalidate();
         world.now += 15000;
       }
-      assert.strictEqual(world.timers.length, 2);
+      assert.strictEqual(world.timers.length, 3);
       assert.strictEqual(h.calls.filter(call => call[0] === 'query').length, 1, 'one sweep, on its first statement');
       assert.strictEqual(h.readyCalls(), 2, 'the ready hook is told each time; what it starts, it starts once');
       assert.strictEqual(h.lifecycle.pool(), h.lifecycle.pool());
@@ -575,14 +584,15 @@ async function main() {
       assert.strictEqual(state(h.lifecycle), 'connected', 'a look that fails is no mismatch');
       assert.strictEqual(await h.lifecycle.ready(), true);
 
-      world.timers[1].callback();
-      world.timers[1].callback();
+      const again = world.timers.find(timer => timer.ms === 60 * 1000);
+      again.callback();
+      again.callback();
       assert.strictEqual(looks(), 4, 'one look at a time');
       h.lifecycle.invalidate('unavailable');
       await h.settle('background-connect', { id: 'late', release() {} });
       await h.settle('verify', { ...matching, ok: false, unknown: ['024_next'] });
       assert.strictEqual(state(h.lifecycle), 'unavailable', 'a store lost meanwhile is not judged by it');
-      world.timers[1].callback();
+      again.callback();
       assert.strictEqual(looks(), 4, 'a store that is not ready is for ready() to look at');
 
       world.now += 15000;
@@ -599,7 +609,7 @@ async function main() {
       role = { excess: ['the role is CREATEROLE'], missing: [] };
       await look('verify', matching);
       assert.strictEqual(state(h.lifecycle), mode === 'verify' ? 'role-excess' : 'connected', 'the owner a server applies as is held to no role');
-      assert.strictEqual(world.timers.length, 2, 'the timers are started once');
+      assert.strictEqual(world.timers.length, 3, 'the timers are started once');
     }
 
     /* In apply mode a store another build migrated is a mismatch, asked again on its cadence, and not a store that is down. */
@@ -662,7 +672,7 @@ async function main() {
    */
   {
     const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
-    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []], ['nv_account_sessions', []], ['nv_single_use_guards', []]]);
+    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []], ['nv_account_sessions', []], ['nv_single_use_guards', []], ['nv_rate_limit_buckets', []]]);
     assert(Object.isFrozen(rules) && rules.every(Object.isFrozen));
     for (const rule of rules) {
       const text = rule.statement.replace(/\s+/g, ' ');

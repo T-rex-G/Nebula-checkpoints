@@ -135,6 +135,9 @@ services:
       NODE_ENV: production
       PORT: "10000"
       NV_HOST_PLANE_PORT: "7810"
+      # The edge network's range (below). Without it every visitor is counted as
+      # the proxy, and one stranger's flood is held against all of them.
+      NV_TRUSTED_PROXIES: 172.30.250.0/24
       # No worker without the rules app-net loads: the host asks as the worker's
       # user, and stops when it reaches more than the plane (after a reboot too).
       NV_HOST_REQUIRE_WORKER_EGRESS: "1"
@@ -282,7 +285,13 @@ services:
         max-file: "5"
 
 networks:
-  edge: {}
+  # A fixed range, so the app can name it: the proxy is the one hop it believes
+  # about a visitor's address (NV_TRUSTED_PROXIES above). On a host that uses
+  # this range already, change it in both places.
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
   data:
     internal: true
 

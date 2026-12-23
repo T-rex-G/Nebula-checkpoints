@@ -34,6 +34,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const { Client, Pool } = require('pg');
 const { serverEntry } = require('./helpers/server-entry');
@@ -254,6 +255,22 @@ async function main() {
       assert.match(refused.answer, /"code":"AUTH_REQUIRED"/);
       const unknown = await stalledWrite(server.port, '/api/never/registered', null);
       assert.match(unknown.answer, /^HTTP\/1\.1 404 /, 'a route the table does not name is answered before its body too');
+
+      /*
+       * And no route takes a body larger than an account's requests need. A sign-in is read before anyone is known, so is a
+       * path outside /api, which nothing counts; a compressed body is measured as it opens, not as it was sent.
+       */
+      const post = (route, body, headers = {}) => fetch(`http://127.0.0.1:${server.port}${route}`,
+        { method: 'POST', headers: { 'content-type': 'application/json', 'x-nv': '1', ...headers }, body });
+      const large = JSON.stringify({ token: 'x'.repeat(40000) });
+      const packed = zlib.gzipSync(large);
+      assert(packed.length < 1000, 'the compressed one is small on the wire');
+      for (const [what, answer] of [
+        ['a sign-in', await post('/api/account/session', large)],
+        ['a compressed sign-in', await post('/api/account/session', packed, { 'content-encoding': 'gzip' })],
+        ['a path nothing serves', await post('/nothing-here', large)]
+      ]) assert.equal(answer.status, 413, `${what} of 40,000 bytes is refused as too large`);
+      assert.equal((await post('/api/account/session', JSON.stringify({ token: 'x'.repeat(20000) }))).status, 401, 'one within the limit is read, and refused for what it is');
     }
 
     /* 5. The workspace is the session's own: no other spelling, id or hint chooses another. */

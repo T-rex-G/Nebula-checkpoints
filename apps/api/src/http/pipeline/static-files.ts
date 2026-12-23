@@ -11,9 +11,14 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { webCacheControl } from '../../platform/release/web-build.ts';
 
 export const JSON_BODY_LIMIT = '30mb';
+/*
+ * Where accounts sign in, no route takes more than a sign-in's token (8 KiB) or a request for the native plane (4 KiB), and
+ * the body is read before anyone is known. A compressed body is measured as it opens.
+ */
+export const ACCOUNT_JSON_BODY_LIMIT = '32kb';
 
-export function jsonBody(): RequestHandler {
-  return express.json({ limit: JSON_BODY_LIMIT });
+export function jsonBody(limit: string = JSON_BODY_LIMIT): RequestHandler {
+  return express.json({ limit });
 }
 
 /*

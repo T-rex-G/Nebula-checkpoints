@@ -17,6 +17,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { loadTrustedProxies } = require('../apps/api/src/platform/config/config.ts');
 const { USERS } = require('../scripts/genesis-host.js');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -159,6 +160,9 @@ assert(services.postgres.command.includes('ssl=on') && services.postgres.command
 assert.deepEqual(read('pg_hba.conf').split('\n').filter(line => line && !line.startsWith('#')).map(line => line.split(/\s+/)),
   [['local', 'all', 'postgres', 'peer'], ['hostssl', 'all', 'all', 'all', 'scram-sha-256']], 'a TCP client needs TLS and a password');
 assert.equal(services.app.depends_on.postgres.condition, 'service_healthy');
+
+/* The app believes the proxy's network, and no other, about who is asking: believing none, it counted every visitor as the proxy, one stranger's flood against all. */
+assert.deepEqual(loadTrustedProxies(services.app.environment.NV_TRUSTED_PROXIES, {}), compose.networks.edge.ipam.config.map(({ subnet }) => subnet));
 
 /* The app runs in app-net's namespace, which joins both networks; the proxy reaches it there and nothing else. */
 assert.equal(services.app.network_mode, 'service:app-net');

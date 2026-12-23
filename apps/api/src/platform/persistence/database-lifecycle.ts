@@ -46,7 +46,7 @@ import type { DatabaseTransport } from './database-pool.ts';
 import { databaseReadiness } from './hosted-readiness.ts';
 import { MigrationMismatchError } from './migrations.ts';
 import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
-import { retentionRules, sweep } from './retention.ts';
+import { RATE_COUNTER_TABLE, retentionRules, sweep } from './retention.ts';
 import type { SettingDifference } from './role-settings.ts';
 import type { PoolClient, TransactionalPool } from './queryable.ts';
 import { withConnection } from './transactions.ts';
@@ -105,6 +105,8 @@ export interface DatabaseLifecycle<P extends LifecyclePool> {
 
 const RETRY_AFTER_MS = 15000;
 const RETENTION_INTERVAL_MS = 12 * 60 * 60 * 1000;
+/* The limiter's counters grow with what strangers send, not with what is kept: half a day of a flood is too many. */
+const COUNTER_INTERVAL_MS = 10 * 60 * 1000;
 const RECHECK_INTERVAL_MS = 60 * 1000;
 const SQLSTATE = /^[A-Z0-9]{5}$/;
 
@@ -253,11 +255,11 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
    * finish. A table that took more than one statement had a backlog, and the
    * log says how much of it went.
    */
-  async function cleanup(): Promise<void> {
+  async function cleanup(chosen = rules): Promise<void> {
     if (!opened || sweeping) return;
     sweeping = true;
     try {
-      for (const rule of rules) {
+      for (const rule of chosen) {
         try {
           const outcome = await sweep(background(), rule);
           if (outcome.statements > 1) {
@@ -319,6 +321,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     maintenanceStarted = true;
     cleanup().catch(() => {});
     every(RETENTION_INTERVAL_MS, () => cleanup().catch(() => {}));
+    every(COUNTER_INTERVAL_MS, () => cleanup(rules.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}));
     every(RECHECK_INTERVAL_MS, recheck);
   }
 

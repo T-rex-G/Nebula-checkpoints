@@ -19,6 +19,7 @@
  */
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const express = require('express');
 const { NATIVE_ASSET_WEBHOOK_PATH, nativeDeliveryBucket, registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
 const { loadNativeAssetsUrl } = require('../apps/api/src/platform/config/config.ts');
@@ -278,6 +279,48 @@ const BROWSER = {
     assert.equal(reached, 0, 'nothing reaches the plane');
   } finally {
     await counted.close();
+  }
+
+  /*
+   * ---- What unsigned senders may hold ----
+   * A delivery is in memory before anyone knows who sent it, so few are at once: sixteen from a network and sixty-four in
+   * all. One past either is answered at once, neither counted nor read; one whose body does not come is dropped, and its
+   * place is free again. Each address of 127/8 is a network of its own here.
+   */
+  const answering = await listen((req, res) => { req.resume(); req.on('end', () => { res.writeHead(202); res.end(); }); });
+  try {
+    let admitted = 0;
+    const held = await bridgeTo(answering.origin, { allow: async () => { admitted += 1; return true; }, deliveryMs: 2500 });
+    const port = Number(new URL(held.origin).port);
+    const deliver = (from, { sent, said = sent }) => new Promise(resolve => {
+      const began = Date.now();
+      const socket = net.connect({ port, host: '127.0.0.1', localAddress: from });
+      let answer = '';
+      const done = () => { socket.destroy(); resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(answer)?.[1] ?? 0), ms: Date.now() - began }); };
+      socket.on('data', chunk => { answer += chunk; done(); }).on('close', done).on('error', () => {}).setTimeout(8000, done);
+      socket.write(`POST /integrations/github/webhook HTTP/1.1\r\nHost: bridge\r\nContent-Type: application/json\r\nContent-Length: ${said}\r\n\r\n${'x'.repeat(sent)}`);
+    });
+    const stall = (from, n) => Array.from({ length: n }, () => deliver(from, { sent: 100, said: MIB }));
+    const until = async (wanted, what) => { for (let i = 0; admitted < wanted && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(admitted, wanted, what); };
+    try {
+      const stalled = stall('127.0.0.2', 16);
+      await until(16, 'sixteen are waited for');
+      const past = await deliver('127.0.0.2', { sent: 100, said: MIB });
+      assert.equal(past.status, 429, 'the seventeenth is refused');
+      assert(past.ms < 1000, `and at once, not after ${past.ms} ms`);
+      assert.equal(admitted, 16, 'without asking the counter');
+      assert.equal((await deliver('127.0.0.3', { sent: 20 })).status, 202, 'another network\'s is heard meanwhile');
+      stalled.push(...['127.0.0.3', '127.0.0.4', '127.0.0.5'].flatMap(from => stall(from, 16)));
+      await until(65, 'as are sixteen each from three more');
+      assert.equal((await deliver('127.0.0.6', { sent: 20 })).status, 429, 'past sixty-four in all, nobody\'s is');
+      const dropped = await Promise.all(stalled);
+      assert(dropped.every(({ status, ms }) => status === 0 && ms >= 2000 && ms < 6000), `each is dropped unanswered: ${JSON.stringify(dropped.slice(0, 3))}`);
+      for (const from of ['127.0.0.2', '127.0.0.6']) assert.equal((await deliver(from, { sent: 20 })).status, 202, 'and its place is free');
+    } finally {
+      await held.close();
+    }
+  } finally {
+    await answering.close();
   }
 
   /* ---- A plane that is down ---- */

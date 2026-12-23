@@ -1451,8 +1451,9 @@ A proposal. It needs groups 1 to 3 done, and an approval of its own.
 4. Resume, and at once deploy the exact qualified commit by its SHA, with automatic deploys off. The platform's guide says
    that a deploy may name a commit. It does **not** say whether a suspended service can be deployed first, so this expects
    that it cannot, and step 2 is what makes that safe.
-5. With the site's credential, read `/readyz`, which must name 055, and `/api/version`, whose `releaseTreeSha256` must be the
-   qualified release's, as the pull request gives it. The commit is in the platform's own record of the deploy. No route names Node: the image
+5. With the site's credential, read `/readyz`, which must name 055, and `/api/version`, whose `servedAssetsSha256` must be the
+   qualified build's, `81fe45bbd669bccf31e86414ee4428cae1663de856a49d84b41057cd6a6c48ea`: the image and a checkout make the
+   same one. Its `releaseTreeSha256` is the image's own, which holds a program that a checkout does not. The commit is in the platform's own record of the deploy. No route names Node: the image
    refuses to be built on another than the pinned one, and the build's log shows it. Anything else: suspend, keep what it
    said, and do not try again in a loop.
 6. Then the owner's own walk through the workspace, on a computer and on the iPhone.

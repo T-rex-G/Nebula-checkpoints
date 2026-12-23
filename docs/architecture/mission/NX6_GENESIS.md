@@ -1188,8 +1188,8 @@ check (A1-4, low); KEV and EPSS answers are shared across workspaces in the work
   table's digest, the migration record, the catalog and six roles' privileges. The comparison was tried on a changed row, a
   missing table, a grant left out and one too many, and saw each. The release then signed the same accounts in, read the
   scan and the decision made before the upgrade, and scanned again.
-- **Measured, locally:** backup 0.9 s, migration 0.3 s, restored and granted 0.7 s, application ready 1.6 s later, for a
-  0.4 MB dump of 106 rows. **Not measured:** any hosted time.
+- **Measured, locally:** backup 0.9 s, migration 0.3 s, restored and granted 0.9 s, application ready 2.0 s later, for a
+  0.4 MB dump of 110 rows. **Not measured:** any hosted time.
 - **Lost:** every write after the backup, by table and count. What was removed since is back, sessions signed out of
   among them, so the procedure ends every session first: an account's, an invited tester's and the provider's.
 - **Nothing left the machine:** zero packets, by a kernel counter first shown to count.
@@ -1249,6 +1249,45 @@ made-up address `https://workspace.fixture.test`.
 - **Since then** every review agent has only the tools to read, search and list files, so it has none to connect with.
 - Nothing suggests an intrusion or an exposure, and no secret was rotated for it.
 
+### 15.9 The last reviews, a critical advisory, and the gate
+**Reviews.** Readers with no tool but reading looked at waves D and E and at everything they touch, and others tried to
+refute them. Of 37 findings, 2 were refuted, 34 are fixed and one is kept as known: on a phone, Back needs a second press
+after a record was closed. A second look at the fixes found 10 more, none of them high. All are fixed.
+
+**CVE-2026-143945.** The pinned Node.js, 26.15.0, had a critical vulnerability since 17 December: a malformed, deeply
+nested document given to `JSON.parse()` corrupts memory. [ADR-095](../ARCHITECTURE_DECISIONS.md), last amendment, has the whole of it.
+
+- **Patched:** 26.15.1 in every pin and the three images. The Uranus digest names the runtime, so it is now
+  `fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`, approved by the owner. The engine is unchanged.
+- **Missed, because** `npm audit` reads the lockfile and no lockfile names Node. CI passed on 21 December. The audit now
+  asks about the pinned runtime too, of two sources, and fails when either does not answer.
+- **The new check was wrong at first.** An npm set to work offline says zero for any version, and the check passed 26.15.0
+  with one. An independent reader found it. It now asks about that version first and believes only an npm that finds its
+  advisory. The main image also refuses to be built on another Node than the pinned one.
+- **The live service ran it,** and is suspended since 22 December, by the owner's decision. Its logs were not searched for attempts.
+- **Still blind:** the images' Debian packages, PostgreSQL, Caddy and the Rust toolchain; and every day without a push.
+- **One line is the owner's:** `deploy/vps/app.env.example` still names the old digest. A VPS set up from it as it is
+  refuses every scan. The qualification below used this build's own digest, and says so.
+
+**The gate,** with Node 26.15.1, on `da00bff0`. After it came one browser fixture (`313eb021`), the runtime check with its
+line in the image (`44f0ad3a`), and documents. What those reach was run again: the browser suite, the image, the VPS
+profile, and on the last commit the unit programs, the static checks and the release.
+
+| What | Result |
+|---|---|
+| Unit | 461 programs pass. One of them, the public prober under its kernel rules, skips that part when no prober is built, as in CI. It was run with one, and passes |
+| Rust, on PostgreSQL 17 and 16 | 385 and 238 tests pass, none ignored; clippy, format, licences and advisories pass |
+| Server on PostgreSQL | migrations, resilience, several instances, exposure, history, governance, composition and restore pass |
+| Whole path (`native-slice`) | connect, scan, findings, relations, a site proven, observed and revoked, webhook, disconnect: passes against a simulated GitHub |
+| Way back, on 17 and 16 | passes, with the live release |
+| VPS profile on a Docker daemon | 18 checks pass, the daemon's restart (8 s) and the way back (27 s) among them |
+| Browser | 2,110 tests: 2,018 pass and 92 are skipped, nearly all of them for the other screen size. Four failed in the first run and pass in the second, below |
+| Release | the same archive twice; secrets, types, lint, licences and the audit pass |
+
+**The four** came from how the suite was run here, two halves at a time in one checkout: each part builds the page's files
+when it starts, under the other's feet, and the machine was loaded besides. The three parts they were in were run again
+whole, on `44f0ad3a`, each half in a checkout of its own, and pass. In CI each part has a machine of its own.
+
 ### 15.10 Owner decisions
 These replace the list in 14.7. None is taken by this branch. Each group waits for the one before it.
 
@@ -1265,3 +1304,22 @@ These replace the list in 14.7. None is taken by this branch. Each group waits f
 6. **CI policy.** Approve or decline each proposal of `CI_PROPOSALS.md` that is marked as yours.
 7. **Acceptance** of pull request #92 on the deployed build, and its merge. NX-7 starts only after it
    ([NX7_HANDOFF](NX7_HANDOFF.md)).
+
+Two smaller ones can be taken at any time: the line in `deploy/vps/app.env.example` (15.9), and whether the audit runs
+every day (`CI_PROPOSALS.md`, the owner's list, 6).
+
+### 15.11 The exit gates
+PASS means shown, not only written. The run on the pushed commit is reported in the pull request.
+
+| Gate | Here | What is missing, and whose it is |
+|---|---|---|
+| G1 Source and security | **PASS** | Two low residuals (15.1) |
+| G2 Code security | **PASS**, in isolation | GitHub was a simulator. The same path on the real one is part of G7 |
+| G3 Domains and sites | **PASS** on loopback; public checks **BLOCKED** | The owner: decision 3, for one controlled name |
+| G4 Product | **PASS** on desktop and phone sizes; a real phone **BLOCKED** | The owner, after decision 2 |
+| G5 Operations | Local recovery and the VPS profile **PASS**; the hosted backup and its restore **BLOCKED** | The owner: decision 1. A reboot, a firewall and a public certificate need a machine: decision 5 |
+| G6 Release | Local gate **PASS**; CI on this commit is in the pull request | The four live and hosted alpha.17 jobs run only by hand with live inputs. Skipped is not passed |
+| G7 Acceptance | **BLOCKED** | The owner: decisions 1, 2 and 7 |
+
+**The milestone is NOT READY for acceptance.** What could be done without the owner is done. Acceptance is on the deployed
+build, and nothing may be deployed before the development database has a proven backup. The next step is decision 1.

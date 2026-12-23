@@ -4605,5 +4605,5 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 
 - **NX-3** merged in #90, **NX-4 and NX-5** in #91. Their checkpoints are `NX0_RECONCILIATION.md` sections 11 and 12, with the operator's runbook in 12.6 and 12.7.
 - **NX-6 Genesis** is draft pull request #92, on main `d7191f85`. Its record is `NX6_GENESIS.md`: sections 1 to 12 the first delivery, 13 the owner's acceptance corrections, 14 the unified security platform (migrations 046 to 049, ADR-116 to ADR-119), 15 the final completion (migrations 050 to 055, ADR-120 to ADR-122).
-- **Resume from** `NX6_GENESIS.md` 15.10, the owner's open decisions. Nothing in sections 14 and 15 is deployed, and the pull request stays a draft until the owner accepts it.
+- **Resume from** `NX6_GENESIS.md` 15.10, the owner's open decisions. Nothing in sections 14 and 15 is deployed, and the pull request stays a draft until the owner accepts it. *(23 December: resume from section 16 instead. Nothing after `ca2e4f1e` is deployed, section 13's corrections included, and that service is suspended.)*
 - **NX-7** is not opened. Its notes are `NX7_HANDOFF.md`.

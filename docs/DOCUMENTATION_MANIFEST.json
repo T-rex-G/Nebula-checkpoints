@@ -459,6 +459,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/operations/SELF_AUDIT.md",
+      "lifecycle": "operational",
+      "authority": "authored-operator-guidance",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/operations/runbooks/01-service-cold-start-outage.md",
       "lifecycle": "operational",
       "authority": "authored-operator-guidance",

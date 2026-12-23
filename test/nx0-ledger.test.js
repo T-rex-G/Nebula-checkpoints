@@ -122,7 +122,15 @@ const holdsPrerequisite = (id, need) => {
 };
 for (const row of ledger.capabilities) if (row.disposition === 'defer') holdsPrerequisite(row.id, row.prerequisite);
 
-/* Parity rows: interaction and presentation, each citing a line that exists, and honest about what is carried. */
+/* What is cited in this tree is cited by a text the file holds, path#text. A line number does not stay true: eight of these had come to point at other code. */
+const citesText = (id, cited) => {
+  const at = /^([^#\s]+)#(.+)$/.exec(cited);
+  assert.ok(at, `${id} cites path#text (${cited})`);
+  const file = path.join(ROOT, at[1]);
+  assert.ok(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(at[2]), `${id} cites a text of ${at[1]} (${at[2]})`);
+};
+
+/* Parity rows: interaction and presentation, each citing what exists, and honest about what is carried. */
 const citesLine = (id, cited) => {
   const at = /^([^:\s]+):(\d+)$/.exec(cited);
   assert.ok(at, `${id} cites one path:line (${cited})`);
@@ -142,10 +150,39 @@ for (const row of ledger.parity) {
   for (const field of ['area', 'behaviour', 'value', 'proof']) assert.ok(typeof row[field] === 'string' && row[field].length > 0, `${row.id} has ${field}`);
   citesLine(row.id, row.legacy);
   if (row.status === 'deferred') assert.strictEqual(row.genesis, null, `${row.id} is deferred and cites nothing delivered`);
-  else citesLine(row.id, row.genesis);
+  else citesText(row.id, row.genesis);
   if (row.status === 'delivered') assert.strictEqual(row.prerequisite, undefined, `${row.id} is delivered and waits on nothing`);
   else holdsPrerequisite(row.id, row.prerequisite);
 }
+
+/*
+ * The state now, beside the record of December's middle, which stays as it was written. What is written, shown here, run
+ * by CI, shown on the hosted service and switched on are five answers, and none is taken for another: a row that is built
+ * cites its code and its tests, one that is not cites neither, and whatever is not served says what it lacks and whose that is.
+ */
+const ciJobs = new Set([...fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8').matchAll(/^ {2}([a-z][\w-]*):$/gm)].map(match => match[1]));
+const HOSTED = new Set(['shown at 042', 'not shown', 'not known']);
+const STATES = new Set(['suspended with the service', 'off until approved', 'operator tool', 'withdrawn', 'research only', 'not built']);
+assert.match(ledger.currentBasis.recordedOn, /^\d{4}-\d{2}-\d{2}$/);
+assert.match(ledger.currentBasis.hostedCommit, /^[0-9a-f]{40}$/);
+const currentIds = new Set();
+for (const row of ledger.current) {
+  assert.ok(typeof row.id === 'string' && !currentIds.has(row.id), `${row.id} is named once`);
+  currentIds.add(row.id);
+  for (const field of ['system', 'what', 'record']) assert.ok(typeof row[field] === 'string' && row[field].length > 0, `${row.id} has ${field}`);
+  assert.ok(STATES.has(row.state) && HOSTED.has(row.hosted), `${row.id} is ${row.state}, hosted ${row.hosted}`);
+  if (row.state === 'not built') {
+    assert.deepStrictEqual([row.implemented, row.tests, row.ci, row.hosted], [null, [], [], 'not shown'], `${row.id} is not built and claims nothing`);
+  } else {
+    citesText(row.id, row.implemented);
+    assert.ok(row.tests.length > 0 && row.tests.every(test => fs.existsSync(path.join(ROOT, test))), `${row.id} names tests that exist`);
+    assert.ok(row.ci.every(job => ciJobs.has(job)), `${row.id} names jobs of ci.yml (${row.ci})`);
+    assert.ok(typeof row.switch === 'string' && row.switch.length > 0, `${row.id} says what turns it on`);
+  }
+  assert.ok(row.missing && NEEDS.has(row.missing.kind), `${row.id} names the kind of what it lacks`);
+  for (const field of ['what', 'owner', 'gate']) assert.ok(typeof row.missing[field] === 'string' && row.missing[field].length > 0, `${row.id} names its ${field}`);
+}
+for (const system of [...ENGINES, 'Recall']) assert.ok(ledger.current.some(row => row.system === system), `${system} has a current row`);
 
 console.log(`nx0 ledger tests passed (${ledger.obligations.length} obligations, ${ledger.surfaces.length} surfaces: ${
   Object.entries(tally).map(([name, value]) => `${value} ${name}`).join(', ')}; ${ledger.capabilities.length} capabilities; ${ledger.parity.length} parity rows)`);

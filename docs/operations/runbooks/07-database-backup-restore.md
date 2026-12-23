@@ -71,7 +71,8 @@ address:
    Write the statements with the tool of the release that will run
    (`db-role-grants.js sql <runtime role> <owner role> <restored database>`, and
    `native <reader> <writer>` for a native plane's two), read them, and run them
-   on the restored database. The check, with the service's own role on that
+   on the restored database. A release before 21 December 2026 has neither: its
+   `statements` prints the first as JSON, and its NX0 12.6 lists the native two's. The check, with the service's own role on that
    database, must exit 0 and name it:
 
    ```bash

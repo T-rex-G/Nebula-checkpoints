@@ -67,7 +67,7 @@ Then:
 1. **Stop everything that writes.** Suspend the service. Leave the migrated database as it is: it holds the writes made since the backup.
 2. **Make a new, empty database**, owned by the owner role. On Neon, a branch is a copy of the migrated database. So make a branch, make a new database on it, and name that one in `NV_RESTORE_DATABASE_URL`. On the VPS, use `CREATE DATABASE` in the container.
 3. **Restore** the backup taken before the upgrade, and no newer one.
-   - On Neon, use the commands below. Do not run [runbook 07](07-database-backup-restore.md) from its start: its first block takes a new backup, of the failed release's database, and its second one migrates.
+   - On Neon, use the commands below. Do not run [runbook 07](07-database-backup-restore.md) from its start: its first block takes a new backup, of the failed release's database.
    - On the VPS, use the commands of [DEPLOY_VPS](../DEPLOY_VPS.md) §8, "Going back". Those of its §5 are the restore test's, and leave every table owned by the superuser.
 
    Either is one transaction: a restore that fails while it runs leaves the new database empty. The migration it names must be the backup's.

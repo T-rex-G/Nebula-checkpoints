@@ -322,7 +322,10 @@ UPDATE nv_asset_site_suspensions SET lifted_at = now() WHERE suspension_id = '<i
 ```
 
 It holds from the next read on, with no restart: verifications, observations, scheduled
-reads and renewals of a proof. A read already under way ends within a few seconds. The
+reads and renewals of a proof. Changing or removing the approval file (ADR-121) does not:
+that file is read when the app starts, so it needs a restart, and until then only its own
+end date stops reads. An approval of one read a day never admits an email check, which is
+two. A read already under way ends within a few seconds. The
 site's owner is told that reads are suspended, and not why.
 
 ## 7. Upgrades and their limits

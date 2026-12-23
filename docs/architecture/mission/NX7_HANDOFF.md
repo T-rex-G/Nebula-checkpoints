@@ -68,6 +68,106 @@ not checked again: ARTEX variants and AboutARTEX, Strix, Shannon, Decepticon, Pe
 Garak, ARES, Devox, Thinkst ARTEX-Killa, AntiFox, Agentic IR, Hunt.io, LASR, Vigil, Superagent
 Site Guard, BrutJS.
 
+## Our own incident, as Recall's first real scenario
+
+Recall says which earlier results a change makes doubtful. So far it has met only cases its own
+author invented (NX6 §7). This one happened, to us, and its truth was settled by others.
+
+| When (UTC) | What was known | What our gates said |
+|---|---|---|
+| 17 December 2026 | Node publishes CVE-2026-143945 and 26.15.1. Every pin here is 26.15.0 | nothing |
+| 17 to 22 December | The deployed build runs 26.15.0 | nothing: no gate knows what is deployed |
+| 21 December | nothing new | CI passes on 26.15.0. `npm audit` reads a lockfile, and no lockfile names Node |
+| 22 December | The owner asks about it | patched, and the service suspended |
+
+**What Recall has to do with it**, as a requirement and an inert fixture. Nothing runs a
+vulnerable Node, and no payload is kept.
+
+1. *Input:* an inventory with four separate facts about one component: declared (`.nvmrc`),
+   resolved (the image digest), installed (`node -v` in the built image) and deployed (the
+   running revision). An advisory with a source, a range and the time it was published.
+2. *Expected:* from the advisory's own time on, each qualification that ran on the affected
+   version is stale and names the advisory. So is the deployment. A result on 26.15.1 stays.
+3. *The passes of 21 December* become "passed, with a runtime since known to be affected". They do
+   not become failures, and they are not removed.
+4. *Unknown stays unknown:* with the source unreachable, half an answer or no deployed revision, the
+   state is unknown and says which. A source is first asked about a version known to be affected.
+5. *Recall is targeted:* results that the runtime cannot have touched (the Rust crates' own tests)
+   stay current.
+6. *Not claimed:* that an affected component was reachable, or exploited. Declared, resolved,
+   installed, reachable and exploited are five questions.
+7. *Without any model* the answer is the same.
+
+What exists already: the daily question and its matrix ([SELF_AUDIT](../../operations/SELF_AUDIT.md)),
+which is prepared and not active. What is missing: a record of what is deployed, and events kept.
+
+## Register of 23 December 2026
+
+Given by the owner's mission of that day. **None of these was opened for this register** unless
+the last column says so: the descriptions are the owner's review, kept as that. A link is not an
+endorsement, a licence or a dependency. Before any use: read the source, its licence and its exact
+revision. Nothing here is run, installed or copied.
+
+**A. Continuous intelligence and assurance** (proposed first, if the owner opens NX-7)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| Node.js, `nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability`, and GHSA-9fqx-7xv3-gj58 | Vendor's advisory | The scenario above | The fixture above | Read here on 22 December. First: a record of deployments |
+| `github.com/piomin/repo-index` | Project | Dependency upkeep for many repositories, with CI fixes helped by a model. It is no code index | An inert lockfile with one old package: a proposal appears, and nothing merges | Licence not checked. First: who may propose a change |
+| NIST SP 800-218, `csrc.nist.gov/Pubs/sp/800/218/Final` | Standard | Practices to compare ours with | none | Not a certification |
+| CycloneDX, `cyclonedx.org/specification/overview/`, `/capabilities/cbom/` | Standard | An inventory of cryptography, later | A synthetic manifest | We make 1.5 of components only, and no CBOM |
+| VulnBench 2.0, `vulnbench.com/releases/2.0` (methodology, data, explore) | A vendor's benchmark | How to measure ourselves | Pinned inert sources, answers kept from the scan | 108 chosen vulnerabilities in 20 applications. It reports Snyk Code at 89, Claude Code at 85, and 101 together: one run and one configuration each, strict matching. It is no measure of accuracy in general and none of ours |
+| `realsec.vercel.app/security/scorecard`, `github.com/harperaa/RealSec`, `github.com/kOaDT/oss-oopssec-store` | Projects | Pairs of a weak and a protected program | Both halves as inert files | The scorecard could not be opened by the owner's review. Licences not checked. Never test a public deployment |
+| `github.com/ferlosec/kvant-scanner` | Project | Exposure of cryptography | none yet | Could not be opened. Known from package metadata only |
+| `github.com/D3v4nshPat3l/ReconTitan` | Project | How others watch assets | none yet | Documentation and licence not checked |
+
+*Uranus 3.0.1, for the same measure.* On 50 cases kept out of its making, it wrongly reports 9 of
+24 correct programs where 3.0.0 reports 14, and finds 23 of 26 weak ones where 3.0.0 finds 20. On
+Juice Shop's 17 published places it gains none: 8 located, 7 classified, 4 confirmed, 9 missed by
+our own accounting. Whatever else it reports there has not been judged, which is not the same as
+false. It waits for real cases the owner approves, an independent judge, and that approval.
+
+**B. Agents, and a boundary to run things in** (before any powerful agent)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| SANS, "Unplug the model" (three parts), `sans.org/blog/unplug-model-offensive-autonomous-frameworks-three-part-series` | Research | Our decisions must hold when a model is absent, late or wrong | Take the model away: every authority answers the same | Not a specification |
+| CodeAnt on CVE-2026-138002, `codeant.ai/security-research/syncjack-daytona-sysbox-container-escape` | Vendor's report | Why one kernel shared by strangers is not a boundary | none here: no exploit is made | A vendor's account of one product. First: a separate machine for each run, least credentials, no way out by default, limits and a stop |
+| `github.com/muellerberndt/awesome-ai-security`, `github.com/NVIDIA/garak` | List, tool | Cases to choose from | Inert prompts against a stub | Tools not run |
+| `github.com/0xaExe/claude-pentest-agent`, `BitterSecurity/Decepticon`, `openhackai/OpenHack`, `JoasASantos/Offensive-AI-Agent-Prompts`, `JoasASantos/NeuroSploit`, `R3DRUN3/loop` | Offensive projects | Threat models only | none | Never run, installed, copied, or taken as prompts |
+
+AI Hulud, TrojanPony, LeaderboardCoup and the four pillars are above. To hold in common: where a
+skill, hook or server came from and all it contains; a new question when it changes; content kept
+apart from instructions; memory with its origin; one permission for one action; evidence that shows
+tampering. A star, a signature or another model's confidence is not trust. Protecting agents is a
+capability of its own and not a filter on prompts.
+
+**C. Defence and investigation** (later)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| `github.com/beenuar/AiSOC` | Project, AGPL-3.0 | An investigation that can be replayed: what was observed, inferred, authorized, done, judged, by which model and at what cost, and who approved | A synthetic incident, replayed twice to the same record | Its licence keeps its code out of ours |
+| `github.com/BLuef0x27/artex-detection-kit`, `github.com/Aegrah/PANIX` | Projects | What detection has to see | Benign synthetic events | Nothing that persists or attacks is run |
+| Proofpoint, "Emerging Threats ARTEX signatures", `proofpoint.com/us/blog/threat-insight/security-brief-emerging-threats-artex-signatures-available-community` | Vendor | Signatures, and what they do not say | An authorized assessment that must not raise an alarm | Detections are not attacks. A generic signature attributes nothing |
+| Unit 42, `unit42.paloaltonetworks.com/defense-against-agentic-offensive-frameworks/`; Microsoft, 21 December 2026, "Beyond ARTEX" | Vendors | Deception, and integrity of our own infrastructure | A decoy in an isolated lab | Vendors on threats their products address |
+
+**Links for the names kept above**, from the owner's missions of 20 to 22 December, not opened:
+Strix `github.com/usestrix/strix`; Shannon `github.com/KeygraphHQ/shannon`; ARES
+`github.com/Mafifrizi/ARES`; ARTEX-Killa `github.com/thinkst/artex-killa` and
+`blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html`; AboutARTEX `aboutartex.ai`; AntiFox
+`github.com/zooyeon/antifox`; Agentic IR `agenticir.si`; Hunt.io
+`hunt.io/blog/hunting-ai-offensive-frameworks`; LASR `github.com/Nextron-Labs/LASR`; Vigil
+`github.com/Vigil-soc/vigil`; Superagent Site Guard `superagent.sh/products/site-guard`; BrutJS
+`github.com/Brut-Security/brutjs`; Devox `d3voo.com/articles/devox-ai-security-research-harness/`;
+Anthropic's `github.com/anthropics/defending-code-reference-harness`. PentAGI and Canarytokens
+came with no link.
+
+**The proposed outcome**, for the owner to approve or change: first, continuous intelligence about
+what is already connected, with events that keep their order, observations with an age, an
+inventory of what is deployed, live Recall and an independent measure, and our own service as its
+first user. Then the foundations for agents and for investigation. Nothing in this register blocks
+NX-6, and none of it is a promise.
+
 ## What these cases have in common
 
 A trusted name, signature, rank or repository was taken as proof of what was inside. NX-6 already
@@ -99,9 +199,17 @@ In the order that looks useful. None is promised.
 5. Security Assurance Recall on live results, from the signals NX-6 records.
 6. Carried over from NX-6: scans started by a schedule or a push; restore from a preview;
    snapshots of tags; organization installations; approvals and a merge gate; signed exports and
-   outbound webhooks; findings in nested archives; tracing languages other than TypeScript
-   through path guards; and one press of Back, not two, after a record is opened and closed on a
-   phone (Findings and Domains & sites).
+   outbound webhooks; findings in nested archives; and tracing languages other than TypeScript
+   through path guards. (The second press of Back on a phone was corrected on 23 December.)
+7. Known gaps found on 23 December, none reachable in a deployment today, each to be closed before
+   what it belongs to is switched on or offered to customers:
+   - *before the public prober:* the host does not look for the prober's kernel rules, nor hold its
+     program to a digest; a sealed ask can be repeated within its life; a changed approval file is
+     read again only at a restart (an operator's stop acts at once);
+   - *before customers:* a sign-in's body is read up to 30 MB (NX0 §11.7); a pattern with many
+     wildcards in a CODEOWNERS file or a protection rule can take long, and TypeScript and Rust
+     have to change together; the older code audit of the GitHub-session profile reads waiver
+     lines with no bound. The last two are closed where accounts sign in.
 
 Not in any backlog without a separate decision: autonomous attack agents, unrestricted network or
 shell tools, tests of other people's systems, and monitoring of customers' agents.

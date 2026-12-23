@@ -485,7 +485,7 @@ The owner's review of PR #90 added three items, all closed on the branch:
    - a decision on when the shadow answers for real.
 8. Remove the GitHub-side webhooks made before retirement, before the GitHub profile retires (NX-4).
 9. NX-3 obligations still open:
-   - A1-V1: a sign-in body bound now exists, 16 KiB at `apps/api/src/composition/rate-attribution.ts:43`; restate.
+   - A1-V1: a sign-in body bound now exists, 16 KiB at `apps/api/src/composition/rate-attribution.ts:43`; restate. **Corrected 23 December 2026: it does not.** That number decides how a request is counted. The body is read up to the JSON limit, 30 MB. A1-V1 stays unverified.
    - A1-V2, A1-V3 and A1-V4: not measured.
    - A4-L1: the governance double-record on retry is not addressed.
    - A4-L2: migrations still need the direct database host.

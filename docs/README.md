@@ -49,6 +49,7 @@ Vision describes intent; it never proves delivery or qualification.
 - [Audit platform and rendered browser](operations/AUDIT_PLATFORM.md)
 - [Render and Neon deployment](operations/DEPLOY_RENDER_NEON.md)
 - [Security deployment](operations/SECURITY_DEPLOYMENT.md)
+- [Self-audit: what is publicly known of our own stack](operations/SELF_AUDIT.md)
 - [Operator runbooks](operations/runbooks/OPERATOR_CHECKLIST.md)
 - [Public-alpha cohort checklist](qualification/PUBLIC_ALPHA_COHORT_CHECKLIST.md)
 - [Known limitations](qualification/PUBLIC_ALPHA_KNOWN_LIMITATIONS.md)

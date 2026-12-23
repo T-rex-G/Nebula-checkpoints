@@ -3,7 +3,9 @@
 This record covers milestone NX-6, which follows the merge of pull request 91
 (main `d7191f85`). It holds the measurements, decisions and deferrals the
 milestone produces, in the order the work happened. Claims carry the run,
-file or command that shows them.
+file or command that shows them. Each section is of its own day: **the state
+is section 16** (23 December 2026), and 16.7 lists the earlier sentences that
+are no longer so.
 
 ## 1. Starting point
 
@@ -1337,3 +1339,143 @@ PASS means shown, not only written. The run on the pushed commit is reported in 
 
 **The milestone is NOT READY for acceptance.** What could be done without the owner is done. Acceptance is on the deployed
 build, and nothing may be deployed before the development database has a proven backup. The next step is decision 1.
+
+## 16. Closure (23 December 2026)
+
+The owner's closure mission: correct what an independent review of `80875231` had named (F1 to F5), have our own stack
+asked about on a schedule, look at the incident, prepare the way back exactly, and hand over once. It is finite and opens
+no milestone. Nothing was deployed, migrated, activated, merged or bought, and no secret was read. Where this section and
+an earlier one differ, this one is the state.
+
+### 16.1 The review's findings
+Each was made to happen in a test before it was corrected. None needed a migration.
+
+| | Verdict | Now | Held by | What stays |
+|---|---|---|---|---|
+| F1 A renewal went on under a permission that had ended | **Reproduced**: a policy that expired, was replaced, or was suspended while the answer was under way still renewed the proof. An owner's **revocation was already refused**: it moves the site's epoch | The settlement asks again, under the lock and by the database's clock, for the same policy, still scheduled and in date, its approver still the owner, no suspension and no later look (ADR-122, amended). No transaction spans the network | `sites.rs` `a_look_renews_nothing_once_its_permission_ended`; `site_races.rs`, PostgreSQL 16 and 17 | A read already sent when an operator stops may still come back within seconds. It is kept as the last one made and renews nothing |
+| F2 A read was admitted at one and cost two | **Reproduced**: an email check asks two questions, and a name's hour, a workspace's day and an approval's day could each end over | A read is admitted only if all it costs fits. The unit is a question for a record, or one exchange with the site. Two last changes of a day made at once are one after another | `a_read_is_admitted_only_if_all_of_it_fits`, `the_last_change_of_a_day_is_made_once` | An approval of one read a day never admits an email check |
+| F3 A credential in a test file was only counted | **Reproduced**: a scan with one could read as "none found" | It is a finding, held at serious, "a lead to validate". Where one is waived or only counted, the scan says that not all is listed, and no page says none. Pass version 2, so no old scan is compared with a new one as if they had looked alike (ADR-120, 5 to 7) | `scan-exposure.test.js`, `scan-model.test.js`, `scan_races.rs` | Off until the owner approves it, now on the VPS profile too, which used to switch it on by itself. Key stores and passwords in addresses are counted in test paths, not listed |
+| F4 The prober's kernel test never ran in CI | **Confirmed**: no prober was built, so it skipped and passed | The `native` job builds the release program, loads the rules, runs it under them and prints its digest. Asked for and unable to run, it fails | `site-probe-namespace.test.js`, `native-ci-contract.test.js` | The host does not look for those rules itself. Public mode is in no image and off |
+| F5 Back needed two presses on a phone | **Reproduced** in Chromium at phone size, on Findings and on Domains & sites; Neural had its own answer | Closing a record goes back over the step that opened it, on all three | `account-workspace.spec.js`, "a record closed leaves no step behind for Back to cross" | Shown in Chromium. The owner's iPhone is G4 |
+
+**Still held (A6).** An analysis installs nothing and runs nothing of what it reads, the lease and the checks under it are
+unchanged, and so is Uranus 3.0.0 with its digest.
+
+### 16.2 Asking about our own stack
+[SELF_AUDIT](../../operations/SELF_AUDIT.md) has the components, sources, ages, and who does what. `npm run audit:self`
+asks now. The daily workflow is written and **not active**: a schedule runs from `main` only, and no notice has ever
+arrived. Asked and answered on 23 December: Node 26.15.1, the npm packages and the Rust crates, with nothing blocking.
+**Not asked about by anything:** the Rust toolchain, the images' Debian packages, Caddy, PostgreSQL, the Actions, and what
+is deployed.
+
+### 16.3 The incident: the live build on a vulnerable Node.js
+**Disposition: no indicator of compromise in the evidence that exists, and the evidence is incomplete.** That is less than
+"not compromised". The owner approved reading the hosting platform's logs, deploys, events and metrics of this one service.
+Nothing was changed, and no raw line is kept here.
+
+- **Exposed** from the advisory of 17 December (or that build's own start the same day) until the suspension on
+  22 December, 23:18 UTC. Three later deploys had the same Node. Idle, the free service sleeps: it was awake for about six
+  hours of those five days.
+- **In front of it:** the site was closed from its first second, by one credential that ends on 30 December, and that check
+  comes before anything parses a body. The provider's webhook, open besides from 20 December, is passed on unparsed to the
+  Rust plane. So a hostile document for `JSON.parse()` had to come from somebody with the credential, or lie in a
+  repository that was scanned: the scanner reads manifests with it, and the repositories were the owner's.
+- **Seen:** five entries, all with that credential. 26 requests that changed something, and all of a kind the owner does
+  there: signing in, one connection, choosing repositories, scans. Whether each was the owner is theirs to say. Eleven
+  requests came without a credential and none with a wrong one. Eleven answers of 401 and none of 500. No crash, no memory
+  error, no restart but the platform's own sleep.
+- **Not seen, and it matters:** the platform kept no request log and no addresses on this plan. Our own server writes no
+  line for a request refused late in a minute, nor for a webhook delivery. For two hours on the evening of 18 December the
+  platform counts about 2.6 MB sent and there is no log line at all. Nothing explains it yet.
+- **Not looked at:** the audit logs of the database, the identity provider and GitHub.
+- **What is asked of the owner** is in 16.9. The raw logs are kept by the platform for seven days, so the first of them
+  may be gone from 24 December.
+- **Until then** the service stays suspended, nothing is deleted, and no credential is rotated for this alone. If the
+  owner does not recognise an entry: keep it suspended, end every session, and replace what that process held
+  (the database roles, `SESSION_SECRET`, the GitHub App's key and secrets), in that order.
+
+**What it cost to look** is a requirement for later: a deployment has to record what it refused, what arrived by webhook,
+and which revision runs ([NX7_HANDOFF](NX7_HANDOFF.md)).
+
+### 16.4 The way back, exactly
+**The runbooks could have cost the database they protect.** Reading them as the owner would follow them found: the
+rehearsal migrated the source in its second step; with the two addresses exchanged, every check still passed and the
+restore replaced the original; through the provider's pooler the backup's lock held nothing; an interrupted run left the
+whole dump unencrypted; the grants were to be run on the source; and no list named the secrets the rows were written
+under. All are corrected, and tests hold them (`663bdadb`).
+
+**What approval is asked for**, in groups. Each is a separate yes. The identifiers are given to the owner apart from this
+public file. The owner runs it on a computer of their own, because the database's password and the backup's key must not
+pass through this session.
+
+| | What it does | Writes to the source | Cost |
+|---|---|---|---|
+| **1. Backup** | Prove that nothing is connected; record migrations, counts, roles and privileges; one encrypted backup of the development database (PostgreSQL 17, migration 042), checked, copied to the owner's own storage, downloaded again and checked there | nothing but a shared lock while it reads | none |
+| **2. Isolated restore** | One new, empty Neon project of the same version; restore into it; compare counts, catalog and checksums; create its roles; run the grants and their check; end its sessions; silence its webhooks | nothing | none on the free plan, which allows it: 100 projects, 1 GB each ([Neon](https://neon.com/docs/introduction/plans), read 23 December) |
+| **3. The earlier release on it** | The patched fallback of 16.5, on the owner's computer, against the restored copy, with no other way out | nothing | none |
+
+*Custody:* the dump in storage only the owner reads, the key in the owner's password manager, and never both in one
+place. The secrets of [runbook 06](../../operations/runbooks/06-failed-deploy-rollback.md), item 7, beside the key.
+*Kept:* until the owner accepts NX-6 and one later backup is proven. *Never run on the source:* `restore`, `migrate`, any
+grant, `DELETE` or `UPDATE`. Today the only copy is the provider's history, six hours long.
+
+**Shown here, on local PostgreSQL 17.12 and 16.16** with the patched fallback itself (`3b275d62`): backup, migration to
+055, the earlier release stopped by the migrated database, a restore over it refused, the restore into a new database
+equal to the original by every table's digest, catalog and six roles' privileges, and the release working on it. Under
+three seconds, and nothing sent off the machine. **It says nothing of the hosted database.**
+
+### 16.5 The fallback for migration 042
+- **Suspension is the fallback today.** The build that was live must not be started again: Node 26.15.0, and one committed
+  line of 800 spaces holds its scan worker for ten seconds, growing with the cube of the spaces.
+- **A patched one exists as a local candidate.** Two commits on `ca2e4f1e`: `6c08a51a` and `3b275d62`. Node 26.15.1 in
+  every pin, that line bounded, and its own engine digest, which comes to the same `fe842418…`. No migration, grant or
+  native file differs.
+- **Shown:** 443 unit programs; 16.4; the same archive twice, SHA-256
+  `e1e44600546f1ca61e42aed1db81b1a9ca41596f2d8369b669d12bb5e4483ebe`; an image built from its Dockerfile, which runs Node
+  26.15.1 as an ordinary user (local digest `d6df575b…`; another machine's will differ).
+- **Not shown:** the image itself started on a restored copy, and any host.
+- **It is in no remote branch.** The owner holds it as a file. To be deployed it needs a branch that the platform can
+  build, which is the owner's to allow.
+
+### 16.6 A safe order for a later deployment
+A proposal. It needs groups 1 to 3 done, and an approval of its own.
+
+1. Set `NV_SCAN_RULESET_DIGEST` to `fe842418…` and leave the credential pass, lookups and site checks off, with the
+   service still suspended.
+2. Take one more backup. Then migrate 043 to 055, **while it is suspended**. After that the old build cannot serve even if
+   it is resumed: it stops at start on a database that knows more than it does (16.4).
+3. Add the plane's grants for 055, and check the three roles.
+4. Resume, and at once deploy the exact qualified commit by its SHA, with automatic deploys off. The platform's guide says
+   that a deploy may name a commit. It does **not** say whether a suspended service can be deployed first, so this expects
+   that it cannot, and step 2 is what makes that safe.
+5. Read `/readyz` with the site's credential: 055, the commit, Node 26.15.1. Anything else: suspend, keep what it said, and
+   do not try again in a loop.
+6. Then the owner's own walk through the workspace, on a computer and on the iPhone.
+
+If step 2 is not wanted, the alternative is a second service from the new commit, and the old one never resumed. That
+needs new addresses at the identity provider and at GitHub.
+
+### 16.7 What earlier pages still say
+They are records of their day and stay as they were. These sentences are no longer so, or never were:
+
+| Where | It says | It is |
+|---|---|---|
+| NX0 §3, items 5 and 7 | No provider id is stored and no installation event handled | True of the older GitHub-session path. The native one has both since NX-4 |
+| NX0 §1 (A7), §11.1, §11.7 items 7 and 9 | TLS to the database is not built, or only logged | Both programs refuse a remote database without `verify-full` since NX-4. Channel binding (A6) is still only observed |
+| **NX0 §11.7, item 9** | A sign-in's body is bounded at 16 KiB | **Never so.** That number decides how a request is counted. The body's bound is 30 MB. A1-V1 stays unverified, and is due before customers |
+| NX0 §12 | The ledger is unchanged | Its §13 added the capability rows the same day |
+| NX0 §12.5 | A finding's line is not held to exist | It is, since migration 041 |
+| NX0 §13, and the ledger's `activation` | Nothing is active or deployed | The state of 16 December. The ledger's `current` rows have today's |
+| §7 "the ledger keeps this experimental" | A row for Recall | There was none until `current.recall` |
+| **§9** | CI runs the native tests on PostgreSQL 16 and 17 | **17 only.** 16 is run by hand, as in 16.8 |
+| §10, §11 | A live service, accounts only, waiting for GitHub | Connected and scanning from 20 December, suspended since the 22nd |
+| §11 "To pick up", §12's missing data, 13.6, 13.7 | Quasar, the bill of materials, Neural's read, scan progress and advisory binding are to be built | Built: ADR-120, ADR-114, ADR-116, migrations 043 and 047. Live Recall, active checks and restoration are not |
+| 13.5 | The two latest scans are compared | Any earlier one can be named (15.2) |
+| 14.3 | There is no public resolver or client in the code | There is, since 15.3, in no deployment |
+| 14.6 | The images were not built or started | They were, in 15.6 |
+| §15 "What is live is not this" | Nothing in 14 and 15 is deployed | Nor is anything of 13 but the rotation of 13.3 |
+| 15.2 | Each credential is one finding | In a test file it was only counted, until F3 |
+| 15.9, 15.10, 15.11 | `app.env.example` names the old digest; Back needs two presses; the prober's part is skipped | The owner corrected the line in `80875231`; F5; F4. The digest in the **hosted** settings is still to be set |
+
+The state of each legacy system, by its code, tests, CI job, evidence on the hosted service and switch, is in
+[NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).

@@ -341,7 +341,8 @@ async function main(argv = process.argv.slice(2)) {
         async assertIsolatedRestoreTargetImpl(_source, target) { assert([secured(LIVE), secured(RESTORED)].includes(target)); },
         printResultImpl() {}
       });
-    await assert.rejects(restoreInto(LIVE), new RegExp(`the target is at ${latest} and the backup is of ${BASELINE}`));
+    /* Refused for being the source. One that is only further on is database-restore.js's case. */
+    await assert.rejects(restoreInto(LIVE), /the target is the database this backup was taken from/);
     assert.deepEqual(await on(local(LIVE), fingerprint), migrated, 'neither changed a thing in it');
 
     /* 6. The way back: a new database, the backup, that release's grants, its check. The migrated one is kept as it is. */

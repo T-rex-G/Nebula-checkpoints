@@ -116,9 +116,9 @@ async fn renew(plane: &SitePlane, renewal: &Renewal) -> Option<bool> {
     let correlation = mint_correlation_id();
     let store = &plane.store;
     let reserved = store.reserve_renewal(renewal, &correlation).await;
-    if given(reserved, "a look for a proof").is_none() {
+    let Some(look) = given(reserved, "a look for a proof") else {
         return Some(false);
-    }
+    };
     let evidence = probe::challenge(
         plane.sites.probe.as_ref(),
         renewal.method,
@@ -126,7 +126,7 @@ async fn renew(plane: &SitePlane, renewal: &Renewal) -> Option<bool> {
         &renewal.challenge_id,
     )
     .await;
-    if let Err(error) = store.settle_renewal(renewal, &evidence, &correlation).await {
+    if let Err(error) = store.settle_renewal(look, &evidence, &correlation).await {
         tracing::warn!(?error, "a look for a proof was not recorded");
     }
     Some(true)

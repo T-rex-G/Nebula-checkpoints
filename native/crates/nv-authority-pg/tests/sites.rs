@@ -19,8 +19,8 @@ use nv_authority_pg::activity::Cursor;
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
 use nv_authority_pg::site_findings::rfc3339_micros;
 use nv_authority_pg::sites::{
-    AttemptView, CheckView, Due, History, Issued, Observed, OpenChallenge, Reservation, SiteView,
-    Ticket,
+    AttemptView, CheckView, Due, History, Issued, Look, Observed, OpenChallenge, Reservation,
+    SiteView, Ticket,
 };
 use sqlx::Connection;
 
@@ -2089,16 +2089,18 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
             .await
             .map_err(fail)
     };
-    let settle = async |evidence: Evidence| {
-        let settled = store.settle_renewal(renewal, &evidence, CORRELATION).await;
+    let settle = async |look: Result<Look, Refused>, evidence: Evidence| {
+        let settled = store
+            .settle_renewal(look.map_err(fail)?, &evidence, CORRELATION)
+            .await;
         settled.map_err(fail)
     };
     let until = view(&store, &a, &site).await?.verified_until;
 
-    assert_eq!(reserve().await?, Ok(()));
+    assert!(reserve().await?.is_ok());
     assert_eq!(
-        reserve().await?,
-        Err(Refused::Site(Refusal::NotVerified)),
+        reserve().await?.err(),
+        Some(Refused::Site(Refusal::NotVerified)),
         "one look, then hours"
     );
     assert_eq!(listed().await?, []);
@@ -2112,7 +2114,8 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
         dns(Answer::Found(vec![token('C').into_bytes()])),
         elsewhere,
     ] {
-        assert_eq!(settle(evidence).await?, Ok(false));
+        on_site(&mut owner, RETRIED, &site).await?;
+        assert_eq!(settle(reserve().await?, evidence).await?, Ok(false));
     }
     assert_eq!(
         view(&store, &a, &site).await?.verified_until,
@@ -2127,9 +2130,9 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(listed().await?.len(), 1);
-    assert_eq!(reserve().await?, Ok(()));
+    let look = reserve().await?;
     assert_eq!(
-        settle(dns(Answer::Found(vec![published.clone()]))).await?,
+        settle(look, dns(Answer::Found(vec![published.clone()]))).await?,
         Ok(true)
     );
     assert_eq!(
@@ -2149,14 +2152,14 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
 
     // Revoked between the look and its answer: the site's epoch moved, so nothing is renewed.
     on_site(&mut owner, ENDING, &site).await?;
-    assert_eq!(reserve().await?, Ok(()));
+    let look = reserve().await?;
     store
         .revoke_policy(&a.principal, &a.workspace, &site, CORRELATION)
         .await
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(
-        settle(dns(Answer::Found(vec![published.clone()]))).await?,
+        settle(look, dns(Answer::Found(vec![published.clone()]))).await?,
         Ok(false)
     );
 
@@ -2173,7 +2176,10 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
     .await?;
     assert_eq!(listed().await?, []);
     let look = store.reserve_renewal(last, CORRELATION).await;
-    assert_eq!(look.map_err(fail)?, Err(Refused::Site(Refusal::Suspended)));
+    assert_eq!(
+        look.map_err(fail)?.err(),
+        Some(Refused::Site(Refusal::Suspended))
+    );
     sqlx::query("UPDATE nv_asset_site_suspensions SET lifted_at = now()")
         .execute(&mut owner)
         .await?;
@@ -2187,10 +2193,8 @@ async fn a_proof_still_published_is_renewed_and_one_taken_down_ends() -> Outcome
     )
     .await?;
     let look = store.reserve_renewal(last, CORRELATION).await;
-    assert_eq!(look.map_err(fail)?, Ok(()));
     let evidence = dns(Answer::Found(vec![published]));
-    let renewed = store.settle_renewal(last, &evidence, CORRELATION).await;
-    assert_eq!(renewed.map_err(fail)?, Ok(true));
+    assert_eq!(settle(look.map_err(fail)?, evidence).await?, Ok(true));
     on_site(
         &mut owner,
         "UPDATE nv_asset_sites SET renewal_tried_at = now() - interval '7 hours' WHERE asset_id = $1::uuid",
@@ -2302,6 +2306,126 @@ async fn a_suspension_stops_every_read_it_covers_until_it_is_lifted() -> Outcome
     }
     role.close().await?;
 
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A look for a proof renews nothing once what allowed it has ended, though the site's epoch never moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_renews_nothing_once_its_permission_ended() -> Outcome {
+    const ENDING: &str = "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
+            verified_until = now() + interval '1 day', renewal_tried_at = NULL WHERE asset_id = $1::uuid";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let site = verified(&store, &a, 'B').await?;
+    let mut kept = Vec::new();
+    for (what, meanwhile) in [
+        ("nothing", "SELECT $1::uuid"),
+        (
+            "a later look was made",
+            "UPDATE nv_asset_sites SET renewal_tried_at = now() + interval '1 second' WHERE asset_id = $1::uuid",
+        ),
+        (
+            "its owner is suspended",
+            "UPDATE nv_identity_principals SET status = 'suspended'
+              WHERE principal_id = (SELECT approved_by FROM nv_asset_site_policies WHERE asset_id = $1::uuid AND revoked_at IS NULL)",
+        ),
+        (
+            "the policy expired",
+            "UPDATE nv_asset_site_policies SET approved_at = now() - interval '2 days', expires_at = now() - interval '1 second'
+              WHERE asset_id = $1::uuid AND revoked_at IS NULL",
+        ),
+        (
+            "the schedule ended, and its owner is one again",
+            "UPDATE nv_asset_site_policies SET scheduled = false WHERE asset_id = $1::uuid AND revoked_at IS NULL",
+        ),
+        (
+            "an operator suspended the name",
+            "INSERT INTO nv_asset_site_suspensions(target, reason) SELECT target, 'x' FROM nv_asset_sites WHERE asset_id = $1::uuid",
+        ),
+    ] {
+        approve(&store, &a, &site, &ON_ITS_OWN).await?;
+        on_site(&mut owner, ENDING, &site).await?;
+        let ending = store.renewals_due(10, None).await;
+        let ending = ending.map_err(fail)?.map_err(fail)?;
+        let renewal = ending.first().ok_or("it ends soon")?;
+        let look = store.reserve_renewal(renewal, CORRELATION).await;
+        let look = look.map_err(fail)?.map_err(fail)?;
+        on_site(&mut owner, meanwhile, &site).await?;
+        let published = format!("nv1={}.{}", renewal.challenge_id, token('B')).into_bytes();
+        let settled = store
+            .settle_renewal(look, &dns(Answer::Found(vec![published])), CORRELATION)
+            .await;
+        kept.push((what, settled.map_err(fail)?));
+        sqlx::query("UPDATE nv_identity_principals SET status = 'active'")
+            .execute(&mut owner)
+            .await?;
+    }
+    assert_eq!(
+        kept,
+        [
+            ("nothing", Ok(true)),
+            ("a later look was made", Ok(false)),
+            ("its owner is suspended", Ok(false)),
+            ("the policy expired", Ok(false)),
+            ("the schedule ended, and its owner is one again", Ok(false)),
+            ("an operator suspended the name", Ok(false)),
+        ]
+    );
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A read is admitted only if all it costs still fits: an email policy is two reads, and a first look for a proof a day's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_is_admitted_only_if_all_of_it_fits() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let site = verified(&store, &a, 'B').await?;
+    let every = Terms {
+        classes: ALL.classes,
+        ..ON_ITS_OWN
+    };
+    approve(&store, &a, &site, &every).await?;
+    let limit = Some(Refused::Site(Refusal::ReadLimit));
+    // Of five reads in a day three are for checks: two are made, and two more are one too many.
+    let five = store.clone().reading_at_most(5);
+    for (seed, class) in [('E', Class::TlsCertificate), ('F', Class::SecurityHeaders)] {
+        let asked = admit(&five, &a, &site, class, DOMAIN, seed).await;
+        assert!(asked.map_err(fail)?.is_ok());
+        let made = record(&store, seed, Observed::Unavailable).await;
+        assert_eq!(made.map_err(fail)?, Ok(()));
+    }
+    let asked = admit(&five, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'G').await;
+    assert_eq!(asked.map_err(fail)?.err(), limit, "three, and not four");
+    // A first look takes all a day of looks can: of seven checks a day five are left.
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
+                verified_until = now() + interval '1 day', renewal_tried_at = NULL WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    let ending = store
+        .renewals_due(10, None)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let renewal = ending.first().ok_or("it ends soon")?;
+    let seven = store.clone().reading_at_most(7);
+    let look = seven.reserve_renewal(renewal, CORRELATION).await;
+    assert_eq!(
+        look.map_err(fail)?.err(),
+        limit,
+        "two and four are over the four of seven"
+    );
+    let ten = store.clone().reading_at_most(10);
+    let look = ten.reserve_renewal(renewal, CORRELATION).await;
+    assert!(look.map_err(fail)?.is_ok(), "and within the seven of ten");
     owner.close().await?;
     scratch.drop().await
 }
@@ -2517,11 +2641,7 @@ async fn a_workspaces_reads_and_changes_are_bounded() -> Outcome {
     let b = account(&mut owner).await?;
     let w = a.workspace.as_str();
     let site = verified(&store, &a, 'B').await?;
-    store
-        .approve_policy(&a.principal, w, &site, &TERMS, CORRELATION)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    approve(&store, &a, &site, &ON_ITS_OWN).await?;
     let mut names = Vec::new();
     for (name, seed) in [("one.org", 'C'), ("two.org", 'D'), ("three.org", 'E')] {
         let added = register(&store, &a, w, name, Policy::Customer)
@@ -2552,6 +2672,20 @@ async fn a_workspaces_reads_and_changes_are_bounded() -> Outcome {
             .err(),
         Some(full)
     );
+    // A look for a proof waits its turn too, though nobody asked for it.
+    on_site(
+        &mut owner,
+        "UPDATE nv_asset_sites SET proven_at = now() - interval '6 days', verified_at = now() - interval '6 days',
+                verified_until = now() + interval '1 day' WHERE asset_id = $1::uuid",
+        &site,
+    )
+    .await?;
+    let ending = store.renewals_due(10, None).await;
+    let ending = ending.map_err(fail)?.map_err(fail)?;
+    let look = store
+        .reserve_renewal(ending.first().ok_or("it ends soon")?, CORRELATION)
+        .await;
+    assert_eq!(look.map_err(fail)?.err(), Some(full));
     let elsewhere = verified(&store, &b, 'H').await?;
     assert!(!elsewhere.is_empty(), "another workspace has its own");
     record(&store, 'F', Observed::Unavailable)

@@ -19,8 +19,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::{
-    Step, Ticket, Wanted, clock, count_reads, decode, filled, held_back, instant, live_policy,
-    lock_site, state_of, still_owner,
+    Cost, Step, Ticket, Wanted, clock, count_reads, decode, filled, held_back, instant,
+    live_policy, lock_site, state_of, still_owner, suspended, under_way,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, micros_of};
 
@@ -47,6 +47,18 @@ pub struct Renewal {
     pub method: Method,
     /// The site's epoch: a proof revoked, removed or made anew since is not this one's to renew.
     epoch: i32,
+}
+
+/// One look for a proof, reserved by [`AssetStore::reserve_renewal`] and used
+/// up by [`AssetStore::settle_renewal`]: made nowhere else and never copied, so
+/// no look is settled twice, and one lost with its plane renews nothing.
+#[derive(Debug)]
+pub struct Look {
+    renewal: Renewal,
+    /// The policy it was reserved under: another, or none, is no permission for it.
+    policy_id: String,
+    /// When it was reserved: a later look of the site takes its place.
+    tried_at: Instant,
 }
 
 /// The policies read on their own, of sites proven now and not suspended.
@@ -227,7 +239,7 @@ impl AssetStore {
     /// # Errors
     ///
     /// Any [`crate::StoreError`].
-    pub async fn reserve_renewal(&self, renewal: &Renewal, correlation: &str) -> Outcome<()> {
+    pub async fn reserve_renewal(&self, renewal: &Renewal, correlation: &str) -> Outcome<Look> {
         let (asked, k, day) = (renewal.clone(), correlation.to_owned(), self.site_reads);
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
@@ -246,14 +258,26 @@ impl AssetStore {
                 let due = micros_of(&row, "proven_micros")?
                     .zip(micros_of(&row, "until_micros")?)
                     .is_some_and(|(proven, until)| site::renewal_due(proven, until, tried, now));
-                let stands = live_policy(c, w, a).await?.is_some_and(|policy| {
-                    policy.scheduled && policy.approved_by == asked.approved_by && now < policy.expires_at
-                });
-                if !due || !stands || row.try_get::<i32, _>("epoch")? != asked.epoch {
+                let policy = live_policy(c, w, a).await?.filter(|policy| policy.renews(&asked.approved_by, now));
+                let Some(policy) = policy.filter(|_| due) else {
+                    return Ok(Err(Refused::Site(Refusal::NotVerified)));
+                };
+                if row.try_get::<i32, _>("epoch")? != asked.epoch {
                     return Ok(Err(Refused::Site(Refusal::NotVerified)));
                 }
-                if let Some(refusal) = held_back(c, w, &asked.target, Reading::Monitoring, day, now).await? {
+                // The first look of a day is counted as all the site can have in it, and the others are in that.
+                let counted = tried.is_some_and(|tried| {
+                    now.micros().saturating_sub(tried.micros()) < site::BUDGET_WINDOW_MICROS
+                });
+                let cost = Cost {
+                    of_name: 1,
+                    of_all: if counted { 0 } else { site::MAX_DAILY_RENEWAL_LOOKS },
+                };
+                if let Some(refusal) = held_back(c, w, &asked.target, Reading::Monitoring, cost, day, now).await? {
                     return Ok(Err(Refused::Site(refusal)));
+                }
+                if under_way(c, w, now).await? >= site::MAX_READS_UNDER_WAY {
+                    return Ok(Err(Refused::Site(Refusal::ReadsUnderWay)));
                 }
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE nv_asset_sites SET renewal_tried_at = {} WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
@@ -265,7 +289,7 @@ impl AssetStore {
                 .execute(&mut *c)
                 .await?;
                 step.audit(c, "allow", "site_renewal_reserved").await?;
-                Ok(Ok(Ok(())))
+                Ok(Ok(Ok(Look { policy_id: policy.policy_id, tried_at: now, renewal: asked })))
             })
         })
         .await
@@ -277,20 +301,29 @@ impl AssetStore {
     /// whether the proof was renewed. It is, as [`site::renewed_until`] says
     /// for how long, only while the proof still stands, unchanged since it was listed,
     /// and only by its own challenge still where it was
-    /// ([`site::still_published`]). The epoch does not move: a read under way
-    /// is not made stale by a proof that only goes on. Anything else leaves the
-    /// proof to end on its own date.
+    /// ([`site::still_published`]). A renewal is new authority and not the
+    /// record of a read, so what allowed the look must still allow it now: the
+    /// very policy it was reserved under, not expired and still read on its
+    /// own, its approver still the owner, no operator's suspension, and no
+    /// later look. The epoch does not move: a read under way is not made stale
+    /// by a proof that only goes on. Anything else leaves the proof to end on
+    /// its own date.
     ///
     /// # Errors
     ///
     /// Any [`crate::StoreError`].
     pub async fn settle_renewal(
         &self,
-        renewal: &Renewal,
+        look: Look,
         evidence: &Evidence,
         correlation: &str,
     ) -> Outcome<bool> {
-        let (asked, evidence, k) = (renewal.clone(), evidence.clone(), correlation.to_owned());
+        let Look {
+            renewal: asked,
+            policy_id,
+            tried_at,
+        } = look;
+        let (evidence, k) = (evidence.clone(), correlation.to_owned());
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
                 let (w, a) = (asked.workspace_id.as_str(), asked.asset_id.as_str());
@@ -308,10 +341,18 @@ impl AssetStore {
                 .fetch_optional(&mut *c)
                 .await?;
                 let owner = still_owner(c, w, &asked.approved_by).await?;
+                let policy = live_policy(c, w, a).await?;
+                let stopped = suspended(c, w, &asked.target).await?;
                 let now = clock(c).await?;
                 let target: String = row.try_get("target")?;
                 let ends = micros_of(&row, "until_micros")?;
+                let allowed = policy.is_some_and(|policy| {
+                    policy.policy_id == policy_id && policy.renews(&asked.approved_by, now)
+                });
                 let stands = owner
+                    && allowed
+                    && !stopped
+                    && micros_of(&row, "tried_micros")? == Some(tried_at)
                     && row.try_get::<i32, _>("epoch")? == asked.epoch
                     && site::verified_now(state_of(&row)?, ends, now);
                 let until = micros_of(&row, "proven_micros")?

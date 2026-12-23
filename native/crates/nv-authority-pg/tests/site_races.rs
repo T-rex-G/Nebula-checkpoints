@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use nv_authority::site::{
-    Answer, Class, Denial, Evidence, Instructions, Method, Policy, Refusal, SiteKind, Terms,
-    Verdict,
+    Answer, Class, Denial, Evidence, Instructions, MAX_DAILY_CHANGES, Method, Policy, Refusal,
+    SiteKind, Terms, Verdict,
 };
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
 use nv_authority_pg::sites::{Observed, OpenChallenge, Reservation, Ticket};
@@ -20,7 +20,10 @@ use sqlx::postgres::PgConnection;
 
 mod common;
 
-use common::{ASSET_WRITES, Account, Failure, Outcome, PATIENT, Scratch, account, someone_waits};
+use common::{
+    ASSET_WRITES, Account, Failure, Outcome, PATIENT, Scratch, account, at_least_waiting,
+    someone_waits,
+};
 
 const CORRELATION: &str = "test:site-race";
 const DOMAIN: &str = "example.com";
@@ -255,6 +258,79 @@ async fn a_site_change_that_waited_reads_the_owner_again() -> Outcome {
         }
     }
     assert!(kept.is_empty(), "committed for a former owner: {kept:#?}");
+    scratch.drop().await
+}
+
+/// Two changes of one workspace made at once, on two of its sites, do not both find the last place of its day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_change_of_a_day_is_made_once() -> Outcome {
+    const CHANGES: &str = "SELECT count(*) FROM nv_asset_audit WHERE workspace_id = $1::uuid
+            AND reason IN ('site_registered', 'site_challenge_issued', 'site_policy_approved')";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let who = someone(&scratch).await?;
+    let (p, w) = (who.principal.as_str(), who.workspace.as_str());
+    let mut sites = Vec::new();
+    for name in ["one.org", "two.org"] {
+        let added =
+            store.register_site(p, w, SiteKind::Domain, name, Policy::Customer, CORRELATION);
+        let asset = added.await.map_err(fail)?.map_err(fail)?.asset_id;
+        challenged(&store, &who, &asset).await?;
+        sites.push(asset);
+    }
+    let made = count(&scratch, CHANGES, w).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query(
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, actor_principal_id)
+         SELECT gen_random_uuid(), $1::uuid, now() - interval '1 hour', 'site', 'record', 'site_registered', 'test:day', $2::uuid
+           FROM generate_series(1, $3)",
+    )
+    .bind(w)
+    .bind(p)
+    .bind(MAX_DAILY_CHANGES - 1 - made)
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+
+    // Held where each has counted the day already and has not written yet.
+    let held = holding(
+        &scratch,
+        "SELECT 1 FROM nv_asset_site_challenges WHERE workspace_id = $1::uuid FOR UPDATE",
+        w,
+    )
+    .await?;
+    let asking: Vec<_> = sites
+        .into_iter()
+        .map(|asset| {
+            let (store, who) = (store.clone(), who.clone());
+            tokio::spawn(async move {
+                store
+                    .issue_challenge(
+                        &who.principal,
+                        &who.workspace,
+                        &asset,
+                        Method::DnsTxt,
+                        &token(),
+                        CORRELATION,
+                    )
+                    .await
+                    .map(|done| done.map(|_| ()))
+            })
+        })
+        .collect();
+    assert!(at_least_waiting(&scratch, 2).await?, "both wait");
+    commit(held).await?;
+    let mut answers = Vec::new();
+    for one in asking {
+        answers.push(one.await.map_err(fail)?.map_err(fail)?);
+    }
+    answers.sort_by_key(Result::is_err);
+    assert_eq!(
+        answers,
+        [Ok(()), Err(Refused::Site(Refusal::DailyLimit))],
+        "one place was left"
+    );
+    assert_eq!(count(&scratch, CHANGES, w).await?, MAX_DAILY_CHANGES);
     scratch.drop().await
 }
 

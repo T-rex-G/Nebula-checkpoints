@@ -26,7 +26,8 @@
 //! refusal, audited with who asked, and nothing of what was read is kept.
 //!
 //! Lock order: the counting of reads (an advisory lock, where a step counts
-//! them), the site, its challenge or observation, the principal's standing.
+//! them), the site, the workspace's changes (another, where a step counts
+//! those), its challenge or observation, the principal's standing.
 //! The database's clock is read once the last of them is held, in a statement
 //! of its own, and that one instant is what a step judges and writes by: the
 //! transaction's start is older than whatever it waited for.
@@ -73,7 +74,7 @@ use crate::site_findings::{self, SiteFinding, Unjudged};
 
 mod schedule;
 
-pub use schedule::{Due, Renewal};
+pub use schedule::{Due, Look, Renewal};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";
@@ -662,22 +663,41 @@ const PROOF_READS: &str = "SELECT COALESCE(sum(reads) FILTER (WHERE target = $1 
 const MONITORING_READS: &str = "SELECT o.of_name + l.of_name, o.of_all + l.of_all
    FROM (SELECT COALESCE(sum(r.reads) FILTER (WHERE r.target = $1 AND r.admitted_at > {AT} - interval '1 hour'), 0)::int8 AS of_name,
                 COALESCE(sum(r.reads), 0)::int8 AS of_all
-           FROM (SELECT s.target, o.admitted_at, CASE o.class WHEN 'dns_email_policy' THEN 2 ELSE 1 END AS reads
+           FROM (SELECT s.target, o.admitted_at, CASE o.class WHEN 'dns_email_policy' THEN {EMAIL} ELSE 1 END AS reads
                    FROM nv_asset_site_observations o JOIN nv_asset_sites s ON s.asset_id = o.asset_id AND s.workspace_id = o.workspace_id
                   WHERE o.admitted_at > {AT} - interval '24 hours') r) o,
         (SELECT count(*) FILTER (WHERE target = $1 AND renewal_tried_at > {AT} - interval '1 hour') AS of_name,
                 count(*) * {LOOKS} AS of_all
            FROM nv_asset_sites WHERE renewal_tried_at > {AT} - interval '24 hours') l";
 
+/// What a read would add to what is counted of its name's hour and of the
+/// deployment's day.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cost {
+    pub(crate) of_name: i64,
+    pub(crate) of_all: i64,
+}
+
+impl Cost {
+    /// `reads` of the name, counted as so many.
+    const fn of(reads: i64) -> Self {
+        Self {
+            of_name: reads,
+            of_all: reads,
+        }
+    }
+}
+
 /// Why `target` may not be read now for `reading`, whatever the workspace
-/// itself may do: it is suspended, or a bound every workspace shares is met,
-/// the deployment's being `day` reads. Counted with [`count_reads`] held, and
-/// never under what was made.
+/// itself may do: it is suspended, or a bound every workspace shares would be
+/// passed by the read's `cost`, the deployment's being `day` reads. Counted
+/// with [`count_reads`] held, and never under what was made.
 pub(crate) async fn held_back(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     target: &str,
     reading: Reading,
+    cost: Cost,
     day: i64,
     now: Instant,
 ) -> Result<Option<Refusal>, sqlx::Error> {
@@ -690,14 +710,16 @@ pub(crate) async fn held_back(
     };
     let (of_name, of_all): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(
         made.replace("{AT}", &instant(2))
+            .replace("{EMAIL}", &Class::DnsEmailPolicy.reads().to_string())
             .replace("{LOOKS}", &site::MAX_DAILY_RENEWAL_LOOKS.to_string()),
     ))
     .bind(target)
     .bind(now.micros())
     .fetch_one(&mut *c)
     .await?;
-    let full = of_name >= site::MAX_HOURLY_READS_OF_ANY_NAME || of_all >= reading.share_of(day);
-    Ok(full.then_some(Refusal::ReadLimit))
+    let over = of_name.saturating_add(cost.of_name) > site::MAX_HOURLY_READS_OF_ANY_NAME
+        || of_all.saturating_add(cost.of_all) > reading.share_of(day);
+    Ok(over.then_some(Refusal::ReadLimit))
 }
 
 /// How many of the workspace's reads are under way, for a proof or under a
@@ -751,8 +773,20 @@ pub(crate) struct Wanted<'a> {
     pub(crate) scheduled: bool,
 }
 
+/// One workspace's registrations, challenges and policies follow one another
+/// from here, so two at once cannot both find room under a bound of all its
+/// sites.
+async fn changes_in_turn(c: &mut sqlx::PgConnection, workspace: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.site-registration'), hashtext($1))")
+        .bind(workspace)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
 /// Whether the workspace has recorded as many registrations, challenges and
-/// policies in the last day as it may ([`site::MAX_DAILY_CHANGES`]).
+/// policies in the last day as it may ([`site::MAX_DAILY_CHANGES`]). Counted
+/// with [`changes_in_turn`] held.
 async fn day_is_full(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -829,6 +863,12 @@ impl StoredPolicy {
             daily_budget: self.daily_budget,
             expires_at: self.expires_at,
         }
+    }
+
+    /// Whether the policy, not revoked, lets a proof be looked for again at
+    /// `now` for `approver`: read on its own, approved by them, not expired.
+    fn renews(&self, approver: &str, now: Instant) -> bool {
+        self.scheduled && self.approved_by == approver && now < self.expires_at
     }
 }
 
@@ -1117,12 +1157,7 @@ impl AssetStore {
         );
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                // One workspace's registrations follow one another from here,
-                // so two at once cannot both find room under the bound.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.site-registration'), hashtext($1))")
-                    .bind(&w)
-                    .execute(&mut *c)
-                    .await?;
+                changes_in_turn(c, &w).await?;
                 let now = clock(c).await?;
                 let (live, held): (i64, bool) = sqlx::query_as(
                     "SELECT count(*), COALESCE(bool_or(target = $2), false)
@@ -1222,6 +1257,7 @@ impl AssetStore {
                 let Some(row) = lock_site(c, &w, &a, true).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                changes_in_turn(c, &w).await?;
                 let now = clock(c).await?;
                 let target: String = row.try_get("target")?;
                 let kind = SiteKind::from_text(&row.try_get::<String, _>("kind")?).ok_or_else(|| decode("a site kind"))?;
@@ -1355,7 +1391,7 @@ impl AssetStore {
                     step.audit(c, "deny", Refusal::VerificationLimit.reason()).await?;
                     return Ok(Ok(Err(Refused::Site(Refusal::VerificationLimit))));
                 }
-                if let Some(refusal) = held_back(c, &w, &target, Reading::Proof, day, now).await? {
+                if let Some(refusal) = held_back(c, &w, &target, Reading::Proof, Cost::of(1), day, now).await? {
                     step.audit(c, "deny", refusal.reason()).await?;
                     return Ok(Ok(Err(Refused::Site(refusal))));
                 }
@@ -1529,6 +1565,7 @@ impl AssetStore {
                 let Some(row) = lock_site(c, &w, &a, true).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                changes_in_turn(c, &w).await?;
                 let now = clock(c).await?;
                 if !site::verified_now(state_of(&row)?, micros_of(&row, "until_micros")?, now) {
                     return Ok(Err(Refused::Site(Refusal::NotVerified)));
@@ -1781,7 +1818,8 @@ impl AssetStore {
                 };
                 let mut refusal = site::admit(&facts).err().map(Refusal::Denied);
                 if refusal.is_none() {
-                    refusal = held_back(c, &w, &site_target, Reading::Monitoring, day, now).await?;
+                    let cost = Cost::of(class.reads());
+                    refusal = held_back(c, &w, &site_target, Reading::Monitoring, cost, day, now).await?;
                 }
                 if refusal.is_none() && observed_today(c, &w, now).await? >= site::MAX_DAILY_OBSERVATIONS {
                     refusal = Some(Refusal::ReadLimit);

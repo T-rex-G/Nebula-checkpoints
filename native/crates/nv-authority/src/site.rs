@@ -35,7 +35,12 @@
 //!   away stops being read within a week, whoever proved it before.
 //!
 //! The bounds on how often names are read are this module's too
-//! ([`MAX_CHALLENGE_READS`] and what follows it); the store counts.
+//! ([`MAX_CHALLENGE_READS`] and what follows it); the store counts. A policy's
+//! budget and [`MAX_DAILY_OBSERVATIONS`] count observations. The bounds of a
+//! name's hour and a deployment's day count reads, a DNS question or an HTTPS
+//! or TLS exchange each ([`Class::reads`]), and not packets. A read is counted
+//! when it is admitted, whatever becomes of it, and is admitted only if all it
+//! costs still fits.
 
 use sha2::{Digest, Sha256};
 
@@ -99,7 +104,8 @@ pub const MAX_DAILY_READS_OF_NAME: i64 = 60;
 pub const MAX_DAILY_READS: i64 = 300;
 
 /// The most reads of sites, for a proof or under a policy, one workspace has
-/// under way at once: one for each [`Class`].
+/// under way at once: one for each [`Class`]. A look for a proof to go on
+/// waits while there are so many, and is not counted for the others.
 pub const MAX_READS_UNDER_WAY: i64 = 3;
 
 /// The most registrations, challenges and policies a workspace records in a
@@ -730,6 +736,16 @@ impl Class {
             Self::TlsCertificate => "tls_certificate",
             Self::DnsEmailPolicy => "dns_email_policy",
             Self::SecurityHeaders => "security_headers",
+        }
+    }
+
+    /// How many reads one observation is: an email policy asks for the
+    /// domain's records and for `_dmarc`'s.
+    #[must_use]
+    pub const fn reads(self) -> i64 {
+        match self {
+            Self::DnsEmailPolicy => 2,
+            Self::TlsCertificate | Self::SecurityHeaders => 1,
         }
     }
 

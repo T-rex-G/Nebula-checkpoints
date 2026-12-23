@@ -187,17 +187,15 @@ function exportsOf(body, workspace = uuid(999)) {
   const failures = results.filter(result => result.kind !== 'open');
   assert.deepEqual(failures.map(result => `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`).sort(), json.findings.map(key).sort(),
     'the same finding ids in SARIF as in JSON');
+  const byKey = new Map(json.findings.map(one => [key(one), one]));
   failures.forEach(result => {
-    const one = json.findings.find(row => key(row) === `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
+    const one = byKey.get(`${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
     assert.equal(result.scanId, one.scanId, 'each in the run of the scan that found it');
     assert.equal(Boolean(result.suppressions), one.status !== 'open', 'suppressed exactly when decided');
-  });
-  const notFixed = json.notSeenInLatestScan.filter(one => one.status !== 'no_longer_found');
-  /* Each finding's day, whose days and advisory check are the same words in JSON and in SARIF. */
-  failures.forEach(result => {
-    const one = json.findings.find(row => key(row) === `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
+    /* Each finding's day, whose days and advisory check are the same words in JSON and in SARIF. */
     for (const fact of ['dueAt', 'dueState', 'daysToAct', 'daysSource', 'advisoryCheck']) assert.equal(result.properties[fact], one[fact], `${fact} agrees`);
   });
+  const notFixed = json.notSeenInLatestScan.filter(one => one.status !== 'no_longer_found');
   assert.deepEqual(results.filter(result => result.kind === 'open').map(result => `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`).sort(),
     notFixed.map(key).sort(), 'a finding not seen over incomplete coverage is an open result, not dropped');
   json.assets.forEach((one, at) => {

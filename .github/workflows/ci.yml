@@ -25,9 +25,10 @@ jobs:
     # and its growth set this limit: 20, then 30, then 45 minutes, each raised
     # after the job was cancelled mid-suite with every test passing. At 45 the
     # suite alone took 40 minutes and the job was cancelled again, on main and
-    # on a pull request. The suite now runs in the `browser` job below, split
-    # four ways, and the gates left here finish in about five minutes.
-    timeout-minutes: 15
+    # on a pull request. The suite now runs in the `browser` job below, split.
+    # What is left here took 11 to 13 minutes on most runners in December 2026
+    # and over 15 on two slow ones, each cancelled at 15 with every step passed.
+    timeout-minutes: 20
     # Every other gate reads the migrations as text, so PostgreSQL never got a
     # say in whether this release's schema can exist. 015_alpha_privacy shipped
     # in a green candidate while being impossible to apply. Version 17 matches

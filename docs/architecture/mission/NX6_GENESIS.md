@@ -1297,6 +1297,10 @@ whole, on `44f0ad3a`, each half in a checkout of its own, and pass. In CI each p
   release's own files now. This gate had run no test from the unpacked release, so CI's own qualifier was run here on one.
   Of its 495 programs 494 pass. The last, `genesis-host.test.js`, starts other users when it is root, as here, and they
   could not enter the qualifier's private directory. It passes from the same release as an ordinary user, which CI is.
+- The `verify` job was cancelled twice at its limit of 15 minutes, with every step passed. It took 11 to 13 before this
+  delivery, which added one to two on average. A third of that was one test that searched a list for every finding: 30 s
+  there and 42 s here, now 1 s, with the same assertions. The limit is 20 minutes; no step, job, check name or trigger
+  changed.
 
 ### 15.10 Owner decisions
 These replace the list in 14.7. None is taken by this branch. Each group waits for the one before it.

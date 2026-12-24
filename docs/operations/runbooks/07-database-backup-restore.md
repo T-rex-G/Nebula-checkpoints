@@ -65,15 +65,20 @@ address:
 1. Compare each table's row count with the one recorded from the source, by the
    same query. A server that starts removes old rows, and the count is lost.
 2. Grant. A backup carries no privileges, so the role the service runs as holds
-   on every table what it holds on a new one. In a new project the roles do not
-   exist yet: create them first
+   on every table what it holds on a new one. Nor does it carry that role's own
+   settings, its three time limits and the compiler off: they belong to the role
+   and not to a database, and the same statements give them back. In a new
+   project the roles do not exist yet: create them first
    ([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
    Write the statements with the tool of the release that will run
    (`db-role-grants.js sql <runtime role> <owner role> <restored database>`, and
    `native <reader> <writer>` for a native plane's two), read them, and run them
    on the restored database. A release before 21 December 2026 has neither: its
    `statements` prints the first as JSON, and its NX0 12.6 lists the native two's. The check, with the service's own role on that
-   database, must exit 0 and name it:
+   database, must exit 0 and name it. It reads the settings too, under
+   `differing`; a release before 24 December 2026 does not, so with one run its
+   `db-role-settings.js check` as well. Ask by the direct host: a session opened
+   before, which a pooler hands out again, keeps the settings it had:
 
    ```bash
    set -euo pipefail

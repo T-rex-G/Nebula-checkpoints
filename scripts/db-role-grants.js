@@ -27,12 +27,14 @@
  *   node scripts/db-role-grants.js check
  *     Connects with DATABASE_URL -- the service's own credential -- and reads
  *     what that role holds. Exits 1 where it may do anything the runtime role
- *     must not, or lacks anything the service needs. It also tries, inside a
- *     transaction it rolls back, to switch triggers off for its own session.
- *     Changes nothing.
+ *     must not, lacks anything the service needs, or has not the settings that
+ *     `sql` gives it (`differing`): a role made again for a restored database
+ *     has none. It also tries, inside a transaction it rolls back, to switch
+ *     triggers off for its own session. Changes nothing.
  */
 
 const { nativeGrantStatements, runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 
 /* Statements as a file psql runs: a comment that says how, then each one ended. */
 const asFile = statements => `-- Run whole: psql --single-transaction -v ON_ERROR_STOP=1 -f <this file>\n${statements.map(statement => `${statement};\n`).join('')}`;
@@ -46,6 +48,8 @@ async function check(env, connect) {
     const { rows: [{ database }] } = await client.query('SELECT current_database() AS database');
     const standing = await readRuntimeStanding(client);
     const { excess, missing } = runtimeDifferences(standing);
+    /* The role's own settings go with the role and not with a database, so no backup of one brings them back. */
+    const differing = settingDifferences(await readSessionSettings(client));
     /* Whether a session of this role may stop triggers firing for itself: asked for, and undone whatever the answer. */
     let triggersOff = false;
     await client.query('BEGIN');
@@ -55,7 +59,7 @@ async function check(env, connect) {
     } catch { /* refused, as it should be */ }
     await client.query('ROLLBACK');
     const all = triggersOff && !excess.includes(TRIGGERS_OFF) ? [...excess, TRIGGERS_OFF] : [...excess];
-    return { command: 'check', ok: all.length === 0 && missing.length === 0, database, role: standing.role, excess: all, missing };
+    return { command: 'check', ok: all.length === 0 && missing.length === 0 && differing.length === 0, database, role: standing.role, excess: all, missing, differing };
   } finally { await client.end(); }
 }
 

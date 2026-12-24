@@ -38,6 +38,7 @@ const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { RUNTIME_ROLE_SETTINGS } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
@@ -102,6 +103,12 @@ async function main() {
     /* 2. The tool's check: nothing in excess and nothing missing for the runtime role; the owner's credential is told what it may do. */
     const checked = await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) });
     assert.deepEqual({ ok: checked.ok, role: checked.role, excess: checked.excess, missing: checked.missing }, { ok: true, role: RUNTIME, excess: [], missing: [] });
+    /* A role made anew, as a restore into another project needs, has every grant again and none of its settings: that does not pass, and the tool's own statements put it right. */
+    await owner.query(`ALTER ROLE ${RUNTIME} RESET ALL`);
+    const unset = await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) });
+    assert.deepEqual([unset.ok, unset.excess, unset.missing, unset.differing.map(one => one.name)], [false, [], [], Object.keys(RUNTIME_ROLE_SETTINGS)]);
+    await owner.query((await grantsTool.main(['sql', RUNTIME, OWNER, DATABASE])).sql);
+    assert.equal((await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) })).ok, true);
     const asOwner = await grantsTool.main(['check'], { DATABASE_URL: urlAs(OWNER, ownerPassword) });
     assert.equal(asOwner.ok, false);
     for (const expected of ['the role is CREATEROLE', 'it may create temporary tables', 'it may define a table or a function in the schema',

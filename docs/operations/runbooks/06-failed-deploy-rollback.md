@@ -72,7 +72,7 @@ Then:
 
    Either is one transaction: a restore that fails while it runs leaves the new database empty. The migration it names must be the backup's.
 4. **Compare** each table's row count with the one recorded with the backup, by the same query.
-5. **Grant.** Run `REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`, then the three roles' statements from item 3 above. A backup carries no privileges. Then run that release's `db-role-grants.js check` with the service's own credential. It must exit 0.
+5. **Grant.** Run `REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`, then the three roles' statements from item 3 above. A backup carries no privileges, and none of the server's role's own settings. Then run that release's `db-role-grants.js check` with the service's own credential. It must exit 0. In a release before 24 December 2026 it does not look at the settings: run its `db-role-settings.js check` too.
 6. **End every session**, as the owner. A session signed out of or revoked since the backup is open again in it:
 
    ```sql

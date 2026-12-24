@@ -10,7 +10,7 @@ const {
   NATIVE_READER_TABLES, NATIVE_WRITER_TABLES, RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES, TRIGGERS_OFF,
   nativeGrantStatements, runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimePrivilegesOf
 } = require('../apps/api/src/platform/persistence/role-grants.ts');
-const { roleSettingStatements } = require('../apps/api/src/platform/persistence/role-settings.ts');
+const { RUNTIME_ROLE_SETTINGS, roleSettingStatements } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const tool = require('../scripts/db-role-grants.js');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -192,23 +192,29 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   await assert.rejects(tool.main(['statements', 'nv_runtime']), /Usage/);
   await assert.rejects(tool.main(['sql', 'nv_runtime']), /Usage/);
   await assert.rejects(tool.main(['check'], {}), /DATABASE_URL is required/);
-  const session = allowTriggersOff => {
+  const given = settings => ({ rows: Object.entries(settings).map(([name, setting]) => ({ name, setting })) });
+  const session = (allowTriggersOff, settings = RUNTIME_ROLE_SETTINGS) => {
     const sent = [];
     return { sent, ended: false, async query(sql) {
       sent.push(String(sql).trim().split(/\s+/).slice(0, 2).join(' '));
       if (/^SET LOCAL session_replication_role/.test(sql) && !allowTriggersOff) throw Object.assign(new Error('permission denied'), { code: '42501' });
       if (/^SELECT current_database\(\)/.test(sql)) return { rows: [{ database: 'nv_restored' }] };
+      if (/FROM pg_settings/.test(sql)) return given(settings);
       return { rows: /FROM pg_roles/.test(sql) ? [row] : [] };
     }, async end() { this.ended = true; } };
   };
   const refused = session(false);
   /* It says which database it asked: after a restore the same role may stand on two. */
   const database = 'nv_restored';
-  assert.deepEqual(await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => refused }), { command: 'check', ok: true, database, role: 'nv_runtime', excess: [], missing: [] });
-  assert.deepEqual([refused.sent.slice(2), refused.ended], [['BEGIN', 'SET LOCAL', 'ROLLBACK'], true], 'the attempt is made inside a transaction that is rolled back');
+  assert.deepEqual(await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => refused }), { command: 'check', ok: true, database, role: 'nv_runtime', excess: [], missing: [], differing: [] });
+  assert.deepEqual([refused.sent.slice(3), refused.ended], [['BEGIN', 'SET LOCAL', 'ROLLBACK'], true], 'the attempt is made inside a transaction that is rolled back');
+  /* The grants came back with a restore and the role's own settings did not: a role made anew has none, and no backup of one database carries them. */
+  const unset = await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => session(false, { ...RUNTIME_ROLE_SETTINGS, jit: 'on', statement_timeout: '0' }) });
+  assert.deepEqual([unset.ok, unset.excess, unset.missing, unset.differing],
+    [false, [], [], [{ name: 'jit', expected: 'off', actual: 'on' }, { name: 'statement_timeout', expected: '10000', actual: '0' }]]);
   const allowed = session(true);
   assert.deepEqual(await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => allowed }),
-    { command: 'check', ok: false, database, role: 'nv_runtime', excess: [TRIGGERS_OFF], missing: [] });
+    { command: 'check', ok: false, database, role: 'nv_runtime', excess: [TRIGGERS_OFF], missing: [], differing: [] });
   assert.equal(allowed.sent.at(-1), 'ROLLBACK');
   const both = session(true);
   const plain = both.query.bind(both);
@@ -217,10 +223,11 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   const lacking = { sent: [], async query(sql) {
     if (/^SET LOCAL/.test(sql)) throw Object.assign(new Error('permission denied'), { code: '42501' });
     if (/^SELECT current_database\(\)/.test(sql)) return { rows: [{ database }] };
+    if (/FROM pg_settings/.test(sql)) return given(RUNTIME_ROLE_SETTINGS);
     return { rows: /FROM pg_roles/.test(sql) ? [{ ...row, tables: { ...row.tables, nv_sessions: ['SELECT'] } }] : [] };
   }, async end() {} };
   assert.deepEqual(await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => lacking }),
-    { command: 'check', ok: false, database, role: 'nv_runtime', excess: [], missing: ['INSERT on nv_sessions', 'UPDATE on nv_sessions', 'DELETE on nv_sessions'] },
+    { command: 'check', ok: false, database, role: 'nv_runtime', excess: [], missing: ['INSERT on nv_sessions', 'UPDATE on nv_sessions', 'DELETE on nv_sessions'], differing: [] },
     'a credential the service could not run on does not pass either');
 
   console.log('role grants tests passed');

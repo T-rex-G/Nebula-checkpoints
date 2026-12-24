@@ -601,7 +601,7 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
     other.digest = "f".repeat(64);
     for (refused, why) in [
         (feed(9, &[])?, "feed_older"),
-        (other, "feed_older"),
+        (other, "feed_same_date"),
         (later, "feed_ahead"),
     ] {
         assert_eq!(world.take(refused).await?, Taken::Refused(why));

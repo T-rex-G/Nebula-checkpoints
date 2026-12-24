@@ -42,11 +42,12 @@ export interface ActivityEvent {
   readonly change: ResultChange | null;
   /* For a repository judged again by the feed of advisories: how many came to name a version it uses, and how many no longer do. */
   readonly advisories: AdvisoryCounts | null;
-  /* For a repository whose earlier results were asked about again: how many that stood do no more, and how many that did not do now. */
+  /* For a repository whose earlier results were asked about again: of how many something else is said now, and which way. */
   readonly claims: ClaimCounts | null;
 }
 export interface AdvisoryCounts { readonly begun: number; readonly ended: number }
-export interface ClaimCounts { readonly recalled: number; readonly restored: number }
+/* `changed` counts every check of which something else is said now, the recalled and the restored among them. */
+export interface ClaimCounts { readonly recalled: number; readonly restored: number; readonly changed: number }
 
 /* What a published result holds, and how it differs from the repository's result before it. */
 export interface ResultChange {
@@ -117,8 +118,9 @@ function readAdvisories(value: unknown): AdvisoryCounts | null | undefined {
 
 function readClaims(value: unknown): ClaimCounts | null | undefined {
   if (value === undefined || value === null) return null;
-  if (!isRecord(value) || !isCount(value.recalled) || !isCount(value.restored)) return undefined;
-  return Object.freeze({ recalled: value.recalled, restored: value.restored });
+  if (!isRecord(value) || !isCount(value.recalled) || !isCount(value.restored) || !isCount(value.changed)) return undefined;
+  const { recalled, restored, changed } = value;
+  return changed >= Math.max(1, recalled + restored) ? Object.freeze({ recalled, restored, changed }) : undefined;
 }
 
 function readEvent(value: unknown): ActivityEvent | null {
@@ -595,11 +597,13 @@ export function advisoriesText({ begun, ended }: AdvisoryCounts, reason: string)
 }
 
 /* What asking again about a repository's earlier results changed: what each came to is as it was. */
-export function claimsText({ recalled, restored }: ClaimCounts): string {
-  const results = (n: number, one: string, many: string): string => `${n} earlier ${n === 1 ? `result ${one}` : `results ${many}`}`;
+export function claimsText({ recalled, restored, changed }: ClaimCounts): string {
+  const results = (n: number): string => `${n} earlier ${n === 1 ? 'result' : 'results'}`;
+  const others = changed - recalled - restored;
   return [
-    recalled ? results(recalled, 'can no longer be relied on as it stands.', 'can no longer be relied on as they stand.') : null,
-    restored ? results(restored, 'holds again.', 'hold again.') : null
+    recalled ? `${results(recalled)} can no longer be relied on as ${recalled === 1 ? 'it stands' : 'they stand'}.` : null,
+    restored ? `${results(restored)} ${restored === 1 ? 'holds' : 'hold'} again.` : null,
+    others ? `Of ${others === changed ? results(others) : `${others} more`}, something else is said now.` : null
   ].filter(Boolean).join(' ');
 }
 

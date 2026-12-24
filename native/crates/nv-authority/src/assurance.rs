@@ -95,6 +95,8 @@ pub struct Now<'a> {
     pub engine: [Option<&'a str>; 2],
     /// Where the branch is, where it is known.
     pub head: Option<&'a str>,
+    /// Where a push that nobody looked after yet says that it went since.
+    pub told: Option<&'a str>,
     /// Whether the policy the check was made under was revoked.
     pub revoked: bool,
     pub source: Source,
@@ -122,6 +124,8 @@ pub enum Why {
     AdvisoryGone,
     /// It is older than it is fresh.
     Aged,
+    /// A push says that the branch moved on, and nobody has looked yet.
+    PushTold,
     /// An advisory may name a version it rests on, and that is not known.
     AdvisoryMayAffect,
     /// Nobody observed something it rests on.
@@ -143,6 +147,7 @@ impl Why {
             Self::PolicyRevoked => "policy_revoked",
             Self::AdvisoryGone => "advisory_gone",
             Self::Aged => "aged",
+            Self::PushTold => "push_told",
             Self::AdvisoryMayAffect => "advisory_may_affect",
             Self::NotObserved => "not_observed",
             Self::SourceMissing => "source_missing",
@@ -266,6 +271,8 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
         [
             (Why::AccessEnded, !now.access),
             (Why::RevisionMoved, differs(claim.revision, now.head)),
+            // A push is its sender's word and no look at the branch: it leaves open where that is.
+            (Why::PushTold, differs(claim.revision, now.told)),
             (
                 Why::EngineChanged,
                 rules.any(|(then, now)| differs(then, now)),

@@ -11,7 +11,7 @@ const model = require('../apps/web/src/features/code-security/assurance-model.ts
 const ASSET = '5a1b2c3d-0000-4000-8000-000000000003';
 const SHA = 'a'.repeat(40);
 const when = at => at.slice(0, 10);
-const part = (layer, version, more = {}) => ({ layer, kind: 'npm', name: 'node', version, foundIn: version ? 'node -v' : 'nobody looked', watched: true, observedAt: '2026-12-21T10:00:00Z', ...more });
+const part = (layer, version, more = {}) => ({ layer, kind: 'npm', name: 'node', part: 'node', version, foundIn: version ? 'node -v' : 'nobody looked', watched: true, observedAt: '2026-12-21T10:00:00Z', ...more });
 const RECORD = Object.freeze({
   recordId: 'r1', name: 'Release gate', digest: 'd'.repeat(64), artifact: `sha256:${'b'.repeat(64)}`, policyId: 'release-gate', policyVersion: 1, submittedAt: '2026-12-21T11:00:00Z', byYou: true
 });
@@ -23,7 +23,7 @@ const claim = (more = {}) => ({
 const reason = (why, more = {}) => ({ why, ...more });
 const NAMED = Object.freeze({ id: 'GHSA-node', aliases: ['CVE-2026-1'], severity: 'high', summary: 'Synthetic.', withdrawn: false });
 const repository = (claims, more = {}) => ({
-  assetId: ASSET, fullName: 'octo/payments', access: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
+  assetId: ASSET, fullName: 'octo/payments', access: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', recorded: true, claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
   truncated: false, partsTruncated: false, ...more
 });
 const answer = (claims, more = {}) => ({ feed: null, truncated: false, advisories: [NAMED], assets: [repository(claims)], ...more });
@@ -40,11 +40,11 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.deepEqual([one.record.name, one.scanId, one.restsOn.length, one.state], ['Release gate', null, 2, 'current']);
   const wrong = [
     { outcome: 'ok' }, { state: 'holds' }, { state: 'stale' }, { state: 'unknown' }, { evidence: { scanId: null, record: null } }, { evidence: { scanId: 's', record: RECORD } }, { evidence: null },
-    { because: [reason('because')] }, { because: null }, { restsOn: [part('running', '1')] }, { restsOn: [part('installed', '')] }, { observedAt: null }, { title: '' }, { changes: [{ seq: 1 }] }
+    { because: [reason('because')] }, { because: null }, { restsOn: [part('running', '1')] }, { restsOn: [part('installed', '')] }, { restsOn: [part('installed', '1', { part: undefined })] }, { observedAt: null }, { title: '' }, { changes: [{ seq: 1 }] }
   ];
   for (const more of wrong) assert.equal(model.readAssurance(answer([claim(), claim(more)])), null, JSON.stringify(more));
   for (const more of [{ truncated: 'no' }, { feed: 'none' }, { advisories: [{ id: 'x' }] }, { assets: null }]) assert.equal(model.readAssurance(answer([], more)), null, JSON.stringify(more));
-  for (const more of [{ asked: undefined }, { asked: 1 }, { truncated: null }, { partsTruncated: undefined }, { access: 'yes' }]) assert.equal(model.readAssurance(answer([], { assets: [repository([], more)] })), null, JSON.stringify(more));
+  for (const more of [{ asked: undefined }, { asked: 1 }, { truncated: null }, { partsTruncated: undefined }, { recorded: undefined }, { access: 'yes' }]) assert.equal(model.readAssurance(answer([], { assets: [repository([], more)] })), null, JSON.stringify(more));
   /* A result that is said to stand while the service says it has not asked is no answer. */
   assert.equal(model.readAssurance(answer([], { assets: [repository([claim()], { asked: false })] })), null);
   assert(model.readAssurance(answer([], { assets: [repository([claim({ state: null, since: null })], { asked: false })] })));
@@ -84,9 +84,10 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     policy_revoked: [{ then: 'release-gate 1' }, /taken back: release-gate 1/, /under the policy that is in force/, /Scan the repository again/],
     advisory_gone: [{}, /No advisory names these versions any more/, /check again/, /Scan the repository again/],
     aged: [{}, /until 2027-01-20/, /check again/, /Scan the repository again/],
-    not_observed: [{ layer: 'deployed', kind: 'npm', name: 'node' }, /^Nobody observed node, deployed\. The record says: nobody looked$/, /Look at node, deployed, and add a record/, /Scan the repository again/],
+    push_told: [{ then: SHA, now: 'c'.repeat(40) }, /^A push says that the branch went to ccccccc, and nobody has looked there since\. This is of aaaaaaa\.$/, /check again/, /Scan the repository again/],
+    not_observed: [{ layer: 'deployed', kind: 'npm', name: 'node', foundIn: 'nobody looked' }, /^Nobody observed node, deployed\. The record says: nobody looked$/, /Look at node, deployed, and add a record/, /Scan the repository again/],
     source_missing: [{}, /has no feed of advisories/, /current feed/, /current feed/],
-    source_unread: [{}, /not read any more/, /current feed/, /current feed/],
+    source_unread: [{}, /has not been read for minutes/, /current feed/, /current feed/],
     source_old: [{}, /more than a week old/, /current feed/, /current feed/]
   };
   for (const [why, [more, says, byRecord, byScan]] of Object.entries(reasons)) {
@@ -98,9 +99,9 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     assert.doesNotMatch(model.nextStep(ofRecord, ASSET).text, /undefined|null/);
     assert.doesNotMatch(model.reasonText(ofRecord.because[0], ofRecord, when), /undefined|null/, why);
   }
-  /* A feed that cannot be read now says why, and not that nobody reads it. */
-  const [broken] = read(claim({ state: 'unknown', because: [reason('source_unread', { problem: 'feed_unreadable' })] }));
-  assert.match(model.reasonText(broken.because[0], broken, when), /as it is now cannot be read: its file is not in the form.*is not known\.$/);
+  /* Of all repositories at once, a part that nobody observed is told without the record's own words where it has none. */
+  const [bare] = read(claim({ state: 'unknown', restsOn: [], because: [reason('not_observed', { layer: 'deployed', kind: 'npm', name: 'node' })] }));
+  assert.equal(model.reasonText(bare.because[0], bare, when), 'Nobody observed node, deployed.');
   const unfixed = read(claim({ state: 'stale', because: [{ ...AFFECTED, fixed: null }] }))[0];
   assert.match(model.reasonText(unfixed.because[0], unfixed, when), /No fixed version is known here\.$/);
   assert.match(model.nextStep(unfixed, ASSET).text, /a version of node that is not named/);
@@ -132,6 +133,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(verdictOf([], { asked: false }).label, 'Being asked about');
   assert.equal(verdictOf([waiting, stale], { asked: false }).label, '1 to check again');
   assert.equal(verdictOf([claim()], { truncated: true }).label, '1 holds, not all are listed');
+  /* Of one repository the replaced are told too, after all others: where one of them is, only older ones are left out. */
+  assert.equal(verdictOf([claim(), gone], { truncated: true }).label, 'It holds');
   for (const more of [{ asked: false }, { truncated: true }]) assert.notEqual(verdictOf(more.asked === false ? [waiting] : [claim()], more).look.tone, 'good', JSON.stringify(more));
   assert.equal(verdict(claim(), failed, unsure, stale), '1 to check again');
   assert.equal(verdict(claim(), failed, unsure), '1 failed');
@@ -144,13 +147,15 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
 
 /* The page asks again while something is about to be known, and says so where the service has not been able to ask for minutes. */
 {
-  const [asset] = model.readAssurance(answer([claim()])).assets;
-  const late = { ...asset, asked: false };
-  const at = seconds => Date.parse(asset.reviewedAt) + seconds * 1000;
-  assert.equal(model.overdueText(asset, at(9999), when), null, 'nothing is late that was asked about');
-  assert.equal(model.overdueText(late, at(299), when), null, 'seconds are no delay');
-  assert.match(model.overdueText(late, at(301), when), /last asked about, on 2026-12-21, .*none is said to hold\.$/);
-  assert.equal(model.overdueText({ ...late, reviewedAt: null }, at(9999), when), null, 'a first result was never asked about, and is no change');
+  const told = Date.parse('2026-12-21T11:00:05Z');
+  assert.equal(model.overdueText(null, told), null, 'nothing is late that was asked about');
+  assert.equal(model.overdueText(told, told + 299_000), null, 'seconds are no delay');
+  assert.match(model.overdueText(told, told + 301_000), /has changed, and for minutes .*none is said to hold\.$/);
+  /* The details are read again for whatever else is said of a result, and not for the same said once more. */
+  const base = repository([claim()]);
+  const others = [{ asked: false }, { reviewedAt: '2026-12-21T11:00:06Z' }, { claims: [claim({ state: 'stale' })] }, { claims: [claim(), claim({ claimId: 'c2' })] }];
+  assert.equal(model.asOf(base), model.asOf(structuredClone(base)));
+  for (const more of others) assert.notEqual(model.asOf({ ...base, ...more }), model.asOf(base), JSON.stringify(more));
   const open = (claims, more) => model.isOpen(repository(claims, more));
   assert.deepEqual([open([claim()]), open([claim()], { asked: false }), open([claim({ state: null })]), open([claim({ state: 'requalifying', because: [AFFECTED] })])], [false, true, true, true]);
 }
@@ -161,6 +166,10 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const [row] = model.partRows([...asset.parts, { ...asset.parts[0], kind: 'toolchain', name: 'node' }]);
   assert.deepEqual(model.LAYERS.map(layer => model.partText(row.layers[layer])), ['Not stated', 'Not stated', '26.15.0', 'Not observed']);
   assert.equal(model.partRows([...asset.parts, { ...asset.parts[0], kind: 'toolchain', name: 'node' }]).length, 2, 'the same name of another kind is another part');
+  /* One part, however each layer spells it. */
+  const spelt = [part('declared', '6.0.1', { kind: 'pypi', name: 'Py.YAML', part: 'py-yaml' }), part('installed', '6.0.2', { kind: 'pypi', name: 'py-yaml', part: 'py-yaml' })];
+  const [yaml, ...more] = model.partRows(spelt);
+  assert.deepEqual([yaml.layers.declared.version, yaml.layers.installed.version, more.length], ['6.0.1', '6.0.2', 0]);
 }
 
 /* The policies that can still be taken back: each once, of the newest results, and not one that was. */

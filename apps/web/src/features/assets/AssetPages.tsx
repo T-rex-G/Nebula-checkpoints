@@ -144,12 +144,13 @@ export function useRecordAddress(search: string, record: string | null, recordIn
   }, [search, record, landed, recordIn, beside]);
 }
 
-/* One address read when the page opens and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
-export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
+/* One address read when the page opens, or once there is one, and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
+export function useHeld<T>(send: Send, path: string | null, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
   const [held, setHeld] = useState<Held<T>>(UNREAD);
   const [asked, setAsked] = useState(0);
   const again = useCallback(() => { setHeld(heldBusy); setAsked(n => n + 1); }, []);
   useEffect(() => {
+    if (path === null) return undefined;
     let live = true;
     void (async () => {
       const next = take(await send('GET', path));

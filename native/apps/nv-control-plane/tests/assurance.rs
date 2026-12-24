@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nv_authority_pg::assurance::Record;
 use nv_control_plane::advisory_feed::{Seen, look};
-use nv_control_plane::assurance::{Failed, round};
+use nv_control_plane::assurance::{Failed, attend, round};
 use serde_json::{Value, json};
 
 #[path = "../../../crates/nv-authority-pg/tests/common/mod.rs"]
@@ -43,6 +43,40 @@ async fn said(
     let of = read.assets.into_iter().next().ok_or("one repository")?;
     let claim = of.claims.into_iter().next().ok_or("one claim")?;
     Ok((of.asked, claim.state))
+}
+
+/// The loop as a plane runs it: it says its own rules, and then asks about
+/// what is due by them, with nobody calling for either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plane_that_runs_says_its_rules_and_asks_about_what_is_due() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let asset = assets.first().ok_or("a repository")?;
+    let record = Record::read(&record("fine", "2026-12-20T10:00:00Z"))?;
+    let (p, w) = (&alice.principal, &alice.workspace);
+    let correlation = "00000000-0000-4000-8000-0000000000c1";
+    let taken = world.store.take_record(p, w, asset, record, correlation);
+    taken.await.map_err(fail)?.map_err(fail)?;
+    let (store, pin) = (world.store.clone(), "e".repeat(64));
+    let plane = {
+        let pin = pin.clone();
+        tokio::spawn(async move { attend(&store, Some(&pin)).await })
+    };
+    let begun = Instant::now();
+    while !said(&world, &alice, asset).await?.0 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "nobody asked about it"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    plane.abort();
+    let rules: (String, Option<String>) =
+        sqlx::query_as("SELECT engine_version, ruleset_digest FROM nv_assurance_rules")
+            .fetch_one(&mut world.owner)
+            .await?;
+    assert_eq!(rules, ("3.0.0".to_owned(), Some(pin)));
+    world.end().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -86,7 +120,11 @@ async fn one_that_cannot_be_asked_about_is_left_longer_each_time_and_holds_up_no
 
     let mut failed = Failed::new();
     let times = |failed: &Failed| failed.get(broken).map(|(_, times)| *times);
-    assert!(!round(&world.store, &mut failed).await);
+    // A round whose time is up says that there is more, for one that lists anew what is due.
+    let long = Duration::from_secs(60);
+    assert!(round(&world.store, &mut failed, Duration::ZERO).await);
+    assert!(failed.is_empty() && !said(&world, &alice, broken).await?.0);
+    assert!(!round(&world.store, &mut failed, long).await);
     assert_eq!((failed.len(), times(&failed)), (1, Some(1)));
     let current = Some("current".to_owned());
     for asset in others {
@@ -96,18 +134,22 @@ async fn one_that_cannot_be_asked_about_is_left_longer_each_time_and_holds_up_no
     assert_eq!(said(&world, &alice, broken).await?, (false, None));
 
     // Not again at once; after a minute, and then only after two.
-    round(&world.store, &mut failed).await;
+    round(&world.store, &mut failed, long).await;
     assert_eq!(times(&failed), Some(1));
     let ago = |seconds: u64| {
         let then = Instant::now().checked_sub(Duration::from_secs(seconds));
         then.ok_or("a machine that has run for minutes")
     };
     failed.insert(broken.clone(), (ago(61)?, 1));
-    round(&world.store, &mut failed).await;
+    round(&world.store, &mut failed, long).await;
     assert_eq!(times(&failed), Some(2));
     failed.insert(broken.clone(), (ago(61)?, 2));
-    round(&world.store, &mut failed).await;
+    round(&world.store, &mut failed, long).await;
     assert_eq!(times(&failed), Some(2));
+    // However long the rounds between took, it is known how often it failed.
+    failed.insert(broken.clone(), (ago(1200)?, 2));
+    round(&world.store, &mut failed, long).await;
+    assert_eq!(times(&failed), Some(3));
 
     // Mended, it is asked about when its time has come, and is no longer among them.
     sqlx::query(spoil)
@@ -115,7 +157,7 @@ async fn one_that_cannot_be_asked_about_is_left_longer_each_time_and_holds_up_no
         .execute(&mut world.owner)
         .await?;
     failed.insert(broken.clone(), (ago(121)?, 2));
-    round(&world.store, &mut failed).await;
+    round(&world.store, &mut failed, long).await;
     assert!(failed.is_empty());
     assert_eq!(said(&world, &alice, broken).await?.1, current);
     world.end().await

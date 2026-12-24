@@ -17,9 +17,10 @@ use sqlx::postgres::PgRow;
 use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
-    Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, Named, Part, RecordView,
-    facts,
+    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, Named, Part,
+    RecordView, facts,
 };
+use crate::findings::size;
 
 /// The most repositories that one read tells of.
 const MOST_ASSETS: i64 = 50;
@@ -27,7 +28,11 @@ const MOST_ASSETS: i64 = 50;
 /// records may claim and the two of its scans, so what is left out is only
 /// ever what another took the place of.
 const MOST_CLAIMS: i64 = CHECKS_PER_ASSET + 50;
-/// The most parts of each that are told, by name.
+/// How many repositories' claims are read at once, and after how many bytes of
+/// them no more are: about what one answer may hold.
+const READ_AT_ONCE: usize = 10;
+const MOST_TOLD: usize = 4 << 20;
+/// The most parts of one that are told, by name.
 const MOST_PARTS: i64 = 200;
 /// The most changes of one claim that are told, the latest first, and the most
 /// bytes of reasons that all of them hold.
@@ -43,6 +48,7 @@ fn part_of(row: &PgRow) -> Result<Part, sqlx::Error> {
         watched: advisory::covers(&kind),
         kind,
         name: row.try_get("name")?,
+        part: row.try_get("part")?,
         version: row.try_get("version")?,
         found_in: row.try_get("found_in")?,
         observed_at: row.try_get("observed_at")?,
@@ -111,10 +117,10 @@ async fn claims(
                   to_char(p.submitted_at AT TIME ZONE 'UTC', {TIME}) AS submitted_at, p.submitted_by = $2::uuid AS by_you,
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
                   row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
-             FROM nv_assurance_claims o
+             FROM unnest($3::uuid[]) AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)
              LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
              LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
-            WHERE o.workspace_id = $1::uuid AND o.asset_id = ANY($3::uuid[]) AND ($4 OR t.state IS DISTINCT FROM 'replaced')) told
+            WHERE o.workspace_id = $1::uuid AND ($4 OR t.state IS DISTINCT FROM 'replaced')) told
           WHERE place <= $5 ORDER BY asset_id, place"
     )))
     .bind(workspace)
@@ -140,9 +146,10 @@ async fn rests(
     claims: &[&str],
 ) -> Result<HashMap<String, Vec<Part>>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, o.version, o.found_in, to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
-           FROM nv_assurance_needs n JOIN nv_assurance_components o USING (record_id, layer, kind, name) JOIN nv_assurance_records p USING (record_id)
-          WHERE n.claim_id = ANY($1::uuid[]) ORDER BY n.claim_id, n.layer, n.kind, n.name"
+        "SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in, to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
+           FROM unnest($1::uuid[]) AS one(claim_id) JOIN nv_assurance_needs n USING (claim_id)
+           JOIN nv_assurance_components o USING (record_id, layer, kind, name) JOIN nv_assurance_records p USING (record_id)
+          ORDER BY n.claim_id, n.layer, n.kind, n.name"
     )))
     .bind(claims)
     .fetch_all(&mut *c)
@@ -165,10 +172,9 @@ async fn changes(
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT claim_id::text AS claim_id, seq, to_char(at AT TIME ZONE 'UTC', {TIME}) AS at, state, because, replaced_by::text AS replaced_by
            FROM (SELECT last.*, sum(octet_length(last.because)) OVER (ORDER BY last.at DESC, last.claim_id, last.seq DESC) AS bytes
-                   FROM (SELECT h.claim_id, h.seq, h.at, h.state, h.because::text AS because, h.replaced_by,
-                                row_number() OVER (PARTITION BY h.claim_id ORDER BY h.seq DESC) AS place
-                           FROM nv_assurance_changes h WHERE h.claim_id = ANY($1::uuid[])) last
-                  WHERE last.place <= $2) told
+                   FROM unnest($1::uuid[]) AS one(claim_id) CROSS JOIN LATERAL (
+                          SELECT h.claim_id, h.seq, h.at, h.state, h.because::text AS because, h.replaced_by
+                            FROM nv_assurance_changes h WHERE h.claim_id = one.claim_id ORDER BY h.seq DESC LIMIT $2) last) told
           WHERE bytes <= $3 ORDER BY claim_id, seq DESC"
     )))
     .bind(claims)
@@ -192,36 +198,39 @@ async fn changes(
     Ok(by_claim)
 }
 
-/// The newest version seen of each part of each repository, whichever record
-/// saw it, and the parts that nobody ever saw.
+/// The newest version seen of each part of a repository, whichever record saw
+/// it, and the parts that nobody ever saw.
 async fn parts(
     c: &mut sqlx::PgConnection,
-    workspace: &str,
-    assets: &[String],
-) -> Result<HashMap<String, Vec<Part>>, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT * FROM (
-           SELECT seen.*, row_number() OVER (PARTITION BY asset_id ORDER BY kind, part, layer) AS place FROM (
-             SELECT DISTINCT ON (o.asset_id, o.kind, o.part, o.layer) o.asset_id::text AS asset_id, o.layer, o.kind, o.part, o.name, o.version, o.found_in,
-                    to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
-               FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
-              WHERE o.workspace_id = $1::uuid AND o.asset_id = ANY($2::uuid[])
-              ORDER BY o.asset_id, o.kind, o.part, o.layer, o.version IS NULL, p.observed_at DESC, p.digest) seen) told
-          WHERE place <= $3 ORDER BY asset_id, place"
+    [workspace, asset]: [&str; 2],
+) -> Result<Vec<Part>, sqlx::Error> {
+    // The first parts by name are found one after the other in their index, each at its next: what its records hold is
+    // never read whole, however many of them there are.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH RECURSIVE part AS (
+           (SELECT o.layer, o.kind, o.part, 1 AS place FROM nv_assurance_components o
+             WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid ORDER BY o.kind, o.part, o.layer LIMIT 1)
+           UNION ALL
+           SELECT next.*, part.place + 1 FROM part CROSS JOIN LATERAL (
+             SELECT o.layer, o.kind, o.part FROM nv_assurance_components o
+              WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid AND (o.kind, o.part, o.layer) > (part.kind, part.part, part.layer)
+              ORDER BY o.kind, o.part, o.layer LIMIT 1) next
+            WHERE part.place < $3)
+         SELECT part.layer, part.kind, part.part, seen.name, seen.version, seen.found_in, to_char(seen.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
+           FROM part CROSS JOIN LATERAL (
+             SELECT o.name, o.version, o.found_in, p.observed_at FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
+              WHERE o.asset_id = $2::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part
+              ORDER BY o.version IS NULL, p.observed_at DESC, p.digest LIMIT 1) seen
+          ORDER BY part.place"
     )))
     .bind(workspace)
-    .bind(assets)
-    .bind(MOST_PARTS.saturating_add(1))
+    .bind(asset)
+    .bind(i32::try_from(MOST_PARTS.saturating_add(1)).unwrap_or(i32::MAX))
     .fetch_all(&mut *c)
-    .await?;
-    let mut by_asset: HashMap<String, Vec<Part>> = HashMap::new();
-    for row in &rows {
-        by_asset
-            .entry(row.try_get("asset_id")?)
-            .or_default()
-            .push(part_of(row)?);
-    }
-    Ok(by_asset)
+    .await?
+    .iter()
+    .map(part_of)
+    .collect()
 }
 
 /// The advisories that these reasons name.
@@ -293,14 +302,39 @@ fn first<T>(mut rows: Vec<T>, most: i64) -> (Vec<T>, bool) {
     (rows, more)
 }
 
+/// The claims that stand in the place of others, of the first of these
+/// repositories and as many after it as one answer has room for; and how many
+/// repositories that is.
+async fn newest(
+    c: &mut sqlx::PgConnection,
+    who: [&str; 2],
+    assets: &[String],
+) -> Result<(HashMap<String, Vec<ClaimView>>, usize), sqlx::Error> {
+    let (mut claimed, mut told, mut of) = (HashMap::new(), 0_usize, 0_usize);
+    for some in assets.chunks(READ_AT_ONCE) {
+        if told >= MOST_TOLD {
+            break;
+        }
+        let read = claims(c, who, some, false).await?;
+        told = read.values().map(size).fold(told, usize::saturating_add);
+        of = of.saturating_add(some.len());
+        claimed.extend(read);
+    }
+    Ok((claimed, of))
+}
+
+/// What may be relied on: of every repository its newest claims alone, so that
+/// what one answer costs does not grow with all that was ever recorded; of the
+/// one `asset` names also those they took the place of, what each rests on and
+/// became, and what its builds are made of.
 pub(crate) async fn read(
     c: &mut sqlx::PgConnection,
     [workspace, principal]: [&str; 2],
     asset: Option<&str>,
 ) -> Result<Result<Assurance, Refused>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at,
-                EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()) AS access
+        "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at, {ACCESS} AS access,
+                EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) AS recorded
            FROM nv_asset_repositories r LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = COALESCE($2::uuid, r.asset_id)
             AND ($2 IS NOT NULL OR EXISTS (SELECT 1 FROM nv_assurance_claims o WHERE o.asset_id = r.asset_id)
@@ -316,29 +350,35 @@ pub(crate) async fn read(
     if asset.is_some() && rows.is_empty() {
         return Ok(Err(Refused::Unknown));
     }
-    let (rows, truncated) = first(rows, MOST_ASSETS);
-    let assets: Vec<String> = rows
+    let (rows, more) = first(rows, MOST_ASSETS);
+    let mut assets: Vec<String> = rows
         .iter()
         .map(|row| row.try_get("asset_id"))
         .collect::<Result<_, _>>()?;
 
-    let whole = asset.is_some();
-    let mut claimed = claims(c, [workspace, principal], &assets, whole).await?;
-    let ids: Vec<&str> = claimed
-        .values()
-        .flatten()
-        .map(|one| one.claim_id.as_str())
-        .collect();
-    let mut rested = rests(c, &ids).await?;
-    let mut became = if whole {
-        changes(c, &ids).await?
+    let who = [workspace, principal];
+    let (mut claimed, of) = if asset.is_some() {
+        (claims(c, who, &assets, true).await?, assets.len())
     } else {
-        HashMap::new()
+        newest(c, who, &assets).await?
     };
-    for one in claimed.values_mut().flatten() {
-        one.rests_on = rested.remove(&one.claim_id).unwrap_or_default();
-        one.changes = became.remove(&one.claim_id).unwrap_or_default();
+    let truncated = more || of < assets.len();
+    assets.truncate(of);
+    let mut seen = Vec::new();
+    if let Some(asset) = asset {
+        let ids: Vec<&str> = claimed
+            .values()
+            .flatten()
+            .map(|one| one.claim_id.as_str())
+            .collect();
+        let (mut rested, mut became) = (rests(c, &ids).await?, changes(c, &ids).await?);
+        for one in claimed.values_mut().flatten() {
+            one.rests_on = rested.remove(&one.claim_id).unwrap_or_default();
+            one.changes = became.remove(&one.claim_id).unwrap_or_default();
+        }
+        seen = parts(c, [workspace, asset]).await?;
     }
+    let (parts, parts_truncated) = first(seen, MOST_PARTS);
     let mut ids: HashSet<String> = HashSet::new();
     for one in claimed.values().flatten() {
         ids.extend(advisories_in(&one.because));
@@ -347,18 +387,16 @@ pub(crate) async fn read(
         }
     }
     let advisories = named(c, ids).await?;
-    let mut seen = parts(c, workspace, &assets).await?;
     let overdue = overdue(c, &assets).await?;
 
     let assets = rows
         .iter()
+        .take(of)
         .map(|row| {
             let asset_id: String = row.try_get("asset_id")?;
             let asked = !overdue.contains(&asset_id);
             let (claims, truncated) =
                 first(claimed.remove(&asset_id).unwrap_or_default(), MOST_CLAIMS);
-            let (parts, parts_truncated) =
-                first(seen.remove(&asset_id).unwrap_or_default(), MOST_PARTS);
             let as_known = |claim| if asked { claim } else { unasked(claim) };
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
@@ -366,7 +404,8 @@ pub(crate) async fn read(
                 asked,
                 reviewed_at: row.try_get("reviewed_at")?,
                 claims: claims.into_iter().map(as_known).collect(),
-                parts,
+                recorded: row.try_get("recorded")?,
+                parts: parts.clone(),
                 truncated,
                 parts_truncated,
                 asset_id,

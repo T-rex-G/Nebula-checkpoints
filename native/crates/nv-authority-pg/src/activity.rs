@@ -71,7 +71,8 @@ pub struct Event {
     /// name a version it states, and how many no longer do.
     pub advisories: Option<Advisories>,
     /// For a repository whose earlier results were asked about again (058):
-    /// how many that stood do no more, and how many that did not do now.
+    /// how many that stood do no more, how many that did not do now, and of
+    /// how many something else is said, those among them.
     pub claims: Option<Claims>,
 }
 
@@ -87,6 +88,7 @@ pub struct Advisories {
 pub struct Claims {
     pub recalled: i32,
     pub restored: i32,
+    pub changed: i32,
 }
 
 /// What a published result holds, and how it differs from the asset's result
@@ -224,7 +226,12 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
         claims: row
             .try_get::<Option<i32>, _>("claims_recalled")?
             .zip(row.try_get("claims_restored")?)
-            .map(|(recalled, restored)| Claims { recalled, restored }),
+            .zip(row.try_get("claims_changed")?)
+            .map(|((recalled, restored), changed)| Claims {
+                recalled,
+                restored,
+                changed,
+            }),
     })
 }
 
@@ -239,7 +246,7 @@ fn events() -> String {
                 a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
                 CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change, a.advisories_begun, a.advisories_ended,
-                a.claims_recalled, a.claims_restored,
+                a.claims_recalled, a.claims_restored, a.claims_changed,
                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
            FROM nv_asset_audit a
            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid

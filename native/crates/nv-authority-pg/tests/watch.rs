@@ -782,8 +782,11 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     let (asset, paused) = (world.asset(0)?, world.asset(1)?);
     world.select(paused).await?;
     let review = async |asset: &str, rules: &str| {
-        let said = world.store.rules_in_force("3.0.0", Some(rules)).await;
-        said.map_err(fail)?;
+        let plane = "00000000-0000-4000-8000-000000000001";
+        let said = world
+            .store
+            .rules_in_force(plane, true, "3.0.0", Some(rules));
+        said.await.map_err(fail)?;
         let review = world.store.review(asset, CORRELATION).await;
         let one = review.map_err(fail)?.ok_or("a review that is due")?;
         Ok::<_, Failure>((one.recalled, one.restored))
@@ -839,6 +842,43 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     };
     let settled = world.settle_on(look, 'a', offer).await?;
     assert_eq!(settled, Ok(Settled::Nothing("no_new_commit")));
+    world.scratch.drop().await
+}
+
+/// A push is its sender's word that the branch moved. Until somebody has looked,
+/// which may be a while where there is no room, what was found of the commit
+/// before is not said to stand, nor that it fell; one that tells of nothing new
+/// changes nothing.
+#[tokio::test]
+async fn a_push_that_nobody_looked_after_leaves_open_what_stood() -> Outcome {
+    let world = World::new(&[101]).await?;
+    let asset = world.asset(0)?;
+    let review = async || {
+        let review = world.store.review(asset, CORRELATION).await;
+        Ok::<_, Failure>(review.map_err(fail)?.map(|one| (one.recalled, one.changed)))
+    };
+    let says = "SELECT string_agg(DISTINCT concat_ws(' ', t.state, t.because -> 0 ->> 'why', left(t.because -> 0 ->> 'now', 1)), ', ')
+                  FROM nv_assurance_standings t WHERE t.asset_id = q.asset AND t.state <> 'replaced'";
+    world.follow(asset, PUSHES).await?.map_err(fail)?;
+    world.scans(asset, 1, 'a').await?;
+    world.scan_ends(asset, "succeeded", "published").await?;
+    assert_eq!(review().await?, Some((0, 0)));
+    assert_eq!(world.text(says, asset).await?, "current");
+
+    // One that came late and names the commit that was read, and then one that names another.
+    assert_eq!(world.push(101, "d-1", 'b', 'a').await?, Taken::Fresh);
+    assert_eq!(review().await?, None);
+    assert_eq!(world.push(101, "d-2", 'a', 'c').await?, Taken::Fresh);
+    assert_eq!(review().await?, Some((1, 1)));
+    assert_eq!(world.text(says, asset).await?, "unknown push_told c");
+
+    // Looked after, it is where the branch is, and is scanned.
+    world.scans(asset, 2, 'c').await?;
+    assert_eq!(review().await?, Some((0, 0)));
+    assert_eq!(
+        world.text(says, asset).await?,
+        "requalifying revision_moved c"
+    );
     world.scratch.drop().await
 }
 

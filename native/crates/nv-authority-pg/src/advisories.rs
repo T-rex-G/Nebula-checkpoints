@@ -478,10 +478,13 @@ impl AssetStore {
 }
 
 /// Writes down that the feed's file was looked at, and what was wrong with it.
+/// It was read where nothing was, or where it is only older than what was
+/// taken, which then stands (058).
 async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_advisory_feed(feed, checked_at, problem) VALUES (true, clock_timestamp(), $1)
-         ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at, problem = EXCLUDED.problem",
+        "INSERT INTO nv_advisory_feed AS f (feed, checked_at, problem, read_at)
+         VALUES (true, clock_timestamp(), $1, CASE WHEN $1 IS NULL OR $1 = 'feed_older' THEN clock_timestamp() END)
+         ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at, problem = EXCLUDED.problem, read_at = COALESCE(EXCLUDED.read_at, f.read_at)",
     )
     .bind(problem)
     .execute(&mut *c)
@@ -491,14 +494,18 @@ async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<()
 
 async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Error> {
     // Its row is held from here on, so two planes take one after the other.
-    checked(c, None).await?;
+    sqlx::query(
+        "INSERT INTO nv_advisory_feed(feed, checked_at) VALUES (true, clock_timestamp()) ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at",
+    )
+    .execute(&mut *c)
+    .await?;
     let ids: Vec<&str> = feed.advisories.iter().map(|(one, _)| &*one.id).collect();
     let bytes = feed
         .advisories
         .iter()
         .fold(0_usize, |sum, (_, text)| sum.saturating_add(text.len()));
     let now = sqlx::query(
-        "SELECT COALESCE(digest = $1, false) AS same, COALESCE($2::timestamptz <= as_of, false) AS older,
+        "SELECT COALESCE(digest = $1, false) AS same, COALESCE($2::timestamptz < as_of, false) AS older, COALESCE($2::timestamptz = as_of, false) AS dated_the_same,
                 $2::timestamptz > clock_timestamp() + $3 * interval '1 minute' AS ahead,
                 (SELECT count(*) FILTER (WHERE advisory_id <> ALL($4)) + cardinality($4) > $5 OR COALESCE(sum(pg_column_size(record)), 0) + $6 > $7
                    FROM nv_advisories) AS too_many
@@ -514,11 +521,13 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .fetch_one(&mut *c)
     .await?;
     if now.try_get("same")? {
+        checked(c, None).await?;
         return Ok(Taken::Same);
     }
     for (column, refused) in [
         ("ahead", "feed_ahead"),
         ("older", "feed_older"),
+        ("dated_the_same", "feed_same_date"),
         ("too_many", "feed_too_large"),
     ] {
         if now.try_get(column)? {
@@ -538,6 +547,7 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
         .bind(&feed.digest)
         .execute(&mut *c)
         .await?;
+    checked(c, None).await?;
     Ok(Taken::New { changed, older })
 }
 

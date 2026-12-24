@@ -449,13 +449,14 @@ function watchStore() {
  * on a runtime, with its core, which rests on something else, and with what is deployed not looked at; a scan claimed
  * for itself. `affect` is an advisory that names the runtime. As the plane does, it asks about the results a while after
  * a change and not at once: until `review`, or two reads later, what stood is told as not asked about. A record handed in
- * takes the place of the older result of the same check; a policy taken back recalls what was made under it. Null for an
- * address that is not one of these.
+ * takes the place of the older result of the same check; a policy taken back recalls what was made under it. What each
+ * result rests on, what became of it and what the build is made of are told of one repository alone. Null for an address
+ * that is not one of these.
  */
 function assuranceStore() {
   const [payments, website] = REPOSITORIES;
   const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
-  const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
+  const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
   const records = [];
   let claims = [];
   let advisories = [];
@@ -472,7 +473,7 @@ function assuranceStore() {
     ...(runtime(claim)?.version === '26.15.0' && advisories.length
       ? [{ why: 'advisory_affects', layer: 'installed', kind: 'npm', name: 'node', then: '26.15.0', advisory: 'GHSA-synt-hetc-node', fixed: '26.15.1' }] : []),
     ...(claim.revoked ? [{ why: 'policy_revoked', then: `release-gate ${claim.evidence.record.policyVersion}` }] : []),
-    ...claim.restsOn.filter(one => one.version === null).map(({ layer, kind, name }) => ({ why: 'not_observed', layer, kind, name }))
+    ...claim.restsOn.filter(one => one.version === null).map(({ layer, kind, name, foundIn }) => ({ why: 'not_observed', layer, kind, name, foundIn }))
   ];
   /* Asks about every result again, as the plane does within seconds of a change. */
   const review = () => {
@@ -509,12 +510,14 @@ function assuranceStore() {
   };
   const told = (assetId, all) => {
     const known = one => (due && one.state === 'current' ? { ...one, state: null, since: null } : one);
-    const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known({ ...one, changes: all ? one.changes : [] }));
-    return { assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), claims: shown, parts: parts(), truncated: false, partsTruncated: false };
+    const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known(all ? one : { ...one, restsOn: [], changes: [] }));
+    return {
+      assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), recorded: true, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
+    };
   };
   const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
-    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), parts: [], truncated: false, partsTruncated: false,
+    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), recorded: false, parts: [], truncated: false, partsTruncated: false,
     claims: [{
       claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
       outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',

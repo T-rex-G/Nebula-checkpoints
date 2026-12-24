@@ -8,7 +8,7 @@
  */
 import { ASSETS_PAGE, INTEGRATIONS_PAGE } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { problemText, readFeed } from './known-model.ts';
+import { readFeed } from './known-model.ts';
 import type { Feed } from './known-model.ts';
 
 export const ASSURANCE_PATH = '/api/code-security/v1/assurance';
@@ -26,7 +26,7 @@ const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 're
 type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
   'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
-  'advisory_may_affect', 'not_observed', 'source_missing', 'source_unread', 'source_old'
+  'push_told', 'advisory_may_affect', 'not_observed', 'source_missing', 'source_unread', 'source_old'
 ] as const);
 type Why = (typeof WHYS)[number];
 
@@ -34,12 +34,12 @@ type Why = (typeof WHYS)[number];
 export interface Reason {
   readonly why: Why; readonly layer: Layer | null; readonly kind: string | null; readonly name: string | null;
   readonly then: string | null; readonly now: string | null; readonly advisory: string | null; readonly fixed: string | null;
-  /* What keeps the feed's file from being read. */
-  readonly problem: string | null;
+  /* Why a part was not observed, as the record says it. */
+  readonly foundIn: string | null;
 }
-/* One part of a build at the version it was seen at; none where nobody observed it, and then `foundIn` says why. */
+/* One part of a build at the version it was seen at; none where nobody observed it, and then `foundIn` says why. `part` is its name however a record spells it. */
 export interface Part {
-  readonly layer: Layer; readonly kind: string; readonly name: string; readonly version: string | null; readonly foundIn: string;
+  readonly layer: Layer; readonly kind: string; readonly name: string; readonly part: string; readonly version: string | null; readonly foundIn: string;
   readonly watched: boolean; readonly observedAt: string;
 }
 export interface QualificationRecord {
@@ -59,6 +59,8 @@ export interface AssuredRepository {
   readonly assetId: string; readonly fullName: string; readonly access: boolean;
   /* Whether its results were asked about with everything as it is now, and when they last were. */
   readonly asked: boolean; readonly reviewedAt: string | null;
+  /* Whether a record says what a build of it is made of. What that is, what each result rests on and what became of it are told of one repository alone. */
+  readonly recorded: boolean;
   readonly claims: readonly Claim[]; readonly parts: readonly Part[];
   /* Whether more was claimed of it than is told, and whether it has more parts. */
   readonly truncated: boolean; readonly partsTruncated: boolean;
@@ -85,17 +87,17 @@ const every = <T>(value: unknown, read: (one: unknown) => T | undefined): readon
 
 function readReason(one: unknown): Reason | undefined {
   if (!isRecord(one)) return undefined;
-  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, problem = null } = one;
+  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, foundIn = null } = one;
   if (!oneOf(WHYS, why) || !(layer === null || oneOf(LAYERS, layer))) return undefined;
-  if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed) || !textOrNull(problem)) return undefined;
-  return { why, layer, kind, name, then, now, advisory, fixed, problem };
+  if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed) || !textOrNull(foundIn)) return undefined;
+  return { why, layer, kind, name, then, now, advisory, fixed, foundIn };
 }
 
 function readPart(one: unknown): Part | undefined {
   if (!isRecord(one)) return undefined;
-  const { layer, kind, name, version, foundIn, watched, observedAt } = one;
-  if (!oneOf(LAYERS, layer) || !isText(kind) || !isText(name) || !textOrNull(version) || !isText(foundIn) || !isBool(watched) || !isText(observedAt)) return undefined;
-  return { layer, kind, name, version, foundIn, watched, observedAt };
+  const { layer, kind, name, part, version, foundIn, watched, observedAt } = one;
+  if (!oneOf(LAYERS, layer) || !isText(kind) || !isText(name) || !isText(part) || !textOrNull(version) || !isText(foundIn) || !isBool(watched) || !isText(observedAt)) return undefined;
+  return { layer, kind, name, part, version, foundIn, watched, observedAt };
 }
 
 function readRecord(one: unknown): QualificationRecord | null | undefined {
@@ -135,14 +137,14 @@ function readClaim(one: unknown): Claim | undefined {
 
 function readAsset(one: unknown): AssuredRepository | undefined {
   if (!isRecord(one)) return undefined;
-  const { assetId, fullName, access, asked, reviewedAt, truncated, partsTruncated } = one;
+  const { assetId, fullName, access, asked, reviewedAt, recorded, truncated, partsTruncated } = one;
   const claims = every(one.claims, readClaim);
   const parts = every(one.parts, readPart);
   if (!isText(assetId) || !isText(fullName) || !isBool(access) || !isBool(asked) || !textOrNull(reviewedAt) || !isBool(truncated) || !isBool(partsTruncated)) return undefined;
-  if (!claims || !parts) return undefined;
+  if (!claims || !parts || !isBool(recorded)) return undefined;
   /* Where not everything was asked about, nothing stands, or the answer is not one. */
   if (!asked && claims.some(claim => claim.state === 'current')) return undefined;
-  return { assetId, fullName, access, asked, reviewedAt, claims, parts, truncated, partsTruncated };
+  return { assetId, fullName, access, asked, reviewedAt, recorded, claims, parts, truncated, partsTruncated };
 }
 
 function readNamed(one: unknown): NamedAdvisory | undefined {
@@ -211,12 +213,6 @@ const DIGEST_LENGTH = 64;
 const rulesName = (name: string): string => (name.length === DIGEST_LENGTH ? shortSha(name) : name);
 const NOBODY_SAYS = 'so nobody would say if an advisory named what it rests on';
 
-/* Why a part was not observed, as the record itself says it. */
-function observedNote(reason: Reason, claim: Claim): string {
-  const part = claim.restsOn.find(one => one.layer === reason.layer && one.kind === reason.kind && one.name === reason.name);
-  return part ? ` The record says: ${part.foundIn}` : '';
-}
-
 /* Each reason in a sentence. */
 type When = (at: string) => string;
 const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: When) => string>> = Object.freeze({
@@ -230,11 +226,10 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   policy_revoked: ({ then }) => `The policy it was made under was taken back: ${then}.`,
   advisory_gone: () => 'No advisory names these versions any more, which is what it failed for or could not say.',
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
-  not_observed: (reason, claim) => `Nobody observed ${partOf(reason)}.${observedNote(reason, claim)}`,
+  push_told: ({ then, now }) => `A push says that the branch went to ${shortSha(now ?? '')}, and nobody has looked there since. This is of ${shortSha(then ?? '')}.`,
+  not_observed: reason => `Nobody observed ${partOf(reason)}.${reason.foundIn ? ` The record says: ${reason.foundIn}` : ''}`,
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
-  source_unread: ({ problem }) => (problem
-    ? `The feed of advisories as it is now cannot be read: ${problemText(problem)}. Whether one in it names what this rests on is not known.`
-    : `The feed of advisories is not read any more, ${NOBODY_SAYS}.`),
+  source_unread: () => `The feed of advisories has not been read for minutes, ${NOBODY_SAYS}.`,
   source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.'
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
@@ -294,6 +289,9 @@ export function tally(claims: readonly Claim[]): Tally {
   return { ...counted, unknown: newest.length - counted.holds - counted.failed - counted.again - counted.unasked, all: newest.length };
 }
 
+/* Whether results are left out that nothing took the place of. Those that were replaced are told last, so where one of them is told no other is missing. */
+export const isCut = ({ claims, truncated }: Pick<AssuredRepository, 'claims' | 'truncated'>): boolean => truncated && !claims.some(one => one.state === 'replaced');
+
 /* The gravest of it first, and that all is well only where all of it is here and was asked about. */
 export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'truncated'>): Verdict {
   const { holds: held, failed, again, unasked, unknown, all } = tally(claims);
@@ -302,17 +300,20 @@ export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepositor
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
   if (unknown) return { label: `${unknown} not known`, look: look('warning', 'dash') };
-  if (truncated) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}, not all are listed`, look: look('warning', 'dash') };
+  if (isCut({ claims, truncated })) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}, not all are listed`, look: look('warning', 'dash') };
   return { label: held === 1 ? 'It holds' : `All ${held} hold`, look: look('good', 'check') };
 }
 
-/* The service asks again within seconds. For longer than this it could not, and that is said. */
+/*
+ * The service asks again within seconds. For longer than this it could not, and that is said: counted from when this page
+ * was first told that it is still to ask, for that they were last asked about long ago says only that nothing changed.
+ */
 const OVERDUE_MS = 300_000;
-export function overdueText({ asked, reviewedAt }: Pick<AssuredRepository, 'asked' | 'reviewedAt'>, now: number, when: When): string | null {
-  if (asked || !reviewedAt || now - Date.parse(reviewedAt) < OVERDUE_MS) return null;
-  return `Something has changed since these results were last asked about, on ${when(reviewedAt)}, and the service has not been able to ask about them again. Until it has, none is said to hold.`;
-}
-/* Whether the page asks again by itself for a while: something is about to be known. */
+export const overdueText = (toldAt: number | null, now: number): string | null => (toldAt === null || now - toldAt < OVERDUE_MS ? null
+  : 'Something under these results has changed, and for minutes the service has not been able to ask about them again. Until it has, none is said to hold.');
+/* What the details of a repository are read again for: whatever is said of its results is another than it was. */
+export const asOf = ({ asked, reviewedAt, claims }: AssuredRepository): string => [asked, reviewedAt, ...claims.map(({ claimId, state }) => `${claimId} ${state}`)].join(' ');
+/* Whether the page asks again by itself: something is about to be known. */
 export const isOpen = ({ asked, claims }: AssuredRepository): boolean => !asked || claims.some(one => one.state === null || one.state === 'requalifying');
 
 /* The order they are read in: what asks for something first, and by name within that. */
@@ -329,9 +330,9 @@ export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
 /* The parts of a build, one line each, with what is known of it in each of the four layers: a layer no record names is null. */
 export interface PartRow { readonly kind: string; readonly name: string; readonly watched: boolean; readonly layers: Readonly<Record<Layer, Part | null>> }
 export function partRows(parts: readonly Part[]): readonly PartRow[] {
-  const names = [...new Map(parts.map(one => [`${one.kind} ${one.name}`, one])).values()];
-  return names.map(({ kind, name, watched }) => {
-    const at = (layer: Layer): Part | null => parts.find(one => one.kind === kind && one.name === name && one.layer === layer) ?? null;
+  const each = [...new Map(parts.map(one => [`${one.kind} ${one.part}`, one])).values()];
+  return each.map(({ kind, part, name, watched }) => {
+    const at = (layer: Layer): Part | null => parts.find(one => one.kind === kind && one.part === part && one.layer === layer) ?? null;
     return { kind, name, watched, layers: { declared: at('declared'), resolved: at('resolved'), installed: at('installed'), deployed: at('deployed') } };
   }).sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
 }

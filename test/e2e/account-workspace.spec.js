@@ -1787,11 +1787,15 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   const store = fixtures.assuranceStore();
   const [payments] = fixtures.REPOSITORIES;
   const sent = [];
+  const asks = [];
+  const details = () => asks.filter(path => path.endsWith(`/assets/${payments.assetId}/assurance`)).length;
   await followable(page);
   await openPopulated(page, '/workspace');
   await page.route(url => url.pathname.includes('/assurance'), (route, request) => {
     const body = request.postDataJSON();
-    if (request.method() !== 'GET') sent.push([request.method(), new URL(request.url()).pathname]);
+    const { pathname } = new URL(request.url());
+    if (request.method() !== 'GET') sent.push([request.method(), pathname]);
+    else asks.push(pathname);
     const answer = store(request.url(), request.method(), body);
     return answer ? route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) }) : route.fallback();
   });
@@ -1812,6 +1816,15 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(deployed).toContainText('Nobody observed node, deployed. The record says: nobody looked at what is deployed');
   await expect(deployed).toContainText('What to do: Look at node, deployed, and add a record that says what is there.');
   await expect(server.getByText('What to do')).toHaveCount(0);
+  /* What it rests on is read when it is asked for, and once for the whole card. */
+  await server.getByText('What it rests on', { exact: true }).click();
+  await expect(server.getByRole('listitem')).toHaveText(['node (npm), installed: 26.15.0']);
+  await core.getByText('What it rests on', { exact: true }).click();
+  await expect(core.getByRole('listitem')).toHaveCount(2);
+  await card.getByText('What became of each result', { exact: true }).click();
+  const history = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` });
+  await expect(history.locator(':scope > li').first()).toContainText('The server\'s tests pass: holds');
+  expect(details(), 'one read tells all of it').toBe(1);
 
   /* An advisory names the runtime. Until the service has asked about the results again, none is said to hold, not even one that will. */
   await expect.poll(async () => (await streams(page)).at(-1)?.url).toBe(FOLLOWING);
@@ -1820,12 +1833,13 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server.locator('.ws-chip')).toHaveText('Being asked about');
   await expect(core.locator('.ws-chip')).toHaveText('Being asked about');
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('Being asked about');
+  await expect(history.locator(':scope > li').first(), 'nor is that read before').toContainText('The server\'s tests pass: being asked about');
   await expect(card).not.toContainText('Holds');
   /* It has: the open page is told, and one result changes. */
   store.review();
   await tell(page, 'activity', { data: { events: [{
     at: '2026-12-20T10:19:58Z', stage: 'assurance', decision: 'record', reason: 'claims_changed', actor: 'service', assetId: payments.assetId, fullName: payments.fullName, scanId: null,
-    eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null, claims: { recalled: 1, restored: 0 }
+    eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null, claims: { recalled: 1, restored: 0, changed: 1 }
   }] } });
   await expect(server.locator('.ws-chip')).toHaveText('To check again');
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 to check again');
@@ -1838,7 +1852,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(results.locator(':scope > li').first(), 'what asks for something is read first').toContainText('The server\'s tests pass');
 
   /* What is declared, installed and deployed are three questions, and the one nobody asked says so. */
-  await card.getByText('What the build is made of: 3').click();
+  await card.getByText('What the build is made of', { exact: true }).click();
   const made = card.getByRole(isPhone(info) ? 'list' : 'table', { name: `What the build of ${payments.fullName} is made of` });
   await expect(made.getByRole(isPhone(info) ? 'listitem' : 'row').filter({ hasText: 'node' }))
     .toHaveText(isPhone(info) ? 'node npmDeclared: 26.15.0Resolved: Not statedInstalled: 26.15.0Deployed: Not observed' : 'node npm26.15.0Not stated26.15.0Not observed');
@@ -1872,8 +1886,6 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
 
   /* From the claim to the change, and from the old evidence to the new: nothing of it is lost. */
-  await card.getByText('What became of each result', { exact: true }).click();
-  const history = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` });
   await expect(history.locator(':scope > li')).toHaveCount(4);
   const old = history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' });
   await expect(old).toContainText('It passed on');
@@ -1902,6 +1914,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server).toContainText('The policy it was made under was taken back: release-gate 2.');
   await expect(core.locator('.ws-chip')).toHaveText('Holds');
   await expect(card.getByRole('button', { name: 'Take back policy release-gate 2' })).toHaveCount(0);
+  await expect(card.getByRole('heading', { level: 2 }), 'the button that was pressed is gone, and focus is not lost with it').toBeFocused();
 
   /* Checked again, it fails: the failure is what is said of it now, and what passed before stays what it was. */
   const third = fixtures.qualification('2026-12-20T10:00:00Z', '26.15.1', 3);
@@ -1919,6 +1932,8 @@ test('a repository that one answer leaves out is not said to be unchecked, and a
   const [payments, website] = fixtures.REPOSITORIES;
   let whole = false;
   let overview = 200;
+  /* What became of the one left out since: its result came, and nobody asked about it, and then somebody did. */
+  let since = {};
   await openPopulated(page, '/workspace');
   await page.route(url => url.pathname === '/api/assets/v1/overview', route =>
     (overview === 200 ? route.fallback() : route.fulfill({ status: overview, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' }) })));
@@ -1930,6 +1945,10 @@ test('a repository that one answer leaves out is not said to be unchecked, and a
       body.assets = whole ? [] : body.assets.filter(one => one.assetId === payments.assetId);
       body.truncated = !whole;
     }
+    for (const one of body.assets.filter(({ assetId }) => assetId === website.assetId)) {
+      Object.assign(one, since);
+      Object.assign(one.claims[0], since.asked === false ? { state: null, since: null } : {}, since.reviewedAt ? { outcome: 'pass' } : {});
+    }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   await page.goto(`/workspace/security/code/assurance?repo=${website.assetId}`);
@@ -1939,7 +1958,24 @@ test('a repository that one answer leaves out is not said to be unchecked, and a
   await card.getByRole('button', { name: `Read its results: ${website.fullName}` }).click();
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 not known');
   await expect(card).toContainText('No critical or serious finding in the code');
+  await expect(card.getByRole('heading', { level: 2 }), 'the button that was pressed is gone').toBeFocused();
   await expect(page.getByRole('region', { name: payments.fullName, exact: true })).toHaveCount(0);
+
+  /* Read once it is read again with the page, and then by itself until it is known. After minutes in which nobody could ask, that is said, and the page goes on asking. */
+  const passes = async seconds => { for (let at = 0; at < seconds; at += 10) { await page.clock.runFor(10_000); await page.waitForTimeout(20); } };
+  since = { asked: false };
+  await page.getByRole('button', { name: 'Read which results still stand again' }).click();
+  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('Being asked about');
+  await expect(card).not.toContainText('has not been able to ask');
+  await passes(450);
+  await page.clock.setFixedTime(new Date(POPULATED_AT.getTime() + 450_000));
+  await passes(40);
+  await expect(card).toContainText('for minutes the service has not been able to ask about them again. Until it has, none is said to hold.');
+  since = { asked: true, reviewedAt: '2026-12-20T10:30:00Z' };
+  await passes(40);
+  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('It holds');
+  await expect(card).not.toContainText('has not been able to ask');
+  since = {};
 
   /* Nothing has a result, and which repositories are selected cannot be read: that is no empty workspace. */
   whole = true;

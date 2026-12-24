@@ -8,8 +8,8 @@
 -- evidence, and what it rested on, which nothing changes; and whether it still
 -- stands, with every reason and every change of that kept.
 --
--- Additive: nine tables, their indexes and policies, and two columns of the
--- audit. No row or earlier object changes.
+-- Additive: nine tables, their indexes and policies, three columns of the audit
+-- and one of the feed. No row or earlier object changes.
 
 -- 1. A qualification record: what the owner of a repository says was checked of
 -- one build of it, and what the build was made of. It is taken whole, as it was
@@ -60,8 +60,9 @@ CREATE TABLE nv_assurance_components (
   UNIQUE (record_id, layer, kind, part),
   FOREIGN KEY (record_id, asset_id, workspace_id) REFERENCES nv_assurance_records(record_id, asset_id, workspace_id) ON DELETE CASCADE
 );
--- The newest version of one part, whichever record saw it.
-CREATE INDEX nv_assurance_components_part_idx ON nv_assurance_components(asset_id, layer, kind, part);
+-- The newest version of one part, whichever record saw it, and one part after
+-- the other.
+CREATE INDEX nv_assurance_components_part_idx ON nv_assurance_components(asset_id, kind, part, layer);
 
 -- 3. A claim: one thing that was checked, what it came to, and by what. Its
 -- evidence is a record above or a scan of this service, and never both. `key`
@@ -152,11 +153,16 @@ CREATE INDEX nv_assurance_changes_newer_idx ON nv_assurance_changes(replaced_by)
 -- has aged since, the answer is too, and nobody asks. Where it is another, the
 -- answer is of before: nobody is told that a claim stands until it was asked
 -- about again. `aged_at` is when the first of its claims stops being fresh.
+-- `judged` names the feed's judgement of the asset that was there, and
+-- `waits_since` since when it is not of the latest inventory and feed: a feed
+-- that goes on changing starts no wait anew.
 CREATE TABLE nv_assurance_reviews (
   asset_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
   facts text NOT NULL CHECK (length(facts) <= 2000),
   aged_at timestamptz,
+  judged text NOT NULL CHECK (length(judged) <= 80),
+  waits_since timestamptz,
   reviewed_at timestamptz NOT NULL,
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
 );
@@ -175,22 +181,31 @@ CREATE TABLE nv_assurance_revocations (
 );
 
 -- 9. The rules this deployment holds its own scans to, as the plane that
--- started last says them: the engine's version, and the digest of its rules
--- where the deployment names one. It is one row for every plane, so that two of
--- them never answer against each other. A plane that names no digest leaves the
--- one that is there, for as long as the version is the same.
+-- started last says them: the engine's version, and the digest of its rules,
+-- or none where that plane takes a scan by any. It is one row for every plane,
+-- so that two of them never answer against each other. The plane that said it
+-- (`said_by`) goes on saying it; where it has not for minutes it is gone, and
+-- another that runs says it instead.
 CREATE TABLE nv_assurance_rules (
   rules boolean PRIMARY KEY DEFAULT true CHECK (rules),
   engine_version text NOT NULL CHECK (length(engine_version) BETWEEN 1 AND 80),
   ruleset_digest text CHECK (ruleset_digest ~ '^[0-9a-f]{64}$'),
+  said_by text NOT NULL CHECK (length(said_by) BETWEEN 1 AND 80),
   said_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- When the feed's file was last found as it should be, or older than what was
+-- taken, by any plane. `checked_at` and `problem` are the last look's alone, and
+-- of two planes one may miss the file: that is no silence of the feed.
+ALTER TABLE nv_advisory_feed ADD COLUMN read_at timestamptz;
+
 -- A review that changed something is recorded as every other change is, with how
--- many results that stood do no more, and how many passes stand again.
+-- many results that stood do no more, how many passes stand again, and of how
+-- many something else is said now, those two among them.
 ALTER TABLE nv_asset_audit
   ADD COLUMN claims_recalled integer CHECK (claims_recalled >= 0),
-  ADD COLUMN claims_restored integer CHECK (claims_restored >= 0);
+  ADD COLUMN claims_restored integer CHECK (claims_restored >= 0),
+  ADD COLUMN claims_changed integer CHECK (claims_changed >= 1);
 
 -- The rules are the deployment's and nobody's in particular. Who may read the
 -- rest is asked once per statement, as 054 has it; who may write it is asked

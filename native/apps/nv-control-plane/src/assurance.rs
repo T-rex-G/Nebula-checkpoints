@@ -15,6 +15,7 @@
 //! that when it is read, whether this loop runs or not.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{LONGEST, Record};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{AcquireError, Notify, Semaphore};
 
 use crate::advisory_feed::EVERY;
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
@@ -42,16 +43,35 @@ use crate::scans::{ENGINE_VERSION, PREFIX, STANDING_BYTES};
 /// the most.
 const AGAIN: Duration = Duration::from_secs(60);
 const DOUBLED_AT_MOST: u32 = 6;
-/// How many repositories are asked for at once.
+/// How long it is remembered that one failed: longer than it is ever left.
+const FORGOTTEN: Duration = Duration::from_hours(3);
+/// How many repositories are asked for at once, and for how long they are asked
+/// about before it is looked anew at what is due: what came meanwhile has its
+/// turn then, whatever is left of another's many.
 const AT_ONCE: i64 = 100;
+const ROUND: Duration = Duration::from_secs(5);
+/// How often a plane that runs says again which rules are in force.
+const SAID_EVERY: Duration = Duration::from_secs(60);
 /// The longest that the first round waits for the first look at the feed.
 const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// The longest reason a policy is taken back for.
 const LONGEST_REASON: usize = 500;
 /// How many answers are read at once, which is fewer than the store has
-/// connections, and how long a caller waits for a place among them.
+/// connections, and how long a caller waits for a place among them. Of these
+/// one workspace has one at the most: whoever asks often waits for themself.
 static READS: Semaphore = Semaphore::const_new(2);
+static LANES: [Semaphore; 32] = [const { Semaphore::const_new(1) }; 32];
 const PATIENT: Duration = Duration::from_secs(2);
+
+/// The lane of a workspace: its own, or one it shares with a few others.
+fn lane(workspace: &str) -> &'static Semaphore {
+    let mut hasher = DefaultHasher::new();
+    workspace.hash(&mut hasher);
+    let of = u64::try_from(LANES.len()).unwrap_or(1);
+    let place = hasher.finish().checked_rem(of).unwrap_or_default();
+    let found = usize::try_from(place).ok().and_then(|n| LANES.get(n));
+    found.unwrap_or(&READS)
+}
 
 /// The repositories that could not be asked about: when last, and how often in a row.
 pub type Failed = HashMap<String, (Instant, u32)>;
@@ -68,23 +88,41 @@ pub async fn run(assets: Assets, looked: Option<Arc<Notify>>) {
     if let Some(looked) = looked {
         let _ = tokio::time::timeout(FIRST_LOOK, looked.notified()).await;
     }
-    let pin = assets.ruleset_pin.as_deref();
-    while let Err(error) = assets.store.rules_in_force(ENGINE_VERSION, pin).await {
-        tracing::warn!(?error, "the rules in force could not be written down");
+    attend(&assets.store, assets.ruleset_pin.as_deref()).await;
+}
+
+/// Says which rules are in force, `pin` or any, for as long as it runs, and
+/// asks about what is due by them.
+pub async fn attend(store: &AssetStore, pin: Option<&str>) {
+    let plane = mint_correlation_id();
+    let say = async |starts| {
+        let said = store.rules_in_force(&plane, starts, ENGINE_VERSION, pin);
+        let said = said.await;
+        if let Err(error) = &said {
+            tracing::warn!(?error, "the rules in force could not be written down");
+        }
+        said.is_ok()
+    };
+    while !say(true).await {
         tokio::time::sleep(EVERY).await;
     }
-    let mut failed = Failed::new();
+    let (mut said, mut failed) = (Instant::now(), Failed::new());
     loop {
-        if !round(&assets.store, &mut failed).await {
+        if said.elapsed() >= SAID_EVERY && say(false).await {
+            said = Instant::now();
+        }
+        if !round(store, &mut failed, ROUND).await {
             tokio::time::sleep(EVERY).await;
         }
     }
 }
 
-/// Asks about every repository that is due, and says whether more are due
-/// already. One that cannot be is left for a while, and holds up no other.
-pub async fn round(store: &AssetStore, failed: &mut Failed) -> bool {
-    failed.retain(|_, (at, times)| at.elapsed() < left_for(*times).saturating_mul(2));
+/// Asks about the repositories that are due for as long as `most`, and says
+/// whether more are due already. One that cannot be asked about is left for a
+/// while, and holds up no other.
+pub async fn round(store: &AssetStore, failed: &mut Failed, most: Duration) -> bool {
+    let begun = Instant::now();
+    failed.retain(|_, (at, _)| at.elapsed() < FORGOTTEN);
     let aside = failed
         .iter()
         .filter(|(_, (at, times))| at.elapsed() < left_for(*times))
@@ -101,23 +139,29 @@ pub async fn round(store: &AssetStore, failed: &mut Failed) -> bool {
         }
     };
     let listed = i64::try_from(due.len()).unwrap_or(i64::MAX);
-    let mut asked = false;
+    let (mut asked, mut more) = (false, false);
     for asset in due {
+        if begun.elapsed() >= most {
+            return true;
+        }
         match store.review(&asset, &mint_correlation_id()).await {
             Ok(Some(one)) => {
                 asked = true;
+                more |= one.more;
                 failed.remove(&asset);
-                let (recalled, restored) = (one.recalled, one.restored);
-                if recalled > 0 || restored > 0 {
+                if one.changed > 0 {
                     tracing::info!(
-                        recalled,
-                        restored,
+                        recalled = one.recalled,
+                        restored = one.restored,
+                        changed = one.changed,
                         "a repository's claims were asked about again"
                     );
                 }
             }
             // Asked about by another plane, or no longer due.
-            Ok(None) => {}
+            Ok(None) => {
+                failed.remove(&asset);
+            }
             Err(error @ (StoreError::Migrating | StoreError::Schema(_))) => {
                 tracing::warn!(?error, "no claim is asked about on another schema");
                 return false;
@@ -133,7 +177,7 @@ pub async fn round(store: &AssetStore, failed: &mut Failed) -> bool {
             }
         }
     }
-    listed >= AT_ONCE && asked
+    more || (listed >= AT_ONCE && asked)
 }
 
 /// What the workspace, or one repository of it, may rely on.
@@ -146,7 +190,13 @@ async fn told(assets: &Assets, headers: &HeaderMap, asset_id: Option<&str>) -> R
     if asset_id.is_some_and(|id| !is_lower_uuid(id)) {
         return refused(Refused::Unknown, &correlation);
     }
-    let Ok(Ok(_place)) = tokio::time::timeout(PATIENT, READS.acquire()).await else {
+    let place = async {
+        Ok::<_, AcquireError>((
+            lane(&who.workspace).acquire().await?,
+            READS.acquire().await?,
+        ))
+    };
+    let Ok(Ok(_place)) = tokio::time::timeout(PATIENT, place).await else {
         return unavailable(&correlation);
     };
     let read = assets

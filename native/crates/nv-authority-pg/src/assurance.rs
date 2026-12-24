@@ -45,6 +45,13 @@ pub const RECORDS_PER_ASSET: i64 = 500;
 /// The most different checks that its records may claim, so that asking about
 /// all of them again fits the time one transaction has.
 pub const CHECKS_PER_ASSET: i64 = 200;
+/// The most claims that one review reads: the newest of each check, and as many
+/// of those that it took the place of as fit. The rest are for the next one.
+const MOST_ASKED: i64 = 1000;
+/// Whether the workspace may read the repository `r` now: it is selected, for
+/// long enough, by a connection that is neither suspended nor to be proven again.
+pub(crate) const ACCESS: &str = "EXISTS (SELECT 1 FROM nv_asset_grants g JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
+                 WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now() AND c.state = 'verified')";
 /// How far ahead of the clock a record may say that it was observed.
 const AHEAD_MINUTES: i64 = 5;
 /// The most reasons that are kept of one claim, the gravest.
@@ -72,12 +79,16 @@ pub struct Taken {
     pub again: bool,
 }
 
-/// What a review changed: how many results that stood do no more, and how many
-/// checks stand again as passed that did not stand.
+/// What a review changed: how many results that stood do no more, how many
+/// checks stand again as passed that did not stand, and of how many checks
+/// something else is said now, those two among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reviewed {
     pub recalled: usize,
     pub restored: usize,
+    pub changed: usize,
+    /// Whether more is left than one review reads: it is still to be asked about.
+    pub more: bool,
 }
 
 /// One part of a build, at the version it was seen at.
@@ -87,6 +98,8 @@ pub struct Part {
     pub layer: String,
     pub kind: String,
     pub name: String,
+    /// Its name as any spelling of it has it: what makes it one part.
+    pub part: String,
     /// None: nobody observed it, and `found_in` says why.
     pub version: Option<String>,
     pub found_in: String,
@@ -146,6 +159,7 @@ pub struct ClaimView {
     pub observed_at: String,
     pub fresh_until: String,
     pub evidence: Evidence,
+    /// None where more than one repository was asked for.
     pub rests_on: Vec<Part>,
     /// `current`, `stale`, `requalifying`, `unknown` or `replaced`; none before it was first asked about, and
     /// while what it stood on is another than when it was last asked about.
@@ -173,7 +187,10 @@ pub struct Assured {
     pub asked: bool,
     pub reviewed_at: Option<String>,
     pub claims: Vec<ClaimView>,
-    /// The newest version seen of each part, whichever record saw it, and the parts nobody saw.
+    /// Whether a record says what a build of it was made of.
+    pub recorded: bool,
+    /// The newest version seen of each part, whichever record saw it, and the parts nobody saw. None where more
+    /// than one repository was asked for.
     pub parts: Vec<Part>,
     /// Whether more was claimed of it than is told here, and whether it has more parts.
     pub truncated: bool,
@@ -229,32 +246,45 @@ impl Assurance {
 /// none has aged since.
 pub(crate) fn facts() -> String {
     format!(
-        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, now.head, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
-                e.engine_version, e.ruleset_digest, f.old, f.unread, f.problem, f.seq IS NOT NULL AS fed, judged.behind, (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, now.head, now.told, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
+                e.engine_version, e.ruleset_digest, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since, late.behind,
+                (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
                 v.asset_id IS NOT NULL AND v.facts = said.facts AND COALESCE(v.aged_at >= clock_timestamp(), true) AS asked, v.reviewed_at, said.facts
            FROM nv_asset_repositories r
-          CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()) AS access) held
-           LEFT JOIN LATERAL (SELECT s.scan_id, s.requested_at, s.commit_sha FROM nv_code_scans s
+           LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
+          CROSS JOIN LATERAL (SELECT {ACCESS} AS access) held
+           LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s
                                WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
                                ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) latest ON true
+           LEFT JOIN LATERAL (SELECT s.commit_sha, s.requested_at FROM nv_code_scans s
+                               WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id ORDER BY s.requested_at DESC, s.scan_id LIMIT 1) last ON true
            LEFT JOIN LATERAL (SELECT l.scan_id, s.finished_at FROM ({LISTED}) l JOIN nv_code_scans s ON s.scan_id = l.scan_id) listed ON true
            LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s WHERE s.asset_id = r.asset_id AND s.state IN ('queued', 'running') LIMIT 1) live ON true
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
            LEFT JOIN nv_assurance_rules e ON true
-          -- A feed whose file cannot be read now says nothing of now. One older than what was taken is no outage: it was refused, and what was taken stands.
-           LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old, NULLIF(problem, 'feed_older') AS problem,
-                                     checked_at < now() - {LOOKED_MINUTES} * interval '1 minute' AS unread FROM nv_advisory_feed WHERE seq > 0) f ON true
+          -- A feed says nothing of now where no plane found its file as it should be for minutes. One look that failed, or one plane
+          -- of two that has no file, is no silence yet.
+           LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old,
+                                     COALESCE(read_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unread FROM nv_advisory_feed WHERE seq > 0) f ON true
           -- The latest inventory is asked about within seconds of the feed that changed. Where it has not been for minutes, nobody
-          -- does, and what was said of its dependencies is not known to hold.
-          CROSS JOIN LATERAL (SELECT f.seq IS NOT NULL AND listed.scan_id IS NOT NULL AND (j.scan_id, j.seq) IS DISTINCT FROM (listed.scan_id, f.seq)
-                                     AND greatest(f.taken_at, listed.finished_at) < now() - {LOOKED_MINUTES} * interval '1 minute' AS behind) judged
+          -- does, and what was said of its dependencies is not known to hold. The wait is of the judgement that is there: a feed
+          -- that changes again meanwhile does not begin it anew.
+          CROSS JOIN LATERAL (SELECT concat_ws(' ', j.scan_id, j.seq) AS judged) mark
+          CROSS JOIN LATERAL (SELECT CASE WHEN f.seq IS NOT NULL AND listed.scan_id IS NOT NULL AND (j.scan_id, j.seq) IS DISTINCT FROM (listed.scan_id, f.seq)
+                                          THEN LEAST(greatest(f.taken_at, listed.finished_at), CASE WHEN v.judged = mark.judged THEN v.waits_since END) END AS waits_since) judged
+          CROSS JOIN LATERAL (SELECT COALESCE(judged.waits_since < now() - {LOOKED_MINUTES} * interval '1 minute', false) AS behind) late
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) records
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_revocations x WHERE x.workspace_id = r.workspace_id) revoked
-          -- Where the branch is: as it was seen since the latest scan was asked for, and else where that scan found it.
-          CROSS JOIN LATERAL (SELECT CASE WHEN r.head_checked_at > latest.requested_at THEN r.head_sha ELSE latest.commit_sha END AS head) now
-          CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', now.head, 'rules', e.engine_version, e.ruleset_digest,
-                                               'feed', f.seq, f.old, f.unread, f.problem, 'judged', j.scan_id, j.seq, judged.behind, 'records', records.n, 'revoked', revoked.n) AS facts) said
-           LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
+          -- Where the branch is: as it was seen since the last scan was asked for, and else where that scan found it, whatever
+          -- became of the scan. And where a push that came since says that it went.
+          CROSS JOIN LATERAL (SELECT CASE WHEN r.head_checked_at > last.requested_at THEN r.head_sha ELSE last.commit_sha END AS head) seen
+          CROSS JOIN LATERAL (SELECT seen.head, NULLIF((SELECT t.after_sha FROM nv_asset_watches w JOIN nv_asset_events t ON t.watch_id = w.watch_id
+                                                         WHERE w.asset_id = r.asset_id AND w.ended_at IS NULL AND t.state = 'pending' AND t.branch = r.default_branch
+                                                           AND t.received_at > greatest(r.head_checked_at, last.requested_at)
+                                                         ORDER BY t.received_at DESC LIMIT 1), seen.head) AS told) now
+          CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', now.head, 'told', now.told,
+                                               'rules', e.engine_version, e.ruleset_digest, 'feed', f.seq, f.old, f.unread, 'judged', mark.judged, late.behind,
+                                               'records', records.n, 'revoked', revoked.n) AS facts) said
           WHERE ($1::uuid[] IS NULL OR r.asset_id = ANY($1::uuid[])) AND (latest.scan_id IS NOT NULL OR records.n > 0)"
     )
 }
@@ -288,6 +318,8 @@ struct Rests {
     kind: String,
     name: String,
     version: Option<String>,
+    /// Where the record found it, or why it was not observed.
+    found_in: Option<String>,
     since: Option<String>,
     watched: bool,
     /// The advisories that name that version: each one's id, whether it does for certain, and the version it was fixed in.
@@ -301,38 +333,42 @@ struct Said {
     replaced_by: Option<String>,
 }
 
-/// What is so of the feed beside whether it is there and how old it is.
-struct Heard {
-    /// Whether the latest inventory was not judged by it for minutes.
-    behind: bool,
-    /// What keeps its file from being read now.
-    problem: Option<String>,
-}
-
 impl AssetStore {
     /// Says which rules this deployment holds its own scans to: the engine's
-    /// version, and the digest of its rules where this plane was given one.
+    /// version, and the digest of its rules, or none where this `plane` takes a
+    /// scan by any. The plane that `starts` last is the one that says it. It
+    /// goes on saying it for as long as it runs; where it has not for minutes it
+    /// is gone, and another that runs says it instead.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
     pub async fn rules_in_force(
         &self,
+        plane: &str,
+        starts: bool,
         engine_version: &str,
         ruleset_digest: Option<&str>,
     ) -> Result<(), StoreError> {
-        let owned = (engine_version.to_owned(), ruleset_digest.map(str::to_owned));
+        let owned = (
+            plane.to_owned(),
+            engine_version.to_owned(),
+            ruleset_digest.map(str::to_owned),
+        );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
-                let (version, digest) = owned;
+                let (plane, version, digest) = owned;
                 sqlx::query(
-                    "INSERT INTO nv_assurance_rules AS r (engine_version, ruleset_digest) VALUES ($1, $2)
+                    "INSERT INTO nv_assurance_rules AS r (engine_version, ruleset_digest, said_by) VALUES ($1, $2, $3)
                      ON CONFLICT (rules) DO UPDATE
-                        SET engine_version = EXCLUDED.engine_version, said_at = EXCLUDED.said_at,
-                            ruleset_digest = COALESCE(EXCLUDED.ruleset_digest, CASE WHEN r.engine_version = EXCLUDED.engine_version THEN r.ruleset_digest END)",
+                        SET engine_version = EXCLUDED.engine_version, ruleset_digest = EXCLUDED.ruleset_digest, said_by = EXCLUDED.said_by, said_at = EXCLUDED.said_at
+                      WHERE $4 OR r.said_by = EXCLUDED.said_by OR r.said_at < clock_timestamp() - $5 * interval '1 minute'",
                 )
                 .bind(version)
                 .bind(digest)
+                .bind(plane)
+                .bind(starts)
+                .bind(LOOKED_MINUTES)
                 .execute(&mut *c)
                 .await?;
                 Ok(Ok(()))
@@ -635,7 +671,9 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
           CROSS JOIN LATERAL (
             SELECT $3 AS key, 'No critical or serious finding in the code' AS title,
                    CASE WHEN read.whole THEN 'Every file of the commit that the engine reads.' ELSE 'Part of the commit: its scan says what was left out.' END AS scope,
-                   CASE WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings n WHERE n.scan_id = s.scan_id AND n.severity IN ('critical', 'serious')) THEN 'fail'
+                   -- What is found of a dependency or its licence is in no code of this commit.
+                   CASE WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings n WHERE n.scan_id = s.scan_id AND n.severity IN ('critical', 'serious')
+                                        AND n.category NOT IN ('dependencies', 'licences')) THEN 'fail'
                         WHEN read.whole THEN 'pass' ELSE 'unknown' END AS outcome
             UNION ALL
             SELECT $4, 'No known advisory names a version in its inventory',
@@ -658,11 +696,13 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
     Ok(())
 }
 
-/// The claims of an asset that none has taken the place of so far, the newest
-/// of each key first.
-async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Asked>, sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT o.claim_id::text AS id, o.key, o.outcome, o.scan_id::text AS scan_id, o.revision,
+/// The claims of an asset that none has taken the place of so far: the newest
+/// of every key, then those that something was said of, and then the rest, as
+/// many as one review reads; and whether there are more.
+async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<(Vec<Asked>, bool), sqlx::Error> {
+    let mut claims = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM (
+         SELECT o.claim_id::text AS id, o.key, o.outcome, o.scan_id::text AS scan_id, o.revision, row_number() OVER newest AS place,
                 CASE WHEN o.engine = $2 THEN o.engine_version END AS engine_version, CASE WHEN o.engine = $2 THEN o.engine_digest END AS engine_digest,
                 (extract(epoch FROM o.fresh_until) * 1000000)::int8 AS fresh_until, p.policy_id || ' ' || p.policy_version AS policy,
                 EXISTS (SELECT 1 FROM nv_assurance_revocations x
@@ -674,11 +714,12 @@ async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Asked>, sq
            LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
            LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
           WHERE o.asset_id = $1::uuid AND t.state IS DISTINCT FROM 'replaced'
-         WINDOW newest AS (PARTITION BY o.key ORDER BY {NEWEST})
-          ORDER BY o.key, {NEWEST}",
+         WINDOW newest AS (PARTITION BY o.key ORDER BY {NEWEST})) each
+          ORDER BY place > 1, state IS NULL, key, place LIMIT $3",
     )))
     .bind(asset)
     .bind(OWN_ENGINE)
+    .bind(MOST_ASKED.saturating_add(1))
     .fetch_all(&mut *c)
     .await?
     .iter()
@@ -702,7 +743,11 @@ async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Asked>, sq
             seq: row.try_get("seq")?,
         })
     })
-    .collect()
+    .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    let most = usize::try_from(MOST_ASKED).unwrap_or(usize::MAX);
+    let more = claims.len() > most;
+    claims.truncate(most);
+    Ok((claims, more))
 }
 
 /// The version a part has since, of those it was seen at when it was seen last:
@@ -730,9 +775,9 @@ async fn needs(
     // Each part is looked up once, however many claims rest on it.
     let rows = sqlx::query(
         "WITH n AS MATERIALIZED (
-           SELECT n.claim_id, n.layer, n.kind, n.name, o.part, o.version FROM nv_assurance_needs n JOIN nv_assurance_components o USING (record_id, layer, kind, name)
-            WHERE n.claim_id = ANY($2::uuid[]))
-         SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, n.version, COALESCE(seen.last, '{}') AS last
+           SELECT n.claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in FROM unnest($2::uuid[]) AS one(claim_id)
+             JOIN nv_assurance_needs n USING (claim_id) JOIN nv_assurance_components o USING (record_id, layer, kind, name))
+         SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, n.version, n.found_in, COALESCE(seen.last, '{}') AS last
            FROM n JOIN (SELECT part.*, newest.last FROM (SELECT DISTINCT layer, kind, part FROM n) part
                          CROSS JOIN LATERAL (
                            SELECT array_agg(DISTINCT v.version ORDER BY v.version) AS last
@@ -756,6 +801,7 @@ async fn needs(
                     layer: row.try_get("layer")?,
                     watched: advisory::covers(&kind),
                     name: row.try_get("name")?,
+                    found_in: row.try_get("found_in")?,
                     since: since(&kind, version.as_deref(), row.try_get("last")?),
                     kind,
                     version,
@@ -822,6 +868,7 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
             kind: row.try_get("ecosystem")?,
             name: row.try_get("name")?,
             version: row.try_get("version")?,
+            found_in: None,
             since: None,
             watched: true,
             named: vec![(row.try_get("advisory_id")?, row.try_get("certain")?, row.try_get("fixed")?)],
@@ -831,15 +878,9 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
 }
 
 /// A reason as it is kept: what it is, what it is about, and what was there
-/// before and is now. Names and versions alone: what an advisory says of
-/// itself is read beside it.
-fn told(
-    one: Because,
-    claim: &Asked,
-    rests: &[Rests],
-    now: &Now<'_>,
-    problem: Option<&str>,
-) -> Value {
+/// before and is now. Names, versions and the record's own word on what it did
+/// not see: what an advisory says of itself is read beside it.
+fn told(one: Because, claim: &Asked, rests: &[Rests], now: &Now<'_>) -> Value {
     let mut told = Map::new();
     let mut put = |key: &str, value: Option<Value>| {
         if let Some(value) = value {
@@ -858,6 +899,9 @@ fn told(
         put("then", about.version.clone().map(Value::from));
         if one.why == Why::ComponentChanged {
             put("now", about.since.clone().map(Value::from));
+        }
+        if one.why == Why::NotObserved {
+            put("foundIn", about.found_in.clone().map(Value::from));
         }
         if let Some((advisory, _, fixed)) = one.named.and_then(|nth| about.named.get(nth)) {
             put("advisory", Some(advisory.as_str().into()));
@@ -880,15 +924,19 @@ fn told(
             put("then", then.map(Value::from));
             put("now", now.map(Value::from));
         }
+        Why::PushTold => {
+            put("then", Some(claim.revision.as_str().into()));
+            put("now", now.told.map(Value::from));
+        }
         Why::PolicyRevoked => put("then", claim.policy.clone().map(Value::from)),
-        Why::SourceUnread => put("problem", problem.map(Value::from)),
         _ => {}
     }
     Value::Object(told)
 }
 
-/// What may be said of the newest claim of a key.
-fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, heard: &Heard) -> Said {
+/// What may be said of the newest claim of a key. `behind` is whether the feed
+/// was not asked about the latest inventory for minutes.
+fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, behind: bool) -> Said {
     let certain: Vec<Vec<bool>> = rests
         .iter()
         .map(|one| one.named.iter().map(|(_, certain, _)| *certain).collect())
@@ -916,7 +964,7 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, heard: &Heard) -> Said {
     let source = match now.source {
         // Of nothing at all no feed would say anything.
         _ if made.of_advisories && claim.bare => Source::Current,
-        Source::Current if made.of_advisories && heard.behind => Source::Unread,
+        Source::Current if made.of_advisories && behind => Source::Unread,
         source => source,
     };
     let now = Now {
@@ -929,7 +977,7 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, heard: &Heard) -> Said {
     let because: Vec<Value> = because
         .into_iter()
         .take(MOST_REASONS)
-        .map(|one| told(one, claim, rests, &now, heard.problem.as_deref()))
+        .map(|one| told(one, claim, rests, &now))
         .collect();
     Said {
         state: state.code(),
@@ -964,33 +1012,29 @@ async fn review_one(
         row.try_get("old")?,
         row.try_get("unread")?,
     );
-    let tip: Option<String> = row.try_get("head")?;
-    let at: i64 = row.try_get("at")?;
-    let rules: [Option<String>; 2] = [
+    let [tip, pushed, version, digest]: [Option<String>; 4] = [
+        row.try_get("head")?,
+        row.try_get("told")?,
         row.try_get("engine_version")?,
         row.try_get("ruleset_digest")?,
     ];
-    let heard = Heard {
-        behind: row.try_get::<Option<bool>, _>("behind")? == Some(true),
-        problem: row.try_get("problem")?,
-    };
-    let unread = heard.problem.is_some() || unread == Some(true);
     let now = Now {
-        at,
+        at: row.try_get("at")?,
         access: row.try_get("access")?,
-        engine: rules.each_ref().map(Option::as_deref),
+        engine: [version.as_deref(), digest.as_deref()],
         head: tip.as_deref(),
+        told: pushed.as_deref(),
         revoked: false,
         source: match (fed, unread, old) {
             (false, _, _) => Source::Missing,
-            (true, true, _) => Source::Unread,
+            (true, Some(true), _) => Source::Unread,
             (true, _, Some(true)) => Source::Old,
             (true, _, _) => Source::Current,
         },
         checking: row.try_get("checking")?,
     };
 
-    let claims = asked(c, asset).await?;
+    let (claims, more) = asked(c, asset).await?;
     let heads: Vec<&Asked> = claims.iter().filter(|one| one.head == one.id).collect();
     let of_records: Vec<&str> = heads
         .iter()
@@ -1002,23 +1046,73 @@ async fn review_one(
         rests.insert(one.id.clone(), matches(c, asset).await?);
     }
 
-    let decided = decide(&claims, &rests, &now, &heard);
-    write(c, [asset, &workspace], decided.changed).await?;
+    let decided = decide(&claims, &rests, &now, row.try_get("behind")?);
+    write(c, [asset, &workspace], decided.written).await?;
     if decided.asks_again {
         look_again(c, asset).await?;
     }
-    let reviewed = decided.reviewed;
-    finish(c, [asset, &workspace, correlation], &row, reviewed).await?;
+    let reviewed = Reviewed {
+        more,
+        ..decided.reviewed
+    };
+    if !more {
+        keep_facts(c, [asset, &workspace], &row).await?;
+    }
+    tell(c, [asset, &workspace, correlation], reviewed).await?;
     Ok(Some(reviewed))
 }
 
 /// What asking about every claim of a repository came to.
 struct Decided {
     /// The claims of which something else is said now, as they are written.
-    changed: Vec<Value>,
+    written: Vec<Value>,
     reviewed: Reviewed,
     /// Whether a scan's claim fell by rules that are no longer in force.
     asks_again: bool,
+}
+
+/// What is said of a check: how it stands, why, and what it came to.
+#[derive(PartialEq)]
+struct Stance {
+    state: String,
+    because: Value,
+    came: Came,
+}
+
+impl Stance {
+    fn stands(&self) -> bool {
+        self.state == State::Current.code()
+    }
+}
+
+/// What it comes to that the checks were said to stand so before, and do so
+/// now. One of which nothing was said before is no change.
+fn compared(before: &HashMap<&str, Stance>, after: &HashMap<&str, Stance>) -> Reviewed {
+    let mut reviewed = Reviewed {
+        recalled: 0,
+        restored: 0,
+        changed: 0,
+        more: false,
+    };
+    let both = after
+        .iter()
+        .filter_map(|(key, now)| Some((before.get(key)?, now)));
+    for (was, now) in both {
+        let recalled = was.stands() && !now.stands();
+        // One that was checked again and failed does not hold again.
+        let restored = !was.stands() && now.stands() && now.came == Came::Pass;
+        // That it is being checked again is told of the scan itself.
+        let checked = now.state == State::Requalifying.code();
+        let changed = recalled || (was != now && !checked);
+        for (count, so) in [
+            (&mut reviewed.recalled, recalled),
+            (&mut reviewed.restored, restored),
+            (&mut reviewed.changed, changed),
+        ] {
+            *count = count.saturating_add(usize::from(so));
+        }
+    }
+    reviewed
 }
 
 /// Decides about every claim from what each rests on and what is so now.
@@ -1026,17 +1120,21 @@ fn decide(
     claims: &[Asked],
     rests: &HashMap<String, Vec<Rests>>,
     now: &Now<'_>,
-    heard: &Heard,
+    behind: bool,
 ) -> Decided {
     // How each check last stood, and stands now: a claim that takes the place of another speaks for it.
     let (mut before, mut after) = (HashMap::new(), HashMap::new());
-    let (mut changed, mut asks_again) = (Vec::new(), false);
+    let (mut written, mut asks_again) = (Vec::new(), false);
     for claim in claims {
+        let standing = |state: &str, because: &Value| Stance {
+            state: state.to_owned(),
+            because: because.clone(),
+            came: claim.came,
+        };
         let said = if claim.head == claim.id {
             let on = rests.get(&claim.id).map_or(&[][..], Vec::as_slice);
-            let said = say(claim, on, now, heard);
-            let stands = said.state == State::Current.code();
-            after.insert(claim.key.as_str(), (stands, claim.came));
+            let said = say(claim, on, now, behind);
+            after.insert(claim.key.as_str(), standing(said.state, &said.because));
             said
         } else {
             Said {
@@ -1046,7 +1144,7 @@ fn decide(
             }
         };
         if let Some(state) = claim.state.as_deref() {
-            before.insert(claim.key.as_str(), state == State::Current.code());
+            before.insert(claim.key.as_str(), standing(state, &claim.because));
         }
         if claim.state.as_deref() == Some(said.state) && claim.because == said.because {
             continue;
@@ -1057,24 +1155,13 @@ fn decide(
             })
         });
         asks_again |= claim.scan.is_some() && other_rules && said.state == State::Stale.code();
-        changed.push(json!({
+        written.push(json!({
             "id": claim.id, "seq": claim.seq.saturating_add(1), "state": said.state, "because": said.because, "by": said.replaced_by,
         }));
     }
-    let count = |stood: bool, as_now: &dyn Fn(bool, Came) -> bool| {
-        let one = |(key, (stands, came)): &(&&str, &(bool, Came))| {
-            before.get(**key) == Some(&stood) && as_now(*stands, *came)
-        };
-        after.iter().filter(one).count()
-    };
-    let reviewed = Reviewed {
-        recalled: count(true, &|stands, _| !stands),
-        // One that was checked again and failed does not hold again.
-        restored: count(false, &|stands, came| stands && came == Came::Pass),
-    };
     Decided {
-        changed,
-        reviewed,
+        written,
+        reviewed: compared(&before, &after),
         asks_again,
     }
 }
@@ -1122,40 +1209,52 @@ async fn look_again(c: &mut sqlx::PgConnection, asset: &str) -> Result<(), sqlx:
     Ok(())
 }
 
-/// Keeps what the claims were asked with, and says in the workspace's activity
-/// what that changed.
-async fn finish(
+/// Keeps what the claims were asked with: nothing is asked again until that is
+/// another.
+async fn keep_facts(
     c: &mut sqlx::PgConnection,
-    [asset, workspace, correlation]: [&str; 3],
+    [asset, workspace]: [&str; 2],
     facts: &PgRow,
-    reviewed: Reviewed,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, aged_at, reviewed_at)
+        "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, aged_at, judged, waits_since, reviewed_at)
          SELECT $1::uuid, $2::uuid, $3, (SELECT min(o.fresh_until) FROM nv_assurance_claims o JOIN nv_assurance_standings t USING (claim_id)
                                           WHERE o.asset_id = $1::uuid AND t.state <> 'replaced' AND o.fresh_until >= timestamptz 'epoch' + $4::int8 * interval '1 microsecond'),
-                clock_timestamp()
-         ON CONFLICT (asset_id) DO UPDATE SET facts = EXCLUDED.facts, aged_at = EXCLUDED.aged_at, reviewed_at = EXCLUDED.reviewed_at",
+                $5, timestamptz 'epoch' + $6::int8 * interval '1 microsecond', clock_timestamp()
+         ON CONFLICT (asset_id) DO UPDATE
+            SET facts = EXCLUDED.facts, aged_at = EXCLUDED.aged_at, judged = EXCLUDED.judged, waits_since = EXCLUDED.waits_since, reviewed_at = EXCLUDED.reviewed_at",
     )
     .bind(asset)
     .bind(workspace)
     .bind(facts.try_get::<String, _>("facts")?)
     .bind(facts.try_get::<i64, _>("at")?)
+    .bind(facts.try_get::<String, _>("judged")?)
+    .bind(facts.try_get::<Option<i64>, _>("waits_since")?)
     .execute(&mut *c)
     .await?;
-    if reviewed.recalled == 0 && reviewed.restored == 0 {
+    Ok(())
+}
+
+/// Says in the workspace's activity what a review changed, if it did.
+async fn tell(
+    c: &mut sqlx::PgConnection,
+    [asset, workspace, correlation]: [&str; 3],
+    reviewed: Reviewed,
+) -> Result<(), sqlx::Error> {
+    if reviewed.changed == 0 {
         return Ok(());
     }
     let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, asset_id, claims_recalled, claims_restored)
-         VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), 'assurance', 'record', 'claims_changed', $2, $3::uuid, $4, $5)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, asset_id, claims_recalled, claims_restored, claims_changed)
+         VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), 'assurance', 'record', 'claims_changed', $2, $3::uuid, $4, $5, $6)",
     )
     .bind(workspace)
     .bind(correlation)
     .bind(asset)
     .bind(count(reviewed.recalled))
     .bind(count(reviewed.restored))
+    .bind(count(reviewed.changed))
     .execute(&mut *c)
     .await?;
     Ok(())

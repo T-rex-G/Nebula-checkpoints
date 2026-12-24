@@ -38,6 +38,7 @@ const NOW: Now<'static> = Now {
     access: true,
     engine: [Some("3.0.0"), Some("e1")],
     head: Some("r1"),
+    told: None,
     revoked: false,
     source: Source::Current,
     checking: false,
@@ -142,6 +143,24 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
             },
             State::Stale,
             vec![Why::RevisionMoved],
+        ),
+        (
+            "a push that nobody looked after yet",
+            Now {
+                told: Some("r2"),
+                ..NOW
+            },
+            State::Unknown,
+            vec![Why::PushTold],
+        ),
+        (
+            "one that tells of the same commit",
+            Now {
+                told: Some("r1"),
+                ..NOW
+            },
+            State::Current,
+            vec![],
         ),
         (
             "a policy revoked",
@@ -334,6 +353,34 @@ fn a_claim_about_advisories_ends_with_what_it_said() {
     }
 }
 
+/// What an advisory said of one part is no less so because another part is
+/// named by none, whichever of them is asked about first.
+#[test]
+fn a_failure_stands_while_any_advisory_says_it() {
+    let named = Need {
+        named: &[false, true],
+        ..RUNTIME
+    };
+    for needs in [[named.clone(), RUNTIME], [RUNTIME, named]] {
+        for (outcome, stands) in [
+            (Outcome::Fail, (State::Current, vec![])),
+            (
+                Outcome::Pass,
+                (
+                    State::Stale,
+                    vec![Why::AdvisoryAffects, Why::AdvisoryMayAffect],
+                ),
+            ),
+        ] {
+            let about = Claim {
+                of_advisories: true,
+                ..claim(outcome, &needs)
+            };
+            assert_eq!(said(&about, &NOW), stands);
+        }
+    }
+}
+
 #[test]
 fn a_reason_says_what_it_is_about() {
     let needs = [
@@ -373,7 +420,7 @@ proptest! {
         (about, access, revoked, checking) in any::<(bool, bool, bool, bool)>(),
         source in prop_oneof![Just(Source::Missing), Just(Source::Unread), Just(Source::Old), Just(Source::Current)],
         engine in prop::option::of("e[12]"),
-        head in prop::option::of("r[12]"),
+        (head, told) in (prop::option::of("r[12]"), prop::option::of("r[12]")),
         at in 0..60_i64,
         needs in prop::collection::vec((prop::option::of("[12]"), prop::option::of("[12]"), any::<bool>(), prop::collection::vec(any::<bool>(), 0..3)), 0..4),
     ) {
@@ -381,12 +428,16 @@ proptest! {
             .map(|(version, since, watched, named)| Need { version: version.as_deref(), since: since.as_deref(), watched: *watched, named })
             .collect();
         let claim = Claim { of_advisories: about, ..claim(outcome, &read) };
-        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), revoked, source, checking };
+        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), told: told.as_deref(), revoked, source, checking };
         let (state, because) = stand(&claim, &now);
         prop_assert_eq!(state == State::Current, because.is_empty());
         prop_assert!(because.is_sorted());
-        prop_assert_eq!(&stand(&claim, &now), &(state, because), "the same facts, the same answer");
-        let changed = engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1")
+        // The same facts in another order, the same answer.
+        let turned: Vec<Vec<bool>> = needs.iter().rev().map(|(.., named)| named.iter().rev().copied().collect()).collect();
+        let backwards: Vec<Need<'_>> = read.iter().rev().zip(&turned).map(|(need, named)| Need { named, ..need.clone() }).collect();
+        let (whys, other) = (because.iter().map(|one| one.why).collect::<Vec<_>>(), Claim { needs: &backwards, ..claim.clone() });
+        prop_assert_eq!(said(&other, &now), (state, whys));
+        let changed = engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1") || told.is_some_and(|r| r != "r1")
             || read.iter().any(|need| need.version.is_none() || need.since.is_some_and(|since| Some(since) != need.version));
         let named = outcome == Outcome::Pass && read.iter().any(|need| !need.named.is_empty());
         prop_assert!(state != State::Current || (access && !revoked && at <= 30 && !changed && !named));

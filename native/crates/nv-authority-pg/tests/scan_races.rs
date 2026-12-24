@@ -4909,8 +4909,8 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
          SELECT '{claimed}', workspace_id, asset_id, 'current', '[]', 1, now() FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_changes(claim_id, seq, workspace_id, asset_id, state, because)
          SELECT '{claimed}', 1, workspace_id, asset_id, 'current', '[]' FROM nv_code_scans WHERE scan_id = '{scan}';
-         INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, reviewed_at)
-         SELECT asset_id, workspace_id, 'synthetic', now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, judged, reviewed_at)
+         SELECT asset_id, workspace_id, 'synthetic', '', now() FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_revocations(workspace_id, policy_id, policy_version, reason, revoked_by)
          SELECT workspace_id, 'gate', 2, 'synthetic', '{principal}' FROM nv_code_scans WHERE scan_id = '{scan}';",
         scan = alpha.scan,
@@ -5078,7 +5078,7 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
              VALUES ('{claimed}', 9, '{hers}', '{asset}', 'current', '[]')"
         ),
         format!(
-            "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, reviewed_at) VALUES ('{asset}', '{hers}', 'forged', now())"
+            "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, judged, reviewed_at) VALUES ('{asset}', '{hers}', 'forged', '', now())"
         ),
         format!(
             "INSERT INTO nv_assurance_revocations(workspace_id, policy_id, policy_version, reason, revoked_by) VALUES ('{hers}', 'gate', 1, 'forged', '{his}')"

@@ -111,10 +111,10 @@ impl Telling<'_> {
         let statement = match self.feed.as_str() {
             "missing" => "DELETE FROM nv_advisory_feed WHERE $1 <> ''",
             "unread" => {
-                "UPDATE nv_advisory_feed SET checked_at = now() - interval '1 hour' WHERE $1 <> ''"
+                "UPDATE nv_advisory_feed SET read_at = now() - interval '1 hour' WHERE $1 <> ''"
             }
             "old" => {
-                "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days', checked_at = now() WHERE $1 <> ''"
+                "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days', read_at = now() WHERE $1 <> ''"
             }
             _ => return Ok(()),
         };
@@ -301,14 +301,15 @@ impl Telling<'_> {
         Ok(())
     }
 
-    /// A scan that was asked for and has not finished.
+    /// A scan that was asked for and has not finished. No case says that it found the branch elsewhere, so it is of
+    /// where that is.
     async fn scanning(&mut self) -> Outcome {
         self.sql(
             "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine,
                                        engine_version, ruleset, state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at)
-             SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, s.requested_by, 'held-out-queued', repeat('9', 40),
+             SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, s.requested_by, 'held-out-queued', r.head_sha,
                     'uranus', '3.0.0', 'test', 'queued', 'admitted', 'queued', 0, 3, 10, 1000, 60, now()
-               FROM nv_asset_grants g JOIN nv_code_scans s USING (asset_id) WHERE g.asset_id = $1::uuid AND g.state = 'verified' LIMIT 1",
+               FROM nv_asset_grants g JOIN nv_code_scans s USING (asset_id) JOIN nv_asset_repositories r USING (asset_id) WHERE g.asset_id = $1::uuid AND g.state = 'verified' LIMIT 1",
         )
         .await
     }
@@ -357,7 +358,8 @@ impl Telling<'_> {
     /// Which rules are in force, as a plane that starts with them says it.
     async fn rules(&mut self, name: &str) -> Outcome {
         let digest = named(name, 64);
-        let said = self.world.store.rules_in_force("3.0.0", Some(&digest));
+        let (store, plane) = (&self.world.store, "00000000-0000-4000-8000-000000000001");
+        let said = store.rules_in_force(plane, true, "3.0.0", Some(&digest));
         said.await.map_err(fail)
     }
 

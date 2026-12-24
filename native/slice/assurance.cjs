@@ -33,10 +33,15 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   };
   /* What may be said of each result now, by its key; one that a newer took the place of is left out. */
   const stands = async () => Object.fromEntries((await told()).claims.filter(one => one.state !== 'replaced').map(one => [one.key, [one.outcome, one.state, ...one.because.map(({ why }) => why)].join(' ')]));
-  const until = (what, wanted) => eventually(what, async () => {
-    const now = await stands();
-    return Object.entries(wanted).every(([key, says]) => now[key] === says) && now;
-  });
+  const until = async (what, wanted) => {
+    let now = {};
+    try {
+      return await eventually(what, async () => {
+        now = await stands();
+        return Object.entries(wanted).every(([key, says]) => now[key] === says) && now;
+      });
+    } catch (cause) { throw new Error(`${what}: wanted ${JSON.stringify(wanted)}, said ${JSON.stringify(now)}`, { cause }); }
+  };
   const scans = async () => (await query('SELECT count(*)::int AS n FROM nv_code_scans'))[0].n;
   const result = title => page.getByRole('list', { name: `Results of ${fullName}` }).locator(':scope > li').filter({ hasText: title });
   const chip = (title, says) => result(title).locator('.ws-chip', { hasText: says }).waitFor();
@@ -46,7 +51,11 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const own = await until('what the scan claims', { 'scan.dependencies': 'fail stale advisory_gone' });
   assert.match(own['scan.code'], /^(pass|fail|unknown) current$/, JSON.stringify(own));
 
-  /* A build that passed, while the feed's file is gone, as the step before left it: nobody would say if its runtime were named, so it is not said to hold. */
+  /*
+   * A build that passed, while the feed's file is gone, as the step before left it, and was not read for minutes, which are
+   * not waited for here: nobody would say if its runtime were named, so it is not said to hold.
+   */
+  await query(`UPDATE nv_advisory_feed SET read_at = read_at - interval '10 minutes'`);
   const qualified = recordOf(ROOT, { outcomes: { 'server.tests': 'pass', 'native.tests': 'pass', 'web.pages': 'pass' }, node: BEFORE, observedAt: ago(600) });
   const first = await add(qualified);
   assert.deepEqual([first.status, first.body.again], [CREATED, false], JSON.stringify(first.body));

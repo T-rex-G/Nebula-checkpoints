@@ -1,0 +1,476 @@
+diff --git a/apps/api/src/modules/uranus/domain/audit-catalog.ts b/apps/api/src/modules/uranus/domain/audit-catalog.ts
+index 8c81b8d1..26dc92fe 100644
+--- a/apps/api/src/modules/uranus/domain/audit-catalog.ts
++++ b/apps/api/src/modules/uranus/domain/audit-catalog.ts
+@@ -23,7 +23,7 @@ export interface RuleDefinition {
+ }
+ 
+ /* The engine's name and version, carried in every result and export. */
+-export const ENGINE = Object.freeze({ name: 'Uranus', version: '3.0.0', ruleset: RULESET_DIGEST });
++export const ENGINE = Object.freeze({ name: 'Uranus', version: '3.1.0', ruleset: RULESET_DIGEST });
+ 
+ export const CATEGORIES: readonly Category[] = Object.freeze([
+   Object.freeze({ id: 'supply-chain', label: 'Supply chain', weight: 0.15 }),
+diff --git a/apps/api/src/modules/uranus/domain/audit-files.ts b/apps/api/src/modules/uranus/domain/audit-files.ts
+index d100b241..dcc69bb3 100644
+--- a/apps/api/src/modules/uranus/domain/audit-files.ts
++++ b/apps/api/src/modules/uranus/domain/audit-files.ts
+@@ -68,8 +68,9 @@ export const EXCLUDED_DIR = /(^|\/)(node_modules|vendor|bower_components|dist|bu
+ export const EXCLUDED_FILE = /(\.min\.(js|css)|\.map|\.bundle\.js|\.chunk\.js)$/i;
+ export const LOCKFILES: readonly string[] = Object.freeze(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock', 'npm-shrinkwrap.json']);
+ /* The lockfiles read for installed versions. The others are only noticed. */
+-export const OTHER_LOCKFILES: ReadonlySet<string> = new Set(['poetry.lock', 'Pipfile.lock', 'Cargo.lock', 'Gemfile.lock', 'gems.locked', 'composer.lock', 'packages.lock.json', 'gradle.lockfile', 'go.sum']);
+-export const READ_LOCKS: ReadonlySet<string> = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Pipfile.lock',
++export const OTHER_LOCKFILES: ReadonlySet<string> = new Set(['poetry.lock', 'Pipfile.lock', 'Cargo.lock', 'Gemfile.lock', 'gems.locked', 'composer.lock', 'packages.lock.json', 'gradle.lockfile', 'go.sum', 'uv.lock', 'pdm.lock', 'pylock.toml']);
++/* Read for that alone, and not by the rules. `pylock.toml` is read for it too, and by its ending is a settings file, which the rules always read. */
++export const READ_LOCKS: ReadonlySet<string> = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Pipfile.lock', 'uv.lock', 'pdm.lock', 'bun.lock',
+   ...Object.keys(ecosystems.LOCKS)]);
+ /* Manifests read for what a project declares, in every ecosystem the advisory lookup covers. */
+ export const MANIFESTS = /(^|\/)(package\.json|pyproject\.toml|Pipfile|setup\.py|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile|gems\.rb|Cargo\.toml|Directory\.Packages\.props|packages\.config|[^/]+\.(cs|fs|vb)proj)$/;
+@@ -115,7 +116,7 @@ function auditPriority(filePath: string, policyPath: string | null): number | nu
+   if (READ_LOCKS.has(base) || (extensionOf(filePath) === 'sql' && /(^|\/)(supabase|migrations?|db|database|sql|schema)\//i.test(filePath))) return 1;
+   if (/^\.github\/workflows\//.test(filePath) || base === 'Makefile' || /\.(sh|ps1)$/.test(base) || /^\.env/.test(base) ||
+     /^(next|vite|nuxt|svelte|astro)\.config\./.test(base) || base === 'vercel.json' || base === 'netlify.toml' ||
+-    base === 'settings.py' || base === 'docker-compose.yml' || base === 'docker-compose.yaml') return 1;
++    base === 'settings.py' || base === 'pylock.toml' || base === 'docker-compose.yml' || base === 'docker-compose.yaml') return 1;
+   const ext = extensionOf(filePath);
+   // Apply the full tracing budget to application paths first. Static assets and
+   // examples remain eligible for both passes, including the per-file rules.
+diff --git a/apps/api/src/modules/uranus/domain/dependencies.ts b/apps/api/src/modules/uranus/domain/dependencies.ts
+index b6da7e69..e5a67e5d 100644
+--- a/apps/api/src/modules/uranus/domain/dependencies.ts
++++ b/apps/api/src/modules/uranus/domain/dependencies.ts
+@@ -4,6 +4,7 @@ import type { DeclaredPackage, LockRoot, ManifestFile } from './ecosystems.ts';
+ import * as POPULAR from './popular-packages.ts';
+ import { keyLine, parseJson } from './audit-text.ts';
+ import { baseName, dirName, isFixturePath, isRequirements } from './audit-files.ts';
++import { RESOLVED_LOCKS } from './resolved-locks.ts';
+ import type { RuleHit } from './line-rules.ts';
+ 
+ /*
+@@ -356,6 +357,7 @@ export const LOCK_PARSERS = lookupTable<Record<string, readonly [string, LockPar
+   'pnpm-lock.yaml': ['npm', pnpmLockEntries],
+   'poetry.lock': ['pypi', poetryLockEntries],
+   'Pipfile.lock': ['pypi', pipfileLockEntries],
++  ...RESOLVED_LOCKS,
+   ...ecosystems.LOCKS
+ });
+ 
+diff --git a/apps/api/src/modules/uranus/domain/resolved-locks.ts b/apps/api/src/modules/uranus/domain/resolved-locks.ts
+new file mode 100644
+index 00000000..67fa254d
+--- /dev/null
++++ b/apps/api/src/modules/uranus/domain/resolved-locks.ts
+@@ -0,0 +1,404 @@
++import { fieldsOf, lookupTable, read } from '../../../platform/values/fields.ts';
++import type { LockRoot } from './ecosystems.ts';
++import type { Installed, LockParse } from './dependencies.ts';
++
++/*
++ * Lockfiles that say what is installed and had no reader: uv's and PDM's, Python's own (PEP 751, pylock.toml), and Bun's
++ * text one. Three are TOML and one is JSON with comments and trailing commas.
++ *
++ * As in ecosystems.ts, a package from a local path, a git source or an address is left out: an advisory is asked about a
++ * version of a registry's package alone. A file that is not well formed, one an unfinished merge was left in for instance,
++ * is not read in part: it gives nothing, and the caller says that it was not read. Everything here is one pass over the
++ * text, whatever the text is; nothing goes back, and nothing nests deeper than it may.
++ */
++const NOTHING: LockParse = Object.freeze({ entries: [], roots: null });
++
++/* ---- TOML, as far as a lockfile needs it --------------------------------------------- */
++
++/* A string, a list, a table, or null for a value of another kind (a number, a date, true), of which nothing here is asked. */
++type Toml = string | null | Toml[] | TomlTable;
++type TomlTable = Map<string, Toml>;
++interface Block { readonly line: number; readonly table: TomlTable }
++
++const DEEPEST = 16;
++/* No number and no date is longer. */
++const LONGEST_PLAIN = 64;
++/* A character that TOML has nowhere: all below a blank but a tab and a line end, a line end being `\n` or `\r\n`. */
++const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
++const BARE_KEY = /[\w-]/;
++const BLANK = /[ \t]/;
++const isTable = (value: Toml | undefined): value is TomlTable => value instanceof Map;
++const textOf = (value: Toml | undefined): string | null => (typeof value === 'string' ? value : null);
++const tableOf = (value: Toml | undefined): TomlTable => (isTable(value) ? value : new Map());
++const listOf = (value: Toml | undefined): readonly Toml[] => (Array.isArray(value) ? value : []);
++
++class NotToml extends Error {}
++
++/* A cursor over the text that only moves forward, and counts the lines it passed. */
++class Cursor {
++  private readonly text: string;
++  private at = 0;
++  private counted = 0;
++  private lines = 1;
++  constructor(text: string) { this.text = text; }
++
++  get char(): string { return this.text.charAt(this.at); }
++  get ended(): boolean { return this.at >= this.text.length; }
++  get line(): number {
++    for (; this.counted < this.at; this.counted += 1) if (this.text.charAt(this.counted) === '\n') this.lines += 1;
++    return this.lines;
++  }
++  starts(what: string): boolean { return this.text.startsWith(what, this.at); }
++  move(count: number): void { this.at += count; }
++  take(what: string): boolean {
++    if (!this.starts(what)) return false;
++    this.at += what.length;
++    return true;
++  }
++  need(what: string): void { if (!this.take(what)) throw new NotToml(); }
++  run(is: (char: string) => boolean): string {
++    const from = this.at;
++    while (this.at < this.text.length && is(this.char)) this.at += 1;
++    return this.text.slice(from, this.at);
++  }
++  /* Up to `end`, which has to come, and past it. Where `escapes`, what a backslash stands before is no end. */
++  until(end: string, escapes: boolean): string {
++    const from = this.at;
++    while (!this.ended && !this.starts(end)) this.at += escapes && this.char === '\\' ? 2 : 1;
++    const found = this.text.slice(from, this.at);
++    this.need(end);
++    return found;
++  }
++  /* What stands for nothing: blanks and a comment, and line ends too where `lineEnds`. */
++  rest(lineEnds: boolean): void {
++    for (;;) {
++      this.run(char => BLANK.test(char) || (lineEnds && char === '\n'));
++      if (this.char !== '#') return;
++      this.run(char => char !== '\n');
++    }
++  }
++}
++
++/* What a basic string says, by JSON's escapes. TOML has two more, which no lockfile writes: a file with one is not read. */
++function unescaped(raw: string): string {
++  if (!raw.includes('\\')) return raw;
++  try { return String(JSON.parse(`"${raw}"`)); } catch { throw new NotToml(); }
++}
++function readString(cursor: Cursor): string {
++  if (cursor.take('"""')) return unescaped(cursor.until('"""', true).replaceAll('\n', ' '));
++  if (cursor.take('\'\'\'')) return cursor.until('\'\'\'', false);
++  const basic = cursor.char === '"';
++  cursor.move(1);
++  const found = cursor.until(basic ? '"' : '\'', basic);
++  if (found.includes('\n')) throw new NotToml();
++  return basic ? unescaped(found) : found;
++}
++const quoted = (cursor: Cursor): boolean => cursor.char === '"' || cursor.char === '\'';
++
++/* `a.b."c d"`, each part by itself. */
++function readKey(cursor: Cursor): string[] {
++  const parts: string[] = [];
++  do {
++    cursor.rest(false);
++    const part = quoted(cursor) ? readString(cursor) : cursor.run(char => BARE_KEY.test(char));
++    if (!part) throw new NotToml();
++    parts.push(part);
++    cursor.rest(false);
++  } while (cursor.take('.'));
++  return parts;
++}
++/* Sets a value under its key. A key that is there already is a mistake, and in a lockfile a sign of an unfinished merge. */
++function put(table: TomlTable, keys: readonly string[], value: Toml): void {
++  const [last = ''] = keys.slice(-1);
++  const holder = keys.slice(0, -1).reduce((at, key) => {
++    const known = at.get(key);
++    if (known !== undefined && !isTable(known)) throw new NotToml();
++    const next = known ?? new Map<string, Toml>();
++    at.set(key, next);
++    return next;
++  }, table);
++  if (holder.has(last)) throw new NotToml();
++  holder.set(last, value);
++}
++function readPair(cursor: Cursor, table: TomlTable, depth: number): void {
++  const keys = readKey(cursor);
++  cursor.need('=');
++  cursor.rest(false);
++  put(table, keys, readValue(cursor, depth));
++}
++/* What stands between a bracket and its end, commas between. A list may go over lines and end with a comma; a table on a line may not. */
++function readItems(cursor: Cursor, end: string, one: () => void): void {
++  const list = end === ']';
++  cursor.move(1);
++  cursor.rest(list);
++  if (cursor.take(end)) return;
++  do {
++    cursor.rest(list);
++    if (list && cursor.take(end)) return;
++    one();
++    cursor.rest(list);
++  } while (cursor.take(','));
++  cursor.need(end);
++}
++/* A value that is neither text, list nor table: `true`, `310971`, `-1.5e3`, `0x1f`, `2026-11-01T11:20:07Z`. Not `yes`, `1.2.3-rc` or nothing. */
++const PLAIN_VALUE = new RegExp(`^(?:${[
++  'true|false|[+-]?(?:inf|nan)',
++  '0(?:x[\\da-fA-F]+|o[0-7]+|b[01]+)|[+-]?(?:0|[1-9](?:_?\\d)*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?',
++  '\\d{4}-\\d\\d-\\d\\d(?:[Tt ]\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?(?:[Zz]|[+-]\\d\\d:\\d\\d)?)?|\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?'
++].join('|')})$`);
++function readValue(cursor: Cursor, depth: number): Toml {
++  if (depth > DEEPEST) throw new NotToml();
++  if (quoted(cursor)) return readString(cursor);
++  if (cursor.char === '[') {
++    const list: Toml[] = [];
++    readItems(cursor, ']', () => { list.push(readValue(cursor, depth + 1)); });
++    return list;
++  }
++  if (cursor.char === '{') {
++    const table: TomlTable = new Map();
++    readItems(cursor, '}', () => readPair(cursor, table, depth + 1));
++    return table;
++  }
++  const plain = cursor.run(char => !',]}#\n'.includes(char)).trim();
++  if (!plain || plain.length > LONGEST_PLAIN || !PLAIN_VALUE.test(plain)) throw new NotToml();
++  return null;
++}
++
++/* The table that a heading opens: a new block, a table or one more of a list in the last block, or one that nobody asks for. */
++function opened(blocks: Block[], line: number, many: boolean, inside: boolean, below: readonly string[]): TomlTable {
++  const table: TomlTable = new Map();
++  const block = blocks.at(-1);
++  const [only = ''] = below;
++  if (!inside) return table;
++  if (many && !below.length) { blocks.push({ line, table }); return table; }
++  if (!block || !below.length) throw new NotToml();
++  const known = many && below.length === 1 ? block.table.get(only) : undefined;
++  if (Array.isArray(known)) known.push(table);
++  else if (!many || below.length === 1) put(block.table, below, many ? [table] : table);
++  return table;
++}
++/* Each `[[array]]` of a file, with the tables below it in it, and the line it begins on; null for a file that is not TOML. */
++function blocksOf(source: string, array: string): Block[] | null {
++  const text = source.replaceAll('\r\n', '\n');
++  if (CONTROL.test(text)) return null;
++  const cursor = new Cursor(text);
++  const blocks: Block[] = [];
++  /* The file's own table, which a heading of one word may open once, and `array` not at all but as a list. */
++  const file: TomlTable = new Map();
++  let table = file;
++  try {
++    for (cursor.rest(true); !cursor.ended; cursor.rest(true)) {
++      if (cursor.char === '[') {
++        const { line } = cursor;
++        const many = cursor.take('[[');
++        if (!many) cursor.need('[');
++        const [first = '', ...below] = readKey(cursor);
++        cursor.need(many ? ']]' : ']');
++        if (file.has(first) && first === array) throw new NotToml();
++        table = opened(blocks, line, many, first === array, below);
++        if (!many && first !== array && !below.length) put(file, [first], table);
++      } else {
++        readPair(cursor, table, 0);
++      }
++      cursor.rest(false);
++      if (!cursor.ended && !cursor.take('\n')) throw new NotToml();
++    }
++  } catch (error) {
++    if (error instanceof NotToml) return null;
++    throw error;
++  }
++  return blocks;
++}
++
++/* ---- What only development needs ------------------------------------------------------ */
++
++/* PyPI's names as one another: `Zope.Interface`, `zope_interface` and `zope-interface` are one. */
++const pypiKey = (name: string): string => name.toLowerCase().replace(/[-_.]+/g, '-');
++
++/*
++ * Marks what only a development root brings in. By name: where a name is there in two versions, and what the project itself
++ * needs reaches one of them, both count as the project's, which says too much of one rather than too little.
++ */
++function markDevelopment(entries: readonly Installed[], roots: readonly LockRoot[], keyOf: (entry: Installed) => string, key: (name: string) => string): void {
++  const requires = new Map<string, string[]>();
++  entries.forEach(entry => {
++    const known = requires.get(keyOf(entry)) ?? [];
++    entry.requires.forEach(name => { known.push(key(name)); });
++    requires.set(keyOf(entry), known);
++  });
++  const reached = (dev: boolean): ReadonlySet<string> => {
++    const seen = new Set(roots.filter(root => root.dev === dev).map(root => key(root.name)));
++    /* A set gives what is added while it is walked. */
++    seen.forEach(name => requires.get(name)?.forEach(next => seen.add(next)));
++    return seen;
++  };
++  const [own, development] = [reached(false), reached(true)];
++  entries.forEach(entry => { entry.dev = development.has(keyOf(entry)) && !own.has(keyOf(entry)); });
++}
++
++/* ---- uv -------------------------------------------------------------------------------- */
++
++const namesIn = (value: Toml | undefined): string[] => listOf(value).flatMap(one => textOf(tableOf(one).get('name')) ?? []);
++const namesBelow = (value: Toml | undefined): string[] => [...tableOf(value).values()].flatMap(namesIn);
++const OWN_CODE = ['virtual', 'editable', 'directory'];
++/* Whether the package came from an index; and whether it is the project's own code, the project itself or a member of its workspace. */
++function uvSource(table: TomlTable): { readonly index: boolean; readonly own: boolean } {
++  const source = table.get('source');
++  if (typeof source === 'string') return { index: source.startsWith('registry+'), own: OWN_CODE.some(kind => source.startsWith(`${kind}+`)) };
++  const kinds = tableOf(source);
++  return { index: kinds.has('registry'), own: OWN_CODE.some(kind => kinds.has(kind)) };
++}
++
++/* uv.lock: every package with its source, the project among them, which names what it asks for itself and for development. */
++function uvLockEntries(text: string): LockParse {
++  const blocks = blocksOf(text, 'package');
++  if (!blocks) return NOTHING;
++  const entries: Installed[] = [];
++  const roots: LockRoot[] = [];
++  const own = new Set<string>();
++  blocks.forEach(({ line, table }) => {
++    const [name, version] = [textOf(table.get('name')), textOf(table.get('version'))];
++    const needs = [...namesIn(table.get('dependencies')), ...namesBelow(table.get('optional-dependencies'))];
++    const source = uvSource(table);
++    if (source.own && name) {
++      own.add(pypiKey(name));
++      needs.forEach(one => { roots.push({ name: one, dev: false }); });
++      namesBelow(table.get('dev-dependencies')).forEach(one => { roots.push({ name: one, dev: true }); });
++    }
++    if (source.index && name && version) entries.push({ name, version, line, dev: false, top: false, requires: needs });
++  });
++  const asked = roots.filter(root => !own.has(pypiKey(root.name)));
++  markDevelopment(entries, asked, entry => pypiKey(entry.name), pypiKey);
++  return { entries, roots: asked.length ? asked : null };
++}
++
++/* ---- PDM ------------------------------------------------------------------------------- */
++
++/* The name a requirement begins with: `psycopg` of `psycopg[binary]>=3.1; os_name == "nt"`, and none of `-e ./here`. */
++const REQUIREMENT_NAME = /^[A-Za-z0-9][\w.-]*/;
++const DEVELOPMENT_GROUP = 'dev';
++const ELSEWHERE = ['git', 'hg', 'svn', 'bzr', 'url', 'path'];
++
++/* pdm.lock: every package once for each set of extras, and the groups that bring it in. What the project asked for is not in it. */
++function pdmLockEntries(text: string): LockParse {
++  const entries = (blocksOf(text, 'package') ?? []).flatMap(({ line, table }): Installed[] => {
++    const [name, version] = [textOf(table.get('name')), textOf(table.get('version'))];
++    if (!name || !version || ELSEWHERE.some(key => table.has(key))) return [];
++    const groups = listOf(table.get('groups'));
++    const requires = listOf(table.get('dependencies')).flatMap(one => REQUIREMENT_NAME.exec(textOf(one) ?? '')?.[0] ?? []);
++    return [{ name, version, line, dev: groups.length > 0 && groups.every(group => group === DEVELOPMENT_GROUP), top: false, requires }];
++  });
++  return { entries, roots: null };
++}
++
++/* ---- PEP 751 --------------------------------------------------------------------------- */
++
++const NOT_FROM_INDEX = ['vcs', 'directory', 'archive'];
++/* pylock.toml: every package; its version where it has one. */
++function pylockEntries(text: string): LockParse {
++  const entries = (blocksOf(text, 'packages') ?? []).flatMap(({ line, table }): Installed[] => {
++    const [name, version] = [textOf(table.get('name')), textOf(table.get('version'))];
++    if (!name || !version || NOT_FROM_INDEX.some(key => table.has(key))) return [];
++    return [{ name, version, line, dev: false, top: false, requires: namesIn(table.get('dependencies')) }];
++  });
++  return { entries, roots: null };
++}
++
++/* ---- Bun ------------------------------------------------------------------------------- */
++
++/* JSON without its comments and the commas before a closing bracket. */
++function strictJson(text: string): string {
++  const kept: string[] = [];
++  let from = 0;
++  let at = 0;
++  /* Where in `kept` the last comma stands, while nothing but blanks and comments followed it. */
++  let comma = -1;
++  const keep = (to: number): void => { if (to > from) kept.push(text.slice(from, to)); from = to; };
++  const past = (end: string, start: number): number => { const found = text.indexOf(end, start); return found < 0 ? text.length : found + end.length; };
++  while (at < text.length) {
++    const char = text.charAt(at);
++    const next = text.charAt(at + 1);
++    if (char === '"') {
++      comma = -1;
++      at += 1;
++      while (at < text.length && text.charAt(at) !== '"') at += text.charAt(at) === '\\' ? 2 : 1;
++      at += 1;
++    } else if (char === '/' && (next === '/' || next === '*')) {
++      keep(at);
++      at = next === '/' ? past('\n', at) : past('*/', at + 2);
++      from = at;
++    } else if (char === ',') {
++      keep(at);
++      at += 1;
++      comma = kept.length;
++      keep(at);
++    } else {
++      if (comma >= 0 && (char === ']' || char === '}')) kept[comma] = '';
++      if (!/\s/.test(char)) comma = -1;
++      at += 1;
++    }
++  }
++  keep(text.length);
++  return kept.join('');
++}
++
++/* The packages of a place in the tree, one below the other: `express/debug` is two, and so is `@dev/one/lodash`. */
++function placeOf(key: string): string[] {
++  const names: string[] = [];
++  let scope = '';
++  key.split('/').forEach(part => {
++    if (!scope && part.startsWith('@')) { scope = part; return; }
++    names.push(scope ? `${scope}/${part}` : part);
++    scope = '';
++  });
++  return names;
++}
++const keysOf = (value: unknown, field: string): string[] => Object.keys(fieldsOf(read(value, field)));
++/* The line a package stands on: `    "@types/node": ["@types/node@20.19.43", …`. Not a workspace's: `    "packages/one": {`. */
++const PACKAGE_LINE = /^ {4}"([^"]+)": \[/;
++
++/* bun.lock: each package under its place in node_modules, and what each workspace asks for. */
++function bunLockEntries(text: string): LockParse {
++  let lock: unknown = null;
++  try { lock = JSON.parse(strictJson(text)); } catch { return NOTHING; }
++  const lines = new Map<string, number>();
++  text.split('\n').forEach((line, index) => {
++    const key = PACKAGE_LINE.exec(line)?.[1];
++    if (key !== undefined && !lines.has(key)) lines.set(key, index + 1);
++  });
++  const projects = Object.entries(fieldsOf(read(lock, 'workspaces')));
++  /* A member of the workspace, by its name: where it is. */
++  const members = new Map(projects.flatMap(([dir, project]): [string, string][] => {
++    const name = read(project, 'name');
++    return dir && typeof name === 'string' ? [[name, dir]] : [];
++  }));
++  const roots = projects.flatMap(([, project]) => [
++    ...[...keysOf(project, 'dependencies'), ...keysOf(project, 'optionalDependencies')].map(name => ({ name, dev: false })),
++    ...keysOf(project, 'devDependencies').map(name => ({ name, dev: true }))
++  ]).filter(root => !members.has(root.name));
++  const placed = new Map<Installed, string>();
++  Object.entries(fieldsOf(read(lock, 'packages'))).forEach(([key, row]) => {
++    const [resolved, ...more]: readonly unknown[] = Array.isArray(row) ? row : [];
++    if (typeof resolved !== 'string') return;
++    /* `@types/node@20.19.43`: the first sign may be a scope's. What is not from the registry has an address after the second. */
++    const split = resolved.indexOf('@', 1);
++    const [name, version] = [resolved.slice(0, split), resolved.slice(split + 1)];
++    if (split < 0 || !/^\d/.test(version)) return;
++    const place = placeOf(key);
++    const member = place.length > 1 ? members.get(place[0] ?? '') : undefined;
++    const location = member === undefined ? `node_modules/${place.join('/node_modules/')}` : `${member}/node_modules/${place.slice(1).join('/node_modules/')}`;
++    const told = more.find(one => one !== null && typeof one === 'object');
++    const requires = [...keysOf(told, 'dependencies'), ...keysOf(told, 'optionalDependencies')];
++    placed.set({ name, version, location, line: lines.get(key) ?? 1, dev: false, top: key === name, requires }, place.at(-1) ?? name);
++  });
++  const entries = [...placed.keys()];
++  markDevelopment(entries, roots, entry => placed.get(entry) ?? entry.name, name => name);
++  return { entries, roots: roots.length ? roots : null, workspaces: projects.flatMap(([dir]) => (dir ? [dir] : [])) };
++}
++
++export const RESOLVED_LOCKS = lookupTable<Record<string, readonly [string, (text: string) => LockParse]>>({
++  'uv.lock': ['pypi', uvLockEntries],
++  'pdm.lock': ['pypi', pdmLockEntries],
++  'pylock.toml': ['pypi', pylockEntries],
++  'bun.lock': ['npm', bunLockEntries]
++});
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ruleset.ts b/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
+index 8636b9f4..3db2839c 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
+@@ -1,2 +1,2 @@
+ // Generated by node scripts/uranus-ruleset.js --write
+-export const RULESET_DIGEST = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
++export const RULESET_DIGEST = '1b127c4d66bddcb1f0a06cef26cc6a7970d7f20b0dd1a32b7faaeb8f6eed465f';

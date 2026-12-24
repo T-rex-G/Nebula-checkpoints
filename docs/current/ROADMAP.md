@@ -13,7 +13,7 @@ only, scans of one commit with their evidence, and domains and sites. NX-7
 makes it follow what changes. In this order, each in small pull requests:
 
 1. A bounded consolidation: the governing record, then one baseline of the
-   database for new installations.
+   database for new installations *(both proposed; the baseline is ADR-126)*.
 2. The continuous loop for a connected repository: a signed change at the
    provider, or a schedule the owner chose, leads to a scan of one commit, to
    what changed in its findings, and to live activity. An advisory that changes

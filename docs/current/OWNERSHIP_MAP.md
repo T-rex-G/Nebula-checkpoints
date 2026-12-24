@@ -15,7 +15,7 @@ and that every tracked top-level area, server module and native crate is named.
 | Page | `apps/web/` | The browser application, the account page and the older workbench | `packages/` only, never the server | `test/module-boundaries.test.js`, `eslint.config.js` |
 | Shared contracts | `packages/` | Contracts both sides read: capabilities, envelopes, workspace contract, CODEOWNERS | nothing in `apps/` | `eslint.config.js` (`nebulavisory/contracts-boundary`) |
 | Native | `native/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml` | The authority over connected assets, scans, findings and sites, with the provider's credentials (ADR-112 on); and a shadow of the workspace contract, held to the server's by differential proof (ADR-106, ADR-111) | as below | `ci/native-dependency-policy.js`, `test/native-ci-contract.test.js` |
-| Database | `db/` | One migration history, applied by the server's runner | none | `test/migrations-postgres.test.js`, `test/continuity-contract.test.js` |
+| Database | `db/` | The numbered migrations, and the baseline that makes a new database up to 055 (ADR-126), applied by the server's runner | none | `test/migrations-postgres.test.js`, `test/migrations-baseline-postgres.test.js`, `test/continuity-contract.test.js` |
 | Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
 | Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
@@ -84,8 +84,9 @@ in the native CI job; `test/native-dependency-policy.test.js` holds the policy.
 
 ## Data
 
-One migration history (`db/migrations/`), written by the server's owner role
-through the server's runner. Two identity families exist, and the connected assets:
+One schema (`db/migrations/`), reached by the numbered files or, in a new
+database, by the baseline and those after it (ADR-126), written by the server's
+owner role through the server's runner. Two identity families exist, and the connected assets:
 
 | Family | Migrations | Tables | Status |
 |---|---|---|---|

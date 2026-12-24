@@ -622,7 +622,8 @@
       "consumer": "Applied migrations 007 and 015: the database's refusal of a governance history change",
       "reason": "Applied migrations are not edited; tests read the database's refusal as it is.",
       "files": [
-        "db/migrations/007_governance.sql"
+        "db/migrations/007_governance.sql",
+        "db/migrations/baseline/055_baseline.sql"
       ],
       "tests": []
     },
@@ -632,7 +633,8 @@
       "consumer": "Applied migration 015: the database's refusal of a privacy evidence change",
       "reason": "As the governance refusal.",
       "files": [
-        "db/migrations/015_alpha_privacy.sql"
+        "db/migrations/015_alpha_privacy.sql",
+        "db/migrations/baseline/055_baseline.sql"
       ],
       "tests": []
     },

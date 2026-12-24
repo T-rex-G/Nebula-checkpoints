@@ -412,7 +412,10 @@ been moved to another ("Going back").
      database name): one of a copy, or of the database it was copied from, opens nothing. Two
      machines behind the same tunnel port look alike to it, so after you point the tunnel at
      another one, take a new backup;
-   - when the database's record of migrations is not this release's own;
+   - when the database's record of migrations is not this release's own, or when it has no
+     record and is not empty. A new database's record begins with `055_baseline`, and one
+     that was there before with `001_sessions`: both are right, and neither becomes the
+     other;
    - when a default privilege would give another role the tables it is about to make: run
      the statements it prints;
    - when a role that writes scans lacks the grant above;

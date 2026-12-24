@@ -319,26 +319,13 @@ In the order that looks useful. None is promised.
    earlier implementation in place. With the first change of the browser's build: the sign-in page
    still says that no integration is connected and that accounts are synthetic, on a wide screen.
 9. **One baseline for the database, and fewer migrations** (asked for by the owner on 24 December).
-   It belongs to the same consolidation, comes after the routes and tables of item 8 are decided, and
-   before new migrations pile up. A database made from nothing runs 57 files (056 and 057 are the
-   continuous loop's), and some only take back what an earlier one made. In this order:
-   - *First, what becomes of the databases at 042.* An applied migration is never rewritten. While a
-     database that has some of the 55 may still be carried forward, the files stay as they are and
-     their record stays readable.
-   - *The baseline:* one file that makes what 001 to 055 leave. The proof is a comparison and not a
-     reading: the catalogs of a database made each way are equal, line for line, and so are the rows
-     the migrations themselves put in. On 24 December such a comparison of two databases was 2,653
-     lines ([NX6_GENESIS](NX6_GENESIS.md) 16.8).
-   - *The record:* the runner and the server's readiness read every migration's id and checksum from
-     the files. The native plane holds the newest id and one digest over all of them, so it accepts one
-     record only and cannot say what differs. A database made by the baseline has to say so, and each
-     of the three has to accept it, and one with all 55, on purpose. Nothing guesses.
-   - *What reads the files as they are:* the tests that build the list of tables from them, or open
-     one by its name; `scripts/verify.js`; the recovery rehearsal, which needs 001 to 042; and a
-     restore, which refuses a backup whose `schemaVersion` this release has no file for. So every
-     backup taken before the baseline needs a release from before it.
-   - *Tables nobody writes any more* leave in a migration of their own, after a backup, and never
-     inside the baseline.
+   *Made, ADR-126, proposed:* a new database is made by one file that leaves what 001 to 055 leave,
+   shown by comparing the two catalogs. A database that has some of the 55 goes on with them, so they
+   stay, and so does every backup's way back. What is left of it:
+   - *Tables nobody writes any more* leave in a migration of their own, after a backup and after the
+     routes of item 8 are decided. Each of the 91 is still named by some program today.
+   - *When no database is at 042 any more* and no backup from before is kept, the 55 files can go to
+     an archive. That is the owner's to decide, and nothing waits for it.
 
 Not in any backlog without a separate decision: autonomous attack agents, unrestricted network or
 shell tools, tests of other people's systems, and monitoring of customers' agents.

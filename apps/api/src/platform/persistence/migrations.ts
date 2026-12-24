@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Queryable } from './queryable.ts';
 
@@ -55,6 +55,32 @@ export function loadMigrations(directory: string): Migration[] {
   });
 }
 
+/*
+ * A database is of one of two lineages for good, and its record says which
+ * (ADR-126): one that 001 began has every numbered file, and one made new
+ * since has `baseline/`'s single file, which is what the files up to its own
+ * number make together, and then the numbered ones after it. A release
+ * without that directory knows the first lineage alone.
+ */
+const BASELINE_DIRECTORY = 'baseline';
+const numberOf = (id: string): string => id.split('_', 1).join();
+
+export function loadBaseline(directory: string): Migration[] {
+  const place = join(directory, BASELINE_DIRECTORY);
+  if (!existsSync(place)) return [];
+  const [baseline, ...others] = loadMigrations(place);
+  if (!baseline || others.length) throw new Error(`${place} must hold one baseline`);
+  const after = loadMigrations(directory).filter(({ id }) => numberOf(id) > numberOf(baseline.id));
+  return [baseline, ...after];
+}
+
+/* What this build has for a database of this record. One with nothing applied yet is made by the baseline, where there is one. */
+function lineageOf(directory: string, applied: ReadonlyMap<unknown, unknown>): Migration[] {
+  const made = loadBaseline(directory);
+  const [baseline] = made;
+  return baseline && (!applied.size || applied.has(baseline.id)) ? made : loadMigrations(directory);
+}
+
 /* Keyed by the id exactly as the database returned it. */
 function appliedChecksums(rows: readonly Record<string, unknown>[] | undefined): Map<unknown, unknown> {
   return new Map((rows || []).map(row => [row.migration_id, row.checksum]));
@@ -91,6 +117,28 @@ function refuseMismatch({ missing, changed, unknown }: ReturnType<typeof differe
   if (passed.length) {
     throw new MigrationMismatchError(`Migrations after ${passed.join(', ')} are applied and ${passed.length === 1 ? 'it is' : 'they are'} not: the record has a gap, and nothing is applied out of order`);
   }
+}
+
+/*
+ * The baseline makes a new database, and only that. One that holds things and
+ * has no record of how they came is not new: it may be another program's, or
+ * one whose record was lost, and what the baseline made there would stand
+ * beside or fail over what is there. What an extension brought is not ours or
+ * anybody's.
+ */
+async function refuseInhabited(client: Queryable): Promise<void> {
+  const result = await client.query(`SELECT held.kind, held.name FROM (
+      SELECT 'relation' AS kind, c.relname::text AS name, c.oid, 'pg_class'::regclass AS catalog FROM pg_class c
+       WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'c') AND c.relname <> 'nv_schema_migrations'
+      UNION ALL SELECT 'function', p.proname::text, p.oid, 'pg_proc'::regclass FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace
+      UNION ALL SELECT 'type', t.typname::text, t.oid, 'pg_type'::regclass FROM pg_type t
+       WHERE t.typnamespace = current_schema()::regnamespace AND t.typtype IN ('d', 'e', 'r')
+    ) held
+   WHERE NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = held.catalog AND d.objid = held.oid AND d.deptype = 'e')
+   ORDER BY 1, 2 LIMIT 5`);
+  const held = (result.rows || []).map(row => `${String(row.kind)} ${String(row.name)}`);
+  if (!held.length) return;
+  throw new MigrationMismatchError(`The database has no record of migrations and is not empty (${held.join(', ')}): a new one is made in an empty database, and nothing was applied to this one`);
 }
 
 /*
@@ -176,7 +224,6 @@ function migrationsDirectory(options: unknown): string {
 export async function runMigrations(client: Queryable, options: MigrationOptions): Promise<{ applied: string[]; total: number }> {
   const directory = migrationsDirectory(options);
   const logger = options.logger || console;
-  const migrations = loadMigrations(directory);
   const applied: string[] = [];
   await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_ID]);
   try {
@@ -187,8 +234,10 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
     )`);
     const existingResult = await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id');
     const existing = appliedChecksums(existingResult.rows);
+    const migrations = lineageOf(directory, existing);
     const found = differences(migrations, existing);
     refuseMismatch(found, existing);
+    if (!existing.size && loadBaseline(directory).length) await refuseInhabited(client);
     if (found.missing.length) {
       await refuseWritingDefaults(client);
       const scans = await client.query(`SELECT to_regclass('nv_code_scans') IS NOT NULL AS present`);
@@ -232,12 +281,13 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
  */
 export async function verifyMigrations(client: Queryable, options: MigrationOptions): Promise<MigrationVerification> {
   const directory = migrationsDirectory(options);
-  const migrations = loadMigrations(directory);
   const record = await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS present`);
   const result = record.rows?.[0]?.present === true
     ? await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id')
     : { rows: [] };
-  const { missing, changed, unknown } = differences(migrations, appliedChecksums(result.rows));
+  const applied = appliedChecksums(result.rows);
+  const migrations = lineageOf(directory, applied);
+  const { missing, changed, unknown } = differences(migrations, applied);
   return Object.freeze({
     ok: missing.length === 0 && changed.length === 0 && unknown.length === 0,
     expectedLatest: migrations.at(-1)?.id || '',

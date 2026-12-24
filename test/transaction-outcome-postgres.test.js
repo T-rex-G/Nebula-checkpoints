@@ -104,6 +104,8 @@ async function main() {
   const lifecycles = [];
   const count = async (tenant) => (await admin.query('SELECT count(*)::int AS n FROM r1_rows WHERE tenant=$1', [tenant])).rows[0].n;
   try {
+    /* The schema first: a new one is made in an empty database alone (ADR-126). */
+    await runMigrations(admin, { directory: DIRECTORY, logger: { info() {} } });
     await admin.query('CREATE TABLE r1_rows(tenant text NOT NULL)');
     await admin.query('CREATE TABLE r1_ssi(k int NOT NULL, who text NOT NULL)');
     await admin.query('CREATE TABLE r1_locks(k int PRIMARY KEY)');
@@ -176,7 +178,7 @@ async function main() {
         migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations }
       });
       lifecycles.push(applied);
-      check(await applied.ready() === true, 'start-up: the migrations apply', false);
+      check(await applied.ready() === true, 'start-up: a store that applies what is pending is ready', false);
 
       let servicePool = null;
       const verified = createDatabaseLifecycle({

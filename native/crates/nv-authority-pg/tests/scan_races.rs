@@ -26,7 +26,7 @@ use nv_authority_pg::scans::{
     Listing, Progress, RETRY_BACKOFF_SECONDS, RUNNING_SCANS, Reserve, ScanView, Step, TreeFile,
     Verdict,
 };
-use nv_authority_pg::schema::{SCHEMA, SCHEMA_DIGEST};
+use nv_authority_pg::schema::{SCHEMA, SCHEMA_DIGESTS};
 use nv_authority_pg::{AuthorityStore, Limits, StoreError};
 use sha2::{Digest, Sha256};
 use sqlx::Connection;
@@ -6031,38 +6031,45 @@ fn sha256(text: &str) -> String {
 }
 
 /// The build's schema is every migration in `db/migrations`, in order, each
-/// with its checksum: one added, or one changed, without moving the build's
-/// constants fails here, before any plane ships.
+/// with its checksum, or the baseline and those after it: one added, or one
+/// changed, without moving the build's constants fails here, before any plane
+/// ships.
 #[test]
 fn the_schema_is_the_migrations() -> Outcome {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
-    let mut files: Vec<_> = std::fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
-        .collect();
-    files.sort();
-    let mut newest = None;
-    let mut lines = Vec::new();
-    for file in files {
-        let id = file
-            .file_stem()
-            .ok_or("a migration has a name")?
-            .to_string_lossy()
-            .into_owned();
-        let text = std::fs::read_to_string(&file)?.replace("\r\n", "\n");
-        lines.push(format!("{id}:{}", sha256(&text)));
-        newest = Some(id);
+    for (made_new, digest) in [false, true].into_iter().zip(SCHEMA_DIGESTS) {
+        let lineage = common::lineage(made_new)?;
+        assert_eq!(lineage.last().map(|(id, _)| id.as_str()), Some(SCHEMA));
+        let lines: Vec<_> = lineage
+            .iter()
+            .map(|(id, text)| format!("{id}:{}", sha256(text)))
+            .collect();
+        assert_eq!(sha256(&lines.join("\n")), digest, "made new: {made_new}");
     }
-    assert_eq!(newest.as_deref(), Some(SCHEMA));
-    assert_eq!(sha256(&lines.join("\n")), SCHEMA_DIGEST);
     Ok(())
 }
 
-/// The plane works only on the schema it was built for: a newer or an older
-/// newest migration, one missing beneath the newest, one applied with
-/// another checksum, or a migration running (the runner's lock held), and it
-/// neither starts nor claims, and a claim sweeps nothing. Both stores hold
+/// Has the record say that exactly these migrations were applied.
+async fn put_record(owner: &mut PgConnection, lineage: &[(String, String)]) -> Outcome {
+    let (ids, sums): (Vec<_>, Vec<_>) = lineage
+        .iter()
+        .map(|(id, text)| (id.clone(), sha256(text)))
+        .unzip();
+    sqlx::raw_sql("TRUNCATE nv_schema_migrations")
+        .execute(&mut *owner)
+        .await?;
+    sqlx::query("INSERT INTO nv_schema_migrations(migration_id, checksum) SELECT * FROM unnest($1::text[], $2::text[])")
+        .bind(&ids)
+        .bind(&sums)
+        .execute(owner)
+        .await?;
+    Ok(())
+}
+
+/// The plane works only on the schema it was built for, whichever way it was
+/// made: a newer or an older newest migration, one missing beneath the
+/// newest, one applied with another checksum, one of the other lineage, or a
+/// migration running (the runner's lock held), and it neither starts nor
+/// claims, and a claim sweeps nothing. Both stores hold
 /// to it. Back at its schema, it claims again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_plane_holds_to_its_schema() -> Outcome {
@@ -6118,60 +6125,63 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
         .execute(&mut owner)
         .await?;
 
-    // Each case is made in the record itself and undone after it.
-    let older: Option<String> = sqlx::query_scalar(
-        "SELECT max(migration_id) FROM nv_schema_migrations WHERE migration_id <> $1",
-    )
-    .bind(SCHEMA)
-    .fetch_one(&mut owner)
-    .await?;
-    let newest = format!("DELETE FROM nv_schema_migrations WHERE migration_id = '{SCHEMA}'");
-    let cases = [
-        (
-            "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
-            StoreError::Schema(Some("999_newer".to_owned())),
-        ),
-        (newest.as_str(), StoreError::Schema(older)),
-        (
-            "DELETE FROM nv_schema_migrations WHERE migration_id LIKE '044%'",
-            StoreError::SchemaRecord,
-        ),
-        (
-            "UPDATE nv_schema_migrations SET checksum = repeat('0', 64) WHERE migration_id LIKE '043%'",
-            StoreError::SchemaRecord,
-        ),
-        (
-            "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('044_another', 'fixture')",
-            StoreError::SchemaRecord,
-        ),
-        ("DELETE FROM nv_schema_migrations", StoreError::Schema(None)),
-    ];
-    sqlx::raw_sql("CREATE TEMPORARY TABLE kept AS SELECT * FROM nv_schema_migrations")
-        .execute(&mut owner)
-        .await?;
-    for (change, problem) in cases {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(change))
-            .execute(&mut owner)
-            .await?;
-        assert_eq!(
+    // Each case is made in the record itself, of a database of either lineage, and undone after it.
+    for made_new in [false, true] {
+        let (lineage, other) = (common::lineage(made_new)?, common::lineage(!made_new)?);
+        let (first, beneath) = (&lineage[0].0, &lineage[lineage.len() - 2].0);
+        let extra = |id: &str| {
+            format!(
+                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('{id}', 'fixture')"
+            )
+        };
+        let gone =
+            |id: &str| format!("DELETE FROM nv_schema_migrations WHERE migration_id = '{id}'");
+        let cases = [
             (
-                store.verify_schema().await,
-                sessions.verify_schema().await,
-                claim().await.map(|_| ())
+                extra("999_newer"),
+                StoreError::Schema(Some("999_newer".to_owned())),
             ),
+            (gone(SCHEMA), StoreError::Schema(Some(beneath.clone()))),
+            (gone(beneath), StoreError::SchemaRecord),
             (
-                Err(problem.clone()),
-                Err(problem.clone()),
-                Err(problem.clone())
+                format!(
+                    "UPDATE nv_schema_migrations SET checksum = repeat('0', 64) WHERE migration_id = '{first}'"
+                ),
+                StoreError::SchemaRecord,
             ),
-            "{change}"
-        );
-        assert!(problem.schema_moved(), "{change}");
-        sqlx::raw_sql(
-            "TRUNCATE nv_schema_migrations; INSERT INTO nv_schema_migrations SELECT * FROM kept",
-        )
-        .execute(&mut owner)
-        .await?;
+            (extra("044_another"), StoreError::SchemaRecord),
+            (extra(&other[0].0), StoreError::SchemaRecord),
+            (
+                "DELETE FROM nv_schema_migrations".to_owned(),
+                StoreError::Schema(None),
+            ),
+        ];
+        for (change, problem) in cases {
+            put_record(&mut owner, &lineage).await?;
+            assert_eq!(
+                (store.verify_schema().await, sessions.verify_schema().await),
+                (Ok(()), Ok(())),
+                "before {change}"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(change.as_str()))
+                .execute(&mut owner)
+                .await?;
+            assert_eq!(
+                (
+                    store.verify_schema().await,
+                    sessions.verify_schema().await,
+                    claim().await.map(|_| ())
+                ),
+                (
+                    Err(problem.clone()),
+                    Err(problem.clone()),
+                    Err(problem.clone())
+                ),
+                "{change}"
+            );
+            assert!(problem.schema_moved(), "{change}");
+        }
+        put_record(&mut owner, &lineage).await?;
     }
     assert!(*store.schema_moved().borrow(), "the plane is told to stop");
     let after: String = sqlx::query_scalar(held)

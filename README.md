@@ -86,7 +86,7 @@ the second are skipped unless the owner starts them, and skipped is not passed.
 | `apps/api/` | The Node server: accounts, the pages, the way to the plane, and the analysis engine with its worker |
 | `apps/web/` | The workspace in the browser |
 | `packages/contracts/` | Shapes both sides hold to |
-| `db/migrations/` | Numbered, checksummed files. An applied one is never changed |
+| `db/migrations/` | Numbered, checksummed files, and in `baseline/` the one that makes a new database up to 055. An applied one is never changed |
 | `deploy/` | The image, and the profile for one Linux machine |
 
 ## Read in this order

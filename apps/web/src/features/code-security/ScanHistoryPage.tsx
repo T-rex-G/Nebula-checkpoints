@@ -29,6 +29,7 @@ import {
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
+import { triggerText } from './watch-model.ts';
 import { scanInNeural } from '../neural/neural-address.ts';
 
 /* The plane lists a repository's 50 newest scans (scans.rs); they are shown this many at a time. */
@@ -80,6 +81,7 @@ function StageTimeline({ scan }: { readonly scan: Scan }): ReactElement {
 function ScanEntry({ scan, link, cancelling, onCancel }: {
   readonly scan: Scan; readonly link: PageLinkOf; readonly cancelling: boolean; readonly onCancel: (scan: Scan) => void;
 }): ReactElement {
+  const brought = triggerText(scan.trigger);
   const attempt = attemptText(scan);
   const ahead = aheadText(scan);
   const waited = queuedFor(scan);
@@ -102,6 +104,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           <span className="ws-scan-when"><When at={scan.requestedAt} /></span>
           <span className="ws-scan-facts">
             <span className="ws-mono">{scan.commit ? shortCommit(scan.commit) : 'no commit yet'}</span>
+            {brought ? <span>{brought}</span> : null}
             {attempt ? <span>{attempt}</span> : null}
             {ahead ? <span>{ahead}</span> : null}
             <span>{resultText(scan)}</span>

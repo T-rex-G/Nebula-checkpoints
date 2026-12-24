@@ -25,7 +25,7 @@ const {
 
 const COMMIT = '3f786850e387550fdab836ed7e6dc881de23001b';
 const scan = (over = {}) => ({
-  scanId: 's1', assetId: 'a1', fullName: 'acme/api', commit: COMMIT, state: 'succeeded', reason: null,
+  scanId: 's1', assetId: 'a1', fullName: 'acme/api', commit: COMMIT, state: 'succeeded', reason: null, trigger: 'person',
   requestedAt: '2026-12-15T09:00:00.000Z', startedAt: '2026-12-15T09:00:05.000Z', listedAt: '2026-12-15T09:00:06.000Z',
   finishedAt: '2026-12-15T09:01:00.000Z', findingCount: 0, attempts: 1, maxAttempts: 3, stage: 'finished', stageAt: '2026-12-15T09:01:00.000Z',
   progress: null, lastProgressAt: '2026-12-15T09:01:00.000Z', failedStage: null, retryAt: null, lapsedAt: null, observedAt: '2026-12-15T09:02:00.000Z', ...over
@@ -42,6 +42,9 @@ const detail = (over = {}) => ({ scan: scan(), findings: [], coverage: coverage(
 /* Read as written. */
 assert.deepEqual(readScans({ scans: [scan(), scan({ scanId: 's2', state: 'queued', commit: null, finishedAt: null, findingCount: null })] }).map(one => one.scanId), ['s1', 's2']);
 assert.deepEqual(readScans({ scans: [] }), []);
+/* Why it was made: as the service says, nothing where it does not say, and refused where it is not one of the ways. */
+assert.deepEqual(['push', 'schedule', 'catch_up', undefined].map(trigger => readScans({ scans: [scan({ trigger })] })[0].trigger), ['push', 'schedule', 'catch_up', null]);
+assert.equal(readScans({ scans: [scan({ trigger: 'cron' })] }), null);
 for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }

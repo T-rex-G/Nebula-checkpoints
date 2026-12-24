@@ -362,6 +362,55 @@ const RELATIONSHIPS = {
 };
 
 /*
+ * Automatic scans as the plane keeps them (nv-control-plane's repo_watch.rs): none until an owner turns them on, and
+ * each change answered with how all of them now stand. `push` is a push GitHub has told of since: its event, and the
+ * scan it brought, queued. Null for an address that is not one of these, or a scan no push brought.
+ */
+const PUSHED = 'e5a7c9b1d3f5e7a9c1b3d5f7e9a1c3b5d7f9e1a3';
+function watchStore() {
+  const held = new Map();
+  const brought = new Map();
+  const queue = { workers: true, workerAskedAt: '2026-12-20T10:19:58Z', full: false, atOnce: 4 };
+  const ok = body => ({ status: 200, body });
+  const refused = (status, code, error) => ({ status, body: { code, error } });
+  const store = (url, method = 'GET', body = null) => {
+    const where = new URL(url, 'http://fixture.test');
+    const standing = () => ok({ watches: [...held.values()].map(({ events, ...one }) => one), most: 50, queue });
+    if (where.pathname === '/api/code-security/v1/watches') return standing();
+    const scans = brought.get(where.searchParams.get('assetId') ?? '');
+    if (where.pathname === '/api/code-security/v1/scans' && method === 'GET' && scans) return ok({ scans: [scans, ...SCANS[scans.assetId]], queue });
+    const opened = [...brought.values()].find(one => where.pathname === `/api/code-security/v1/scans/${one.scanId}`);
+    if (opened && method === 'GET') return ok({ scan: opened, findings: [], coverage: null, queue });
+    const one = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/watch$/.exec(where.pathname);
+    const repo = one && REPOSITORIES.find(each => each.assetId === one[1]);
+    if (!one) return null;
+    if (!repo) return refused(404, 'ASSET_NOT_FOUND', 'No such asset.');
+    if (!repo.selected) return refused(409, 'WATCH_NOT_SELECTED', 'Select the repository in Assets first.');
+    const was = held.get(repo.assetId);
+    if (method === 'GET') return ok({ assetId: repo.assetId, events: was ? was.events : [] });
+    const same = was && was.state !== 'ended' && was.onPush === body?.onPush && was.every === body?.every && (was.state === 'paused') !== body?.paused;
+    const base = same ? was : {
+      assetId: repo.assetId, fullName: repo.fullName, branch: repo.defaultBranch, approvedAt: '2026-12-20T10:20:00Z', expiresAt: '2027-03-20T10:20:00Z', lastLookAt: null,
+      lastOutcome: null, failures: 0, lastDeliveryAt: null, pending: 0, liveScanId: null, events: was ? was.events : [], endedReason: null, endedAt: null
+    };
+    held.set(repo.assetId, method === 'DELETE'
+      ? { ...was, state: 'ended', endedReason: 'owner', endedAt: '2026-12-20T10:20:00Z', nextLookAt: null }
+      : { ...base, onPush: body.onPush, every: body.every, state: body.paused ? 'paused' : 'active', nextLookAt: body.paused ? null : '2026-12-20T10:20:00Z' });
+    return standing();
+  };
+  store.push = assetId => {
+    const was = held.get(assetId);
+    const scanned = view(12, { assetId, fullName: was.fullName }, PUSHED, { state: 'queued', reason: 'queued', trigger: 'push', attempts: 0, stage: 'queued',
+      requestedAt: '2026-12-20T10:20:10Z', stageAt: '2026-12-20T10:20:10Z', observedAt: '2026-12-20T10:20:15Z' });
+    brought.set(assetId, scanned);
+    held.set(assetId, { ...was, lastLookAt: '2026-12-20T10:20:10Z', lastOutcome: 'scan_queued', lastDeliveryAt: '2026-12-20T10:20:08Z', nextLookAt: null, liveScanId: scanned.scanId,
+      events: [{ eventId: 'd1b2c3d4-0000-4000-8000-000000000001', source: 'delivery', branch: was.branch, before: COMMIT.payments, after: PUSHED, occurredAt: '2026-12-20T10:20:07Z',
+        receivedAt: '2026-12-20T10:20:08Z', state: 'settled', outcome: 'scan_queued', settledAt: '2026-12-20T10:20:10Z', scanId: scanned.scanId }, ...was.events] });
+  };
+  return store;
+}
+
+/*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
  */
@@ -394,4 +443,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, watchStore, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

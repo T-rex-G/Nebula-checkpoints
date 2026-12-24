@@ -28,6 +28,8 @@ import { limitShort } from './scan-model.ts';
 import { assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, readChecked, readStanding, staleLine } from './standing-model.ts';
 import type { AssetAssessment } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
+import { RepositoryWatch } from './RepositoryWatch.tsx';
+import { WATCHES_PATH, nextWatchPoll, readWatches, triggerText } from './watch-model.ts';
 import { repositoryInNeural } from '../neural/neural-address.ts';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
@@ -115,7 +117,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
         <div className="ws-block-head">
-          <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
+          <h2 className="ws-section-title" id="wsScanTitle" tabIndex={-1}>Scan of {scan.fullName}</h2>
           {/*
             * Keyed by the scan alone, so queued becoming running does not start the few pulses over; live only while the
             * page is in view, as its questions are, so a hidden page's chip does not pulse for a scan no one is asking about.
@@ -128,7 +130,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
-          <Stat label="Requested"><When at={scan.requestedAt} /></Stat>
+          <Stat label={triggerText(scan.trigger) ? 'Queued on its own' : 'Requested'} detail={triggerText(scan.trigger)}><When at={scan.requestedAt} /></Stat>
           {scan.startedAt ? <Stat label="Started"><When at={scan.startedAt} /></Stat> : null}
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
           {attempt ? <Stat label="Attempt">{attempt}</Stat> : null}
@@ -301,7 +303,8 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
 
 /*
  * Where the default branch was when GitHub was last asked, against the result shown, and the button that asks again.
- * It asks only when pressed: nothing here watches the branch, and the words say when it was checked.
+ * It asks only when pressed; the service asks on its own only where an owner turned that on (RepositoryWatch.tsx), and
+ * the words say when it was checked either way.
  */
 function BranchHead({ asset, send, onChecked }: { readonly asset: AssetAssessment; readonly send: Send; readonly onChecked: (said: string) => void }): ReactElement {
   const [checking, setChecking] = useState(false);
@@ -413,6 +416,14 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     return () => window.clearTimeout(timer);
   }, [state, visible, detail.asking]);
 
+  /* A scan opened from what brought it, further up the page: its heading takes focus once it is drawn. */
+  const wanted = useRef<string | null>(null);
+  useEffect(() => {
+    if (!shown || wanted.current !== shown.scan.scanId) return;
+    wanted.current = null;
+    document.getElementById('wsScanTitle')?.focus();
+  }, [shown]);
+
   /* A scan that has just ended: said once, and the list read again. */
   useEffect(() => {
     if (!shown) return;
@@ -424,6 +435,40 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   }, [shown]);
 
   const chosenName = repositories.find(one => one.assetId === chosen)?.fullName ?? '';
+
+  /* What is scanned on its own: read with the page, again as each scan ends, and every quarter of a minute while the repository shown is one of them. */
+  const [watchesAgain, setWatchesAgain] = useState(0);
+  const watches = useLoaded(send, repositories.length ? WATCHES_PATH : null, scansAgain + watchesAgain, readWatches, 'Whether this repository is scanned on its own could not be read.');
+  const watchesRead = watches.loaded.kind === 'ready' ? watches.loaded.value : null;
+  const watch = watchesRead?.watches.find(one => one.assetId === chosen) ?? null;
+  const watchState = watch?.state ?? null;
+  useEffect(() => {
+    const wait = nextWatchPoll({ state: watchState, visible, asking: watches.asking });
+    if (wait === null) return undefined;
+    const timer = window.setTimeout(() => setWatchesAgain(n => n + 1), wait);
+    return () => window.clearTimeout(timer);
+  }, [watchState, visible, watches.asking]);
+
+  /* The service has looked, or a scan began or ended, with nobody here asking: the list is read again. A whole scan can pass between two reads, so one in progress is not the only sign. */
+  const stirred = useRef<{ readonly assetId: string | null; readonly mark: string } | null>(null);
+  const mark = watchesRead ? `${watch?.liveScanId ?? ''} ${watch?.lastLookAt ?? ''}` : null;
+  useEffect(() => {
+    if (mark === null) return;
+    const before = stirred.current;
+    stirred.current = { assetId: chosen, mark };
+    if (before && before.assetId === chosen && before.mark !== mark) setScansAgain(n => n + 1);
+  }, [chosen, mark]);
+  /* A scan the service made on its own since the list was last read is said, wherever it now stands. */
+  const known = useRef<{ readonly assetId: string | null; readonly ids: ReadonlySet<string> } | null>(null);
+  const listed = scans.loaded.kind === 'ready' ? scans.loaded.value : null;
+  useEffect(() => {
+    if (!listed) return;
+    const before = known.current;
+    known.current = { assetId: chosen, ids: new Set(listed.map(one => one.scanId)) };
+    if (!before || before.assetId !== chosen) return;
+    const made = listed.find(one => triggerText(one.trigger) && !before.ids.has(one.scanId));
+    if (made) say(`An automatic scan of ${made.fullName}, ${triggerText(made.trigger)}: ${stateLabel(made.state).toLowerCase()}.`);
+  }, [chosen, listed]);
 
   const start = async (): Promise<void> => {
     if (!chosen) return;
@@ -495,6 +540,11 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
         {chosenAsset ? <BranchHead key={chosenAsset.assetId} asset={chosenAsset} send={send} onChecked={text => { say(text); setScansAgain(n => n + 1); }} /> : null}
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
+      {watches.loaded.kind === 'failed' ? <Failed said={watches.loaded.said} retry={() => setWatchesAgain(n => n + 1)} /> : null}
+      {watchesRead && chosen ? (
+        <RepositoryWatch key={chosen} assetId={chosen} fullName={chosenName} watch={watch} queue={watchesRead.queue} send={send}
+          onOpen={scanId => { wanted.current = scanId; setOpen(scanId); setDetailAgain(n => n + 1); }} onChanged={text => { say(text); setWatchesAgain(n => n + 1); }} />
+      ) : null}
       <section className="ws-block" aria-labelledby="wsScansTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
@@ -509,7 +559,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
               <li key={scan.scanId}>
                 <button type="button" className="ws-row-button ws-scan-row" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
                   <span className="ws-row-title"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark></span>
-                  <span className="ws-row-meta">Requested <When at={scan.requestedAt} /></span>
+                  <span className="ws-row-meta">{triggerText(scan.trigger) ? 'Queued' : 'Requested'} <When at={scan.requestedAt} />{triggerText(scan.trigger) ? `, ${triggerText(scan.trigger)}` : ''}</span>
                   <span className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'}</span>
                   <span className="ws-row-meta">{scan.findingCount === null ? '—' : `${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`}</span>
                 </button>

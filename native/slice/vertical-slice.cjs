@@ -20,10 +20,14 @@
  * cross-site redirects, and the plane's resume page brings it back),
  * selects a repository, scans it and reads the findings and coverage; the
  * second cannot claim the same installation, nor read the first's assets or
- * scans. A signed delivery through the server's webhook narrows the
- * installation; an unsigned one changes nothing. Disconnecting fences the
- * repository, and a scan is then refused. Each page has no critical or
- * serious axe violation.
+ * scans. The owner has the repository scanned on its own (ADR-123): signed
+ * pushes, repeated and out of order, bring one scan of where the branch is;
+ * a move no push told of is found by a look; a push taken just before the
+ * plane is killed is scanned once it is started again. A signed delivery
+ * through the server's webhook narrows the installation; an unsigned one
+ * changes nothing. Disconnecting fences the repository, a scan is then
+ * refused, and automatic scans end. Each page has no critical or serious axe
+ * violation.
  *
  * Needs the release (or NV_SLICE_PROFILE=debug) binaries of nv-control-plane
  * and nv-github-sim, the built web (node scripts/build-web.js) and Chromium.
@@ -36,7 +40,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { Client } = require('pg');
 const { chromium } = require('playwright');
 const { default: AxeBuilder } = require('@axe-core/playwright');
@@ -287,7 +291,7 @@ async function main() {
      * The plane, the server and the worker as a deployment runs them: one host (scripts/genesis-host.js), which gives each
      * process only its own variables, makes the worker's secret, starts them in order and measures their memory.
      */
-    const host = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], {
+    const settings = {
       NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_SERVER_ENTRY: serverEntry(), NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
       NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
       NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
@@ -297,9 +301,23 @@ async function main() {
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
       NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published
-    });
-    await listening(planePort, host, 'the control plane');
-    await listening(serverPort, host, 'the server');
+    };
+    const launch = async () => {
+      const started = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], settings);
+      await listening(planePort, started, 'the control plane');
+      await listening(serverPort, started, 'the server');
+      return started;
+    };
+    let host = await launch();
+    /* The plane killed with no warning: the host stops the rest and exits, as it tells its platform to start it again, and it is. */
+    const restart = async () => {
+      const planes = execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(host.pid)], { encoding: 'utf8' }).split('\n').filter(line => line.includes(planeBinary));
+      assert.equal(planes.length, 1, `the host runs one plane: ${JSON.stringify(planes)}`);
+      const gone = new Promise(resolve => host.once('exit', resolve));
+      process.kill(Number.parseInt(planes[0], 10), 'SIGKILL');
+      assert.notEqual(await gone, 0, 'the host does not go on without its plane');
+      host = await launch();
+    };
     assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
 
     /* The server, as the page and GitHub reach it. */
@@ -714,19 +732,124 @@ async function main() {
     const borrowed = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: other.cookie, body: { assetId: alpha[1] } });
     assert(borrowed.status >= 400 && borrowed.status < 500, `another workspace cannot scan the owner's repository: ${borrowed.status}`);
 
-    /* 6. GitHub's deliveries, through the server: unsigned changes nothing; signed, a removed repository is removed. */
-    const delivery = JSON.stringify({ action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] });
-    const deliver = signature => ask('/integrations/github/webhook', { method: 'POST', body: delivery, headers: {
-      'content-type': 'application/json', 'x-github-event': 'installation_repositories', 'x-github-delivery': `slice-${crypto.randomUUID()}`, 'x-hub-signature-256': signature
-    } });
-    const unsigned = await deliver(`sha256=${'0'.repeat(64)}`);
+    /* What GitHub delivers, signed as GitHub signs it unless a signature is given, through the server as GitHub reaches it. */
+    const deliver = (event, payload, { id = crypto.randomUUID(), signature } = {}) => {
+      const body = JSON.stringify(payload);
+      return ask('/integrations/github/webhook', { method: 'POST', body, headers: {
+        'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': `slice-${id}`,
+        'x-hub-signature-256': signature ?? `sha256=${crypto.createHmac('sha256', webhookSecret).update(body).digest('hex')}`
+      } });
+    };
+
+    /*
+     * 6. Automatic scans (ADR-123), from the owner's word to a finding that is gone. Off until the owner turns them on. Then a
+     * push told twice, and one told after a later one, bring a single scan, of where the branch is; a move no push told of
+     * is found by the look; and the plane killed as soon as it has taken a push loses nothing.
+     */
+    const watchPath = `/api/code-security/v1/assets/${alpha[1]}/watch`;
+    const watchNow = async (who = owner) => (await ask('/api/code-security/v1/watches', { cookie: who.cookie })).body.watches.find(one => one.assetId === alpha[1]);
+    const scansNow = async () => (await ask(`/api/code-security/v1/scans?assetId=${alpha[1]}`, { cookie: owner.cookie })).body.scans;
+    const eventually = async (what, look) => {
+      for (const deadline = Date.now() + 90000; ;) {
+        const found = await look();
+        if (found) return found;
+        if (Date.now() >= deadline) throw new Error(`${what} never came: ${JSON.stringify([await watchNow(), await scansNow()])}`);
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    };
+    /*
+     * The minutes kept between automatic scans, passed at once, on the run's own database as its own superuser: the next look
+     * is then an hour off, so only a push brings it on, or due, as it is once that hour has passed with no push.
+     */
+    const timePasses = look => onDatabase(urlAs(new URL(ADMIN).username, decodeURIComponent(new URL(ADMIN).password)), async admin => {
+      await admin.query("UPDATE nv_code_scans SET requested_at = requested_at - interval '10 minutes' WHERE finished_at IS NOT NULL");
+      await admin.query("UPDATE nv_asset_watches SET not_before = now(), next_look_at = now() + $1::int4 * interval '1 hour' WHERE ended_at IS NULL", [look === 'due' ? 0 : 1]);
+    });
+    /* The repository changes at GitHub; answered with the commit its branch is then at, asked as the app asks. */
+    const commitNow = async files => {
+      const patched = await fetch(`${SIM}/_sim/repositories/101`, { method: 'POST', body: JSON.stringify({ files }) });
+      assert.equal(patched.status, 204, await patched.text());
+      const claims = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ iss: '42', iat: now() - 30, exp: now() + 300 })}`;
+      const jwt = `${claims}.${crypto.sign('sha256', Buffer.from(claims), app.privateKey).toString('base64url')}`;
+      const asked = { accept: 'application/vnd.github+json', 'user-agent': 'nv-slice', 'x-github-api-version': '2022-11-28' };
+      const minted = await fetch(`${SIM}/app/installations/7/access_tokens`, { method: 'POST', headers: { ...asked, authorization: `Bearer ${jwt}` } });
+      const { token } = await minted.json();
+      assert(token, `the simulator mints a token: ${minted.status}`);
+      const head = await (await fetch(`${SIM}/repos/octo-owner/alpha/commits/main`, { headers: { ...asked, authorization: `Bearer ${token}` } })).json();
+      assert.match(head.sha, /^[0-9a-f]{40}$/, JSON.stringify(head));
+      return head.sha;
+    };
+    const push = (before, after, over) => deliver('push', { ref: 'refs/heads/main', before, after, created: false, deleted: false, forced: false,
+      repository: { id: 101, full_name: 'octo-owner/alpha', pushed_at: now() }, installation: { id: 7 } }, over);
+    const plain = { path: 'README.md', content: '# alpha\n' };
+    const moved = { path: 'src/job.js', content: VULNERABLE };
+
+    const [{ commit: scanned }] = await scansNow();
+    assert.equal(await watchNow(), undefined, 'nothing is scanned on its own before its owner asks');
+    assert.equal((await push(scanned, scanned)).status, 202, 'a push to a repository nobody asked for is taken and does nothing');
+    for (const [method, body] of [['POST', { onPush: true, every: null, paused: false }], ['DELETE', undefined], ['GET', undefined]]) {
+      const theirs = await ask(watchPath, { method, cookie: other.cookie, body });
+      assert(theirs.status >= 400 && theirs.status < 500, `another workspace's ${method} is refused: ${theirs.status}`);
+    }
+    await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
+    const own = first.page.getByRole('region', { name: 'Automatic scans' });
+    await own.getByText('Off. This repository is scanned only when you ask.').waitFor();
+    await own.getByRole('button', { name: 'Turn on for 90 days' }).click();
+    await own.getByText('Scanned when main moves, until', { exact: false }).waitFor();
+    await eventually('the first look', async () => (await watchNow()).lastOutcome === 'no_new_commit');
+    assert.equal((await scansNow()).length, 1, 'the commit already scanned is not scanned again');
+
+    /* The finding's file is mended and the fault put in another, over two commits; the later push is told first and twice, the earlier one last. */
+    const middle = await commitNow([plain]);
+    const latest = await commitNow([plain, moved]);
+    await timePasses('an hour off');
+    const told = Date.now();
+    const twice = crypto.randomUUID();
+    for (const answer of [await push(middle, latest, { id: twice }), await push(middle, latest, { id: twice }), await push(scanned, middle)]) assert.equal(answer.status, 202, JSON.stringify(answer.body));
+    assert.equal((await push(middle, 'f'.repeat(40), { signature: `sha256=${'0'.repeat(64)}` })).status, 401, 'an unsigned push is refused');
+    const succeeded = (trigger, commit) => async () => (await scansNow()).find(one => one.trigger === trigger && one.commit === commit && one.state === 'succeeded');
+    const pushed = await eventually('the scan the push brought', succeeded('push', latest));
+    const took = at => `${((Date.parse(at) - told) / 1000).toFixed(1)} s`;
+    console.log(`slice automatic scan: from the push told of, queued after ${took(pushed.requestedAt)}, published after ${took(pushed.finishedAt)}`);
+    assert.equal((await scansNow()).length, 2, 'three deliveries of two moves bring one scan');
+    const { events } = (await ask(watchPath, { cookie: owner.cookie })).body;
+    assert.deepEqual(events.map(one => [one.source, one.after, one.state, one.outcome]), [['delivery', middle, 'settled', 'scan_queued'], ['delivery', latest, 'settled', 'scan_queued']],
+      `each move is kept once, and each is answered: ${JSON.stringify(events)}`);
+    /* The page left open shows it without a reload; what it changed is said: the finding mended, and the one that is new. */
+    await first.page.getByRole('region', { name: 'Scans of octo-owner/alpha' }).getByText('after a push', { exact: false }).waitFor();
+    const since = (await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie })).body;
+    assert(since.resolved.some(one => one.path === 'src/run.js' && one.state === 'no_longer_found'), `the mended finding is no longer found: ${JSON.stringify(since.resolved)}`);
+    assert(since.tracked.length >= 1 && since.tracked.every(one => one.path === 'src/job.js' && one.trend === 'new'), `the fault put in is new: ${JSON.stringify(since.tracked.map(one => [one.path, one.trend]))}`);
+    await own.getByText('Changes the service learned of').click();
+    await own.getByRole('listitem').first().waitFor();
+    await accessible(first.page, 'Code Security, automatic scans');
+    await shoot(first.page, 'automatic-scans');
+
+    /* A move no push told of: the look finds it, and says so. */
+    const untold = await commitNow([plain, moved, { path: 'src/more.js', content: 'export const more = 1;\n' }]);
+    await timePasses('due');
+    await eventually('the scan the look brought', succeeded('catch_up', untold));
+    /* The plane killed as soon as it has answered for a push, before it looks: started again, it scans what the push told of. */
+    const survived = await commitNow([plain, { path: 'src/more.js', content: 'export const more = 2;\n' }]);
+    await timePasses('an hour off');
+    assert.equal((await push(untold, survived)).status, 202);
+    await restart();
+    assert.equal((await watchNow()).pending, 1, 'the push taken is still there to be answered');
+    await eventually('the scan of the push taken before the plane was killed', succeeded('push', survived));
+    const acts = (await ask('/api/assets/v1/activity', { cookie: owner.cookie })).body.events.filter(one => one.stage === 'watch' || /^admitted_/.test(one.reason));
+    assert.deepEqual(acts.map(one => [one.reason, one.actor]).reverse(), [['watch_set', 'you'], ['admitted_push', 'service'], ['admitted_catch_up', 'service'], ['admitted_push', 'service']],
+      `the owner turned it on, and the service did the rest: ${JSON.stringify(acts)}`);
+
+    /* 7. GitHub's other deliveries: unsigned changes nothing; signed, a removed repository is removed. */
+    const removal = { action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] };
+    const unsigned = await deliver('installation_repositories', removal, { signature: `sha256=${'0'.repeat(64)}` });
     assert(unsigned.status >= 400 && unsigned.status < 500, `an unsigned delivery is refused: ${unsigned.status}`);
-    const signed = await deliver(`sha256=${crypto.createHmac('sha256', webhookSecret).update(delivery).digest('hex')}`);
+    const signed = await deliver('installation_repositories', removal);
     assert(signed.status >= 200 && signed.status < 300, `a signed delivery is applied: ${signed.status} ${JSON.stringify(signed.body)}`);
     const narrowed = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
     assert.match(JSON.stringify(narrowed.body), /"fullName":"octo-owner\/beta"[^}]*"presence":"removed"|"presence":"removed"[^}]*"fullName":"octo-owner\/beta"/, JSON.stringify(narrowed.body));
 
-    /* 7. Disconnecting fences the repository: a scan is then refused. */
+    /* 8. Disconnecting fences the repository: a scan is then refused, and automatic scans end with the access they rested on. */
     await first.page.goto('/workspace/management/integrations');
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).click();
     /* The question rises once and settles, and holds contrast in front of the dimmed page. */
@@ -740,6 +863,11 @@ async function main() {
     const fenced = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: owner.cookie, body: { assetId: alpha[1] } });
     assert.equal(fenced.status, 409, JSON.stringify(fenced.body));
     assert(['SCAN_NOT_SELECTED', 'SCAN_REFUSED'].includes(fenced.body.code), JSON.stringify(fenced.body));
+    const over = await watchNow();
+    assert.deepEqual([over.state, over.endedReason], ['ended', 'access_ended'], JSON.stringify(over));
+    const before = (await scansNow()).length;
+    assert.equal((await push(survived, 'a'.repeat(40))).status, 202);
+    assert.deepEqual([(await ask(watchPath, { cookie: owner.cookie })).body.events.length, (await scansNow()).length], [events.length + 2, before], 'a push after that is not kept, and brings nothing');
     await shoot(first.page, 'disconnected');
     /* Its records are kept, and Neural says they are history: what it holds today is not known. */
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
@@ -750,7 +878,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed), webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

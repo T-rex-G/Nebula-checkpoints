@@ -1058,7 +1058,7 @@ async fn another_workspace_neither_sees_nor_moves_it() -> Outcome {
     let theirs = store.watches(p, &mallory.workspace).await.map_err(fail)?;
     assert_eq!(theirs, Ok(Vec::new()));
     let events = store.watch_events(p, &mallory.workspace, asset).await;
-    assert_eq!(events.map_err(fail)?, Ok(Vec::new()));
+    assert_eq!(events.map_err(fail)?, Err(Refused::Unknown));
     // By its id from their own workspace it is not one of theirs; in ours they are nobody.
     let nobody = Refused::NotOwner;
     for (workspace, set, ended) in [

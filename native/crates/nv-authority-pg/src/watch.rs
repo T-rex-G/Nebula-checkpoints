@@ -847,7 +847,8 @@ impl AssetStore {
     ///
     /// # Errors
     ///
-    /// Any [`StoreError`].
+    /// [`Refused::Unknown`] for a repository this workspace does not hold; any
+    /// [`StoreError`].
     pub async fn watch_events(
         &self,
         principal: &str,
@@ -857,6 +858,16 @@ impl AssetStore {
         let (w, a) = (workspace.to_owned(), asset_id.to_owned());
         self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
+                let held: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid)",
+                )
+                .bind(&w)
+                .bind(&a)
+                .fetch_one(&mut *c)
+                .await?;
+                if !held {
+                    return Ok(Err(Refused::Unknown));
+                }
                 let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT e.event_id::text, e.source, e.branch, e.before_sha, e.after_sha, e.state, e.outcome, e.scan_id::text,
                             to_char(e.occurred_at AT TIME ZONE 'UTC', {TIME}) AS occurred_text,

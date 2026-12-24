@@ -19,6 +19,9 @@ export type ScanState = (typeof SCAN_STATES)[number];
 /* Where a scan is, as the store records it with each step (migration 043): admitted, claimed by a worker, its tree listed, files read, then the worker's own analysis, and the end. */
 export const SCAN_STAGES = Object.freeze(['queued', 'claimed', 'listing', 'reading', 'analysing', 'scanning', 'publishing', 'finished'] as const);
 export type ScanStage = (typeof SCAN_STAGES)[number];
+/* Why a scan was made (056): a person asked, or its owner has the repository scanned on its own and this brought it. */
+export const SCAN_TRIGGERS = Object.freeze(['person', 'push', 'schedule', 'catch_up'] as const);
+export type ScanTrigger = (typeof SCAN_TRIGGERS)[number];
 /* Uranus 3.0.0's severities, most severe first (apps/api/src/modules/uranus/domain/audit-catalog.ts). */
 export const SEVERITIES = Object.freeze(['critical', 'serious', 'warning'] as const);
 export type Severity = (typeof SEVERITIES)[number];
@@ -48,6 +51,8 @@ export interface Scan {
   readonly commit: string | null;
   readonly state: ScanState;
   readonly reason: string | null;
+  /* Null from a service that does not say. */
+  readonly trigger: ScanTrigger | null;
   readonly requestedAt: string;
   /* When a worker first took it; null while it has only queued, or if it never started. */
   readonly startedAt: string | null;
@@ -148,14 +153,14 @@ export interface ScanDetail {
   readonly broker: BrokerRecord | null;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
-const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+export const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+export const oneOf =<T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
 const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
 
 /* A value the service may leave out, as null; undefined when it is there and not what the service writes, which refuses the scan. */
-function maybe<T>(value: unknown, valid: (one: unknown) => one is T): T | null | undefined {
+export function maybe<T>(value: unknown, valid: (one: unknown) => one is T): T | null | undefined {
   if (value === null || value === undefined) return null;
   return valid(value) ? value : undefined;
 }
@@ -182,10 +187,11 @@ function readScan(one: unknown): Scan | null {
   const failedStage = maybe(one.failedStage, isStage);
   const progress = maybe(one.progress, isProgress);
   const ahead = maybe(one.queuedAhead, isCount);
-  const read = [...Object.values(times), attempts, maxAttempts, stage, failedStage, progress, ahead];
+  const trigger = maybe(one.trigger, (value): value is ScanTrigger => oneOf(SCAN_TRIGGERS, value));
+  const read = [...Object.values(times), attempts, maxAttempts, stage, failedStage, progress, ahead, trigger];
   if (read.some(value => value === undefined)) return null;
   return {
-    scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null,
+    scanId, assetId, fullName, commit: commitOrNull, state, reason: said, trigger: trigger ?? null, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null,
     startedAt: times.startedAt ?? null, listedAt: times.listedAt ?? null, stageAt: times.stageAt ?? null, lastProgressAt: times.lastProgressAt ?? null,
     retryAt: times.retryAt ?? null, lapsedAt: times.lapsedAt ?? null, observedAt: times.observedAt ?? null, attempts: attempts ?? null, maxAttempts: maxAttempts ?? null,
     stage: stage ?? null, failedStage: failedStage ?? null, progress: progress ? { done: progress.done, total: progress.total } : null,
@@ -235,7 +241,7 @@ function readBroker(one: unknown): BrokerRecord | null {
 
 /* A repository's scans, newest first as the service lists them, or null when the answer is not a list of scans. */
 /* The queue an answer names, kept with each scan of it that is still queued; an answer whose queue is malformed is refused, as any malformed part refuses it. */
-function readQueue(value: unknown): Queue | null | undefined {
+export function readQueue(value: unknown): Queue | null | undefined {
   if (value === null || value === undefined) return null;
   if (!isRecord(value) || typeof value.workers !== 'boolean' || typeof value.full !== 'boolean' || !isCount(value.atOnce) || !textOrNull(value.workerAskedAt)) return undefined;
   return { workers: value.workers, workerAskedAt: value.workerAskedAt, full: value.full, atOnce: value.atOnce };

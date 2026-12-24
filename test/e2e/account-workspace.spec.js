@@ -97,9 +97,11 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
   ` }));
   if (populated) {
     const siteAnswer = siteFixtures.siteStore();
+    const watchAnswer = fixtures.watchStore();
     await page.route(url => url.pathname.startsWith('/api/') && url.pathname !== '/api/workspaces/current/contract', route => {
       const request = route.request();
-      const fixed = siteAnswer(request.url(), request.method(), request.postDataJSON()) ?? fixtures.answer(request.url());
+      const sent = request.postDataJSON();
+      const fixed = siteAnswer(request.url(), request.method(), sent) ?? watchAnswer(request.url(), request.method(), sent) ?? fixtures.answer(request.url());
       return fixed ? route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) }) : route.fulfill({ status: 404, body: '{}' });
     });
   }
@@ -1174,6 +1176,75 @@ test('the branch is checked when asked, and what it says is of that moment', asy
   await expect(start).toContainText('Whether main has newer commits than the result shown is not known: it has not been checked.');
   await noGraveViolation(page);
   await shoot(page, info, 'code-branch');
+});
+
+test('a repository is scanned on its own only once its owner asks, and what a push brought is shown and said without a reload', async ({ page }, info) => {
+  const store = fixtures.watchStore();
+  const sent = [];
+  let refusal = null;
+  const assetId = fixtures.REPOSITORIES[0].assetId;
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname.startsWith('/api/code-security/v1/'), (route, request) => {
+    const body = request.postDataJSON();
+    if (request.method() !== 'GET') sent.push([request.method(), new URL(request.url()).pathname, body]);
+    const fixed = refusal && request.method() !== 'GET' ? refusal : store(request.url(), request.method(), body);
+    return fixed ? route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) }) : route.fallback();
+  });
+  await page.goto(`/workspace/security/code?asset=${assetId}`);
+  const own = page.getByRole('region', { name: 'Automatic scans' });
+  await expect(own).toContainText('Off. This repository is scanned only when you ask.');
+  await expect(own.getByRole('button')).toHaveText(['Turn on for 90 days']);
+  expect(sent, 'nothing is turned on by looking').toEqual([]);
+  /* Neither a push nor a schedule is nothing to turn on. */
+  await own.getByLabel('When its default branch moves').uncheck();
+  await expect(own.getByRole('button', { name: 'Turn on for 90 days' })).toBeDisabled();
+  await own.getByLabel('When its default branch moves').check();
+  await own.getByLabel('And on a schedule').selectOption({ label: 'Yes, every day' });
+  /* Refused, it says why in the service's words and stays off. */
+  refusal = { status: 409, body: { code: 'WATCH_LIMIT', error: 'This workspace already has as many repositories scanned on their own as it may.' } };
+  await own.getByRole('button', { name: 'Turn on for 90 days' }).click();
+  await expect(own.getByRole('alert')).toContainText('as many repositories scanned on their own as it may');
+  await expect(own).toContainText('Off. This repository');
+  refusal = null;
+  await own.getByRole('button', { name: 'Turn on for 90 days' }).click();
+  await expect(own).toContainText(/Scanned when main moves, and every day, until .+\. A new commit is scanned once\./);
+  await expect(own).toContainText('GitHub has told of no push yet. Until it does, main is looked at about once an hour.');
+  await expect(own.getByRole('alert')).toHaveCount(0);
+  await expect(page.locator('.ws-notice')).toContainText('octo-owner/payments-api: Scanned when main moves, and every day');
+  await expect(own.getByRole('button')).toHaveText(['Renew for 90 days', 'Pause', 'Turn off']);
+  expect(sent.at(-1)).toEqual(['POST', `/api/code-security/v1/assets/${assetId}/watch`, { onPush: true, every: 'day', paused: false }]);
+  /* A push arrives while the page is open: its scan is said and listed at the page's next read, with no reload, and the scan the reader has open stays open. */
+  store.push(assetId);
+  await page.clock.fastForward(15_000);
+  await expect(page.locator('.ws-notice')).toContainText('An automatic scan of octo-owner/payments-api, after a push: queued.');
+  const listed = page.getByRole('region', { name: 'Scans of octo-owner/payments-api' }).getByRole('listitem');
+  await expect(listed).toHaveCount(3);
+  await expect(listed.first()).toContainText(/Queued.*after a push/s);
+  await expect(page.getByRole('region', { name: 'Findings' })).toBeVisible();
+  await expect(own).toContainText('A scan is under way. main is looked at again once it ends.');
+  /* What the service learned of, from which commit to which, what came of it, and the way to its scan. */
+  await own.getByText('Changes the service learned of').click();
+  const moved = own.getByRole('listitem');
+  await expect(moved).toHaveCount(1);
+  await expect(moved).toContainText(/main went from 3f9a1c2\w* to e5a7c9b\w*/);
+  await expect(moved).toContainText(/GitHub told of a push, .+\. A scan was queued\./s);
+  await noGraveViolation(page);
+  await shoot(page, info, 'code-automatic');
+  await moved.getByRole('button', { name: /^Show its scan/ }).click();
+  await expect(page.getByRole('heading', { name: 'Scan of octo-owner/payments-api' })).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Scan of octo-owner/payments-api' })).toContainText('Queued on its own');
+  /* Paused and resumed by keyboard, focus staying on the button; turned off, its button goes and focus goes to the heading. */
+  await own.getByRole('button', { name: 'Pause' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(own.getByRole('button', { name: 'Resume' })).toBeFocused();
+  await expect(own).toContainText('Paused: nothing is scanned on its own until you resume it.');
+  await page.keyboard.press('Enter');
+  await expect(own.getByRole('button', { name: 'Pause' })).toBeFocused();
+  await own.getByRole('button', { name: 'Turn off' }).click();
+  await expect(own.getByRole('heading', { name: 'Automatic scans' })).toBeFocused();
+  await expect(own).toContainText('Turned off by its owner. This repository is scanned only when you ask.');
+  await expect(own.getByRole('button', { name: 'Turn on for 90 days' })).toBeVisible();
+  expect(sent.slice(-3).map(([method, , body]) => [method, body?.paused])).toEqual([['POST', true], ['POST', false], ['DELETE', undefined]]);
 });
 
 test('an export of everything reads what the answer was cut short of, and says so when it cannot', async ({ page }) => {

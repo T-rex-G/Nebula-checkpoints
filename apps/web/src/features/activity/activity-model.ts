@@ -142,6 +142,7 @@ const STAGES: Readonly<Record<string, string>> = Object.freeze({
   scan: 'Scan',
   cancel: 'Scan cancellation',
   triage: 'Finding decision',
+  watch: 'Automatic scans',
   site: 'Domain or site'
 });
 /* The stages a filter offers, in the order a repository meets them. */
@@ -152,6 +153,19 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   deselected: 'removed by its owner',
   disconnected: 'removed by its owner',
   admitted: 'admitted',
+  admitted_push: 'made on its own, after a push',
+  admitted_schedule: 'made on its own, on its schedule',
+  admitted_catch_up: 'made on its own, after the branch had moved',
+  watch_set: 'turned on',
+  watch_paused: 'paused',
+  watch_resumed: 'resumed',
+  watch_ended: 'turned off',
+  watch_access_ended: 'ended with the repository\'s access',
+  watch_expired: 'ended after its ninety days',
+  watch_approver_not_owner: 'ended: whoever turned them on is no longer the owner',
+  watches_full: 'as many repositories have them as a workspace may',
+  not_selected: 'the repository is not selected',
+  store_unavailable: 'the service could not read its records',
   not_owner: 'not the workspace owner',
   unmatched: 'no connection matched',
   recorded: 'nothing here depended on it',
@@ -383,6 +397,12 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
   cancel_requested: 'Cancelling was asked for; the scan stops at its next step.',
   cancelled: 'The scan stopped with no result.',
   source_unavailable: 'GitHub did not serve the files, so the scan has no result.',
+  watch_set: 'Its owner has this repository scanned on its own, for ninety days at most.',
+  watch_paused: 'Nothing is scanned on its own until it is resumed. A scan already queued or running goes on.',
+  watch_ended: 'It is scanned only when asked. A scan already queued or running goes on.',
+  watch_access_ended: 'Selecting the repository again does not turn automatic scans back on.',
+  watch_expired: 'It is scanned only when asked, until its owner turns them on again.',
+  watch_approver_not_owner: 'It is scanned only when asked, until its owner turns them on again.',
   provider_unavailable: 'GitHub could not be asked, so no scan was started.',
   publication_invalid: 'The result contradicted itself and was refused; nothing was published.',
   engine_error: 'The scan has no result.',
@@ -412,6 +432,7 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
   site_suspended: 'Nothing was read. The operator of this deployment stopped reads of this site and can lift that.'
 });
 export function meaningOf(event: ActivityEvent): string | null {
+  if (event.stage === 'watch' && event.decision === 'deny' && event.actor === 'service') return 'The repository could not be looked at. It is tried again, less often while that goes on, and is told here again only if the reason changes.';
   const said = own(MEANINGS, event.reason);
   if (said) return said;
   return event.decision === 'deny' ? 'Refused, so nothing it asked for was done.' : null;

@@ -1578,9 +1578,12 @@ gets, line for line, 2,653 lines. With the settings taken away the check failed 
 It went over the provider's HTTPS interface, each migration as one transaction, and the branch is gone. So this shows the
 schema, the roles and the checks. It does not show the tool on a connection, nor the application (16.11).
 
-**The evening's corrections** (16.1) were qualified on `75581306`, after which came only this record. The whole local
-gate passes: the lines of the table below but the last two, with 462 unit programs and none failing alone, 388 and 241
-Rust tests on PostgreSQL 17 and 16, the way back on both with the second fallback, and the VPS profile on a Docker daemon.
+**The code to be merged** was qualified on `1a9c15b6`, 24 December, after which came only this paragraph. It is the evening's
+corrections of 16.1, qualified before on `75581306`, and two changes after them: the check of the role's settings
+(`8937bb48`) and one Rust test's timing (`b2f4c352`). The whole local gate passes: the lines of the table below but the last
+two, with 462 unit programs and none failing alone, 388 and 241 Rust tests on PostgreSQL 17 and 16, the way back on both
+with the second fallback, and the VPS profile on this commit's own image. A first run that day was red in one Rust test: on
+a busy machine it asked before the connection it wanted taken was taken. Made to happen, and corrected in the test.
 The browser's build is byte for byte the one of the table, so its 2,020 tests were not run again by hand; CI runs them.
 **The upgrade was rehearsed with the images themselves**, on synthetic data and in a network that holds nothing else: the
 fallback's image writes at 042; the migration is refused until the default privileges are taken back, and then until the

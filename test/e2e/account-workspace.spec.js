@@ -136,7 +136,11 @@ async function shoot(page, info, name) {
 }
 
 async function noGraveViolation(page) {
-  await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+  /*
+   * Contrast is read once nothing is half faded in. Each animation is put at its end, and not waited for: a page that has
+   * drawn its last frame may leave one unfinished for good. One without an end cannot be, and goes on.
+   */
+  await page.evaluate(() => { for (const one of document.getAnimations()) if (Number.isFinite(one.effect.getComputedTiming().endTime)) one.finish(); });
   const results = await new AxeBuilder({ page }).analyze();
   const blocking = results.violations.filter(violation => ['critical', 'serious'].includes(violation.impact || ''));
   expect(blocking.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
@@ -1323,14 +1327,15 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   await expect(card.getByRole('alert')).toContainText('The records below are from the earlier read.');
   await expect(items).toHaveCount(all + 1);
   down = false;
-  const reopened = async () => {
+  /* Where it goes on from is looked at before it is heard: heard, it reads again, and goes on from there at once. */
+  const reopened = async from => {
     const opened = (await streams(page)).length;
     expect(await outwait(page)).toBe(1);
     await expect.poll(async () => (await streams(page)).length).toBe(opened + 1);
+    expect(await last()).toBe(`${FOLLOWING}&after=${from}`);
     await tell(page, 'open');
   };
-  await reopened();
-  expect(await last()).toBe(`${FOLLOWING}&after=where-2`);
+  await reopened('where-2');
   await expect(card.getByRole('alert')).toHaveCount(0);
   await expect.poll(last).toBe(`${FOLLOWING}&after=${cursor(reads)}`);
 
@@ -1354,8 +1359,7 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   await expect.poll(() => reads).toBe(before.reads + 1);
   await expect(card).toContainText('New records do not appear just now.');
   expect((await streams(page)).length, 'though it has another place to go on from').toBe(before.opened);
-  await reopened();
-  expect(await last()).toBe(`${FOLLOWING}&after=${cursor(reads)}`);
+  await reopened(cursor(reads));
 
   /* More than a page is told of is not told: it stops, says so, and keeps what it shows. */
   await expect(items).toHaveCount(PAGE);

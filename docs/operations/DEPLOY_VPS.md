@@ -488,8 +488,8 @@ network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8, 
 only made by the migration (step 5 grants it). Of step 3 take the `alpha-db.js` backup
 alone: `nv-backup` comes with §5, and there is nothing to go back to yet. The backup
 is of the empty database, and the gate asks for it all the same: its schema
-version reads `000_empty`. A database that holds tables but no recorded migration is
-refused.
+version reads `000_empty`. A database that holds anything but what an extension brought, and
+no recorded migration, is refused, and the first names of what it holds are said.
 
 ## 9. Moving from Neon and Render
 

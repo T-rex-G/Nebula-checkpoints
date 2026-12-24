@@ -3,7 +3,8 @@
  * What the current schema is, by PostgreSQL's own catalogs: a list of rows
  * for each kind of thing, in name order, so that two databases made in two
  * ways can be held to one another. Names are written, never oids, for those
- * tell only in what order things were made.
+ * tell only in what order things were made; where that order does something
+ * (key_order), it is written as names in that order.
  *
  * Column options that begin with pg_ are left out. They are the server's own
  * bookkeeping, which no statement sets (pg_attver, a number it gives each
@@ -28,6 +29,10 @@ const SECTIONS = Object.freeze({
   indexes: `SELECT i.indexrelid::regclass::text AS name, i.indrelid::regclass::text AS of, i.indisunique, i.indisprimary, i.indisexclusion, i.indimmediate,
       i.indisvalid, i.indisready, i.indnullsnotdistinct, i.indisclustered, i.indisreplident, pg_get_indexdef(i.indexrelid) AS means
     FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = ${HERE} ORDER BY 1`,
+  /* The order each table's unique and foreign keys were made in, by name: PostgreSQL asks them in it, and names the first that a row breaks. */
+  key_order: `SELECT c.relname AS of, ARRAY(SELECT i.indexrelid::regclass::text FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique ORDER BY i.indexrelid) AS unique_keys,
+      ARRAY(SELECT k.conname::text FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f' ORDER BY k.oid) AS foreign_keys
+    FROM pg_class c WHERE c.relnamespace = ${HERE} AND c.relkind = 'r' ORDER BY 1`,
   sequences: `SELECT s.seqrelid::regclass::text AS name, s.seqtypid::regtype::text AS type, s.seqstart, s.seqincrement, s.seqmax, s.seqmin, s.seqcache, s.seqcycle,
       d.deptype, d.refobjid::regclass::text AS of, d.refobjsubid AS of_column
     FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid

@@ -403,7 +403,7 @@ must(migrationSql.includes('nv_governance_policies') && migrationSql.includes('n
 must(migrationSql.includes('nv_governance_reject_history_mutation') && migrationSql.includes('BEFORE TRUNCATE'), 'Governance history must be append-only at the database layer');
 /* Activation refused without its approvals or over a changed revision, and the audit chain kept under lock: test/governance-store.test.js's. */
 
-/* That a protection holds in every session of the identity is test/composition-postgres.test.js's, as is the runner applying every migration. */
+/* That a protection holds in every session of the identity is test/composition-postgres.test.js's, as is the runner making a new database. */
 /* What a migration says of the record is who may change it (035, ADR-101): these two rules, once each, word for word, and nothing else. */
 const migrationRecordRules = [
   'CREATE TRIGGER nv_schema_migrations_owner_only BEFORE INSERT OR UPDATE OR DELETE ON nv_schema_migrations\n  FOR EACH ROW EXECUTE FUNCTION nv_owner_only();\n',

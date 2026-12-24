@@ -22,7 +22,7 @@ pub const SCHEMA: &str = "057_advisory_feed";
 /// records. `tests/scan_races.rs` works both out from `db/migrations` again.
 pub const SCHEMA_DIGESTS: [&str; 2] = [
     "ea7b0f0afcfe71b3f122724edfdbe12bc62adb094b7bc60afd7ee0ffe3205fc3",
-    "ea5cbade32b36110b02e672393f9a2b83434baad879f08982a70d8f3e010f9d3",
+    "7ea566ebac61d0bdf618efcab2a9c0e14ef18b7f96e95e8df0e17bd66ebe6340",
 ];
 
 /// The lock the migration runner holds while it applies migrations

@@ -6,8 +6,10 @@
 -- directory up and never meets this one.
 --
 -- test/migrations-baseline-postgres.test.js holds the two ways to one catalog.
--- Why a rule is as it is stands in the migration that made it. One row is left
--- out: 034 records that it ended the sessions of before it, and here are none.
+-- Why a rule is as it is stands in the migration that made it. A table's unique
+-- and foreign keys are made in the order those files make them: a row that
+-- breaks two is refused by the name of the first. One row is left out: 034 records that it
+-- ended the sessions of before it, and here are none.
 -- Applied, this file is as unchangeable as any migration.
 
 -- Functions come first, for tables and policies call them, and some name tables that are not there yet.
@@ -848,9 +850,9 @@ CREATE TABLE nv_governance_policy_versions (
   required_approvals smallint NOT NULL CHECK (required_approvals BETWEEN 1 AND 5),
   disallow_author_approval boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (policy_id, version_number),
   UNIQUE (policy_id, document_hash),
-  UNIQUE (policy_id, version_id),
-  UNIQUE (policy_id, version_number)
+  UNIQUE (policy_id, version_id)
 );
 CREATE INDEX nv_governance_versions_policy_time_idx ON nv_governance_policy_versions (policy_id, version_number DESC, created_at DESC);
 CREATE TRIGGER nv_governance_policy_versions_immutable BEFORE UPDATE OR DELETE ON nv_governance_policy_versions
@@ -871,8 +873,8 @@ CREATE TABLE nv_governance_review_assignments (
   authorization_expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT nv_governance_review_assignments_check CHECK (authorization_expires_at > authorization_fetched_at),
-  UNIQUE (assignment_id, version_id, reviewer_identity_key),
   UNIQUE (version_id, reviewer_identity_key),
+  UNIQUE (assignment_id, version_id, reviewer_identity_key),
   FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
 );
 CREATE INDEX nv_governance_review_assignments_version_time_idx ON nv_governance_review_assignments (version_id, created_at, assignment_id);
@@ -932,8 +934,8 @@ CREATE TABLE nv_governance_activations (
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT nv_governance_activations_check CHECK (resulting_revision = expected_revision + 1),
   CONSTRAINT nv_governance_activations_deactivate_check CHECK (action <> 'deactivate' OR previous_version_id = version_id),
-  FOREIGN KEY (policy_id, previous_version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
-  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
+  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
+  FOREIGN KEY (policy_id, previous_version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX nv_governance_activations_policy_identity_idx ON nv_governance_activations (policy_id, activation_id);
 CREATE INDEX nv_governance_activations_policy_time_idx ON nv_governance_activations (policy_id, created_at DESC, activation_id DESC);
@@ -990,8 +992,8 @@ CREATE TABLE nv_governance_version_withdrawals (
   scope_key text NOT NULL,
   actor_identity_key text NOT NULL CHECK (actor_identity_key ~ '^[0-9a-f]{64}$'),
   created_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (policy_id, scope_key) REFERENCES nv_governance_policies(policy_id, scope_key) ON DELETE RESTRICT,
-  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
+  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
+  FOREIGN KEY (policy_id, scope_key) REFERENCES nv_governance_policies(policy_id, scope_key) ON DELETE RESTRICT
 );
 CREATE TRIGGER nv_governance_version_withdrawals_immutable BEFORE UPDATE OR DELETE ON nv_governance_version_withdrawals
   FOR EACH ROW EXECUTE FUNCTION nv_governance_reject_history_mutation();
@@ -1038,10 +1040,10 @@ CREATE TABLE nv_governance_activation_evidence (
   CONSTRAINT nv_governance_activation_evidence_check CHECK (authorization_expires_at > authorization_fetched_at),
   CONSTRAINT nv_governance_activation_evidence_check1 CHECK (
     (baseline_kind = 'no-policy' AND baseline_version_id IS NULL) OR (baseline_kind = 'active-version' AND baseline_version_id IS NOT NULL)),
-  FOREIGN KEY (policy_id, baseline_version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
-  FOREIGN KEY (policy_id, rollback_source_activation_id) REFERENCES nv_governance_activations(policy_id, activation_id) ON DELETE RESTRICT,
   FOREIGN KEY (policy_id, activation_id) REFERENCES nv_governance_activations(policy_id, activation_id) ON DELETE RESTRICT,
-  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
+  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
+  FOREIGN KEY (policy_id, baseline_version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
+  FOREIGN KEY (policy_id, rollback_source_activation_id) REFERENCES nv_governance_activations(policy_id, activation_id) ON DELETE RESTRICT
 );
 CREATE INDEX nv_governance_activation_evidence_policy_time_idx ON nv_governance_activation_evidence (policy_id, created_at DESC, activation_id DESC);
 CREATE TRIGGER nv_governance_activation_evidence_immutable BEFORE UPDATE OR DELETE ON nv_governance_activation_evidence
@@ -1125,8 +1127,8 @@ CREATE TABLE nv_governance_exception_requests (
   CONSTRAINT nv_governance_exception_requests_check1 CHECK (expires_at >= created_at + interval '5 minutes'),
   CONSTRAINT nv_governance_exception_requests_check2 CHECK (expires_at <= created_at + interval '30 days'),
   UNIQUE (exception_id, policy_id, version_id),
-  FOREIGN KEY (policy_id, scope_key) REFERENCES nv_governance_policies(policy_id, scope_key) ON DELETE RESTRICT,
-  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT
+  FOREIGN KEY (policy_id, version_id) REFERENCES nv_governance_policy_versions(policy_id, version_id) ON DELETE RESTRICT,
+  FOREIGN KEY (policy_id, scope_key) REFERENCES nv_governance_policies(policy_id, scope_key) ON DELETE RESTRICT
 );
 CREATE INDEX nv_governance_exception_requests_runtime_idx ON nv_governance_exception_requests (scope_key, action, version_id, expires_at);
 CREATE INDEX nv_governance_exception_requests_scope_time_idx ON nv_governance_exception_requests (scope_key, created_at DESC, exception_id DESC);
@@ -1385,8 +1387,8 @@ CREATE TABLE nv_alpha_cleanup_manifest (
   resource_type text NOT NULL CHECK (resource_type IN ('provider-webhook', 'temporary-branch', 'provider-session')),
   resource_key_hash text NOT NULL CHECK (resource_key_hash ~ '^[0-9a-f]{64}$'),
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (manifest_id, tester_id, identity_key, provider, resource_type, resource_key_hash),
   UNIQUE (tester_id, identity_key, provider, resource_type, resource_key_hash),
+  UNIQUE (manifest_id, tester_id, identity_key, provider, resource_type, resource_key_hash),
   FOREIGN KEY (tester_id, identity_key, provider) REFERENCES nv_alpha_provider_bindings(tester_id, identity_key, provider) ON DELETE RESTRICT
 );
 CREATE INDEX nv_alpha_cleanup_manifest_tester_idx ON nv_alpha_cleanup_manifest (tester_id, identity_key, provider, created_at);
@@ -1598,11 +1600,11 @@ CREATE TABLE nv_exposure_scans (
   CONSTRAINT nv_exposure_scans_check2 CHECK (state <> 'partial' OR coverage = 'partial'),
   CONSTRAINT nv_exposure_scans_history_base_check CHECK (history_base_commit IS NULL OR scan_mode = 'history')
 );
+CREATE UNIQUE INDEX nv_exposure_scans_idempotency_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name, idempotency_key);
 CREATE UNIQUE INDEX nv_exposure_scans_active_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name) WHERE state IN ('queued', 'running');
 CREATE INDEX nv_exposure_scans_history_base_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name, identity_key, ref_name, finished_at DESC)
   WHERE scan_mode = 'history' AND state = 'complete';
 CREATE INDEX nv_exposure_scans_history_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name, identity_key, created_at DESC, scan_id);
-CREATE UNIQUE INDEX nv_exposure_scans_idempotency_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name, idempotency_key);
 CREATE INDEX nv_exposure_scans_identity_idx ON nv_exposure_scans (identity_key);
 CREATE INDEX nv_exposure_scans_lineage_idx ON nv_exposure_scans (provider, authority, owner_login, repo_name, ref_name, finished_at);
 CREATE INDEX nv_exposure_scans_retention_idx ON nv_exposure_scans (retain_until);
@@ -2150,8 +2152,8 @@ CREATE TABLE nv_asset_repositories (
   head_branch text CHECK (length(head_branch) BETWEEN 1 AND 255),
   head_checked_at timestamptz,
   CONSTRAINT nv_asset_repositories_head CHECK ((head_sha IS NULL) = (head_checked_at IS NULL) AND (head_branch IS NULL) = (head_checked_at IS NULL)),
-  UNIQUE (asset_id, workspace_id),
   UNIQUE (connection_id, provider_repository_id),
+  UNIQUE (asset_id, workspace_id),
   FOREIGN KEY (connection_id, workspace_id) REFERENCES nv_asset_connections(connection_id, workspace_id) ON DELETE CASCADE
 );
 CREATE INDEX nv_asset_repositories_workspace_idx ON nv_asset_repositories (workspace_id);
@@ -2287,8 +2289,8 @@ CREATE TABLE nv_code_scans (
   CONSTRAINT nv_code_scans_progress_counted CHECK ((progress_done IS NULL) = (progress_total IS NULL)
     AND (progress_done IS NULL OR progress_done <= progress_total)),
   CONSTRAINT nv_code_scans_released_within_reserved CHECK (files_released BETWEEN 0 AND files_served AND bytes_released BETWEEN 0 AND bytes_served),
-  UNIQUE (scan_id, workspace_id),
   UNIQUE (workspace_id, idempotency_key),
+  UNIQUE (scan_id, workspace_id),
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
 );
 CREATE INDEX nv_code_scans_asset_idx ON nv_code_scans (workspace_id, asset_id, requested_at DESC);
@@ -2477,10 +2479,10 @@ CREATE TABLE nv_code_scan_finding_advisories (
   record_lookup_id uuid,
   CONSTRAINT nv_code_scan_finding_advisories_check CHECK (record_lookup_id IS NULL OR query_lookup_id IS NOT NULL),
   PRIMARY KEY (scan_id, finding_id, advisory_id),
-  FOREIGN KEY (query_lookup_id, scan_id, workspace_id) REFERENCES nv_code_scan_lookups(lookup_id, scan_id, workspace_id) ON DELETE CASCADE,
-  FOREIGN KEY (record_lookup_id, scan_id, workspace_id) REFERENCES nv_code_scan_lookups(lookup_id, scan_id, workspace_id) ON DELETE CASCADE,
   FOREIGN KEY (scan_id, finding_id) REFERENCES nv_code_scan_findings(scan_id, finding_id) ON DELETE CASCADE,
-  FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE
+  FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (query_lookup_id, scan_id, workspace_id) REFERENCES nv_code_scan_lookups(lookup_id, scan_id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (record_lookup_id, scan_id, workspace_id) REFERENCES nv_code_scan_lookups(lookup_id, scan_id, workspace_id) ON DELETE CASCADE
 );
 
 -- Domains and sites: control proven by the name itself, a policy with a budget, and what was observed under it.
@@ -2557,10 +2559,10 @@ CREATE TABLE nv_asset_site_policies (
   scheduled boolean NOT NULL DEFAULT false,
   CONSTRAINT nv_asset_site_policies_check CHECK (expires_at > approved_at AND expires_at <= approved_at + interval '90 days'),
   CONSTRAINT nv_asset_site_policies_check1 CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
-  CONSTRAINT nv_asset_site_policies_site_key UNIQUE (policy_id, asset_id, workspace_id),
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_sites(asset_id, workspace_id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX nv_asset_site_policies_live_idx ON nv_asset_site_policies (asset_id) WHERE revoked_at IS NULL;
+ALTER TABLE nv_asset_site_policies ADD CONSTRAINT nv_asset_site_policies_site_key UNIQUE (policy_id, asset_id, workspace_id);
 CREATE INDEX nv_asset_site_policies_scheduled_idx ON nv_asset_site_policies (expires_at) WHERE scheduled AND revoked_at IS NULL;
 
 CREATE TABLE nv_asset_site_observations (

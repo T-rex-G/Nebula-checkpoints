@@ -27,6 +27,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { MigrationMismatchError, loadBaseline, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { withBackupSchema } = require('../scripts/alpha-db.js');
 const { nativeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimeGrantStatements } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { disposableDatabase } = require('./helpers/disposable-database');
 const { BASELINE: AT_042, identities, seed, snapshot } = require('./helpers/populated-042');
@@ -101,6 +102,8 @@ const CHANGES = Object.freeze({
   columns: 'ALTER TABLE nv_code_scans ALTER COLUMN attempts SET DEFAULT 1',
   constraints: 'ALTER TABLE nv_code_scans DROP CONSTRAINT nv_code_scans_claimed',
   indexes: 'DROP INDEX nv_code_scans_running_idx',
+  key_order: `ALTER TABLE nv_governance_policy_versions DROP CONSTRAINT nv_governance_policy_versions_policy_id_version_number_key;
+    ALTER TABLE nv_governance_policy_versions ADD UNIQUE (policy_id, version_number)`,
   sequences: 'ALTER SEQUENCE nv_governance_audit_seq_seq CACHE 5',
   functions: 'ALTER FUNCTION nv_asset_scope(uuid) RESET search_path',
   triggers: 'ALTER TABLE nv_evidence_chain DISABLE TRIGGER nv_evidence_chain_owner_only',
@@ -297,10 +300,20 @@ async function oneLineage() {
     ['CREATE TABLE nv_sessions (sid text PRIMARY KEY)', 'relation nv_sessions'],
     ['CREATE FUNCTION now_ish() RETURNS timestamptz LANGUAGE sql AS $$ SELECT now() $$', 'function now_ish'],
     [`CREATE TYPE mood AS ENUM ('sad', 'ok')`, 'type mood'],
-    ['CREATE EXTENSION citext', null]
+    ['CREATE TYPE pair AS (one int, other int)', 'type pair'],
+    ['CREATE EXTENSION citext', null],
+    /* Views, and types that are rows. */
+    ['CREATE EXTENSION pg_stat_statements', null],
+    ['CREATE EXTENSION tablefunc', null],
+    /* A schema no name is looked up in is another's, whatever is there. */
+    ['CREATE SCHEMA theirs CREATE TABLE nv_sessions (sid text)', null]
   ]) {
     const held = await database('held');
     await held.on(client => client.query(there));
+    /* The backup that has to be there before a migration calls the same databases empty, and refuses the same ones by the same names. */
+    const backedUp = held.on(client => withBackupSchema(held.url, {}, async at => at, { connectDatabaseImpl: async () => ({ query: (...asked) => client.query(...asked), end: async () => {} }) }));
+    if (said) await assert.rejects(backedUp, new RegExp(`versioned database, or an empty one: this one holds ${said}$`), there);
+    else assert.equal(await backedUp, '000_empty', there);
     if (!said) {
       assert.deepEqual((await held.run(DIRECTORY)).applied, whole, there);
       continue;
@@ -336,6 +349,28 @@ async function oneLineage() {
     assert.equal(seen.beside, 0);
     assert.deepEqual(seen.pins, ['{"search_path=tenant_one, pg_temp"}']);
   });
+
+  /*
+   * A database whose record another schema of the search path holds is not new because the first one is empty: a schema
+   * named as the role is, made later, comes before public. Nothing is made there, not even a record, which would hide the
+   * database's own; and where one was made already, what is beside it says so.
+   */
+  const hidden = await database('hidden');
+  await hidden.run(directoryOf(upTo(AT_042)));
+  await hidden.on(async client => {
+    await client.query('CREATE SCHEMA "$first"');
+    await client.query('SET search_path = "$first", public');
+    const inFirst = async () => (await client.query(`SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '$first'`)).rows[0].n;
+    const running = () => runMigrations(client, { directory: DIRECTORY, logger: quiet });
+    await assert.rejects(running(), refusedWith(/record of migrations is in the schema public, and this session makes its tables in \$first/));
+    assert.equal(await inFirst(), 0);
+    assert.equal((await verifyMigrations(client, { directory: DIRECTORY })).missing[0], '043_scan_progress', 'the record is still the one that is read');
+    await client.query('CREATE TABLE "$first".nv_schema_migrations (LIKE public.nv_schema_migrations INCLUDING ALL)');
+    const before = await inFirst();
+    await assert.rejects(running(), refusedWith(/no record of migrations and is not empty \(function public\.nv_/));
+    assert.equal(await inFirst(), before);
+  });
+  assert.deepEqual(await hidden.record(), ids(upTo(AT_042)));
 }
 
 async function main() {

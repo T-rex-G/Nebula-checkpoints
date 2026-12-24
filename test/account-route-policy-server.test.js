@@ -389,7 +389,7 @@ async function main() {
     /* 10. While the database is not ready, a refused route still answers 401; an allowed one answers the readiness refusal. */
     {
       const partial = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-route-policy-'));
-      for (const file of fs.readdirSync(path.join(root, 'db/migrations'))) if (!file.startsWith('037_')) fs.copyFileSync(path.join(root, 'db/migrations', file), path.join(partial, file));
+      for (const file of fs.readdirSync(path.join(root, 'db/migrations'))) if (file.endsWith('.sql') && !file.startsWith('037_')) fs.copyFileSync(path.join(root, 'db/migrations', file), path.join(partial, file));
       const older = new Client({ connectionString: urlFor(PARTIAL, OWNER, ownerPassword) });
       await older.connect();
       try { await runMigrations(older, { directory: partial, logger: null }); } finally { await older.end(); fs.rmSync(partial, { recursive: true, force: true }); }

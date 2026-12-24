@@ -269,14 +269,15 @@ function ownershipDependencies(overrides = {}) {
     async query(sql) {
       if (/AS versioned/.test(sql)) return { rows: [state] };
       if (/^SELECT migration_id/.test(sql)) { assert.notStrictEqual(state.versioned, false, 'a record that is not there is not read'); return { rows }; }
+      if (/^SELECT held\.kind/.test(sql)) return { rows: state.held.map(name => ({ kind: 'relation', name })) };
       return { rows: [] };
     },
     async end() {}
   }) });
-  assert.strictEqual(await observing({ versioned: false, others: 0 }), '000_empty');
-  assert.strictEqual(await observing({ versioned: true, others: 0 }), '000_empty', 'a first migration that failed left the record alone');
-  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '055_site_schedule' }]), '055_site_schedule');
-  for (const state of [{ versioned: false, others: 3 }, { versioned: true, others: 60 }, {}]) await assert.rejects(observing(state), /versioned database, or an empty one/);
+  assert.strictEqual(await observing({ versioned: false, held: [] }), '000_empty');
+  assert.strictEqual(await observing({ versioned: true, held: [] }), '000_empty', 'a first migration that failed left the record alone');
+  assert.strictEqual(await observing({ versioned: true, held: ['nv_sessions'] }, [{ migration_id: '055_site_schedule' }]), '055_site_schedule');
+  for (const versioned of [false, true]) await assert.rejects(observing({ versioned, held: ['accounts', 'orders'] }), /versioned database, or an empty one: this one holds relation accounts, relation orders$/);
   const observedVerificationOptions = [];
   const fakeClient = {
     async query() {
@@ -396,6 +397,11 @@ function ownershipDependencies(overrides = {}) {
   replaced = 0;
   for (backupOf of ['058_of_a_later_release', '000_empty']) await assert.rejects(restoring({ missing: behind }), new RegExp(`this release has no migration ${backupOf}`));
   assert.strictEqual(replaced, 0, 'nothing was replaced');
+  /* One of a new database that its first run had only begun: the release has that version in the other lineage (ADR-126). */
+  backupOf = '055_baseline';
+  await restoring({ missing: from('056_repository_watch') });
+  assert.deepStrictEqual([replaced, restored.at(-1).migration], [1, backupOf]);
+  await assert.rejects(restoring({ missing: from('057_advisory_feed') }), /its record is not the backup's \(055_baseline\)/);
   backupOf = restoredAt;
   restored.length = 1;
   for (const record of [{ missing: from(restoredAt) }, { missing: behind.slice(1) }, { missing: [] }, { missing: ['041_asset_connections', ...behind] },

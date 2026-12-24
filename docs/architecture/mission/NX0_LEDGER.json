@@ -6792,15 +6792,15 @@
     {
       "id": "current.recall",
       "system": "Recall",
-      "what": "Which earlier results a change makes doubtful. A pure function on synthetic cases, connected to nothing.",
-      "implemented": "apps/api/src/modules/posture/domain/assurance-recall.ts#export function recallClaim(",
-      "tests": ["test/assurance-recall.test.js"],
-      "ci": ["verify"],
+      "what": "Which earlier results a change makes doubtful: those of the service's own scans, and those of a record an owner adds of one build. Each is asked about again when something it rests on changes, with every reason and all that became of it. NX-6's pure function on synthetic cases stays as that experiment's record.",
+      "implemented": "native/crates/nv-authority-pg/src/assurance.rs#pub async fn review(",
+      "tests": ["native/crates/nv-authority-pg/tests/assurance.rs", "native/slice/assurance.cjs", "test/assurance-model.test.js", "test/assurance-recall.test.js", "test/e2e/account-workspace.spec.js"],
+      "ci": ["verify", "browser", "native", "native-slice"],
       "hosted": "not shown",
-      "state": "research only",
-      "switch": "None: no route, table or page uses it",
-      "record": "NX6_GENESIS.md section 7, and NX7_HANDOFF.md for the Node.js incident as its first real scenario",
-      "missing": { "kind": "data", "what": "Real events, kept, and a judge that does not share the function's own rules", "owner": "repository owner", "gate": "NX-7" }
+      "state": "never deployed",
+      "switch": "None of its own: it comes with the repositories' half of the assets, and hears of advisories only where NV_ADVISORY_FEED_FILE names a feed",
+      "record": "ADR-127, NX7_HANDOFF.md for the Node.js incident as its first scenario, and NX6_GENESIS.md section 7 for the experiment before it",
+      "missing": { "kind": "data", "what": "What is deployed: nobody collects it, and it is said to be not known", "owner": "repository owner", "gate": "NX-7" }
     },
     {
       "id": "current.deferred-triggers",

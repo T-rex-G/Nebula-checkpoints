@@ -127,4 +127,4 @@ async function measureAdvisories({ file, count, query, spent, eventually, spread
   assert(rows.every(one => one.found === AFFECTED), 'each is told of the versions it has that are affected, and of no other');
 }
 
-module.exports = { followAdvisories, measureAdvisories, PACKAGES, MEASURED_PACKAGES };
+module.exports = { ago, feed, followAdvisories, measureAdvisories, putInPlace, record, PACKAGES, MEASURED_PACKAGES };

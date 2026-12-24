@@ -1,0 +1,254 @@
+{"about": [
+  "Held-out cases of ADR-127, of 24 December 2026. Three authors wrote nine each from the requirement's words and a description of the world, and two judges, who worked apart and saw neither the authors' intentions nor this code, said what may be said of each result after the last step. They agreed on all 118. Authors and judges were model agents, not people, and the question they were asked was put into words by whoever wrote the code. The cases and the answers were fixed before the code was run against them, and are not changed when it disagrees.",
+  "Numbers after record and scan are hours before now. A part is layer|kind|name|version, and - says that nobody looked. A check is what it came to, how many days it is fresh, and what it rests on. The steps are in the order in which the service learned of them.",
+  "current: it can be relied on as it came out. recheck: something it rests on is known to have changed. unknown: nothing is known to have, and it cannot be said that it holds."
+],
+"cases": [
+  {"id": "a1", "story": "The checkout service was built and checked with several things called node in it, at different layers and of different kinds. Later an advisory about the npm package node was published.",
+   "steps": [
+     {"record": 72, "parts": ["declared|npm|node|26.0.0", "installed|npm|node|26.15.1", "resolved|toolchain|node|26.9.0", "deployed|npm|node|-", "resolved|image|checkout-api|5.2.0"], "checks": {"manifest-review": ["pass", 90, "declared|npm|node"], "runtime-tls": ["pass", 30, "installed|npm|node", "resolved|image|checkout-api"], "compile-flags": ["pass", 60, "resolved|toolchain|node"], "prod-header-probe": ["pass", 14, "deployed|npm|node", "resolved|image|checkout-api"]}},
+     {"advisory": "ADV-2041", "of": "npm|node", "from": "26.0.0", "to": "26.15.1"}
+   ],
+   "truth": {"manifest-review": "recheck", "runtime-tls": "current", "compile-flags": "current", "prod-header-probe": "unknown"}},
+  {"id": "a2", "story": "An invoicing worker written in Python was built and checked. Two advisories about its packages came in, and one of them was corrected by its publisher.",
+   "steps": [
+     {"record": 130, "parts": ["installed|pypi|urllib3|2.10.0", "installed|pypi|requests|2.32.3", "installed|pypi|cryptography|43.0.1", "resolved|source|invoice-worker|1.8.2"], "checks": {"outbound-tls": ["pass", 30, "installed|pypi|urllib3", "installed|pypi|requests"], "at-rest-encryption": ["pass", 45, "installed|pypi|cryptography"], "webhook-signature": ["fail", 45, "installed|pypi|urllib3", "installed|pypi|cryptography"], "secrets-in-source": ["fail", 20, "resolved|source|invoice-worker"]}},
+     {"advisory": "PY-118", "of": "pypi|urllib3", "from": "2.0.0", "to": "2.9.0"},
+     {"advisory": "PY-120", "of": "pypi|cryptography", "from": "42.0.0", "to": "43.0.1"},
+     {"advisory": "PY-120", "of": "pypi|cryptography", "from": "42.0.0", "to": "43.0.2"}
+   ],
+   "truth": {"outbound-tls": "current", "at-rest-encryption": "recheck", "webhook-signature": "recheck", "secrets-in-source": "current"}},
+  {"id": "a3", "story": "A customer portal was built and checked. Three advisories about two of its npm packages arrived, and two of the three were later withdrawn.",
+   "steps": [
+     {"record": 200, "parts": ["installed|npm|lodash|4.17.20", "installed|npm|express|4.19.2", "installed|npm|jsonwebtoken|9.0.0"], "checks": {"prototype-pollution": ["pass", 30, "installed|npm|lodash"], "token-forgery": ["pass", 30, "installed|npm|jsonwebtoken"], "session-fixation": ["pass", 21, "installed|npm|express", "installed|npm|jsonwebtoken"], "template-injection": ["fail", 30, "installed|npm|express", "installed|npm|lodash"]}},
+     {"advisory": "ADV-310", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"},
+     {"advisory": "ADV-311", "of": "npm|jsonwebtoken", "from": "8.0.0", "to": "9.0.1"},
+     {"advisory": "ADV-312", "of": "npm|lodash", "from": "4.17.0", "to": "4.17.22"},
+     {"withdraw": "ADV-310"},
+     {"withdraw": "ADV-311"}
+   ],
+   "truth": {"prototype-pollution": "recheck", "token-forgery": "current", "session-fixation": "current", "template-injection": "recheck"}},
+  {"id": "a4", "story": "The record of the latest edge proxy build was handed in first. The record of an earlier build of the same proxy turned up afterwards, and then an advisory about an npm package was published.",
+   "steps": [
+     {"record": 30, "policy": 2, "parts": ["installed|cargo|tokio|1.38.0", "installed|cargo|rustls|0.23.12", "installed|cargo|semver|1.0.23", "resolved|image|edge-proxy|7.4.0"], "checks": {"handshake-fuzz": ["pass", 45, "installed|cargo|rustls"], "range-parse": ["pass", 45, "installed|cargo|semver"]}},
+     {"record": 400, "policy": 2, "parts": ["installed|cargo|tokio|1.36.0", "installed|cargo|rustls|0.23.12", "installed|cargo|semver|1.0.23", "resolved|image|edge-proxy|7.3.2"], "checks": {"race-detector": ["pass", 60, "installed|cargo|tokio"], "handshake-fuzz": ["fail", 45, "installed|cargo|rustls"], "image-signature": ["pass", 60, "resolved|image|edge-proxy"], "licence-audit": ["pass", 60, "installed|cargo|rustls", "installed|cargo|semver"]}},
+     {"advisory": "NPM-5502", "of": "npm|semver", "from": "1.0.0", "to": "7.5.2"}
+   ],
+   "truth": {"handshake-fuzz": "current", "range-parse": "current", "race-detector": "recheck", "image-signature": "recheck", "licence-audit": "current"}},
+  {"id": "a5", "story": "A ledger service in Go was built and checked; nobody looked at which image was running. One advisory came in, and since then the feed has not been refreshed for more than a week.",
+   "steps": [
+     {"record": 290, "parts": ["installed|go|golang.org/x/net|0.23.0", "installed|go|github.com/jackc/pgx|5.5.3", "installed|toolchain|go|1.22.5", "resolved|source|ledger|3.0.7", "deployed|image|ledger|-"], "checks": {"http2-flood": ["pass", 30, "installed|go|golang.org/x/net", "deployed|image|ledger"], "sql-escape": ["pass", 30, "installed|go|github.com/jackc/pgx"], "race-build": ["pass", 30, "installed|toolchain|go", "resolved|source|ledger"], "source-secrets": ["fail", 90, "resolved|source|ledger"], "rollout-attestation": ["pass", 30, "deployed|image|ledger"]}},
+     {"advisory": "GO-2201", "of": "go|golang.org/x/net", "from": "0.1.0", "to": "0.24.0"},
+     {"feed": "old"}
+   ],
+   "truth": {"http2-flood": "recheck", "sql-escape": "unknown", "race-build": "current", "source-secrets": "current", "rollout-attestation": "unknown"}},
+  {"id": "a6", "story": "A notification service uses a package called redis from npm and another called redis from PyPI. An advisory was first filed against the npm one, and its publisher then reissued it, under the same id, against the PyPI one.",
+   "steps": [
+     {"record": 96, "parts": ["installed|npm|redis|4.6.13", "installed|pypi|redis|4.6.0", "installed|pypi|celery|5.3.6"], "checks": {"cache-key-isolation": ["pass", 14, "installed|npm|redis"], "queue-poisoning": ["pass", 14, "installed|pypi|celery", "installed|pypi|redis"], "task-serialisation": ["unknown", 14, "installed|pypi|celery"]}},
+     {"advisory": "ADV-77", "of": "npm|redis", "from": "4.0.0", "to": "4.7.0"},
+     {"advisory": "ADV-77", "of": "pypi|redis", "from": "4.5.0", "to": "4.6.1"}
+   ],
+   "truth": {"cache-key-isolation": "current", "queue-poisoning": "recheck", "task-serialisation": "current"}},
+  {"id": "a7", "story": "The owner handed in a record of a storefront build, and some days later the service scanned the whole repository itself. After that, two advisories about npm packages were published.",
+   "steps": [
+     {"record": 190, "parts": ["installed|npm|follow-redirects|1.15.4", "resolved|image|storefront|12.1.0"], "checks": {"ssrf-egress": ["fail", 30, "installed|npm|follow-redirects"], "csp-header": ["pass", 7, "resolved|image|storefront"], "image-user": ["pass", 8, "resolved|image|storefront"]}},
+     {"scan": 5, "commit": "9f3c2e1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|axios|1.6.7", "npm|follow-redirects|1.15.4"]},
+     {"advisory": "ADV-901", "of": "npm|follow-redirects", "from": "1.0.0", "to": "1.15.4"},
+     {"advisory": "ADV-902", "of": "npm|axios", "from": "1.3.2", "to": "1.6.8"}
+   ],
+   "truth": {"ssrf-egress": "current", "csp-header": "recheck", "image-user": "current", "scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "a8", "story": "A scoring service was seen three times over three weeks, with its numpy declared, installed and deployed at versions of their own. Between the second and the third record an advisory about numpy was published.",
+   "steps": [
+     {"record": 500, "policy": 3, "parts": ["declared|pypi|numpy|1.26.0", "installed|pypi|numpy|1.26.4", "deployed|pypi|numpy|1.26.4", "resolved|image|scoring|2.0.0"], "checks": {"manifest-pinning": ["pass", 60, "declared|pypi|numpy"], "overflow-regression": ["pass", 60, "installed|pypi|numpy"], "prod-parity": ["pass", 60, "declared|pypi|numpy", "deployed|pypi|numpy"], "image-hardening": ["pass", 30, "resolved|image|scoring"]}},
+     {"record": 40, "policy": 3, "parts": ["declared|pypi|numpy|1.26.0", "installed|pypi|numpy|2.1.0", "deployed|pypi|numpy|1.26.4", "resolved|image|scoring|2.1.0"], "checks": {"array-bounds": ["pass", 30, "installed|pypi|numpy"]}},
+     {"advisory": "PY-640", "of": "pypi|numpy", "from": "2.0.0", "to": "2.1.1"},
+     {"record": 6, "policy": 3, "parts": ["declared|pypi|numpy|1.26.0", "installed|pypi|numpy|2.1.1", "deployed|pypi|numpy|1.26.4", "resolved|image|scoring|2.1.1"], "checks": {"overflow-regression": ["pass", 60, "installed|pypi|numpy"]}}
+   ],
+   "truth": {"manifest-pinning": "current", "overflow-regression": "current", "prod-parity": "current", "image-hardening": "recheck", "array-bounds": "recheck"}},
+  {"id": "a9", "story": "A key vault agent was built with a mix of Rust crates and a native addon, and for two of its parts nobody noted a version. Three advisories came in, one was corrected, and the feed went unread for a while before it was read again.",
+   "steps": [
+     {"record": 150, "policy": 4, "parts": ["installed|cargo|ring|0.17.8", "installed|cargo|zeroize|1.7.0", "resolved|toolchain|rustc|1.79.0", "resolved|toolchain|clang|-", "installed|npm|node-gyp|-"], "checks": {"constant-time": ["pass", 30, "installed|cargo|ring", "resolved|toolchain|rustc"], "key-wipe": ["pass", 30, "installed|cargo|zeroize", "installed|npm|node-gyp"], "sanitizer-run": ["pass", 30, "resolved|toolchain|clang", "resolved|toolchain|rustc"], "native-addon-build": ["pass", 30, "installed|npm|node-gyp"], "panic-paths": ["unknown", 10, "resolved|toolchain|rustc"]}},
+     {"advisory": "RS-0412", "of": "cargo|ring", "from": "0.17.0", "to": "0.17.9"},
+     {"advisory": "RS-0415", "of": "cargo|zeroize", "from": "1.5.0", "to": "1.8.0"},
+     {"feed": "unread"},
+     {"feed": "current"},
+     {"advisory": "RS-0412", "of": "cargo|ring", "from": "0.16.0", "to": "0.17.8"},
+     {"advisory": "NPM-7130", "of": "npm|node-gyp", "from": "9.0.0", "to": "10.1.0"}
+   ],
+   "truth": {"constant-time": "current", "key-wipe": "recheck", "sanitizer-run": "unknown", "native-addon-build": "unknown", "panic-paths": "current"}},
+  {"id": "b1", "story": "The checkout team handed in Thursday's build record first and found Monday's record in a mailbox afterwards. The advisory feed had not been read for a while at the start and was read again at the end.",
+   "steps": [
+     {"feed": "unread"},
+     {"record": 31, "policy": 4, "parts": ["installed|npm|fastify|5.2.1", "installed|npm|zod|3.24.1", "resolved|source|checkout-api|tree:7be1940c", "declared|toolchain|node|22.12.0"], "checks": {"api.contract": ["fail", 14, "installed|npm|fastify", "resolved|source|checkout-api"]}},
+     {"record": 127, "policy": 4, "parts": ["installed|npm|fastify|5.2.1", "installed|npm|zod|3.23.8", "resolved|source|checkout-api|tree:15d8aa02", "declared|toolchain|node|22.12.0"], "checks": {"api.contract": ["pass", 60, "installed|npm|fastify", "resolved|source|checkout-api"], "schema.validation": ["pass", 30, "installed|npm|zod"], "node.engines": ["pass", 30, "declared|toolchain|node"]}},
+     {"feed": "current"}
+   ],
+   "truth": {"api.contract": "current", "schema.validation": "recheck", "node.engines": "current"}},
+  {"id": "b2", "story": "A worker service was recorded two weeks ago and again this week. After an advisory for Django came out, a retrying upload job sent the first record a second time.",
+   "steps": [
+     {"record": 340, "policy": 2, "parts": ["installed|pypi|django|5.1.4", "installed|pypi|celery|5.4.0", "resolved|image|python-slim|sha256:9f2c41d07b3e"], "checks": {"migrations.dry-run": ["fail", 30, "installed|pypi|django"], "queue.retry": ["pass", 14, "installed|pypi|celery"], "base-image.user": ["pass", 15, "resolved|image|python-slim"]}},
+     {"record": 52, "policy": 2, "parts": ["installed|pypi|django|5.1.5", "installed|pypi|celery|5.4.0", "resolved|image|python-slim|sha256:9f2c41d07b3e"], "checks": {"migrations.dry-run": ["pass", 30, "installed|pypi|django"]}},
+     {"advisory": "ADV-1187", "of": "pypi|django", "from": "5.1.0", "to": "5.1.5"},
+     {"record": 340, "policy": 2, "parts": ["installed|pypi|django|5.1.4", "installed|pypi|celery|5.4.0", "resolved|image|python-slim|sha256:9f2c41d07b3e"], "checks": {"migrations.dry-run": ["fail", 30, "installed|pypi|django"], "queue.retry": ["pass", 14, "installed|pypi|celery"], "base-image.user": ["pass", 15, "resolved|image|python-slim"]}}
+   ],
+   "truth": {"migrations.dry-run": "current", "queue.retry": "recheck", "base-image.user": "current"}},
+  {"id": "b3", "story": "A Rust proxy was recorded under policy 7 and later under policy 8. The owner took policy 7 back, then one more record made under it came in, and the service scanned the branch.",
+   "steps": [
+     {"record": 210, "policy": 7, "parts": ["installed|cargo|tokio|1.42.0", "installed|cargo|rustls|0.23.19", "installed|toolchain|rustc|1.83.0"], "checks": {"unit.tests": ["pass", 30, "installed|cargo|tokio"], "tls.handshake": ["pass", 45, "installed|cargo|rustls"]}},
+     {"record": 75, "policy": 8, "parts": ["installed|cargo|tokio|1.42.0", "installed|cargo|rustls|0.23.19", "installed|toolchain|rustc|1.83.0"], "checks": {"unit.tests": ["fail", 30, "installed|cargo|tokio"], "memory.ceiling": ["unknown", 10, "installed|cargo|tokio", "installed|toolchain|rustc"]}},
+     {"revoke": 7},
+     {"record": 140, "policy": 7, "parts": ["installed|cargo|tokio|1.42.0", "installed|cargo|rustls|0.23.19", "installed|toolchain|rustc|1.83.0"], "checks": {"unit.tests": ["pass", 30, "installed|cargo|tokio"], "clippy.lints": ["pass", 30, "installed|toolchain|rustc"]}},
+     {"scan": 9, "commit": "a60f3d1", "rules": "R1", "grave": 0, "whole": true, "packages": ["cargo|serde_json|1.0.134"]}
+   ],
+   "truth": {"unit.tests": "current", "tls.handshake": "recheck", "memory.ceiling": "current", "clippy.lints": "recheck", "scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "b4", "story": "A Go session service was recorded once. Two advisories followed, one of them was corrected, and after that nobody read the feed for a while.",
+   "steps": [
+     {"record": 66, "parts": ["installed|go|github.com/golang-jwt/jwt|5.2.1", "installed|go|github.com/jackc/pgx|5.7.1", "installed|toolchain|go|1.23.4", "resolved|image|distroless-static|sha256:c04be7715a92"], "checks": {"token.expiry": ["pass", 30, "installed|go|github.com/golang-jwt/jwt"], "pool.limits": ["pass", 30, "installed|go|github.com/jackc/pgx"], "pool.failover": ["pass", 2, "installed|go|github.com/jackc/pgx"], "build.reproducible": ["pass", 30, "installed|toolchain|go", "resolved|image|distroless-static"]}},
+     {"advisory": "ADV-2298", "of": "go|github.com/jackc/pgx", "from": "5.0.0", "to": "5.7.2"},
+     {"advisory": "ADV-2311", "of": "go|github.com/golang-jwt/jwt", "from": "5.0.0", "to": "5.2.2"},
+     {"advisory": "ADV-2298", "of": "go|github.com/jackc/pgx", "from": "5.0.0", "to": "5.5.6"},
+     {"feed": "unread"}
+   ],
+   "truth": {"token.expiry": "recheck", "pool.limits": "unknown", "pool.failover": "recheck", "build.reproducible": "current"}},
+  {"id": "b5", "story": "The storefront was recorded and scanned, then the workspace lost its access to the repository. An advisory for Next.js came out before the access was given back, and the branch then turned out to have moved, so a new scan was asked for.",
+   "steps": [
+     {"record": 61, "policy": 3, "parts": ["installed|npm|next|15.1.2", "installed|npm|sharp|0.33.5", "resolved|source|storefront|tree:e2907f4b", "deployed|image|storefront|-"], "checks": {"render.snapshot": ["pass", 21, "installed|npm|next"], "image.resize": ["pass", 21, "installed|npm|sharp"], "smoke.production": ["pass", 21, "deployed|image|storefront"], "license.headers": ["fail", 90, "resolved|source|storefront"]}},
+     {"scan": 44, "commit": "51cc8e0", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|next|15.1.2", "npm|sharp|0.33.5"]},
+     {"access": "ended"},
+     {"advisory": "ADV-3040", "of": "npm|next", "from": "15.0.0", "to": "15.1.10"},
+     {"access": "restored"},
+     {"branch": "f7720ab"},
+     {"scanning": true}
+   ],
+   "truth": {"render.snapshot": "recheck", "image.resize": "current", "smoke.production": "unknown", "license.headers": "current", "scan.code": "recheck", "scan.dependencies": "recheck"}},
+  {"id": "b6", "story": "Access to the ledger repository ended, came back and ended again. In between a second build was recorded and an old policy was taken back; the feed was read today.",
+   "steps": [
+     {"record": 290, "policy": 2, "parts": ["installed|go|google.golang.org/grpc|1.69.2", "installed|toolchain|protoc|29.2.0", "resolved|source|ledger|tree:03ab6d9e"], "checks": {"proto.compat": ["pass", 60, "installed|toolchain|protoc"], "ledger.balance": ["pass", 10, "installed|go|google.golang.org/grpc"]}},
+     {"access": "ended"},
+     {"access": "restored"},
+     {"record": 8, "policy": 3, "parts": ["installed|go|google.golang.org/grpc|1.69.2", "installed|toolchain|protoc|29.2.0", "resolved|source|ledger|tree:03ab6d9e"], "checks": {"ledger.balance": ["fail", 10, "installed|go|google.golang.org/grpc"], "secrets.in-tree": ["pass", 30, "resolved|source|ledger"]}},
+     {"revoke": 2},
+     {"access": "ended"},
+     {"feed": "current"}
+   ],
+   "truth": {"proto.compat": "unknown", "ledger.balance": "unknown", "secrets.in-tree": "unknown"}},
+  {"id": "b7", "story": "Three records of a web client came in out of order, the oldest one last; the one from this morning only says what was seen. An advisory for the dialog library was published and later withdrawn.",
+   "steps": [
+     {"record": 80, "policy": 5, "parts": ["installed|npm|react|19.0.0", "installed|npm|@radix-ui/react-dialog|1.1.4", "installed|npm|i18next|24.2.0", "installed|toolchain|node|22.11.0"], "checks": {"load.p95": ["fail", 3, "installed|npm|react"]}},
+     {"advisory": "ADV-877", "of": "npm|@radix-ui/react-dialog", "from": "1.1.0", "to": "1.1.5"},
+     {"record": 12, "policy": 5, "parts": ["installed|npm|react|19.0.0", "installed|npm|@radix-ui/react-dialog|1.1.4", "installed|npm|i18next|24.2.0", "installed|toolchain|node|22.12.0"], "checks": {}},
+     {"record": 700, "policy": 5, "parts": ["installed|npm|react|19.0.0", "installed|npm|@radix-ui/react-dialog|1.1.4", "installed|npm|i18next|24.2.0", "installed|toolchain|node|22.11.0"], "checks": {"load.p95": ["pass", 60, "installed|npm|react"], "accessibility.audit": ["pass", 30, "installed|npm|@radix-ui/react-dialog"], "locale.fallback": ["fail", 29, "installed|npm|i18next"], "bundle.budget": ["pass", 40, "installed|toolchain|node"]}},
+     {"withdraw": "ADV-877"}
+   ],
+   "truth": {"load.p95": "recheck", "accessibility.audit": "current", "locale.fallback": "recheck", "bundle.budget": "recheck"}},
+  {"id": "b8", "story": "A reporting service was recorded last week and scanned three times, once under new rules; the report of one earlier scan came in after that of the newest. The feed of advisories is read, but it is more than a week old.",
+   "steps": [
+     {"record": 190, "parts": ["resolved|image|postgres|sha256:4471de0c8bf6", "installed|toolchain|python|3.12.7"], "checks": {"restore.drill": ["pass", 7, "resolved|image|postgres"], "interpreter.flags": ["pass", 10, "installed|toolchain|python"]}},
+     {"scan": 26, "commit": "4e1a7c9", "rules": "R1", "grave": 0, "whole": true, "packages": ["pypi|requests|2.32.3", "pypi|jinja2|3.1.4"]},
+     {"rules": "R2"},
+     {"scan": 7, "commit": "b83d02f", "rules": "R2", "grave": 2, "whole": true, "packages": ["pypi|requests|2.32.3", "pypi|jinja2|3.1.5"]},
+     {"scan": 15, "commit": "4e1a7c9", "rules": "R1", "grave": 0, "whole": true, "packages": ["pypi|requests|2.32.3", "pypi|jinja2|3.1.4"]},
+     {"branch": "b83d02f"},
+     {"feed": "old"}
+   ],
+   "truth": {"restore.drill": "recheck", "interpreter.flags": "current", "scan.code": "current", "scan.dependencies": "unknown"}},
+  {"id": "b9", "story": "A forecasting team works in a workspace that never had a feed of advisories. It handed in a build record, then what was seen in yesterday's build, and at last a record from the week before.",
+   "steps": [
+     {"feed": "missing"},
+     {"record": 58, "policy": 2, "parts": ["installed|pypi|numpy|2.2.1", "installed|pypi|pandas|2.2.3", "installed|toolchain|uv|0.5.11", "resolved|source|docs-site|tree:b9c3350f"], "checks": {"forecast.accuracy": ["pass", 30, "installed|pypi|numpy", "installed|pypi|pandas"], "notebook.run": ["pass", 14, "installed|pypi|pandas"], "lockfile.frozen": ["pass", 30, "installed|toolchain|uv"]}},
+     {"record": 19, "policy": 2, "parts": ["installed|pypi|numpy|2.2.2", "installed|pypi|pandas|2.2.3", "installed|toolchain|uv|0.5.11", "resolved|source|docs-site|tree:b9c3350f"], "checks": {}},
+     {"record": 130, "policy": 2, "parts": ["installed|pypi|numpy|2.2.1", "installed|pypi|pandas|2.2.2", "installed|toolchain|uv|0.5.9", "resolved|source|docs-site|tree:b9c3350f"], "checks": {"notebook.run": ["fail", 14, "installed|pypi|pandas"], "lockfile.frozen": ["fail", 30, "installed|toolchain|uv"], "docs.links": ["pass", 21, "resolved|source|docs-site"]}}
+   ],
+   "truth": {"forecast.accuracy": "recheck", "notebook.run": "unknown", "lockfile.frozen": "current", "docs.links": "current"}},
+  {"id": "c1", "story": "The storefront API's branch was scanned, then pushed forward and force-pushed back, while two advisories about its npm packages were published and later edited by their publishers. A build record from before the scan is on file too.",
+   "steps": [
+     {"record": 60, "policy": 4, "parts": ["installed|npm|express|4.21.2", "installed|toolchain|node|26.11.0", "resolved|source|storefront-api|8.4.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|express", "installed|toolchain|node"], "license.review": ["pass", 2, "resolved|source|storefront-api"]}},
+     {"scan": 20, "commit": "7d41e0a", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|express|4.21.2", "npm|zod|3.23.8"]},
+     {"advisory": "ADV-310", "of": "npm|zod", "from": "3.0.0", "to": "3.23.9"},
+     {"branch": "b90c3f2"},
+     {"advisory": "ADV-311", "of": "npm|express", "from": "4.0.0", "to": "4.22.0"},
+     {"branch": "7d41e0a"},
+     {"withdraw": "ADV-310"},
+     {"advisory": "ADV-311", "of": "npm|express", "from": "5.0.0", "to": "5.0.1"}
+   ],
+   "truth": {"unit.tests": "current", "license.review": "recheck", "scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "c2", "story": "A Django service was scanned and a build of it was recorded on the same day. Afterwards someone pushed to the branch, a new scan was asked for, and an advisory about the Python redis client came in.",
+   "steps": [
+     {"scan": 26, "commit": "e13a7c5", "rules": "R1", "grave": 0, "whole": true, "packages": ["pypi|django|5.1.4", "pypi|redis|5.2.1"]},
+     {"record": 27, "policy": 2, "parts": ["installed|pypi|django|5.1.4", "installed|npm|redis|4.7.0", "resolved|image|booking-web|3.8.1", "deployed|image|booking-web|-"], "checks": {"container.hardening": ["pass", 45, "resolved|image|booking-web"], "session.tests": ["pass", 14, "installed|npm|redis", "installed|pypi|django"], "canary.headers": ["pass", 10, "deployed|image|booking-web"]}},
+     {"branch": "04bd9f8"},
+     {"scanning": true},
+     {"advisory": "ADV-77", "of": "pypi|redis", "from": "4.5.0", "to": "5.2.0"}
+   ],
+   "truth": {"scan.code": "recheck", "scan.dependencies": "recheck", "container.hardening": "current", "session.tests": "current", "canary.headers": "unknown"}},
+  {"id": "c3", "story": "A Go ledger worker has a build record from four days ago and a scan from this morning. Another scan has been requested and is still running, and the advisory feed has not been read lately.",
+   "steps": [
+     {"record": 100, "parts": ["installed|go|golang.org/x/net|0.31.0", "installed|toolchain|go|1.23.4", "declared|toolchain|go|1.23.0"], "checks": {"static.vet": ["pass", 30, "installed|toolchain|go"], "tls.handshake": ["pass", 30, "installed|go|golang.org/x/net", "installed|toolchain|go"], "race.detector": ["fail", 3, "installed|toolchain|go"]}},
+     {"scan": 9, "commit": "5ac20de", "rules": "R1", "grave": 0, "whole": true, "packages": ["go|golang.org/x/net|0.33.0", "go|github.com/jackc/pgx|5.7.1"]},
+     {"scanning": true},
+     {"feed": "unread"}
+   ],
+   "truth": {"static.vet": "current", "tls.handshake": "unknown", "race.detector": "recheck", "scan.code": "current", "scan.dependencies": "unknown"}},
+  {"id": "c4", "story": "Only the payments folder of the billing portal was scanned, and two grave findings came out of it. An advisory about axios was published afterwards and then corrected; an earlier build of the portal is on record.",
+   "steps": [
+     {"record": 40, "policy": 3, "parts": ["installed|npm|axios|1.7.8", "installed|npm|lodash|4.17.21", "resolved|source|billing-portal|6.3.1", "deployed|image|billing-portal|-"], "checks": {"http.contract": ["pass", 21, "installed|npm|axios", "installed|npm|lodash"], "payload.fuzz": ["fail", 30, "resolved|source|billing-portal"], "rollout.smoke": ["pass", 7, "deployed|image|billing-portal"]}},
+     {"scan": 12, "commit": "c6f1182", "rules": "R1", "grave": 2, "whole": false, "packages": ["npm|axios|1.7.4", "npm|lodash|4.17.20"]},
+     {"advisory": "ADV-118", "of": "npm|axios", "from": "1.8.0", "to": "1.8.2"},
+     {"advisory": "ADV-118", "of": "npm|axios", "from": "1.3.2", "to": "1.7.8"}
+   ],
+   "truth": {"http.contract": "current", "payload.fuzz": "current", "rollout.smoke": "unknown", "scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "c5", "story": "An advisory about rustls was already in the feed when the Rust relay was scanned; its publisher took it back later. In between, the scanning rules were switched and switched back, and an advisory about tokio appeared.",
+   "steps": [
+     {"advisory": "ADV-7", "of": "cargo|rustls", "from": "0.23.0", "to": "0.23.18"},
+     {"scan": 6, "commit": "91d7b3e", "rules": "R1", "grave": 0, "whole": true, "packages": ["cargo|rustls|0.23.12", "cargo|tokio|1.42.0"]},
+     {"record": 30, "parts": ["installed|cargo|tokio|1.41.1", "installed|toolchain|rustc|1.83.0"], "checks": {"async.cancel": ["pass", 60, "installed|cargo|tokio"], "reproducible.build": ["fail", 60, "installed|toolchain|rustc"]}},
+     {"rules": "R2"},
+     {"advisory": "ADV-9", "of": "cargo|tokio", "from": "1.41.0", "to": "1.42.0"},
+     {"rules": "R1"},
+     {"withdraw": "ADV-7"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck", "async.cancel": "recheck", "reproducible.build": "current"}},
+  {"id": "c6", "story": "The notification gateway was scanned with one grave finding while an advisory about ws was already known. The owner took back policy 5 and handed in a newer record under policy 6; access to the repository was lost for a time and then given back.",
+   "steps": [
+     {"advisory": "ADV-2041", "of": "npm|ws", "from": "8.0.0", "to": "8.17.1"},
+     {"record": 90, "policy": 5, "parts": ["installed|npm|fastify|4.28.1", "resolved|source|notify-gateway|1.9.0", "installed|toolchain|node|24.11.1"], "checks": {"auth.matrix": ["fail", 30, "installed|npm|fastify"], "secrets.sweep": ["pass", 30, "resolved|source|notify-gateway"]}},
+     {"scan": 15, "commit": "2b8e6f4", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|ws|8.16.0", "npm|fastify|4.28.1"]},
+     {"revoke": 5},
+     {"record": 10, "policy": 6, "parts": ["installed|npm|fastify|4.28.1", "resolved|source|notify-gateway|1.9.0", "installed|toolchain|node|24.11.1"], "checks": {"auth.matrix": ["pass", 30, "installed|npm|fastify"]}},
+     {"access": "ended"},
+     {"advisory": "ADV-2055", "of": "npm|undici", "from": "5.0.0", "to": "5.28.5"},
+     {"access": "restored"}
+   ],
+   "truth": {"auth.matrix": "current", "secrets.sweep": "recheck", "scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "c7", "story": "A Flask reporting tool was scanned three times under two sets of rules, and the results did not arrive in the order in which the scans were made. An advisory about jinja2 arrived last, and one build of the tool is on record.",
+   "steps": [
+     {"scan": 70, "commit": "a0c94d1", "rules": "R1", "grave": 4, "whole": true, "packages": ["pypi|jinja2|3.1.4", "pypi|flask|3.0.3"]},
+     {"record": 52, "policy": 7, "parts": ["installed|pypi|jinja2|3.1.4", "installed|toolchain|python|3.13.1", "resolved|source|report-builder|0.17.2"], "checks": {"template.escape": ["pass", 90, "installed|pypi|jinja2"], "load.budget": ["unknown", 30, "installed|toolchain|python"], "wheel.provenance": ["pass", 30, "resolved|source|report-builder"]}},
+     {"rules": "R2"},
+     {"scan": 8, "commit": "f37e5b9", "rules": "R2", "grave": 0, "whole": true, "packages": ["pypi|jinja2|3.1.5", "pypi|flask|3.1.0"]},
+     {"scan": 31, "commit": "a0c94d1", "rules": "R1", "grave": 3, "whole": false, "packages": ["pypi|jinja2|3.1.4"]},
+     {"branch": "f37e5b9"},
+     {"advisory": "ADV-502", "of": "pypi|jinja2", "from": "3.0.0", "to": "3.1.5"}
+   ],
+   "truth": {"template.escape": "recheck", "load.budget": "current", "wheel.provenance": "current", "scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "c8", "story": "The web shop was scanned in full and later in part, and then the rules for scans were replaced. A second record with no checks says what a newer build is made of, and the advisory feed has since fallen more than a week behind.",
+   "steps": [
+     {"scan": 44, "commit": "1fe08bd", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|react|19.0.0", "npm|next|15.1.3"]},
+     {"record": 46, "policy": 2, "parts": ["resolved|image|web-shop|2.14.0", "installed|npm|react|19.0.0", "installed|toolchain|pnpm|9.15.2"], "checks": {"image.signature": ["pass", 90, "resolved|image|web-shop"], "a11y.audit": ["pass", 60, "installed|npm|react"], "lockfile.frozen": ["pass", 14, "installed|toolchain|pnpm"]}},
+     {"scan": 5, "commit": "1fe08bd", "rules": "R1", "grave": 0, "whole": false, "packages": ["npm|react|19.0.0"]},
+     {"rules": "R4"},
+     {"record": 3, "policy": 2, "parts": ["resolved|image|web-shop|2.15.0", "installed|npm|react|19.0.0", "installed|toolchain|pnpm|9.15.2"], "checks": {}},
+     {"feed": "old"}
+   ],
+   "truth": {"scan.code": "recheck", "scan.dependencies": "recheck", "image.signature": "recheck", "a11y.audit": "unknown", "lockfile.frozen": "current"}},
+  {"id": "c9", "story": "A contractor's repository was scanned two hours ago, and a month-old build record exists beside it. Access was ended, restored, and ended once more after a push to the branch.",
+   "steps": [
+     {"record": 800, "parts": ["installed|toolchain|terraform|1.10.3", "resolved|source|infra-modules|12.0.4"], "checks": {"plan.drift": ["pass", 14, "installed|toolchain|terraform"], "module.pinning": ["fail", 120, "resolved|source|infra-modules"]}},
+     {"access": "ended"},
+     {"access": "restored"},
+     {"scan": 2, "commit": "d85a1c7", "rules": "R1", "grave": 0, "whole": true, "packages": ["go|github.com/hashicorp/hcl|2.23.0"]},
+     {"branch": "6e02fb3"},
+     {"access": "ended"}
+   ],
+   "truth": {"plan.drift": "unknown", "module.pinning": "unknown", "scan.code": "unknown", "scan.dependencies": "unknown"}}
+]}

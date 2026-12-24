@@ -50,9 +50,9 @@ const adrNumbers = [...decisions.matchAll(/^## ADR-(\d{3}) —/gm)].map(match =>
  * ADR-119 Domains & sites and Neural's two experiences; ADR-120 a scan's keyed credential names;
  * ADR-121 the public site prober, in no deployment; ADR-122 a site read on its own; ADR-123 a repository scanned on its own;
  * ADR-124 a workspace's activity followed as it is recorded; ADR-125 a dependency judged again when what is known of it changes;
- * ADR-126 a new database made by one baseline.
+ * ADR-126 a new database made by one baseline; ADR-127 an earlier result asked about again when what it rests on changes.
  */
-const ADR_COUNT = 126;
+const ADR_COUNT = 127;
 assert.strictEqual(adrNumbers.length, ADR_COUNT);
 assert.deepStrictEqual(adrNumbers, Array.from({ length: ADR_COUNT }, (_, index) => index + 1));
 assert(decisions.includes('## ADR-086 — GitHub-only product and golden qualification'));

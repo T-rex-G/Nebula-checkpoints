@@ -25,7 +25,10 @@
  * a move no push told of is found by a look; a push taken just before the
  * plane is killed is scanned once it is started again. An operator's local
  * file of advisories changes, and what is said of the packages the last scan
- * listed changes with it, with no scan made (ADR-125). Both accounts follow
+ * listed changes with it, with no scan made (ADR-125). A record of this
+ * repository's own build is added, an advisory recalls the results that rest
+ * on its runtime and no other, and the patched build brings them back, with
+ * the plane killed in between (ADR-127). Both accounts follow
  * the activity through all of it (ADR-124): each is told of every record of
  * its own workspace and of no other, and a session ended ends its stream. A signed delivery
  * through the server's webhook narrows the installation; an unsigned one
@@ -54,6 +57,7 @@ const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
 const { serverEntry } = require('../../test/helpers/server-entry');
 const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-change.cjs');
+const { followAssurance } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
 
@@ -622,9 +626,9 @@ async function main() {
     assert(activity.body.events.every(one => (one.stage === 'triage') === (one.findingId !== null)), 'only a decision names a finding');
     assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
     /* The record's own id, for a scan's steps its commit and the stage it had reached (043), for a result what it changed (ADR-124), for a decision its finding (045): none names a principal or a connection. */
-    const EVENT_KEYS = ['actor', 'advisories', 'assetId', 'at', 'change', 'commit', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
+    const EVENT_KEYS = ['actor', 'advisories', 'assetId', 'at', 'change', 'claims', 'commit', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
-      'an event carries exactly its thirteen fields: no principal, correlation or connection id leaves the plane');
+      'an event carries exactly these fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
     assert.equal(theirActivity.status, 200);
     assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');
@@ -892,6 +896,12 @@ async function main() {
     await openShell(packages, shell, owner.state);
     const lags = await followAdvisories({ file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
     console.log(`slice advisory change: ${JSON.stringify({ changes: lags.length, inPlaceToJudgedMs: lags.map(one => one.judged), inPlaceToSeenMs: lags.map(one => one.seen) })}`);
+
+    /* 8. An earlier result, asked about again when what it rests on changes (ADR-127). */
+    const recall = await followAssurance({
+      file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', page: packages, eventually, query: rowsOf, restart, accessible, shoot
+    });
+    console.log(`slice earlier results: ${JSON.stringify(recall)}`);
     await packages.close();
 
     if (MEASURE) {
@@ -984,7 +994,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

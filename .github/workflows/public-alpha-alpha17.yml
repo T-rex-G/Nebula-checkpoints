@@ -354,15 +354,15 @@ jobs:
       # source parent and commit, candidate digest, authorized jobs, and a hash
       # of each target's exact shape.
       #
-      # What a self-signed envelope cannot carry is WHO approved, and on this
-      # repository nothing else carries it either. Required reviewers are an
-      # environment protection rule, and GitHub offers protection rules on a
-      # private repository only to paid plans; this one is private on a
-      # personal free account, so the environment scopes the live credentials
-      # away from this job and away from pull requests, but it approves
-      # nothing. What gates a live dispatch today is write access to this
-      # private repository and nothing more. Said plainly, because a gate
-      # described as approval that is not one is worse than no gate at all.
+      # What a self-signed envelope cannot carry is WHO approved, and nothing
+      # in this file carries it either. The environment scopes the live
+      # credentials away from this job and away from pull requests. It asks for
+      # approval only if the owner has set required reviewers on it, which
+      # GitHub offers a public repository, as this one is, on every plan.
+      # Without them, what gates a live dispatch is write access to this
+      # repository and nothing more, and its logs are public. Said plainly,
+      # because a gate described as approval that is not one is worse than no
+      # gate at all.
       - name: Mint and verify this run's activation envelope
         id: authorize
         shell: bash

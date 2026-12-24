@@ -934,13 +934,10 @@ password-database path rules reported as SCR-001) is recorded, measured and not 
 
 ### 13.9 Hosted findings adjudicated (verdicts only)
 The owner's hosted scans were read at the exact scanned commits, as data; no target code was run and no source is
-quoted here. `Form-Atlas-Atelier`: SEC-002 is a false positive (a sandboxed frame rendering the project's own static
-content); both SEC-022 findings are false positives (the flagged check is a correct containment guard, in a
-developer-run test server bound to loopback); HYG-003 is an accepted risk to confirm (a vendored reference copy that is
-never installed); HYG-009 is substantially true (no CI and one manually run check). Two engine observations follow: the
-SEC-022 wording should say a check *may* guard the value, a wording change only; HYG-003 and HYG-009 feed the 3.0.1
-candidate. `Polymarket-bot` (SEC-022) and `nebulavisory-website` (one oversize exclusion) were not adjudicated: this
-session was not given access to them.
+quoted here. They are of repositories that are not this one, so neither the names nor the verdicts are kept in a public
+file. (Until 24 December they were. The owner has been told.) Two engine observations follow: one rule's wording should
+say that a check *may* guard the value, a wording change only; and HYG-003 and HYG-009 feed the 3.0.1 candidate. Two of
+the repositories were not read: this session was not given access to them.
 
 ### 13.10 Reviews, tests and qualification
 - **Independent reviews.** An early read-only review of the new backend raised 13 findings, each confirmed by a
@@ -984,7 +981,7 @@ session was not given access to them.
 4. Approve or decline Uranus 3.0.1 (`URANUS_3.0.1_CANDIDATE.md`).
 5. Choose the envelope: the free 512 MiB instance scans `d7191f85` and says its analysis was limited by memory; a full
    analysis of it needs about 1 GiB (13.2).
-6. Grant this work read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should be
+6. Grant this work read access to the two repositories that were not read, if their hosted findings should be
    adjudicated (13.9).
 
 ## 14. Continuation: the unified security platform (21 December 2026)
@@ -1101,7 +1098,7 @@ These replaced the list in 13.11, and 15.10 replaces them.
 5. **CI policy.** Approve or decline each proposal of `CI_PROPOSALS.md` on its own.
 6. **Public site checks.** Approve or decline building the public resolver and client, with its own scope and environment.
    Until then a production deployment registers sites and reads none.
-7. **Hosted findings.** Grant read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should
+7. **Hosted findings.** Grant read access to the two repositories that were not read, if their hosted findings should
    be adjudicated (13.9).
 8. **Acceptance** of pull request #92, and its merge.
 
@@ -1439,7 +1436,8 @@ restore replaced the original; through the provider's pooler the backup's lock h
 whole dump unencrypted; the grants were to be run on the source; and no list named the secrets the rows were written
 under. All are corrected, and tests hold them (`663bdadb`).
 
-**In three groups, each a separate yes.** Their identifiers are given to the owner apart from this public file.
+**In three groups, each a separate yes.** The restored copy's identifiers, the backup's and the keys' are given to the
+owner apart from this public file. The development project's own stands in 5.5; none of them is a credential.
 
 | | What it does | State |
 |---|---|---|
@@ -1508,16 +1506,22 @@ again, and GitHub is connected again. It needs one approval, the deployment's. N
 1. **A service of its own. The old one is never resumed.** The platform applies saved settings only with a deploy
    (`render.com/docs/configure-environment-variables`), so a resumed service first starts the old build, with its Node.js,
    on the addresses it had. The earlier order made that harmless by migrating the database under it. Now that database
-   stays at 042, and would serve it. So: a new service from `deploy/genesis/Dockerfile`, with automatic deploys off. Its
-   address is new at the identity provider and in the GitHub App (setup, callback and webhook).
+   stays at 042, and would serve it. So: a new service from `deploy/genesis/Dockerfile`, with automatic deploys off, and
+   not from `render.yaml`, which makes the earlier profile. Creating it starts a deploy even so (5.5): enter no address or
+   secret yet, and suspend it at once. Its address is new at the identity provider and in the GitHub App (setup, callback
+   and webhook).
 2. **The database**, by [DEPLOY_RENDER_NEON](../../operations/DEPLOY_RENDER_NEON.md), "A database made from nothing": a new
    project, not a branch; the roles, made in SQL; a backup of the empty database; the migrations; the three roles'
    statements; the check. It takes a machine that can open a connection to the provider. The schema and the roles were
    made there once, on 24 December, in an empty database since removed (16.8).
-3. **The settings.** The three addresses with `sslmode=verify-full`; `NV_SCAN_RULESET_DIGEST` at `fe842418…`; a new session
-   secret, and a new credential for the site: the old one ends on 30 December. The credential pass, dependency lookups and
-   site checks stay off.
-4. **Deploy** the commit whose qualification the pull request names, by its SHA.
+3. **The settings.** A new service inherits none: all of 5.3's "Secrets" list, the GitHub step's among them. The ones that
+   bite: the three database addresses on the **direct host**, never the `-pooler` one, with `sslmode=verify-full` (the plane
+   asks for its search path as it connects, a pooler drops that, and the plane then refuses to start);
+   `NV_DATABASE_MIGRATION_MODE=verify`, for unset it is `apply`, which the runtime role may not do;
+   `NV_PUBLIC_ORIGIN` and `NV_CLERK_AUTHORIZED_PARTIES` at the new address; `NV_SCAN_RULESET_DIGEST` at `fe842418…`; new
+   values for `SESSION_SECRET`, `NV_SNAPSHOT_SIGNING_KEY_ID` and `NV_SNAPSHOT_SIGNING_SECRET`; and a new credential for the
+   site, for the old one ends on 30 December. The credential pass, dependency lookups and site checks stay off.
+4. **Resume it and deploy** the commit whose qualification the pull request names, by its SHA.
 5. With the site's credential, read `/readyz`, which must answer 200 with the database `connected` and name 055 (a 503 names
    it too, and proves nothing), and `/api/version`, whose `servedAssetsSha256` must be the
    qualified build's, `81fe45bbd669bccf31e86414ee4428cae1663de856a49d84b41057cd6a6c48ea`: the image and a checkout make the
@@ -1526,7 +1530,10 @@ again, and GitHub is connected again. It needs one approval, the deployment's. N
    and the build's log shows it. Anything else: suspend, keep what it said, and do not try again in a loop.
    If the host refuses because a secret file may be read by others, leave `NV_NATIVE_ASSETS_DATABASE_URL` and
    `NV_NATIVE_ASSETS_SERVES` out: accounts work while the files are put right, and no worker runs.
-6. Then the owner's own walk through the workspace, on a computer and on the iPhone.
+6. Point the identity key monitor at it, or nobody compares the keys it trusts: `NV_KEY_MONITOR_TARGET` and a new
+   `monitor` credential, and `NV_KEY_MONITOR_SUSPENDED_UNTIL` removed
+   ([DEPLOY_RENDER_NEON](../../operations/DEPLOY_RENDER_NEON.md), "Identity key monitor"). Run it once by hand.
+7. Then the owner's own walk through the workspace, on a computer and on the iPhone.
 
 **The way back** is to suspend the new service. Nothing older was touched.
 
@@ -1606,10 +1613,18 @@ of 16.6, as first written, would have been refused at the migration.
 **One approval: the merge** of pull request #92 into `main`, as the development baseline. It deploys nothing: every service
 of this project has automatic deploys off, and the only one that follows `main` is suspended (read on 24 December). Two
 things start with it: the daily audit (16.2), and `main`'s own CI. Merge it with a merge commit: this record names commits
-of the branch, and a squash would leave them on no branch but this one.
+of the branch, and a squash would leave them on no branch but this one. A merge commit also carries the branch's history,
+and in it the older text of 13.9.
+
+**Once, after the merge, on GitHub:** Actions, Self-audit, Disable workflow and then Enable workflow, so that the notice of
+a failed run comes to the owner ([SELF_AUDIT](../../operations/SELF_AUDIT.md)); then run it once by hand. The other daily
+job, the identity key monitor, was on `main` before. It passes as "suspended" until 14 January 2027, by a variable, and
+fails every day after that unless there is a service to watch by then, the variable is moved, or the job is disabled.
 
 After it, each with an approval of its own: the deployment of 16.6, then the walk on the iPhone. The other decisions of
-15.10 stand as they are, but its first two: the recovery is done, and the deployment is now 16.6's. Keep the encrypted log
+15.10 stand as they are, but three: the first, for the recovery is done; the second, for the deployment is now 16.6's; and
+the seventh, for the merge no longer waits for the deployed build. NX-7 starts on the owner's word after the merge, and the
+consolidation of its backlog, items 8 and 9, comes before it. Keep the encrypted log
 file and the encrypted fallback with your backups, one copy off the phone. The provider also holds one snapshot of the
 source since 23 December, which you approved. The connector that read the platform's logs can also change things there. It
 was used to read only, and can be disconnected now. So can the key for the recovery project.
@@ -1622,7 +1637,7 @@ was used to read only, and can be disconnected now. So can the key for the recov
 | G2 Code security | **PASS** in isolation; on the real provider **NOT SHOWN** | GitHub was a simulator. The owner: the deployment |
 | G3 Domains and sites | **PASS** on loopback; public checks **DISABLED** | In no image, and refused at start. The owner: a target, dates and limits |
 | G4 Product | **PASS** on desktop and phone sizes; the owner's iPhone **NOT SHOWN** | The owner: after the deployment |
-| G5 Operations | Local recovery **PASS**, with the images themselves; the hosted backup and restore **done and compared by the owner**, and the copy read there on 24 December (16.4); a database made from nothing on the provider **PASS** for its schema and roles; any release running on a hosted database since 22 December **NOT SHOWN**; the VPS **NOT APPLICABLE** until there is one | The owner: the deployment |
+| G5 Operations | Local recovery **PASS**, the earlier release from its checkout; the upgrade **PASS** with both images; the hosted backup and restore **done and compared by the owner**, and the copy read there on 24 December (16.4); a database made from nothing on the provider **PASS** for its schema and roles; any release running on a hosted database since 22 December **NOT SHOWN**; the VPS **NOT APPLICABLE** until there is one | The owner: the deployment |
 | G6 Release | The local gate **PASS** (16.8); CI on the pushed commit is reported in the pull request | The four live and hosted jobs of alpha.17 are skipped, which is not a pass |
 | G7 Acceptance | **The merge waits for the owner**; acceptance as a hosted product is **NOT SHOWN** | The owner: 16.9 |
 
@@ -1637,7 +1652,8 @@ None of this is a pass, and none is waived. What is nearest to it is said, so th
 |---|---|---|
 | This release's image built and started by the hosting platform, in its memory, behind its proxy | The same Dockerfile built and run here, read-only and in 512 MB. A large repository came to 95 % of that in 13.2: its trace was cut, and the scan said so | The deployment. One CPU and 1 GiB analyse it whole (15.10) |
 | This release's server and plane on a connection to the hosted database: TLS with `verify-full`, how the password is proven, a compute that wakes from idle, a pooler | Its schema, roles and checks on that provider, over HTTPS (16.8); the whole path on local PostgreSQL 17.12, the provider's version; the build that was live until 22 December, which ran there at 042 | The deployment |
-| `alpha-db.js` of this release against the provider: backup, migrate, restore | The same commands on local PostgreSQL 17 and in the VPS profile; the owner's own backup and restore, with other tools | Step 2 of 16.6 |
+| `alpha-db.js backup` and `migrate` of this release against the provider | The same commands on local PostgreSQL 17 and in the VPS profile | Step 2 of 16.6 |
+| `alpha-db.js restore` against the provider, and its check of who owns the target | On local PostgreSQL 17 with that check replaced; the owner's own backup and restore, with other tools | A restore into another project by runbook 07. No step of 16.6 does it |
 | Migrations 043 to 055 over real rows | Both images on synthetic rows; no real row that a new rule would refuse | Only if rows of 042 are ever wanted |
 | The patched fallback on the restored copy | Its checks, asked there as its three roles; the image on synthetic rows | Decided against (16.4) |
 | The real GitHub: installing, connecting, a signed delivery, reading a repository, scanning it | A simulator. The build that was live did connect and scan there, from 20 December | The deployment |

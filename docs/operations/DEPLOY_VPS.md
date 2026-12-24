@@ -482,8 +482,9 @@ later: the app's entrypoint refuses to start while anybody but root may open a f
 `secrets/env/`. Run `docker compose up -d app-net`: step 6 runs the app in `app-net`'s
 network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8, without the
 `GRANT` that begins step 4: there is no older plane to keep out, and the table it names is
-only made by the migration (step 5 grants it). The backup
-in step 3 is of the empty database, and the gate asks for it all the same: its schema
+only made by the migration (step 5 grants it). Of step 3 take the `alpha-db.js` backup
+alone: `nv-backup` comes with §5, and there is nothing to go back to yet. The backup
+is of the empty database, and the gate asks for it all the same: its schema
 version reads `000_empty`. A database that holds tables but no recorded migration is
 refused.
 

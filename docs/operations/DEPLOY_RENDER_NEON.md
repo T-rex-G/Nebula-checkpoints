@@ -202,10 +202,20 @@ GitHub again. It is the owner's decision, like a migration.
    `neon_superuser`: the check and the native plane refuse one. Neon refuses
    `\password` too. Give each a generated password in its `CREATE ROLE`, then
    reset it in the console, so that the one in use was in no statement.
+   `PGSSLROOTCERT` is the machine's own list of authorities here, such as
+   `/etc/ssl/certs/ca-certificates.crt`, and not the VPS's `pg-ca.crt`: without
+   it `pg_dump` cannot check Neon's certificate, and the tool says only that it
+   failed.
 3. Give the release a service of its own, and leave the one that ran before
    suspended. Render applies saved settings only with a deploy, so a service
    that is resumed first starts its last build on the addresses it had. The old
-   database is still that build's, and would serve it.
+   database is still that build's, and would serve it. The service is made from
+   `deploy/genesis/Dockerfile` and not from the Blueprint of section 2, which
+   makes the earlier profile. The order and the settings are in
+   [NX6 16.6](../architecture/mission/NX6_GENESIS.md).
+4. All three of its database addresses name the direct host. The native plane
+   asks for its search path as it connects, a pooler drops that, and the plane
+   then refuses to start.
 
 ### Migration 034 and the identity directory
 
@@ -358,7 +368,8 @@ schema, so it does not rest on the grants alone.
    role's own settings: the owner may, having created the role in step 1.
    (`statements` prints the same as JSON, for a program to read.)
 3. Give the service the runtime role's address as `DATABASE_URL`, and deploy.
-4. `DATABASE_URL=<the service's own> node scripts/db-role-grants.js check`
+4. `DATABASE_URL=<the service's own, on the direct host> node scripts/db-role-grants.js check`
+   (a session that a pooler kept from before still has the settings it had then)
    exits 0 when the credential may do nothing the runtime role must not, lacks
    nothing the service needs, and has the role's settings. It names each
    difference otherwise.

@@ -14,8 +14,9 @@ and optional configured GitHub App connections. GitLab and Gitea connections
 are removed. Old connections are invalidated locally without contacting their
 former provider; revoke their remote credentials in that provider's settings.
 Historical delivery notes below do not advertise current provider support.
-This candidate remains pending review and qualification; the PR is left open
-for another AI review and must not be merged by this change.
+This is the development baseline. It is not deployed anywhere, and what it has
+not shown on a host is listed in the
+[NX-6 record](docs/architecture/mission/NX6_GENESIS.md), section 16.11.
 
 For repository audits, Exposure findings, and the optional desktop/mobile website
 audit, see the [audit platform guide](docs/operations/AUDIT_PLATFORM.md). It explains
@@ -436,6 +437,13 @@ Five operational views are included:
 See `NEURAL_COMMAND_CENTER.md` for the complete behavior.
 
 ## Deploy on Render Free with your existing Neon database
+
+**This is the earlier profile, and it is not to be deployed now.** It signs in with
+GitHub, serves no connected workspace, and has gaps to close first
+([NX7_HANDOFF](docs/architecture/mission/NX7_HANDOFF.md), backlog 7). A deployment
+of the present product is made from `deploy/genesis/Dockerfile`, on a database of its
+own, in the order of the [NX-6 record](docs/architecture/mission/NX6_GENESIS.md),
+section 16.6.
 
 1. Put the project files at the root of a private GitHub repository.
 2. In Render, create or update a Blueprint from that repository.

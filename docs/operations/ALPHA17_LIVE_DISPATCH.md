@@ -5,9 +5,11 @@ job in `.github/workflows/public-alpha-alpha17.yml`. Hosted Render/Neon,
 independent review, manual accessibility and final release gates remain
 separate requirements. Removing other providers does not close any of them.
 
-This guide is an operator procedure, not authorization to dispatch. The current
-PR must remain open and unmerged for another AI review. A later live run needs
-an explicit instruction covering the reviewed candidate and disposable targets.
+This guide is an operator procedure, not authorization to dispatch. A live run
+needs an explicit instruction covering the reviewed candidate and disposable
+targets. Before one, set required reviewers on the environment
+`alpha17-live-qualification` (Settings, Environments): without them, write access
+to this public repository is all that stands before its credentials.
 
 Historical runs, including the September provider runs, qualify only their own
 candidate bytes. They do not qualify this PR. See the

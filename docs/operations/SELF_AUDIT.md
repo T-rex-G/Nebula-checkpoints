@@ -10,15 +10,15 @@ nothing asked about Node. CI asks now, on every push (`scripts/audit-production.
 `cargo deny`). An advisory that appears while nothing is pushed would still be seen by nobody
 until the next push, and that is what this is for.
 
-## State, 23 December 2026
+## State, 24 December 2026
 
-- **The daily run is prepared and does not run.** `.github/workflows/self-audit.yml` is on the
-  NX-6 branch. GitHub runs a schedule from the default branch only, so nothing asks daily
-  until the owner approves item 6 of [CI_PROPOSALS.md](../architecture/mission/CI_PROPOSALS.md)
-  and the file is on `main`.
-- **Until then: by hand**, by the owner or an operator they name, at least every two days
-  while anything is deployed, and always just before a deployment. While the development
-  service is suspended, once a week is enough.
+- **The daily run starts when this file is on `main`**, and not before: GitHub runs a schedule
+  (`.github/workflows/self-audit.yml`) from the default branch only. Merging pull request #92 is
+  the owner's approval of item 6 of
+  [CI_PROPOSALS.md](../architecture/mission/CI_PROPOSALS.md). No scheduled run is recorded here yet.
+- **By hand as well**, by the owner or an operator they name: always just before a deployment,
+  and, until a scheduled run and its notice have been seen, at least every two days while anything
+  is deployed. While nothing is, once a week is enough.
 - **Last run by hand:** 23 December 2026, 11:42 UTC, from the NX-6 branch. Exit 0: nothing
   blocking for Node 26.15.1, the npm packages (12 moderate, all in development tools) and the
   Rust crates. The six components under "Unknown" below were not asked about.

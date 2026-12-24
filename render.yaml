@@ -1,3 +1,6 @@
+# The earlier profile, which signs in with GitHub. It is not to be deployed now:
+# the present product is made from deploy/genesis/Dockerfile, in the order of
+# docs/architecture/mission/NX6_GENESIS.md, section 16.6.
 services:
   - type: web
     name: nebulaverse-x-public-alpha

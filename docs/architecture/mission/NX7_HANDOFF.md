@@ -2,7 +2,8 @@
 
 Status: notes only. NX-7 has not started. It starts on the owner's word after NX-6 is merged
 ([NX6 §16.9](NX6_GENESIS.md)), with a scope and a safety qualification of its own. What NX-6 has
-not shown where it is hosted (its §16.11) stays open until then and is not closed by the merge. Nothing
+not shown where it is hosted stays open until each is shown as its §16.11 says: neither the merge
+nor the start of NX-7 closes it. Nothing
 here is a dependency, a permission to reach a target, or a feature of this release.
 
 ## Research register
@@ -223,13 +224,18 @@ In the order that looks useful. None is promised.
      CODEOWNERS file or a protection rule can take long, and TypeScript and Rust have to change
      together; its code audit reads waiver lines with no bound; and a body is read up to 30 MB.
      All three are closed where accounts sign in;
+   - *before the site opens:* the server writes no line for a webhook delivery, nor for a request
+     refused late in a minute, and no record says which revision runs. That is what left two hours of
+     18 December unexplained (NX6 16.3);
    - *before customers:* many networks sending whole webhook bodies at once can keep the provider's
      deliveries out, which is for the platform's edge; and on the VPS profile nobody has tested
      what address the app sees for a visitor over IPv6.
 8. **Consolidation, before new milestones build on it.** The cleanup set aside by the owner on
    23 December, each a small pull request of its own once NX-6 is merged: the earlier frontend; the 177 routes refused where accounts sign in, and their
    handlers; the image's broad copy of the checkout; the generated documents that still name NX-3;
-   and the tests and packaging that only hold the earlier implementation in place.
+   the README's inventory of the earlier profile; and the tests and packaging that only hold the
+   earlier implementation in place. With the first change of the browser's build: the sign-in page
+   still says that no integration is connected and that accounts are synthetic, on a wide screen.
 9. **One baseline for the database, and fewer migrations** (asked for by the owner on 24 December).
    It belongs to the same consolidation, comes after the routes and tables of item 8 are decided, and
    before new migrations pile up. A database made from nothing runs 55 files today, and some only take
@@ -241,11 +247,14 @@ In the order that looks useful. None is promised.
      reading: the catalogs of a database made each way are equal, line for line, and so are the rows
      the migrations themselves put in. On 24 December such a comparison of two databases was 2,653
      lines ([NX6_GENESIS](NX6_GENESIS.md) 16.8).
-   - *The record:* the runner, the server's readiness and the native plane each hold every
-     migration's id and checksum. A database made by the baseline has to say so, one with all 55 is
-     accepted as the same or refused by name, and nothing guesses.
-   - *What reads the files as they are:* tests that build the list of tables from them, a backup's
-     `schemaVersion`, the restore's check of its own release, and the runbooks.
+   - *The record:* the runner and the server's readiness read every migration's id and checksum from
+     the files. The native plane holds the newest id and one digest over all of them, so it accepts one
+     record only and cannot say what differs. A database made by the baseline has to say so, and each
+     of the three has to accept it, and one with all 55, on purpose. Nothing guesses.
+   - *What reads the files as they are:* the tests that build the list of tables from them, or open
+     one by its name; `scripts/verify.js`; the recovery rehearsal, which needs 001 to 042; and a
+     restore, which refuses a backup whose `schemaVersion` this release has no file for. So every
+     backup taken before the baseline needs a release from before it.
    - *Tables nobody writes any more* leave in a migration of their own, after a backup, and never
      inside the baseline.
 

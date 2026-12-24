@@ -6761,7 +6761,7 @@
       "state": "operator tool",
       "switch": "An operator runs it: runbooks 06 and 07",
       "record": "NX6_GENESIS.md 15.5 and 16.4. CI runs the rehearsal without the earlier release, which is run here",
-      "missing": { "kind": "authority", "what": "This tool itself against the hosted database. The owner's backup and restore of 23 December were made with other tools", "owner": "repository owner", "gate": "G5, NX6_GENESIS.md 16.6 and 16.11" }
+      "missing": { "kind": "authority", "what": "This tool itself against the hosted database. The owner's backup and restore of 23 December were made with other tools", "owner": "repository owner", "gate": "G5, NX6_GENESIS.md 16.11" }
     },
     {
       "id": "current.corona-customer-restore",

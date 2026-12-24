@@ -390,7 +390,7 @@ const ROOM: &str = "WITH mine AS (
        WHERE s.asset_id = $2::uuid AND s.trigger <> 'person' AND s.requested_at > k.at - interval '1 day'
        ORDER BY s.requested_at DESC OFFSET $6 - 1 LIMIT 1)) AS others,
      CASE WHEN files.charged > 0 AND files.charged + (SELECT likely FROM expected WHERE asset_id = $2::uuid) > $7
-            OR EXISTS (SELECT 1 FROM mine JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id JOIN nv_asset_watches o ON o.asset_id = r.asset_id
+            OR $9 AND EXISTS (SELECT 1 FROM mine JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id JOIN nv_asset_watches o ON o.asset_id = r.asset_id
                         WHERE o.asset_id <> $2::uuid AND o.ended_at IS NULL AND o.paused_at IS NULL AND o.expires_at > k.at
                           AND o.files_wait_since < k.at - interval '1 hour' AND o.files_wait_since < COALESCE(mine.files_wait_since, k.at))
           THEN k.at + CASE WHEN files.live THEN interval '1 minute' ELSE interval '10 minutes' END END AS files
@@ -400,11 +400,14 @@ const ROOM: &str = "WITH mine AS (
      FROM bounds";
 
 /// The instant [`ROOM`] gives, when it is still to come, and whether it is the
-/// connection's files alone that are waited for.
+/// connection's files alone that are waited for. `turns`: whether one that has
+/// waited longer goes first, which is asked as a look begins; its turn is not
+/// taken from it again as it settles.
 async fn full_until(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: &str,
+    turns: bool,
 ) -> Result<Option<(Instant, bool)>, sqlx::Error> {
     let row = sqlx::query(ROOM)
         .bind(workspace)
@@ -415,6 +418,7 @@ async fn full_until(
         .bind(AUTOMATIC_PER_DAY)
         .bind(FILES_PER_HOUR)
         .bind(FILES_UNKNOWN)
+        .bind(turns)
         .fetch_one(&mut *c)
         .await?;
     let (now, for_files): (i64, bool) = (row.try_get("now")?, row.try_get("for_files")?);
@@ -1314,7 +1318,7 @@ impl AssetStore {
                 } else {
                     Trigger::CatchUp
                 };
-                if let Some((until, for_files)) = full_until(c, w, a).await? {
+                if let Some((until, for_files)) = full_until(c, w, a, true).await? {
                     sqlx::query(
                         "UPDATE nv_asset_watches SET last_outcome = 'no_room', settled_at = COALESCE(look_until, settled_at), look_digest = NULL, look_until = NULL,
                                 files_wait_since = CASE WHEN $3 THEN COALESCE(files_wait_since, clock_timestamp()) END,
@@ -1421,7 +1425,7 @@ impl AssetStore {
                     decide(look.trigger, known(c, &look, &head.sha, &offer).await?)
                 };
                 let decision = match decision {
-                    Decision::Scan if full_until(c, w, a).await?.is_some() => Decision::Later("no_room"),
+                    Decision::Scan if full_until(c, w, a, false).await?.is_some() => Decision::Later("no_room"),
                     other => other,
                 };
                 let (settled, outcome, scan) = match decision {

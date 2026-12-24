@@ -432,7 +432,8 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         Err(response) => return response,
     };
     // The default branch's commit is pinned here: every read of the scan is of it.
-    let (found, _, pin) = match pinned(&assets, &who, &asset, found, &correlation).await {
+    let asked = std::time::Instant::now();
+    let (found, branch, pin) = match pinned(&assets, &who, &asset, found, &correlation).await {
         Ok(pinned) => pinned,
         Err(response) => return response,
     };
@@ -441,7 +442,9 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         authority_id: &found.grant.authority_id,
         authority_epoch: found.grant.epoch,
         idempotency_key: &key,
+        branch: &branch,
         commit_sha: pin.revision(),
+        asked,
         engine_version: ENGINE_VERSION,
         ruleset: RULESET,
         budget: Budget::DEFAULT,

@@ -8,8 +8,9 @@
 -- evidence, and what it rested on, which nothing changes; and whether it still
 -- stands, with every reason and every change of that kept.
 --
--- Additive: nine tables, their indexes and policies, three columns of the audit
--- and one of the feed. No row or earlier object changes.
+-- Additive: nine tables, their indexes and policies, three columns of the audit,
+-- one of the feed, and an index of the pushes. No earlier object changes, and of
+-- the rows only where a repository's branch was last found, from its last scan.
 
 -- 1. A qualification record: what the owner of a repository says was checked of
 -- one build of it, and what the build was made of. It is taken whole, as it was
@@ -206,6 +207,18 @@ ALTER TABLE nv_asset_audit
   ADD COLUMN claims_recalled integer CHECK (claims_recalled >= 0),
   ADD COLUMN claims_restored integer CHECK (claims_restored >= 0),
   ADD COLUMN claims_changed integer CHECK (claims_changed >= 1);
+
+-- Where a branch is, is what GitHub last said of it, as of when it was asked
+-- (053): from this version on whoever asks, a request for a scan among them.
+-- Until then such a request kept its answer in its scan alone, so that is where
+-- the answer of the latest one is taken from. A push that was received since
+-- leaves it open, whatever became of the push, and those are found by their
+-- repository.
+UPDATE nv_asset_repositories r
+   SET head_branch = r.default_branch, head_sha = last.commit_sha, head_checked_at = last.requested_at
+  FROM (SELECT DISTINCT ON (asset_id) asset_id, commit_sha, requested_at FROM nv_code_scans ORDER BY asset_id, requested_at DESC, scan_id) last
+ WHERE last.asset_id = r.asset_id AND (r.head_checked_at IS NULL OR r.head_checked_at < last.requested_at);
+CREATE INDEX nv_asset_events_asset_idx ON nv_asset_events(asset_id, received_at);
 
 -- The rules are the deployment's and nobody's in particular. Who may read the
 -- rest is asked once per statement, as 054 has it; who may write it is asked

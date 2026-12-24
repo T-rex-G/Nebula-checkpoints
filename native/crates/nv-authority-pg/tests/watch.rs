@@ -425,7 +425,9 @@ impl World {
             authority_id: &offer.authority_id,
             authority_epoch: offer.authority_epoch,
             idempotency_key: "a-person-asked",
+            branch: "main",
             commit_sha: &commit,
+            asked: std::time::Instant::now(),
             engine_version: "3.0.0",
             ruleset: "uranus-3.0.0",
             budget: Budget::DEFAULT,
@@ -802,7 +804,8 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     }
     world.pause(paused, true).await?.map_err(fail)?;
     for asset in [asset, paused] {
-        assert_eq!(review(asset, NOW).await?, (1, 0));
+        // What it found in the code, and what it found of its packages.
+        assert_eq!(review(asset, NOW).await?, (2, 0));
     }
     assert!(world.due(asset).await?.is_none(), "it was just looked at");
     let next = "SELECT (w.next_look_at = w.not_before)::text FROM nv_asset_watches w WHERE w.asset_id = q.asset";
@@ -857,28 +860,92 @@ async fn a_push_that_nobody_looked_after_leaves_open_what_stood() -> Outcome {
         let review = world.store.review(asset, CORRELATION).await;
         Ok::<_, Failure>(review.map_err(fail)?.map(|one| (one.recalled, one.changed)))
     };
-    let says = "SELECT string_agg(DISTINCT concat_ws(' ', t.state, t.because -> 0 ->> 'why', left(t.because -> 0 ->> 'now', 1)), ', ')
-                  FROM nv_assurance_standings t WHERE t.asset_id = q.asset AND t.state <> 'replaced'";
     world.follow(asset, PUSHES).await?.map_err(fail)?;
     world.scans(asset, 1, 'a').await?;
     world.scan_ends(asset, "succeeded", "published").await?;
     assert_eq!(review().await?, Some((0, 0)));
-    assert_eq!(world.text(says, asset).await?, "current");
+    assert_eq!(world.text(SAID, asset).await?, "current");
 
-    // One that came late and names the commit that was read, and then one that names another.
+    // One that came late and names the commit that was read, then one that names another, and one more that came late.
     assert_eq!(world.push(101, "d-1", 'b', 'a').await?, Taken::Fresh);
     assert_eq!(review().await?, None);
     assert_eq!(world.push(101, "d-2", 'a', 'c').await?, Taken::Fresh);
-    assert_eq!(review().await?, Some((1, 1)));
-    assert_eq!(world.text(says, asset).await?, "unknown push_told c");
+    assert_eq!(review().await?, Some((2, 2)));
+    assert_eq!(world.push(101, "d-3", 'd', 'a').await?, Taken::Fresh);
+    assert_eq!(review().await?, None);
+    assert_eq!(world.text(SAID, asset).await?, "unknown push_told c");
 
     // Looked after, it is where the branch is, and is scanned.
     world.scans(asset, 2, 'c').await?;
     assert_eq!(review().await?, Some((0, 0)));
     assert_eq!(
-        world.text(says, asset).await?,
+        world.text(SAID, asset).await?,
         "requalifying revision_moved c"
     );
+    world.scratch.drop().await
+}
+
+/// What is said of the asset's results, with the gravest reason and the first character of what is there now.
+const SAID: &str = "SELECT string_agg(DISTINCT concat_ws(' ', t.state, t.because -> 0 ->> 'why', left(t.because -> 0 ->> 'now', 1)), ', ')
+                      FROM nv_assurance_standings t WHERE t.asset_id = q.asset AND t.state <> 'replaced'";
+
+/// Where a branch is, is known as of when GitHub was asked, whoever asked and
+/// whatever became of it: what was pushed while it answered is not in the
+/// answer, nor does it go away with the watch it came for.
+#[tokio::test]
+async fn a_branch_is_known_as_of_when_it_was_asked_for() -> Outcome {
+    let begun = std::time::Instant::now();
+    let world = World::new(&[101]).await?;
+    let asset = world.asset(0)?;
+    let said = async || {
+        let review = world.store.review(asset, CORRELATION).await;
+        review.map_err(fail)?;
+        world.text(SAID, asset).await
+    };
+    world.follow(asset, PUSHES).await?.map_err(fail)?;
+    world.push(101, "d-1", 'a', 'b').await?;
+    let look = world.look(asset, 1).await?;
+    world.push(101, "d-2", 'b', 'c').await?;
+    let settled = world.settle(look, asset, 'b').await?;
+    assert!(matches!(settled, Ok(Settled::Scan(_))), "{settled:?}");
+    world.scan_ends(asset, "succeeded", "published").await?;
+    assert_eq!(said().await?, "unknown push_told c");
+    world.unfollow(asset).await?.map_err(fail)?;
+    assert_eq!(said().await?, "unknown push_told c");
+
+    // A person asks for a scan, and while it goes for another: that is answered with the first, and yet GitHub was asked.
+    world.asks(asset, 'c').await?;
+    assert_eq!(said().await?, "requalifying revision_moved c");
+    world.asks(asset, 'd').await?;
+    world.scan_ends(asset, "succeeded", "published").await?;
+    assert_eq!(said().await?, "stale revision_moved d");
+
+    // An answer to a question from before is no news of the branch, however late it comes.
+    let offer = world.offer(asset).await?;
+    let (p, w) = (&world.alice.principal, &world.alice.workspace);
+    let stands = (offer.authority_id.as_str(), offer.authority_epoch);
+    let answers = async |branch: &'static str, letter: char, asked| {
+        let commit = sha(letter);
+        let kept = world
+            .store
+            .record_head(p, w, asset, stands, (branch, &commit), asked);
+        let kept = kept.await.map_err(fail)?.map_err(fail)?;
+        Ok::<_, Failure>((kept.branch, kept.sha.get(..1).map(str::to_owned)))
+    };
+    let at = |branch: &str, letter: &str| (branch.to_owned(), Some(letter.to_owned()));
+    let now = std::time::Instant::now;
+    assert_eq!(answers("main", 'c', now()).await?, at("main", "c"));
+    assert_eq!(said().await?, "current");
+    assert_eq!(answers("main", 'd', begun).await?, at("main", "c"));
+    assert_eq!(said().await?, "current");
+
+    // Another branch is the default one, as a listing of the connection says, and nobody looked there yet.
+    let renamed =
+        "UPDATE nv_asset_repositories SET default_branch = 'develop' WHERE asset_id = $1::uuid";
+    world.sql(renamed, asset).await?;
+    assert_eq!(said().await?, "unknown branch_changed d");
+    assert_eq!(answers("develop", 'c', now()).await?, at("develop", "c"));
+    assert_eq!(said().await?, "current");
     world.scratch.drop().await
 }
 

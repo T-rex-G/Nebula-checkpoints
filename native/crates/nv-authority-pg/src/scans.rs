@@ -19,6 +19,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::assets::{AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised};
+use crate::head::{Asked, keep_head};
 use crate::lookups::{bind_advisories, strand, sweep};
 
 /// What a scan may spend, and how often it may be tried.
@@ -47,7 +48,10 @@ pub struct Admitted<'a> {
     pub authority_id: &'a str,
     pub authority_epoch: u64,
     pub idempotency_key: &'a str,
+    /// The default branch and the commit it is at, as GitHub was asked for this request, and from before it was.
+    pub branch: &'a str,
     pub commit_sha: &'a str,
+    pub asked: std::time::Instant,
     pub engine_version: &'a str,
     pub ruleset: &'a str,
     pub budget: Budget,
@@ -743,7 +747,8 @@ impl AssetStore {
     /// nothing admitted under an authority that has since moved is queued; two
     /// requests at once with one key record one scan. A new scan of a workspace
     /// that has [`LIVE_SCANS_PER_WORKSPACE`] queued or running is refused
-    /// (`QueueFull`), audited, and records nothing.
+    /// (`QueueFull`), audited, and records nothing but where GitHub said that
+    /// the branch is.
     ///
     /// # Errors
     ///
@@ -773,17 +778,28 @@ impl AssetStore {
             admitted.budget,
             correlation.to_owned(),
         );
+        let told = (admitted.branch.to_owned(), admitted.asked);
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (p, w, a, authority, epoch, key, commit, version, ruleset, budget, k) = owned;
+                let (branch, asked) = told;
                 // A request that waited reads an earlier one's scan below, and a
                 // retry is answered with its scan whatever the count.
                 admission(c, &w).await?;
                 let existing = earlier(c, &w, &key, &a).await?;
-                let scan = if let Some((scan, asset)) = existing {
-                    if asset != a {
-                        return Ok(Err(Refused::KeyReused));
-                    }
+                if existing.as_ref().is_some_and(|(_, asset)| *asset != a) {
+                    return Ok(Err(Refused::KeyReused));
+                }
+                // Held until the end, and read below where a scan is recorded: a
+                // revocation or fence that lands meanwhile waits for it, and one
+                // before it is read there.
+                hold_authority(c, &w, &a).await?;
+                // Where GitHub said that the branch is, whatever becomes of the
+                // request: one that is answered with the scan under way, or that
+                // finds no room, has asked all the same.
+                let asked = Asked::Ago(asked.elapsed());
+                keep_head(c, [&w, &a], (&authority, epoch), [&branch, &commit], asked).await?;
+                let scan = if let Some((scan, _)) = existing {
                     scan
                 } else {
                     let live: i64 = sqlx::query_scalar(
@@ -809,10 +825,6 @@ impl AssetStore {
                         .await?;
                         return Ok(Ok(Err(Refused::QueueFull)));
                     }
-                    // Held while the scan is recorded, then read: a revocation or
-                    // fence that lands meanwhile waits for it, and one before it
-                    // is read here.
-                    hold_authority(c, &w, &a).await?;
                     let now = match sqlx::query(AUTHORITY)
                         .bind(&w)
                         .bind(&a)

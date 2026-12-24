@@ -55,6 +55,7 @@ async fn check(
         Ok(Err(refusal)) => return refused(refusal, &correlation),
         Err(_) => return unavailable(&correlation),
     }
+    let asked = std::time::Instant::now();
     let (found, branch, pin) = match pinned(&assets, &who, &asset, found, &correlation).await {
         Ok(pinned) => pinned,
         Err(response) => return response,
@@ -67,6 +68,7 @@ async fn check(
             &asset,
             (&found.grant.authority_id, found.grant.epoch),
             (&branch, pin.revision()),
+            asked,
         )
         .await
     {

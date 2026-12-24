@@ -5,8 +5,12 @@
 //! the branch had moved past the commit a scan read. It is written only while
 //! the authority the question was asked under still stands. Nothing is scanned
 //! because an owner asked; what a followed repository's look finds is kept
-//! here too (`crate::watch`).
+//! here too (`crate::watch`), and so is what a request for a scan was told,
+//! whatever became of the scan (`crate::scans`).
 
+use std::time::Duration;
+
+use nv_authority::session::Instant;
 use serde::Serialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -38,6 +42,58 @@ pub(crate) fn head_of(row: &PgRow) -> Result<Option<Head>, sqlx::Error> {
         sha: row.try_get("head_sha")?,
         checked_at,
     }))
+}
+
+/// When GitHub was asked: at a moment of the database's clock, or this long ago.
+pub(crate) enum Asked {
+    At(Instant),
+    Ago(Duration),
+}
+
+/// Keeps where GitHub said that the default branch is, while the authority it
+/// was asked under stands. It is so as of when it was asked, and not of when it
+/// is written: what was pushed in between is not in the answer. One that was
+/// asked for before the one that is kept changes nothing. Gives what is kept
+/// then, and none where the authority moved.
+pub(crate) async fn keep_head(
+    c: &mut sqlx::PgConnection,
+    [workspace, asset]: [&str; 2],
+    (authority, epoch): (&str, u64),
+    [branch, sha]: [&str; 2],
+    asked: Asked,
+) -> Result<Option<Head>, sqlx::Error> {
+    let beyond = |_| sqlx::Error::Decode("a value fits PostgreSQL's bigint".into());
+    let epoch = i64::try_from(epoch).map_err(beyond)?;
+    let (at, micros) = match asked {
+        Asked::At(at) => ("timestamptz 'epoch' +", at.micros()),
+        Asked::Ago(ago) => (
+            "clock_timestamp() -",
+            i64::try_from(ago.as_micros()).map_err(beyond)?,
+        ),
+    };
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE nv_asset_repositories r
+            SET default_branch = CASE WHEN r.head_checked_at > asked.at THEN r.default_branch ELSE $3 END,
+                head_branch = CASE WHEN r.head_checked_at > asked.at THEN r.head_branch ELSE $3 END,
+                head_sha = CASE WHEN r.head_checked_at > asked.at THEN r.head_sha ELSE $4 END,
+                head_checked_at = greatest(r.head_checked_at, asked.at)
+           FROM (SELECT {at} $7::int8 * interval '1 microsecond' AS at) asked
+          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
+            AND EXISTS (SELECT 1 FROM nv_asset_grants g
+                         WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id
+                           AND g.authority_id = $5::uuid AND g.epoch = $6 AND g.state = 'verified')
+      RETURNING {HEAD_COLUMNS}"
+    )))
+    .bind(workspace)
+    .bind(asset)
+    .bind(branch)
+    .bind(sha)
+    .bind(authority)
+    .bind(epoch)
+    .bind(micros)
+    .fetch_optional(&mut *c)
+    .await?;
+    Ok(row.as_ref().map(head_of).transpose()?.flatten())
 }
 
 impl AssetStore {
@@ -79,7 +135,7 @@ impl AssetStore {
 
     /// Keeps what GitHub answered: which branch is the default one, and the
     /// commit it is at. Only while the authority it was asked under stands at
-    /// the epoch it was asked at.
+    /// the epoch it was asked at. `asked` is from before the question.
     ///
     /// # Errors
     ///
@@ -91,6 +147,7 @@ impl AssetStore {
         asset_id: &str,
         (authority_id, epoch): (&str, u64),
         (branch, sha): (&str, &str),
+        asked: std::time::Instant,
     ) -> Outcome<Head> {
         let (w, a, authority, branch, sha) = (
             workspace.to_owned(),
@@ -106,32 +163,9 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    let epoch = i64::try_from(epoch).map_err(|_| {
-                        sqlx::Error::Decode("an epoch fits PostgreSQL's bigint".into())
-                    })?;
-                    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "UPDATE nv_asset_repositories r
-                            SET default_branch = $3, head_branch = $3, head_sha = $4, head_checked_at = clock_timestamp()
-                          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
-                            AND EXISTS (SELECT 1 FROM nv_asset_grants g
-                                         WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id
-                                           AND g.authority_id = $5::uuid AND g.epoch = $6 AND g.state = 'verified')
-                      RETURNING {HEAD_COLUMNS}"
-                    )))
-                    .bind(&w)
-                    .bind(&a)
-                    .bind(&branch)
-                    .bind(&sha)
-                    .bind(&authority)
-                    .bind(epoch)
-                    .fetch_optional(&mut *c)
-                    .await?;
-                    Ok(row
-                        .as_ref()
-                        .map(head_of)
-                        .transpose()?
-                        .flatten()
-                        .ok_or(Refused::Changed))
+                    let asked = Asked::Ago(asked.elapsed());
+                    let kept = keep_head(c, [&w, &a], (&authority, epoch), [&branch, &sha], asked);
+                    Ok(kept.await?.ok_or(Refused::Changed))
                 })
             },
         )

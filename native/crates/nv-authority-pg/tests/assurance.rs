@@ -22,6 +22,7 @@ use common::{Account, Failure, Outcome};
 /// The rules in force, and others.
 const RULES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OTHERS: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const PACKAGES: &str = "scan.packages";
 
 /// A review that was made: how many it recalled, and how many it gave back.
 type Made = Option<(usize, usize)>;
@@ -210,7 +211,7 @@ impl World {
     }
 
     /// Every claim that nothing took the place of, by key.
-    async fn stands(&self, who: &Account, asset: &str) -> Result<Vec<String>, Failure> {
+    async fn every_one(&self, who: &Account, asset: &str) -> Result<Vec<String>, Failure> {
         let of = self.of(who, asset).await?;
         let mut told: Vec<String> = of
             .claims
@@ -219,6 +220,14 @@ impl World {
             .map(told)
             .collect();
         told.sort();
+        Ok(told)
+    }
+
+    /// The same, but for what a scan found of its packages itself, which goes the way of what it found in the code: that has
+    /// a test of its own.
+    async fn stands(&self, who: &Account, asset: &str) -> Result<Vec<String>, Failure> {
+        let mut told = self.every_one(who, asset).await?;
+        told.retain(|one| !one.starts_with(PACKAGES));
         Ok(told)
     }
 
@@ -245,7 +254,8 @@ impl World {
             "WITH s AS (
                UPDATE nv_code_scans SET requested_at = now() - $3 * interval '1 hour', started_at = now() - $3 * interval '1 hour',
                       claimed_at = now() - $3 * interval '1 hour', finished_at = now() - $3 * interval '1 hour', ruleset_digest = $4
-                WHERE asset_id = $1::uuid AND commit_sha = $2 RETURNING *)
+                WHERE asset_id = $1::uuid AND commit_sha = $2 RETURNING *),
+             told AS (UPDATE nv_asset_repositories SET head_checked_at = now() - $3 * interval '1 hour' WHERE asset_id = $1::uuid)
              INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict,
                                                title, why, fix, path, line)
              SELECT scan_id, workspace_id, 'synthetic', asset_id, commit_sha, engine_version, ruleset, 'synthetic', 'security', 'serious', 'proven', 'Synthetic', '', '', 'a.js', 1
@@ -728,16 +738,11 @@ async fn a_scan_is_claimed_and_asked_about_as_a_record_is() -> Outcome {
         ]
     );
 
-    // The branch: where it was before the scan was asked for says nothing against it.
-    let was =
-        "UPDATE nv_asset_repositories SET head_branch = default_branch, head_sha = repeat('9', 40),
-                      head_checked_at = now() - interval '4 hours' WHERE asset_id = $1::uuid";
+    // The branch is elsewhere: of what stood, what was found in the code and of the packages falls.
     world.review(a).await?;
-    world.run(was, a).await?;
-    assert_eq!(world.review(a).await?, None);
-    let is = "UPDATE nv_asset_repositories SET head_checked_at = now() WHERE asset_id = $1::uuid";
+    let is = "UPDATE nv_asset_repositories SET head_sha = repeat('9', 40), head_checked_at = now() WHERE asset_id = $1::uuid";
     world.run(is, a).await?;
-    assert_eq!(world.review(a).await?, reviewed(1, 0));
+    assert_eq!(world.review(a).await?, reviewed(2, 0));
     let moved = format!("{:040x} {}", 4, "9".repeat(40));
     let first = async |world: &World, asset: &str| {
         let stands = world.stands(&alice, asset).await?;
@@ -787,19 +792,19 @@ async fn a_scan_is_claimed_and_asked_about_as_a_record_is() -> Outcome {
         ]
     };
     world.rules("3.0.0", Some(OTHERS)).await?;
-    assert_eq!(world.review(c).await?, reviewed(2, 0));
+    assert_eq!(world.review(c).await?, reviewed(3, 0));
     let others = recalled(&format!("{RULES} {OTHERS}"));
     assert_eq!(world.stands(&alice, c).await?, others);
     // A plane that was given none takes a scan by any: no rules are others than those in force.
     world.rules("3.0.0", None).await?;
-    assert_eq!(world.review(c).await?, reviewed(0, 1));
+    assert_eq!(world.review(c).await?, reviewed(0, 2));
     // Another engine is, though nobody says which rules it has.
     world.rules("3.0.1", None).await?;
-    assert_eq!(world.review(c).await?, reviewed(2, 0));
+    assert_eq!(world.review(c).await?, reviewed(3, 0));
     assert_eq!(world.stands(&alice, c).await?, recalled("3.0.0 3.0.1"));
-    // The ones that read these are in force again. One of the two had passed.
+    // The ones that read these are in force again. Two of the three had passed.
     world.rules("3.0.0", Some(RULES)).await?;
-    assert_eq!(world.review(c).await?, reviewed(0, 1));
+    assert_eq!(world.review(c).await?, reviewed(0, 2));
 
     // The access has to be proven again, and is; then it ends. What was checked is kept, and nothing is said to hold.
     let expires = "UPDATE nv_asset_grants SET proof_verified_at = now() - interval '31 days', issued_at = now() - interval '31 days', expires_at = now()
@@ -813,18 +818,83 @@ async fn a_scan_is_claimed_and_asked_about_as_a_record_is() -> Outcome {
         Ok::<_, Failure>((of.access, of.claims.iter().filter(|one| ended(one)).count()))
     };
     world.run(expires, c).await?;
-    assert_eq!(world.review(c).await?, reviewed(3, 0));
-    assert_eq!(silent(&world).await?, (false, 3));
+    assert_eq!(world.review(c).await?, reviewed(4, 0));
+    assert_eq!(silent(&world).await?, (false, 4));
     world.run(proven, c).await?;
-    assert_eq!(world.review(c).await?, reviewed(0, 2));
+    assert_eq!(world.review(c).await?, reviewed(0, 3));
     assert_eq!(silent(&world).await?, (true, 0));
     let ended = world
         .store
         .deselect(&alice.principal, &alice.workspace, c, CORRELATION)
         .await;
     ended.map_err(fail)?.map_err(fail)?;
-    assert_eq!(world.review(c).await?, reviewed(3, 0));
-    assert_eq!(silent(&world).await?, (false, 3));
+    assert_eq!(world.review(c).await?, reviewed(4, 0));
+    assert_eq!(silent(&world).await?, (false, 4));
+    world.end().await
+}
+
+/// What a scan itself found of its packages is a claim of its own: grave, it is
+/// in no other, whether or not there is a feed and whatever that says; and a
+/// scan that did not list them all could not say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_scan_finds_of_its_packages_is_claimed_apart() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let whole = whole_coverage();
+    let of_packages = "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict,
+                                                         title, why, fix, path, line)
+                       SELECT scan_id, workspace_id, 'of-' || category, asset_id, commit_sha, engine_version, ruleset, 'DEP-003', category, 'critical', 'proven', 'Synthetic', '', '', 'package.json', 1
+                         FROM (SELECT * FROM nv_code_scans WHERE asset_id = $1::uuid ORDER BY requested_at DESC LIMIT 1) s, unnest(ARRAY['dependencies', 'licences']) AS category";
+    world.scanned(&alice, a, 1, 9, &whole, false).await?;
+    world.run(of_packages, a).await?;
+    world.review(a).await?;
+    let (code, failed) = ("scan.code pass current", "scan.packages fail current");
+    assert_eq!(world.every_one(&alice, a).await?, [code, failed]);
+
+    // A feed that names none of them says so, and takes nothing from what the scan found.
+    world.feed(1, &[]).await?;
+    world.scanned(&alice, a, 2, 7, &whole, false).await?;
+    world.run(of_packages, a).await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let known = "scan.dependencies pass current";
+    assert_eq!(world.every_one(&alice, a).await?, [code, known, failed]);
+
+    let unasked = json!(["dependency_advisories_not_checked"]);
+    for (n, coverage, says, scope) in [
+        (
+            3,
+            whole.clone(),
+            "scan.packages pass current",
+            "What the scan itself found of its packages and their licences. An advisory published since is no part of it.",
+        ),
+        (
+            4,
+            with(whole.clone(), "/limits", unasked),
+            "scan.packages pass current",
+            "What the scan itself found of its packages and their licences. It asked nobody which advisories name them.",
+        ),
+        (
+            5,
+            with(whole.clone(), "/inventoryComplete", false.into()),
+            "scan.packages unknown current",
+            "Part of its packages: the scan says what was left out. An advisory published since is no part of it.",
+        ),
+    ] {
+        let hours = i32::try_from(8_u32.saturating_sub(n))?;
+        world.scanned(&alice, a, n, hours, &coverage, false).await?;
+        world.review(a).await?;
+        let of = world.of(&alice, a).await?;
+        let newest =
+            |one: &&ClaimView| one.key == PACKAGES && one.state.as_deref() != Some("replaced");
+        let one = of.claims.iter().find(newest).ok_or("a claim")?;
+        assert_eq!(
+            (told(one).as_str(), one.scope.as_str()),
+            (says, scope),
+            "{n}"
+        );
+    }
     world.end().await
 }
 
@@ -849,9 +919,13 @@ async fn the_newest_scan_says_where_the_branch_is_before_it_is_judged() -> Outco
     let seen = "UPDATE nv_asset_repositories SET head_branch = default_branch, head_sha = lpad('2', 40, '0'), head_checked_at = now() - interval '8 hours'
                  WHERE asset_id = $1::uuid";
     world.run(seen, a).await?;
-    assert_eq!(world.review(a).await?, reviewed(2, 0));
+    assert_eq!(world.review(a).await?, reviewed(3, 0));
     world.scanned(&alice, a, 2, 7, &whole, false).await?;
-    assert_eq!(world.review(a).await?, reviewed(0, 1), "its code alone");
+    assert_eq!(
+        world.review(a).await?,
+        reviewed(0, 2),
+        "what it found itself"
+    );
     let moved = |to: u32| {
         let (from, to) = (if to == 2 { 1 } else { 2 }, to);
         format!("scan.dependencies pass stale revision_moved({from:040x} {to:040x})")
@@ -968,18 +1042,13 @@ async fn a_scan_that_ended_early_and_a_connection_that_is_suspended_end_a_pass()
     world
         .scanned(&alice, a, 1, 5, &whole_coverage(), false)
         .await?;
-    // What an advisory or a licence says of a dependency is in no code of the commit.
-    let of_packages = "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict,
-                                                         title, why, fix, path, line)
-                       SELECT scan_id, workspace_id, 'of-' || category, asset_id, commit_sha, engine_version, ruleset, 'DEP-003', category, 'critical', 'proven', 'Synthetic', '', '', 'package.json', 1
-                         FROM nv_code_scans, unnest(ARRAY['dependencies', 'licences']) AS category WHERE asset_id = $1::uuid";
-    world.run(of_packages, a).await?;
     assert_eq!(world.review(a).await?, reviewed(0, 0));
     let holds = "scan.code pass current";
     assert_eq!(world.stands(&alice, a).await?, [holds]);
 
     // The owner asks for a scan, which finds the branch elsewhere and comes to nothing. Nobody looked at the branch else.
-    let live = "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine,
+    let live = "WITH told AS (UPDATE nv_asset_repositories SET head_sha = repeat('9', 40), head_checked_at = now() WHERE asset_id = $1::uuid)
+                INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine,
                        engine_version, ruleset, state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at)
                 SELECT gen_random_uuid(), workspace_id, asset_id, authority_id, authority_epoch, requested_by, 'live-scan-of-a-test', repeat('9', 40), engine, engine_version, ruleset,
                        'queued', 'admitted', 'queued', 0, 3, 10, 1000, 60, now() FROM nv_code_scans WHERE asset_id = $1::uuid LIMIT 1";
@@ -989,7 +1058,7 @@ async fn a_scan_that_ended_early_and_a_connection_that_is_suspended_end_a_pass()
     for (happens, changed, says) in [
         (
             live,
-            reviewed(1, 0),
+            reviewed(2, 0),
             format!("scan.code pass requalifying {moved}"),
         ),
         (
@@ -1614,6 +1683,87 @@ async fn a_backlog_is_asked_about_in_parts_that_fit_the_time_there_is() -> Outco
             false
         )
     );
+    world.end().await
+}
+
+/// Where there are more parts than are told, the last is told with all of its
+/// layers or not at all: one left out would read as one that no record states.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_part_is_told_with_all_of_its_layers_or_not_at_all() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let layers = ["declared", "resolved", "installed", "deployed"];
+    let four: Vec<Value> = (0..50)
+        .flat_map(|n| {
+            layers.map(|layer| part(layer, "npm", &format!("b-part-{n:02}"), Some("1.0.0")))
+        })
+        .collect();
+    let one = vec![part("installed", "npm", "a-part", Some("1.0.0"))];
+    for (hours, parts, name) in [(48, four, "b-part-00"), (24, one, "a-part")] {
+        let rests = [check("native.tests", "pass", &[("installed", "npm", name)])];
+        let of = build(&world.ago(hours).await?, "26.15.1", &rests);
+        let record = with(of, "/components", parts.into());
+        world.submit(&alice, a, &record).await?.map_err(fail)?;
+    }
+    world.review(a).await?;
+    let of = world.of(&alice, a).await?;
+    let last = of.parts.last().map(|one| one.part.as_str());
+    assert_eq!(
+        (of.parts.len(), of.parts_truncated, last),
+        (1 + 49 * 4, true, Some("b-part-48"))
+    );
+    world.end().await
+}
+
+/// Before this version a request for a scan kept in the scan alone where it
+/// found the branch. The migration takes it from there, but not over a later
+/// answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_migration_takes_where_a_branch_was_from_the_last_scan() -> Outcome {
+    const FILE: &str = include_str!("../../../../db/migrations/058_assurance.sql");
+    let taken = FILE
+        .split_once("UPDATE nv_asset_repositories r")
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .map(|(statement, _)| format!("UPDATE nv_asset_repositories r{statement}"))
+        .ok_or("the statement")?;
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 3).await?;
+    let [never, before, since] = assets.as_slice() else {
+        return Err("three repositories".into());
+    };
+    let whole = whole_coverage();
+    for (n, asset) in (1..).zip(&assets) {
+        world.scanned(&alice, asset, n, 9, &whole, false).await?;
+        world
+            .scanned(&alice, asset, n + 3, 5, &whole, false)
+            .await?;
+    }
+    let unasked = "UPDATE nv_asset_repositories SET head_branch = NULL, head_sha = NULL, head_checked_at = NULL WHERE asset_id = $1::uuid";
+    world.run(unasked, never).await?;
+    for (asset, hours) in [(before, 7), (since, 1)] {
+        sqlx::query("UPDATE nv_asset_repositories SET head_sha = repeat('9', 40), head_checked_at = now() - $2 * interval '1 hour' WHERE asset_id = $1::uuid")
+            .bind(asset)
+            .bind(hours)
+            .execute(&mut world.owner)
+            .await?;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(taken))
+        .execute(&mut world.owner)
+        .await?;
+    for (asset, sha) in [
+        (never, format!("{:040x}", 4)),
+        (before, format!("{:040x}", 5)),
+        (since, "9".repeat(40)),
+    ] {
+        let kept: (String, String) = sqlx::query_as(
+            "SELECT head_branch, head_sha FROM nv_asset_repositories WHERE asset_id = $1::uuid",
+        )
+        .bind(asset)
+        .fetch_one(&mut world.owner)
+        .await?;
+        assert_eq!(kept, ("main".to_owned(), sha));
+    }
     world.end().await
 }
 

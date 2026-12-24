@@ -758,7 +758,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
               <p className="ws-row-meta">Each name, its state, until when its proof stands, and what was found in what was read.</p>
             </div>
             {read.kind === 'loading' ? <Reading what="Reading this workspace's sites…" /> : null}
-            {read.kind === 'failed' ? <Failed said={read.said} retry={reload} /> : null}
+            {read.kind === 'failed' ? <Failed said={read.said} retry={reload} busy={list.busy} /> : null}
             {read.kind === 'ready' ? <Freshness held={list} again={readAgain} what="this workspace's sites" /> : null}
             {read.kind === 'ready' && !sites.length ? <p className="ws-text ws-muted">This workspace has registered no site.</p> : null}
             {sites.length > SEARCHED_FROM ? (

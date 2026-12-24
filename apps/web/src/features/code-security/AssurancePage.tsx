@@ -24,7 +24,7 @@ import {
 import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, advisoryText, asOf, assetAssurancePath, cameText, inOrder, isCut, isOpen, nextStep,
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, advisoryText, asOf, assetAssurancePath, cameText, inOrder, isCut, isHistoryCut, isOpen, nextStep,
   overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, tallyVerdict, verdictOf
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part } from './assurance-model.ts';
@@ -52,6 +52,18 @@ function useAsking(open: boolean, busy: boolean, again: () => void): () => void 
   return useCallback(() => { asked.current = 0; }, []);
 }
 
+/* Reads one after the other: the service reads one of these answers of a workspace at a time, and refuses who waits long for it. What the owner does waits for none. */
+function useInTurn(send: Send): Send {
+  const last = useRef<Promise<unknown>>(Promise.resolve());
+  return useCallback((method, path, body) => {
+    if (method !== 'GET') return send(method, path, body);
+    const before = last.current;
+    const answer = (async () => { await before; return send(method, path, body); })();
+    last.current = answer;
+    return answer;
+  }, [send]);
+}
+
 /* One repository from its own address: read once it is wanted, and again whenever `told` is another, for then what was read of it may not be so any more. */
 interface Own { readonly held: Held<Assurance>; readonly again: () => void }
 function useOwn(send: Send, assetId: string, wanted: boolean, told: unknown): Own {
@@ -65,21 +77,24 @@ function useOwn(send: Send, assetId: string, wanted: boolean, told: unknown): Ow
   return { held, again };
 }
 
-const NotRead = ({ failed }: { readonly failed: string }): ReactElement =>
-  <Callout tone="serious" alert><p className="ws-text">{failed} What is shown is from the read before, and may no longer be so.</p></Callout>;
+/* Why a read failed, with what is shown all the same, and the way to try again. Once it succeeds, the button that had the focus is gone, and `goOn` says where that goes. */
+function NotRead({ own: { held: { read, busy, failed }, again }, goOn }: { readonly own: Own; readonly goOn: () => void }): ReactElement | null {
+  const said = read.kind === 'failed' ? read.said : failed && `${failed} What is shown is from the read before, and may no longer be so.`;
+  return said ? <LeavesFocus to={goOn}><Failed said={said} retry={again} busy={busy} /></LeavesFocus> : null;
+}
 
 /* A part of a card that only the repository's own address tells: asked for when it is first opened, and never shown as if it were newer than it is. */
 interface Detail { readonly own: Own; readonly want: () => void }
 function OnOpening({ summary, detail, children }: { readonly summary: string; readonly detail: Detail; readonly children: (repository: AssuredRepository) => ReactNode }): ReactElement {
-  const { held: { read, busy, failed }, again } = detail.own;
+  const { held: { read, busy } } = detail.own;
+  const opener = useRef<HTMLElement>(null);
   const repository = read.kind === 'ready' ? read.value.assets[0] : undefined;
   return (
     <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) detail.want(); }}>
-      <summary>{summary}</summary>
+      <summary ref={opener}>{summary}</summary>
       {read.kind === 'loading' ? <Reading what="Reading it…" /> : null}
-      {read.kind === 'failed' ? <Failed said={read.said} retry={again} busy={busy} /> : null}
       {read.kind === 'ready' && busy ? <Reading what="Something has changed. This is as it was before, and is read again now." /> : null}
-      {failed ? <NotRead failed={failed} /> : null}
+      <NotRead own={detail.own} goOn={() => opener.current?.focus()} />
       {repository ? children(repository) : null}
     </details>
   );
@@ -121,7 +136,7 @@ function ClaimItem({ claim, repository, advisories, detail, link }: {
       <p className="ws-text">{cameText(claim, formatInstant)} {claim.scope}</p>
       {claim.because.length ? (
         <ul className="ws-list" aria-label={`Why: ${claim.title}`}>
-          {claim.because.map(one => <li key={[one.why, one.layer, one.kind, one.name, one.advisory].join(' ')}>{reasonText(one, claim, formatInstant)}</li>)}
+          {claim.because.map(one => <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>{reasonText(one, claim, formatInstant)}</li>)}
         </ul>
       ) : null}
       {named.map(one => <p key={one} className="ws-row-meta">{one}</p>)}
@@ -138,7 +153,8 @@ function ClaimItem({ claim, repository, advisories, detail, link }: {
 }
 
 function RestsOn({ parts }: { readonly parts: readonly Part[] }): ReactElement {
-  if (!parts.length) return <p className="ws-text ws-muted">Its record names no part of the build that it rests on.</p>;
+  /* Every result of a record rests on something: where nothing is here, it is not in what was read of the repository. */
+  if (!parts.length) return <p className="ws-text ws-muted">What it rests on is not in what was read of this repository, and is not listed here.</p>;
   return <ul className="ws-list">{parts.map(part => <PartLine key={`${part.layer} ${part.kind} ${part.name}`} part={part} />)}</ul>;
 }
 
@@ -196,7 +212,7 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
                   <p className="ws-row-title">{claim.title}: {verdictOf(claim).label.toLowerCase()}</p>
                   <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
                   <ul className="ws-list">
-                    {(claim.changes.at(-1)?.seq ?? 1) > 1 ? <li>What was before is kept, and not listed here.</li> : null}
+                    {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
                         <When at={change.at} />: {verdictOf({ state: change.state, outcome: claim.outcome }).label.toLowerCase()}. {changeText(claim, change, newer)}
@@ -282,19 +298,19 @@ function OwnersSay({ repository, send, onDone, onGone }: {
   );
 }
 
-/* `came` where the reader asked for this card, and the button they pressed for it is gone: reading goes on at its heading. */
-function RepositoryCard({ repository, assurance, came = false, send, link, onDone }: {
-  readonly repository: AssuredRepository; readonly assurance: Assurance; readonly came?: boolean; readonly send: Send; readonly link: PageLinkOf;
+/* `readAt` is when what is shown was read. `came` where the reader asked for this card, and the button they pressed for it is gone: reading goes on at its heading. */
+function RepositoryCard({ repository, assurance, readAt, came = false, send, link, onDone }: {
+  readonly repository: AssuredRepository; readonly assurance: Assurance; readonly readAt: string | null; readonly came?: boolean; readonly send: Send; readonly link: PageLinkOf;
   readonly onDone: (said: string) => void;
 }): ReactElement {
   const { asked, reviewedAt } = repository;
   const [wanted, setWanted] = useState(false);
   const detail: Detail = { own: useOwn(send, repository.assetId, wanted, asOf(repository)), want: useCallback(() => setWanted(true), []) };
-  /* Since when this page is told that something changed and was not asked about; a review in between begins it anew. */
-  const [toldAt, setToldAt] = useState<number | null>(null);
-  useEffect(() => setToldAt(asked || !reviewedAt ? null : Date.now()), [asked, reviewedAt]);
+  /* The first read that said that something changed and was not asked about; a review in between begins it anew. */
+  const [toldAt, setToldAt] = useState<string | null>(null);
+  useEffect(() => setToldAt(asked || !reviewedAt ? null : readAt), [asked, reviewedAt]);
   const counted = tallyVerdict(repository);
-  const overdue = overdueText(toldAt, Date.now());
+  const overdue = overdueText(toldAt, readAt);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (came && document.activeElement === document.body) heading.current?.focus(); }, [came]);
   const claims = inOrder(repository.claims);
@@ -325,15 +341,17 @@ function UnlistedCard({ assetId, fullName, page, send, link, onDone }: {
   readonly assetId: string; readonly fullName: string; readonly page: Assurance; readonly send: Send; readonly link: PageLinkOf; readonly onDone: (said: string) => void;
 }): ReactElement {
   const [wanted, setWanted] = useState(false);
-  const { held: { read, busy, failed }, again } = useOwn(send, assetId, wanted, page);
+  const own = useOwn(send, assetId, wanted, page);
+  const { held: { read, busy, at }, again } = own;
+  const card = useRef<HTMLDivElement>(null);
   const repository = read.kind === 'ready' ? read.value.assets[0] ?? unchecked(assetId, fullName) : null;
   const anew = useAsking(repository !== null && isOpen(repository), busy, again);
   if (read.kind === 'ready' && repository) {
     return (
-      <>
-        {failed ? <NotRead failed={failed} /> : null}
-        <RepositoryCard repository={repository} assurance={read.value} came send={send} link={link} onDone={done => { onDone(done); anew(); again(); }} />
-      </>
+      <div ref={card} className="ws-contents">
+        <NotRead own={own} goOn={() => card.current?.querySelector('h2')?.focus()} />
+        <RepositoryCard repository={repository} assurance={read.value} readAt={at} came send={send} link={link} onDone={done => { onDone(done); anew(); again(); }} />
+      </div>
     );
   }
   const reading = wanted && busy;
@@ -351,17 +369,20 @@ function UnlistedCard({ assetId, fullName, page, send, link, onDone }: {
   );
 }
 
-/* What a record of the activity changes here: earlier results asked about again, or a scan that ended or was asked for, however that went. */
-const CHANGING: ReadonlySet<string> = new Set(['assurance', 'admission', 'scan', 'cancel']);
+/* What a record of the activity changes here: earlier results asked about again, a scan that ended or was asked for, however that went, or an advisory that names what one listed, which is a result of its own. */
+const CHANGING: ReadonlySet<string> = new Set(['assurance', 'admission', 'scan', 'cancel', 'advisory']);
 const changesResults = (event: ActivityEvent): boolean => CHANGING.has(event.stage);
 
 export function AssurancePage({ deps, link, workspaceId }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId: string }): ReactElement {
-  const send = useSend(deps);
+  const direct = useSend(deps);
+  const send = useInTurn(direct);
   const { again, ...held } = useHeld(send, ASSURANCE_PATH, taken);
-  const { standing: overview, reload } = useOverview(send, true);
+  const { standing: overview, reload } = useOverview(direct, true);
   const [said, say] = useState('');
   const [only, setOnly] = useState<string>(namedRepository);
-  useReturn(held, again);
+  /* The page is two reads: what still stands, and which repositories are selected. */
+  const whole = useCallback(() => { again(); reload(); }, [again, reload]);
+  useReturn(held, whole);
   const assurance = held.read.kind === 'ready' ? held.read.value : null;
   const anew = useAsking(assurance?.assets.some(isOpen) ?? false, held.busy, again);
   useLiveActivity(assurance ? workspaceId : null, null, {
@@ -413,14 +434,14 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
         </div>
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.</p>
       </div>
-      <Freshness held={held} again={again} what="which results still stand" />
+      <Freshness held={held} again={whole} what="which results still stand" />
       <p className="ws-text ws-muted">{value.feed?.asOf
         ? <>Advisories are from {value.feed.name}, as of <When at={value.feed.asOf} />.</>
         : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       {overview.kind === 'failed' ? <p className="ws-text ws-muted">Which repositories are selected could not be read, so one without a result may be missing here.</p> : null}
       {value.truncated ? <p className="ws-text ws-muted">There are more repositories than are listed here.</p> : null}
-      {listed.filter(chosen).map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} send={send} link={link} onDone={done} />)}
+      {listed.filter(chosen).map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} readAt={held.at} send={send} link={link} onDone={done} />)}
       {unlisted.filter(chosen).map(({ assetId, fullName }) => <UnlistedCard key={assetId} assetId={assetId} fullName={fullName} page={value} send={send} link={link} onDone={done} />)}
     </>
   );

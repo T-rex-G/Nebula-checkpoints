@@ -17,7 +17,7 @@ use sqlx::postgres::PgRow;
 use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
-    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, Named, Part,
+    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, NEWEST, Named, Part,
     RecordView, facts,
 };
 use crate::findings::size;
@@ -25,7 +25,7 @@ use crate::findings::size;
 /// The most repositories that one read tells of.
 const MOST_ASSETS: i64 = 50;
 /// The most claims of each: more than can stand, which are the checks its
-/// records may claim and the two of its scans, so what is left out is only
+/// records may claim and the three of its scans, so what is left out is only
 /// ever what another took the place of.
 const MOST_CLAIMS: i64 = CHECKS_PER_ASSET + 50;
 /// How many repositories' claims are read at once, and after how many bytes of
@@ -101,32 +101,60 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
     })
 }
 
-/// The claims of these repositories, by repository: those nothing took the
-/// place of, or every one.
+/// Every claim of the repositories `$3`, and the newest claim of each of their
+/// checks: that one is found in the index, check after check, so that however
+/// many it took the place of are never visited.
+const EVERY: [&str; 2] = [
+    "",
+    "unnest($3::uuid[]) AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)",
+];
+fn newest_each() -> [String; 2] {
+    let found = format!(
+        "WITH RECURSIVE each AS (
+           SELECT one.asset_id, first.key FROM unnest($3::uuid[]) AS one(asset_id) CROSS JOIN LATERAL (
+             SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = one.asset_id ORDER BY o.key LIMIT 1) first
+           UNION ALL
+           SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
+             SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
+         newest AS (
+           SELECT found.claim_id FROM each CROSS JOIN LATERAL (
+             SELECT o.claim_id FROM nv_assurance_claims o LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
+              WHERE o.asset_id = each.asset_id AND o.key = each.key ORDER BY {NEWEST} LIMIT 1) found) "
+    );
+    let from = "newest JOIN nv_assurance_claims o USING (claim_id)";
+    [found, from.to_owned()]
+}
+
+/// The claims of these repositories, by repository: the newest of each check,
+/// or every one.
 async fn claims(
     c: &mut sqlx::PgConnection,
     [workspace, principal]: [&str; 2],
     assets: &[String],
     all: bool,
 ) -> Result<HashMap<String, Vec<ClaimView>>, sqlx::Error> {
+    let [found, from] = if all {
+        EVERY.map(str::to_owned)
+    } else {
+        newest_each()
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT * FROM (
+        "{found}SELECT * FROM (
            SELECT o.asset_id::text AS asset_id, o.claim_id::text AS claim_id, o.key, o.title, o.scope, o.outcome, o.revision, o.engine, o.engine_version, o.engine_digest,
                   to_char(o.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at, to_char(o.fresh_until AT TIME ZONE 'UTC', {TIME}) AS fresh_until,
                   o.scan_id::text AS scan_id, o.record_id::text AS record_id, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
                   to_char(p.submitted_at AT TIME ZONE 'UTC', {TIME}) AS submitted_at, p.submitted_by = $2::uuid AS by_you,
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
                   row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
-             FROM unnest($3::uuid[]) AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)
+             FROM {from}
              LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
              LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
-            WHERE o.workspace_id = $1::uuid AND ($4 OR t.state IS DISTINCT FROM 'replaced')) told
-          WHERE place <= $5 ORDER BY asset_id, place"
+            WHERE o.workspace_id = $1::uuid) told
+          WHERE place <= $4 ORDER BY asset_id, place"
     )))
     .bind(workspace)
     .bind(principal)
     .bind(assets)
-    .bind(all)
     .bind(MOST_CLAIMS.saturating_add(1))
     .fetch_all(&mut *c)
     .await?;
@@ -378,7 +406,16 @@ pub(crate) async fn read(
         }
         seen = parts(c, [workspace, asset]).await?;
     }
-    let (parts, parts_truncated) = first(seen, MOST_PARTS);
+    let past = usize::try_from(MOST_PARTS).unwrap_or(usize::MAX);
+    let cut = seen
+        .get(past)
+        .map(|one| (one.kind.clone(), one.part.clone()));
+    let (mut parts, parts_truncated) = first(seen, MOST_PARTS);
+    // A part is told with all of its layers, or not at all: a layer left out would read as one that no record states.
+    parts.retain(|one| {
+        cut.as_ref()
+            .is_none_or(|(kind, part)| one.kind != *kind || one.part != *part)
+    });
     let mut ids: HashSet<String> = HashSet::new();
     for one in claimed.values().flatten() {
         ids.extend(advisories_in(&one.because));

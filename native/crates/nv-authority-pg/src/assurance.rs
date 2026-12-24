@@ -63,11 +63,12 @@ const OWN_ENGINE: &str = "uranus";
 /// The order of the claims `o` of one key, each with the record `p` it is from:
 /// the newest observed first, and of one moment the one that says the worst,
 /// whichever came first.
-const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, COALESCE(p.digest, o.scan_id::text)";
+pub(crate) const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, COALESCE(p.digest, o.scan_id::text)";
 
-/// What a scan claims: that nothing grave is in the code, and that no advisory
-/// names what it uses.
+/// What a scan claims: that nothing grave is in the code, that it found nothing
+/// grave about a package, and that no advisory of the feed names what it lists.
 const CODE: &str = "scan.code";
+const PACKAGES: &str = "scan.packages";
 const DEPENDENCIES: &str = "scan.dependencies";
 
 /// What became of a record that was handed in.
@@ -246,7 +247,7 @@ impl Assurance {
 /// none has aged since.
 pub(crate) fn facts() -> String {
     format!(
-        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, now.head, now.told, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, r.head_sha, r.head_branch, now.told, now.renamed, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
                 e.engine_version, e.ruleset_digest, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since, late.behind,
                 (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
                 v.asset_id IS NOT NULL AND v.facts = said.facts AND COALESCE(v.aged_at >= clock_timestamp(), true) AS asked, v.reviewed_at, said.facts
@@ -256,8 +257,6 @@ pub(crate) fn facts() -> String {
            LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s
                                WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
                                ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) latest ON true
-           LEFT JOIN LATERAL (SELECT s.commit_sha, s.requested_at FROM nv_code_scans s
-                               WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id ORDER BY s.requested_at DESC, s.scan_id LIMIT 1) last ON true
            LEFT JOIN LATERAL (SELECT l.scan_id, s.finished_at FROM ({LISTED}) l JOIN nv_code_scans s ON s.scan_id = l.scan_id) listed ON true
            LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s WHERE s.asset_id = r.asset_id AND s.state IN ('queued', 'running') LIMIT 1) live ON true
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
@@ -275,14 +274,14 @@ pub(crate) fn facts() -> String {
           CROSS JOIN LATERAL (SELECT COALESCE(judged.waits_since < now() - {LOOKED_MINUTES} * interval '1 minute', false) AS behind) late
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) records
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_revocations x WHERE x.workspace_id = r.workspace_id) revoked
-          -- Where the branch is: as it was seen since the last scan was asked for, and else where that scan found it, whatever
-          -- became of the scan. And where a push that came since says that it went.
-          CROSS JOIN LATERAL (SELECT CASE WHEN r.head_checked_at > last.requested_at THEN r.head_sha ELSE last.commit_sha END AS head) seen
-          CROSS JOIN LATERAL (SELECT seen.head, NULLIF((SELECT t.after_sha FROM nv_asset_watches w JOIN nv_asset_events t ON t.watch_id = w.watch_id
-                                                         WHERE w.asset_id = r.asset_id AND w.ended_at IS NULL AND t.state = 'pending' AND t.branch = r.default_branch
-                                                           AND t.received_at > greatest(r.head_checked_at, last.requested_at)
-                                                         ORDER BY t.received_at DESC LIMIT 1), seen.head) AS told) now
-          CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', now.head, 'told', now.told,
+          -- Where the branch is: as GitHub last said, whoever asked and whatever became of the scan, as of when it was asked.
+          -- A push that was received since and names another commit leaves that open, however many came, in whatever order, and
+          -- whatever became of the watch it came for. So does another default branch than the one that was asked about.
+          CROSS JOIN LATERAL (SELECT (SELECT t.after_sha FROM nv_asset_events t
+                                       WHERE t.asset_id = r.asset_id AND t.received_at > r.head_checked_at AND t.branch = r.default_branch AND t.after_sha <> r.head_sha
+                                       ORDER BY t.received_at DESC LIMIT 1) AS told,
+                                     CASE WHEN r.head_branch <> r.default_branch THEN r.default_branch END AS renamed) now
+          CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', r.head_sha, 'told', now.told, 'renamed', now.renamed,
                                                'rules', e.engine_version, e.ruleset_digest, 'feed', f.seq, f.old, f.unread, 'judged', mark.judged, late.behind,
                                                'records', records.n, 'revoked', revoked.n) AS facts) said
           WHERE ($1::uuid[] IS NULL OR r.asset_id = ANY($1::uuid[])) AND (latest.scan_id IS NOT NULL OR records.n > 0)"
@@ -658,8 +657,8 @@ async fn keep(
     Ok(id)
 }
 
-/// What the latest scan claims, once: of its code, and of its dependencies
-/// where the feed was asked about its inventory.
+/// What the latest scan claims, once: of its code, of its packages as it found
+/// them itself, and of its inventory where the feed was asked about that.
 async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO nv_assurance_claims(claim_id, workspace_id, asset_id, key, title, scope, outcome, scan_id, revision, engine, engine_version, engine_digest,
@@ -667,16 +666,24 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
          SELECT gen_random_uuid(), s.workspace_id, s.asset_id, said.key, said.title, said.scope, said.outcome, s.scan_id, s.commit_sha, s.engine, s.engine_version, s.ruleset_digest,
                 s.finished_at, s.finished_at + $2 * interval '1 day'
            FROM nv_code_scans s
-          CROSS JOIN LATERAL (SELECT COALESCE(s.coverage -> 'complete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AS whole) read
+          CROSS JOIN LATERAL (SELECT COALESCE(s.coverage -> 'complete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AS whole,
+                                     COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb, false) AS listed,
+                                     COALESCE(s.coverage -> 'limits' ? 'dependency_advisories_not_checked', false) AS unasked) read
+          -- What is found of a dependency or its licence is in no code of this commit, and is told apart.
+          CROSS JOIN LATERAL (SELECT COALESCE(bool_or(n.category NOT IN ('dependencies', 'licences')), false) AS in_code,
+                                     COALESCE(bool_or(n.category IN ('dependencies', 'licences')), false) AS of_packages
+                                FROM nv_code_scan_findings n WHERE n.scan_id = s.scan_id AND n.severity IN ('critical', 'serious')) grave
           CROSS JOIN LATERAL (
             SELECT $3 AS key, 'No critical or serious finding in the code' AS title,
                    CASE WHEN read.whole THEN 'Every file of the commit that the engine reads.' ELSE 'Part of the commit: its scan says what was left out.' END AS scope,
-                   -- What is found of a dependency or its licence is in no code of this commit.
-                   CASE WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings n WHERE n.scan_id = s.scan_id AND n.severity IN ('critical', 'serious')
-                                        AND n.category NOT IN ('dependencies', 'licences')) THEN 'fail'
-                        WHEN read.whole THEN 'pass' ELSE 'unknown' END AS outcome
+                   CASE WHEN grave.in_code THEN 'fail' WHEN read.whole THEN 'pass' ELSE 'unknown' END AS outcome
             UNION ALL
-            SELECT $4, 'No known advisory names a version in its inventory',
+            SELECT $5, 'No critical or serious finding about its packages',
+                   CASE WHEN read.whole AND read.listed THEN 'What the scan itself found of its packages and their licences.' ELSE 'Part of its packages: the scan says what was left out.' END
+                     || CASE WHEN read.unasked THEN ' It asked nobody which advisories name them.' ELSE ' An advisory published since is no part of it.' END,
+                   CASE WHEN grave.of_packages THEN 'fail' WHEN read.whole AND read.listed THEN 'pass' ELSE 'unknown' END
+            UNION ALL
+            SELECT $4, 'No advisory of the feed names a version in its inventory',
                    'The ' || j.components || ' packages of its inventory' || CASE WHEN j.whole THEN '' ELSE ', which is not whole' END || ', by the feed as of '
                      || to_char(j.as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD') || '. A range that names no version to begin from is in no inventory.',
                    CASE WHEN named.certain THEN 'fail' WHEN named.possible OR NOT j.whole THEN 'unknown' ELSE 'pass' END
@@ -691,6 +698,7 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
     .bind(FRESH_DAYS)
     .bind(CODE)
     .bind(DEPENDENCIES)
+    .bind(PACKAGES)
     .execute(&mut *c)
     .await?;
     Ok(())
@@ -928,6 +936,10 @@ fn told(one: Because, claim: &Asked, rests: &[Rests], now: &Now<'_>) -> Value {
             put("then", Some(claim.revision.as_str().into()));
             put("now", now.told.map(Value::from));
         }
+        Why::BranchChanged => {
+            put("then", now.renamed.map(|[then, _]| then.into()));
+            put("now", now.renamed.map(|[_, now]| now.into()));
+        }
         Why::PolicyRevoked => put("then", claim.policy.clone().map(Value::from)),
         _ => {}
     }
@@ -1012,9 +1024,11 @@ async fn review_one(
         row.try_get("old")?,
         row.try_get("unread")?,
     );
-    let [tip, pushed, version, digest]: [Option<String>; 4] = [
-        row.try_get("head")?,
+    let [tip, pushed, read_at, renamed, version, digest]: [Option<String>; 6] = [
+        row.try_get("head_sha")?,
         row.try_get("told")?,
+        row.try_get("head_branch")?,
+        row.try_get("renamed")?,
         row.try_get("engine_version")?,
         row.try_get("ruleset_digest")?,
     ];
@@ -1024,6 +1038,10 @@ async fn review_one(
         engine: [version.as_deref(), digest.as_deref()],
         head: tip.as_deref(),
         told: pushed.as_deref(),
+        renamed: read_at
+            .as_deref()
+            .zip(renamed.as_deref())
+            .map(<[&str; 2]>::from),
         revoked: false,
         source: match (fed, unread, old) {
             (false, _, _) => Source::Missing,

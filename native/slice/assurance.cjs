@@ -46,12 +46,15 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const own = await until('what the scan claims', { 'scan.dependencies': 'fail stale advisory_gone' });
   assert.match(own['scan.code'], /^(pass|fail|unknown) current$/, JSON.stringify(own));
 
-  /* A feed of today that says nothing of the runtime, and a build that passed on it. */
-  putInPlace(file, feed(ago(50), []));
+  /* A build that passed, while the feed's file is gone, as the step before left it: nobody would say if its runtime were named, so it is not said to hold. */
   const qualified = recordOf(ROOT, { outcomes: { 'server.tests': 'pass', 'native.tests': 'pass', 'web.pages': 'pass' }, node: BEFORE, observedAt: ago(600) });
   const first = await add(qualified);
   assert.deepEqual([first.status, first.body.again], [CREATED, false], JSON.stringify(first.body));
   assert.deepEqual((await add(qualified)).body, { recordId: first.body.recordId, again: true }, 'the same record is one');
+  await until('the build while no feed is read', { 'server.tests': 'pass unknown source_unread', 'native.tests': 'pass current' });
+
+  /* A feed of today, which says nothing of the runtime. */
+  putInPlace(file, feed(ago(50), []));
   const standing = { 'server.tests': 'pass current', 'native.tests': 'pass current', 'web.pages': 'pass current', 'deployed.runtime': 'unknown unknown not_observed' };
   await until('the results of the build', standing);
   await page.goto(`/workspace/security/code/assurance?repo=${asset}`);
@@ -84,7 +87,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const all = (await told()).claims.filter(one => one.key === 'server.tests');
   const [now, then] = all;
   assert.deepEqual([all.length, then.state, then.replacedBy, then.outcome], [2, 'replaced', now.claimId, 'pass']);
-  assert.deepEqual(then.changes.map(one => one.state), ['replaced', 'stale', 'current'], 'from the claim to the change, and to the newer evidence');
+  assert.deepEqual(then.changes.map(one => one.state), ['replaced', 'stale', 'current', 'unknown'], 'from the claim to the change, and to the newer evidence');
   assert.deepEqual([then.because[0].advisory, then.evidence.record.recordId === first.body.recordId], [ADVISORY, true]);
   await page.getByText('What became of each result', { exact: true }).click();
   await page.getByText('took its place, record', { exact: false }).first().waitFor();

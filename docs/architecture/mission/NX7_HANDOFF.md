@@ -186,11 +186,13 @@ keeps the four facts apart, and `scripts/qualification-record.js` writes one of 
 slice takes it through points 1 to 3 and 5 to 7 with real processes, on an advisory made for it, which
 is not Node's own. Of point 4 there is all but the last sentence: a feed that is missing, old or not
 read is said so, and none is asked first about a version known to be affected, so a feed that has
-simply left the advisory out says nothing. Whoever keeps the feed answers for that. On 27 held-out cases
-with 118 results, written and judged by others than the code's author, every answer was the judges':
-nothing was said to hold that did not, and nothing recalled that no change had touched
-(`tests/assurance_held_out.rs`). Authors and judges were model agents, and the question was put in words by
-whoever wrote the code: it is not yet the measure of a stranger.
+simply left the advisory out says nothing. Whoever keeps the feed answers for that. Two sets of held-out
+cases were written and judged by others than the code's author (`tests/assurance_held_out.rs`): 27 long
+ones with 118 results, and then 54 short ones with 81, because the first had missed a fault. On the first
+every answer was the judges'. On the second three of 81 were not: one result was recalled that no change
+had touched, and two were said to be unknown that stood. None was said to hold that did not. The code was
+changed, and all 199 are the judges' now. Authors and judges were model agents, and the question was put
+in words by whoever wrote the code: it is not yet the measure of a stranger.
 
 What is missing: a record of what is deployed that somebody other than the owner makes.
 

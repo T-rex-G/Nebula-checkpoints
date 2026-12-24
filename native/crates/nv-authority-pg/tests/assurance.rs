@@ -1231,20 +1231,20 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
 
     // As many different checks as its records may claim, each resting on what one may rest on at the most: all are
     // asked about again within the time a transaction has. One more is refused, and one that is there is not.
-    let many: Vec<Value> = (0..30)
+    let many: Vec<Value> = (0..50)
         .map(|n| part("installed", "npm", &format!("p{n}"), Some("1.0.0")))
         .collect();
-    let names: Vec<String> = (0..30).map(|n| format!("p{n}")).collect();
+    let names: Vec<String> = (0..50).map(|n| format!("p{n}")).collect();
     let rests: Vec<(&str, &str, &str)> = names
         .iter()
         .map(|name| ("installed", "npm", name.as_str()))
         .collect();
     let mut full = Vec::new();
-    for n in 0..20 {
-        let ten: Vec<Value> = (0..10)
+    for n in 0..40 {
+        let five: Vec<Value> = (0..5)
             .map(|k| check(&format!("c{n}-{k}"), "pass", &rests))
             .collect();
-        let of = build(&world.ago(40).await?, "26.15.1", &ten);
+        let of = build(&world.ago(40).await?, "26.15.1", &five);
         full.push(with(of, "/components", many.clone().into()));
     }
     for document in &full {

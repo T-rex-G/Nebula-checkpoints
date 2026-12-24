@@ -206,6 +206,9 @@ const LAYER_WORDS: Readonly<Record<Layer, string>> = Object.freeze({
 });
 export const LAYER_LABELS: Readonly<Record<Layer, string>> = Object.freeze({ declared: 'Declared', resolved: 'Resolved', installed: 'Installed', deployed: 'Deployed' });
 const partOf = ({ name, layer }: Reason): string => `${name ?? 'a part'}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`;
+/* The version of an engine as it is, and the digest of its rules by its first characters. */
+const DIGEST_LENGTH = 64;
+const rulesName = (name: string): string => (name.length === DIGEST_LENGTH ? shortSha(name) : name);
 const NOBODY_SAYS = 'so nobody would say if an advisory named what it rests on';
 
 /* Why a part was not observed, as the record itself says it. */
@@ -223,7 +226,7 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   advisory_may_affect: ({ advisory, name, then }) => `${advisory} may name ${name} ${then}, which it rests on. Whether it does is not known.`,
   component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and has been seen at ${reason.now} since.`,
   revision_moved: ({ then, now }) => `The branch has moved on, from ${shortSha(then ?? '')} to ${shortSha(now ?? '')}.`,
-  engine_changed: () => 'It was checked by other rules than those in force now.',
+  engine_changed: ({ then, now }) => `It was checked by other rules${then ? ` (${rulesName(then)})` : ''} than those in force now${now ? ` (${rulesName(now)})` : ''}.`,
   policy_revoked: ({ then }) => `The policy it was made under was taken back: ${then}.`,
   advisory_gone: () => 'No advisory names these versions any more, which is what it failed for or could not say.',
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,

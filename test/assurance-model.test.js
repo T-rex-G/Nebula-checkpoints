@@ -80,7 +80,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     advisory_may_affect: [{ ...about, advisory: 'GHSA-node' }, /may name node 26\.15\.0.*is not known/, /Find out whether node 26\.15\.0 is affected/, /which version is installed/],
     component_changed: [{ ...about, now: '26.15.1' }, /^node, installed in the build, was 26\.15\.0 when this was checked, and has been seen at 26\.15\.1 since\.$/, /which of the two/, /Scan the repository again/],
     revision_moved: [{ then: SHA, now: 'b'.repeat(40) }, /moved on, from aaaaaaa to bbbbbbb/, /check again/, /Scan the repository again/],
-    engine_changed: [{ then: 'x', now: 'y' }, /other rules/, /check again/, /Scan the repository again/],
+    engine_changed: [{ then: '3.0.0', now: 'c'.repeat(64) }, /^It was checked by other rules \(3\.0\.0\) than those in force now \(ccccccc\)\.$/, /check again/, /Scan the repository again/],
     policy_revoked: [{ then: 'release-gate 1' }, /taken back: release-gate 1/, /under the policy that is in force/, /Scan the repository again/],
     advisory_gone: [{}, /No advisory names these versions any more/, /check again/, /Scan the repository again/],
     aged: [{}, /until 2027-01-20/, /check again/, /Scan the repository again/],

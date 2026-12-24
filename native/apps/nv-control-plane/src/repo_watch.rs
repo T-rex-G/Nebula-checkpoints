@@ -160,6 +160,7 @@ async fn look(assets: &Assets, due: &Due) {
         authority_epoch: found.grant.epoch,
         engine_version: ENGINE_VERSION,
         ruleset: RULESET,
+        ruleset_digest: assets.ruleset_pin.as_deref().map(str::to_owned),
         budget: Budget::DEFAULT,
     };
     let (workspace, asset, owner) = (

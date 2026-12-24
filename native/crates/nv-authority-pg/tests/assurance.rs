@@ -1,0 +1,1004 @@
+//! What was claimed of a repository, asked about again when something it rests
+//! on changes (NX-7, ADR-127), against PostgreSQL: which claims a change
+//! recalls and which it leaves, what brings one back, what is not known and is
+//! said so, and what stays as it was.
+
+// Each test is one scenario, read top to bottom.
+#![allow(clippy::too_many_lines)]
+
+use nv_authority_pg::advisories::{self, Feed};
+use nv_authority_pg::assets::{AssetStore, Refused};
+use nv_authority_pg::assurance::{Assurance, Assured, ClaimView, Record, Reviewed, Taken};
+use nv_manifests::advisory::Advisory;
+use serde_json::{Value, json};
+use sqlx::Connection;
+
+mod common;
+
+use common::scanned::{CORRELATION, World, advisory, fail, whole_coverage};
+use common::{Account, Failure, Outcome};
+
+/// The rules in force, and others.
+const RULES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const OTHERS: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+#[allow(clippy::unnecessary_wraps)] // as a review that was made is answered
+const fn reviewed(recalled: usize, restored: usize) -> Option<Reviewed> {
+    Some(Reviewed { recalled, restored })
+}
+
+/// One part of a build: its layer, kind, name and version.
+fn part(layer: &str, kind: &str, name: &str, version: Option<&str>) -> Value {
+    json!({ "layer": layer, "kind": kind, "name": name, "version": version, "foundIn": "a synthetic build" })
+}
+
+/// A check that came to this, resting on these parts.
+fn check(key: &str, outcome: &str, rests_on: &[(&str, &str, &str)]) -> Value {
+    json!({
+        "key": key, "title": format!("Synthetic: {key}"), "scope": "All of it.", "outcome": outcome,
+        "engine": { "name": "node", "version": "26.15.0", "digest": null }, "freshDays": 30,
+        "restsOn": rests_on.iter().map(|(layer, kind, name)| json!({ "layer": layer, "kind": kind, "name": name })).collect::<Vec<_>>(),
+    })
+}
+
+const NODE: (&str, &str, &str) = ("installed", "npm", "node");
+const DEPLOYED: (&str, &str, &str) = ("deployed", "npm", "node");
+const RUST: (&str, &str, &str) = ("installed", "toolchain", "rust");
+const CORE: (&str, &str, &str) = ("resolved", "source", "native");
+
+/// One build of a server and a native core, the version of its runtime, and what was checked of it.
+fn build(observed_at: &str, node: &str, claims: &[Value]) -> Value {
+    json!({
+        "schema": "nebulavisory.qualification/1", "name": "Release gate", "revision": "a".repeat(40), "artifact": format!("sha256:{}", "b".repeat(64)),
+        "observedAt": observed_at, "policy": { "id": "release-gate", "version": 1 },
+        "components": [
+            part("installed", "npm", "node", Some(node)), part("installed", "toolchain", "rust", Some("1.95.0")),
+            part("resolved", "source", "native", Some("9f8e7d")), part("deployed", "npm", "node", None),
+        ],
+        "claims": claims,
+    })
+}
+
+fn both() -> [Value; 3] {
+    [
+        check("server.tests", "pass", &[NODE]),
+        check("native.tests", "pass", &[RUST, CORE]),
+        check("deployed.runtime", "unknown", &[DEPLOYED]),
+    ]
+}
+
+/// The same document with this put at that place, which is there or is a field to add.
+fn with(mut document: Value, place: &str, value: Value) -> Value {
+    if let Some(at) = document.pointer_mut(place) {
+        *at = value;
+    } else if let Some(fields) = document.as_object_mut() {
+        fields.insert(place.trim_start_matches('/').to_owned(), value);
+    }
+    document
+}
+
+/// The runtime's advisory, fixed in that version.
+fn runtime(modified: u32, fixed: &str) -> Value {
+    advisory("GHSA-runtime0", modified, "node", "26.0.0", fixed)
+}
+
+/// A claim as the tests compare it: its key, what it came to, how it stands, and why.
+fn told(claim: &ClaimView) -> String {
+    let empty = Vec::new();
+    let because = claim.because.as_array().unwrap_or(&empty);
+    let whys = because.iter().map(|one| {
+        let of = |key: &str| one.get(key).and_then(Value::as_str);
+        let about = [of("advisory"), of("then"), of("now").or(of("fixed"))];
+        let said: Vec<&str> = about.into_iter().flatten().collect();
+        let why = of("why").unwrap_or("?");
+        if said.is_empty() {
+            why.to_owned()
+        } else {
+            format!("{why}({})", said.join(" "))
+        }
+    });
+    let mut parts = vec![
+        claim.key.clone(),
+        claim.outcome.clone(),
+        claim.state.clone().unwrap_or_else(|| "unasked".to_owned()),
+    ];
+    parts.extend(whys);
+    parts.join(" ")
+}
+
+impl World {
+    /// That many hours ago, by the database's clock.
+    async fn ago(&mut self, hours: i32) -> Result<String, Failure> {
+        let at = sqlx::query_scalar(
+            "SELECT to_char((now() - $1 * interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+        )
+        .bind(hours)
+        .fetch_one(&mut self.owner)
+        .await?;
+        Ok(at)
+    }
+
+    /// The `n`th feed of today, each a minute later than the one before, that states these.
+    async fn feed(&mut self, n: u32, records: &[Value]) -> Outcome {
+        let as_of: String = sqlx::query_scalar(
+            "SELECT to_char((now() - interval '1 hour' + $1 * interval '1 minute') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+        )
+        .bind(i32::try_from(n)?)
+        .fetch_one(&mut self.owner)
+        .await?;
+        let advisories = records
+            .iter()
+            .map(|record| Some((Advisory::read(record)?, record.to_string())))
+            .collect::<Option<_>>()
+            .ok_or("every record is an advisory")?;
+        let feed = Feed {
+            name: "Synthetic feed".to_owned(),
+            as_of,
+            digest: format!("{n:064x}"),
+            advisories,
+        };
+        match self.store.take_feed(feed).await.map_err(fail)? {
+            advisories::Taken::New { .. } => Ok(()),
+            other => Err(format!("the feed is not taken as a new one: {other:?}").into()),
+        }
+    }
+
+    async fn submit(
+        &self,
+        who: &Account,
+        asset: &str,
+        document: &Value,
+    ) -> Result<Result<Taken, Refused>, Failure> {
+        let record = Record::read(document)?;
+        let (p, w) = (&who.principal, &who.workspace);
+        let taken = self
+            .store
+            .take_record(p, w, asset, record, CORRELATION)
+            .await;
+        taken.map_err(fail)
+    }
+
+    async fn review(&self, asset: &str) -> Result<Option<Reviewed>, Failure> {
+        self.review_by(asset, Some(RULES)).await
+    }
+
+    async fn review_by(
+        &self,
+        asset: &str,
+        engine: Option<&str>,
+    ) -> Result<Option<Reviewed>, Failure> {
+        let review = self.store.review(asset, engine, CORRELATION).await;
+        review.map_err(fail)
+    }
+
+    async fn due(&self) -> Result<Vec<String>, Failure> {
+        self.store.to_review(Some(RULES), 100).await.map_err(fail)
+    }
+
+    async fn read(&self, who: &Account, asset: Option<&str>) -> Result<Assurance, Failure> {
+        let read = self
+            .store
+            .assurance(&who.principal, &who.workspace, asset)
+            .await;
+        read.map_err(fail)?.map_err(fail)
+    }
+
+    async fn of(&self, who: &Account, asset: &str) -> Result<Assured, Failure> {
+        let read = self.read(who, Some(asset)).await?;
+        read.assets
+            .into_iter()
+            .next()
+            .ok_or_else(|| "one asset".into())
+    }
+
+    /// Every claim that nothing took the place of, by key.
+    async fn stands(&self, who: &Account, asset: &str) -> Result<Vec<String>, Failure> {
+        let of = self.of(who, asset).await?;
+        let mut told: Vec<String> = of
+            .claims
+            .iter()
+            .filter(|one| one.state.as_deref() != Some("replaced"))
+            .map(told)
+            .collect();
+        told.sort();
+        Ok(told)
+    }
+
+    /// A scan of the asset that finished that many hours ago, by these rules, and found this many of that severity.
+    async fn scanned(
+        &mut self,
+        who: &Account,
+        asset: &str,
+        n: u32,
+        hours: i32,
+        coverage: &Value,
+        grave: bool,
+    ) -> Outcome {
+        self.scan_saying(
+            who,
+            asset,
+            n,
+            coverage,
+            Some(1),
+            &[("lodash", "4.17.20", "lock")],
+        )
+        .await?;
+        sqlx::query(
+            "WITH s AS (
+               UPDATE nv_code_scans SET requested_at = now() - $3 * interval '1 hour', started_at = now() - $3 * interval '1 hour',
+                      claimed_at = now() - $3 * interval '1 hour', finished_at = now() - $3 * interval '1 hour', ruleset_digest = $4
+                WHERE asset_id = $1::uuid AND commit_sha = $2 RETURNING *)
+             INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict,
+                                               title, why, fix, path, line)
+             SELECT scan_id, workspace_id, 'synthetic', asset_id, commit_sha, engine_version, ruleset, 'synthetic', 'security', 'serious', 'proven', 'Synthetic', '', '', 'a.js', 1
+               FROM s WHERE $5",
+        )
+        .bind(asset)
+        .bind(format!("{n:040x}"))
+        .bind(hours)
+        .bind(RULES)
+        .bind(grave)
+        .execute(&mut self.owner)
+        .await?;
+        Ok(())
+    }
+
+    async fn run(&mut self, statement: &'static str, asset: &str) -> Outcome {
+        sqlx::query(statement)
+            .bind(asset)
+            .execute(&mut self.owner)
+            .await?;
+        Ok(())
+    }
+}
+
+/// The incident this began with: a runtime that a build was qualified on is
+/// named by an advisory. What was checked on it is recalled, what was not is
+/// left, and what nobody saw deployed is said to be not known. The patched
+/// build brings it back, and what was said before is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_advisory_recalls_what_rests_on_it_and_nothing_else() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world.feed(1, &[]).await?;
+    let qualified = build(&world.ago(72).await?, "26.15.0", &both());
+    let first = world.submit(&alice, &a, &qualified).await?.map_err(fail)?;
+    assert_eq!(world.due().await?, std::slice::from_ref(&a));
+    assert_eq!(world.review(&a).await?, reviewed(0, 0));
+    let unseen = "deployed.runtime unknown unknown not_observed";
+    let standing = [
+        unseen,
+        "native.tests pass current",
+        "server.tests pass current",
+    ];
+    assert_eq!(world.stands(&alice, &a).await?, standing);
+    assert_eq!(world.review(&a).await?, None, "once for each state");
+
+    world.feed(2, &[runtime(2, "26.15.1")]).await?;
+    assert_eq!(world.due().await?, std::slice::from_ref(&a));
+    assert_eq!(world.review(&a).await?, reviewed(1, 0));
+    let recalled = [
+        unseen,
+        "native.tests pass current",
+        "server.tests pass stale advisory_affects(GHSA-runtime0 26.15.0 26.15.1)",
+    ];
+    assert_eq!(world.stands(&alice, &a).await?, recalled);
+    let read = world.read(&alice, Some(&a)).await?;
+    let named: Vec<&str> = read.advisories.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(named, ["GHSA-runtime0"], "what the reason names is told of");
+    let of = |assured: &Assured, key: &str| {
+        let mut claims = assured.claims.iter().filter(|one| one.key == key).cloned();
+        claims.next().ok_or("a claim of that key")
+    };
+    let assured = read.assets.first().ok_or("one asset")?;
+    assert_eq!(of(assured, "native.tests")?.changes.len(), 1, "untouched");
+    assert_eq!(of(assured, "server.tests")?.changes.len(), 2);
+    assert_eq!(of(assured, "server.tests")?.outcome, "pass", "it did pass");
+
+    // The patched build: only the server was checked again, and the core's own result is still what it was.
+    let patched = build(
+        &world.ago(2).await?,
+        "26.15.1",
+        &[check("server.tests", "pass", &[NODE])],
+    );
+    let second = world.submit(&alice, &a, &patched).await?.map_err(fail)?;
+    assert_eq!(world.review(&a).await?, reviewed(0, 1));
+    assert_eq!(world.stands(&alice, &a).await?, standing);
+    let after = world.of(&alice, &a).await?;
+    let servers: Vec<&ClaimView> = after
+        .claims
+        .iter()
+        .filter(|one| one.key == "server.tests")
+        .collect();
+    let [now, then] = servers.as_slice() else {
+        return Err("both are kept".into());
+    };
+    let record = |claim: &ClaimView| {
+        claim
+            .evidence
+            .record
+            .as_ref()
+            .map(|one| one.record_id.clone())
+    };
+    assert_eq!(record(now), Some(second.record_id));
+    assert_eq!(record(then), Some(first.record_id));
+    assert_eq!(then.replaced_by.as_ref(), Some(&now.claim_id));
+    assert_eq!(
+        told(then),
+        "server.tests pass replaced advisory_affects(GHSA-runtime0 26.15.0 26.15.1)"
+    );
+    let history: Vec<&str> = then.changes.iter().map(|one| one.state.as_str()).collect();
+    assert_eq!(history, ["replaced", "stale", "current"]);
+    // The newest version seen of each part, and the one nobody saw.
+    let parts: Vec<(&str, Option<&str>)> = after
+        .parts
+        .iter()
+        .filter(|one| one.name == "node")
+        .map(|one| (one.layer.as_str(), one.version.as_deref()))
+        .collect();
+    assert_eq!(parts, [("deployed", None), ("installed", Some("26.15.1"))]);
+
+    let events = world
+        .store
+        .activity(&alice.principal, &alice.workspace)
+        .await;
+    let counted: Vec<(i32, i32)> = events
+        .map_err(fail)?
+        .map_err(fail)?
+        .events
+        .iter()
+        .filter_map(|event| event.claims.map(|one| (one.recalled, one.restored)))
+        .collect();
+    assert_eq!(counted, [(0, 1), (1, 0)]);
+    world.end().await
+}
+
+/// An advisory that is corrected, or withdrawn, gives back what it took. A
+/// source that is missing, old or read no more says nothing, and a pass that
+/// rests on its silence is then not known to hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let claims = [
+        check("server.tests", "pass", &[NODE]),
+        check("native.tests", "pass", &[RUST, CORE]),
+    ];
+    let record = build(&world.ago(72).await?, "26.15.0", &claims);
+    world.submit(&alice, &a, &record).await?.map_err(fail)?;
+    let core = "native.tests pass current";
+    assert_eq!(world.review(&a).await?, reviewed(0, 0));
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        [core, "server.tests pass unknown source_missing"]
+    );
+
+    world.feed(1, &[]).await?;
+    assert_eq!(world.review(&a).await?, reviewed(0, 1));
+    let affected = "server.tests pass stale advisory_affects(GHSA-runtime0 26.15.0 26.15.1)";
+    let steps: [(Value, Option<Reviewed>, &str); 6] = [
+        (runtime(2, "26.15.1"), reviewed(1, 0), affected),
+        // What was published is corrected: the version it is fixed in is the one that was checked.
+        (
+            runtime(3, "26.15.0"),
+            reviewed(0, 1),
+            "server.tests pass current",
+        ),
+        (runtime(4, "26.15.1"), reviewed(1, 0), affected),
+        (
+            with(
+                runtime(5, "26.15.1"),
+                "/withdrawn",
+                "2026-12-05T00:00:00Z".into(),
+            ),
+            reviewed(0, 1),
+            "server.tests pass current",
+        ),
+        // One that is older than what is held takes nothing back.
+        (
+            runtime(2, "26.15.1"),
+            reviewed(0, 0),
+            "server.tests pass current",
+        ),
+        (runtime(6, "26.15.1"), reviewed(1, 0), affected),
+    ];
+    for (n, (record, changed, says)) in (2_u32..).zip(steps) {
+        world.feed(n, std::slice::from_ref(&record)).await?;
+        assert_eq!(world.review(&a).await?, changed, "{n}");
+        assert_eq!(world.stands(&alice, &a).await?, [core, says], "{n}");
+    }
+
+    // Nobody reads the feed any more, and then it is read and old. What an advisory said still holds.
+    world
+        .run(
+            "UPDATE nv_advisory_feed SET checked_at = now() - interval '6 minutes' WHERE $1 <> ''",
+            &a,
+        )
+        .await?;
+    assert_eq!(world.review(&a).await?, reviewed(0, 0));
+    let and = |why: &str| format!("{affected} {why}");
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        [core.to_owned(), and("source_unread")]
+    );
+    let old = "UPDATE nv_advisory_feed SET checked_at = now(), as_of = now() - interval '8 days' WHERE $1 <> ''";
+    world.run(old, &a).await?;
+    world.review(&a).await?;
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        [core.to_owned(), and("source_old")]
+    );
+    world.end().await
+}
+
+/// A build is what was seen of it last. One that is seen elsewhere at another
+/// version recalls what rests on that part alone, and an inventory that claims
+/// nothing is enough to say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_version_seen_later_recalls_what_rests_on_that_part() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world.feed(1, &[]).await?;
+    let seen = build(
+        &world.ago(48).await?,
+        "26.15.1",
+        &[
+            check("server.tests", "pass", &[NODE]),
+            check("native.tests", "pass", &[RUST, CORE]),
+            check("deployed.runtime", "pass", &[DEPLOYED]),
+        ],
+    );
+    let seen = with(seen, "/components/3/version", "26.15.1".into());
+    world.submit(&alice, &a, &seen).await?.map_err(fail)?;
+    assert_eq!(world.review(&a).await?, reviewed(0, 0));
+
+    // What is deployed is not what was built.
+    let running = |version| json!([part("deployed", "npm", "node", version)]);
+    let inventory = with(
+        build(&world.ago(3).await?, "26.15.1", &[]),
+        "/components",
+        running(Some("26.15.0")),
+    );
+    world.submit(&alice, &a, &inventory).await?.map_err(fail)?;
+    assert_eq!(world.review(&a).await?, reviewed(1, 0));
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        [
+            "deployed.runtime pass stale component_changed(26.15.1 26.15.0)",
+            "native.tests pass current",
+            "server.tests pass current",
+        ]
+    );
+    // One that did not look says nothing of what it did not see.
+    let inventory = with(
+        with(inventory, "/components", running(None)),
+        "/observedAt",
+        world.ago(2).await?.into(),
+    );
+    world.submit(&alice, &a, &inventory).await?.map_err(fail)?;
+    assert_eq!(world.review(&a).await?, reviewed(0, 0));
+    assert_eq!(
+        world.stands(&alice, &a).await?.first().map(String::as_str),
+        Some("deployed.runtime pass stale component_changed(26.15.1 26.15.0)")
+    );
+    world.end().await
+}
+
+/// A policy taken back recalls what was made under that version, in every
+/// repository of the workspace, and nothing made under another. A check older
+/// than it said it would be fresh is asked about again by the clock alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_taken_back_and_time_recall_too() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 2).await?;
+    let [a, b] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let claims = [check("native.tests", "pass", &[CORE])];
+    let made = build(&world.ago(48).await?, "26.15.1", &claims);
+    let other = with(made.clone(), "/policy/version", 2.into());
+    world.submit(&alice, a, &made).await?.map_err(fail)?;
+    world.submit(&alice, b, &other).await?.map_err(fail)?;
+    for asset in [a, b] {
+        assert_eq!(world.review(asset).await?, reviewed(0, 0));
+    }
+    let revoke = async |policy: (&str, i32)| {
+        let (p, w) = (&alice.principal, &alice.workspace);
+        world
+            .store
+            .revoke_qualification_policy(p, w, policy, "It let a runtime by.", CORRELATION)
+            .await
+            .map_err(fail)
+    };
+    assert_eq!(revoke(("release-gate", 3)).await?, Err(Refused::Unknown));
+    assert_eq!(revoke(("release-gate", 1)).await?, Ok(true));
+    assert_eq!(revoke(("release-gate", 1)).await?, Ok(false), "once");
+    let mut due = world.due().await?;
+    due.sort();
+    let mut all = assets.clone();
+    all.sort();
+    assert_eq!(due, all);
+    assert_eq!(world.review(a).await?, reviewed(1, 0));
+    assert_eq!(world.review(b).await?, reviewed(0, 0));
+    assert_eq!(
+        world.stands(&alice, a).await?,
+        ["native.tests pass stale policy_revoked(release-gate 1)"]
+    );
+    assert_eq!(
+        world.stands(&alice, b).await?,
+        ["native.tests pass current"]
+    );
+
+    // It is fresh for a day, and that day ends in two seconds.
+    let nearly: String = sqlx::query_scalar(
+        "SELECT to_char((now() - interval '1 day' + interval '2 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+    )
+    .fetch_one(&mut world.owner)
+    .await?;
+    let brief = with(
+        check("native.tests", "pass", &[CORE]),
+        "/freshDays",
+        1.into(),
+    );
+    let aging = with(
+        build(&nearly, "26.15.1", &[brief]),
+        "/policy/version",
+        2.into(),
+    );
+    world.submit(&alice, b, &aging).await?.map_err(fail)?;
+    assert_eq!(world.review(b).await?, reviewed(0, 0));
+    assert_eq!(
+        world.stands(&alice, b).await?,
+        ["native.tests pass current"]
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+    assert_eq!(world.due().await?, std::slice::from_ref(b));
+    assert_eq!(world.review(b).await?, reviewed(1, 0));
+    assert_eq!(
+        world.stands(&alice, b).await?,
+        ["native.tests pass stale aged"]
+    );
+    assert_eq!(world.due().await?, Vec::<String>::new(), "and once");
+    world.end().await
+}
+
+/// What this service checked itself is claimed too: what a scan came to, of
+/// which commit and by which rules. It is asked about again when the branch
+/// moves, when other rules are in force and when a scan is under way, and says
+/// nothing once the access is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_is_claimed_and_asked_about_as_a_record_is() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 3).await?;
+    let [a, b, c] = assets.as_slice() else {
+        return Err("three repositories".into());
+    };
+    world.feed(1, &[]).await?;
+    let part_read = with(whole_coverage(), "/complete", false.into());
+    world
+        .scanned(&alice, a, 1, 5, &whole_coverage(), false)
+        .await?;
+    world.scanned(&alice, b, 2, 5, &part_read, false).await?;
+    world
+        .scanned(&alice, c, 3, 5, &whole_coverage(), true)
+        .await?;
+    for asset in &assets {
+        // Before its inventory was judged there is nothing to say of its dependencies.
+        world.review(asset).await?;
+        assert_eq!(world.stands(&alice, asset).await?.len(), 1);
+        world.store.judge(asset, CORRELATION).await.map_err(fail)?;
+        assert_eq!(world.review(asset).await?, reviewed(0, 0));
+    }
+    let known = "scan.dependencies pass current";
+    for (asset, code) in [
+        (a, "scan.code pass current"),
+        (b, "scan.code unknown current"),
+        (c, "scan.code fail current"),
+    ] {
+        assert_eq!(world.stands(&alice, asset).await?, [code, known]);
+    }
+
+    // An advisory changes what is said of the dependencies, and nothing of the code.
+    let lodash = advisory("GHSA-1odash", 2, "lodash", "0", "4.17.21");
+    world.feed(2, std::slice::from_ref(&lodash)).await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(1, 0));
+    assert_eq!(
+        world.stands(&alice, a).await?,
+        [
+            "scan.code pass current",
+            "scan.dependencies pass stale advisory_affects(GHSA-1odash 4.17.20 4.17.21)",
+        ]
+    );
+    // The next scan finds it: a failure that stands, until its reason is gone.
+    world
+        .scanned(&alice, a, 4, 3, &whole_coverage(), false)
+        .await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(0, 1));
+    assert_eq!(
+        world.stands(&alice, a).await?,
+        ["scan.code pass current", "scan.dependencies fail current"]
+    );
+    let corrected = advisory("GHSA-1odash", 3, "lodash", "0", "4.17.20");
+    world.feed(3, std::slice::from_ref(&corrected)).await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    assert_eq!(
+        world.stands(&alice, a).await?,
+        [
+            "scan.code pass current",
+            "scan.dependencies fail stale advisory_gone",
+        ]
+    );
+    // Nobody judged by the last feed: not for seconds, which is as it goes, and then for minutes.
+    world.feed(4, &[]).await?;
+    world.review(b).await?;
+    assert_eq!(
+        world.stands(&alice, b).await?.last().map(String::as_str),
+        Some(known)
+    );
+    world
+        .run(
+            "UPDATE nv_advisory_feed SET taken_at = now() - interval '6 minutes' WHERE $1 <> ''",
+            b,
+        )
+        .await?;
+    world.review(b).await?;
+    assert_eq!(
+        world.stands(&alice, b).await?,
+        [
+            "scan.code unknown current",
+            "scan.dependencies pass unknown source_unread",
+        ]
+    );
+
+    // The branch: where it was before the scan was asked for says nothing against it.
+    let was =
+        "UPDATE nv_asset_repositories SET head_branch = default_branch, head_sha = repeat('9', 40),
+                      head_checked_at = now() - interval '4 hours' WHERE asset_id = $1::uuid";
+    world.review(a).await?;
+    world.run(was, a).await?;
+    assert_eq!(world.review(a).await?, None);
+    let is = "UPDATE nv_asset_repositories SET head_checked_at = now() WHERE asset_id = $1::uuid";
+    world.run(is, a).await?;
+    assert_eq!(world.review(a).await?, reviewed(1, 0));
+    let moved = format!("{:040x} {}", 4, "9".repeat(40));
+    let first = async |world: &World, asset: &str| {
+        let stands = world.stands(&alice, asset).await?;
+        Ok::<_, Failure>(stands.first().cloned().unwrap_or_default())
+    };
+    assert_eq!(
+        first(&world, a).await?,
+        format!("scan.code pass stale revision_moved({moved})")
+    );
+    // It is being checked again, and then that came to nothing.
+    let live = "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine,
+                       engine_version, ruleset, state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at)
+                SELECT gen_random_uuid(), workspace_id, asset_id, authority_id, authority_epoch, requested_by, 'live-scan-of-a-test', repeat('9', 40), engine, engine_version, ruleset,
+                       'queued', 'admitted', 'queued', 0, 3, 10, 1000, 60, now() FROM nv_code_scans WHERE asset_id = $1::uuid LIMIT 1";
+    world.run(live, a).await?;
+    world.review(a).await?;
+    assert_eq!(
+        first(&world, a).await?,
+        format!("scan.code pass requalifying revision_moved({moved})")
+    );
+    world
+        .run(
+            "UPDATE nv_code_scans SET state = 'cancelled', reason = 'cancelled', stage = 'finished', finished_at = now() WHERE asset_id = $1::uuid AND state = 'queued'",
+            a,
+        )
+        .await?;
+    world.review(a).await?;
+    assert_eq!(
+        first(&world, a).await?,
+        format!("scan.code pass stale revision_moved({moved})")
+    );
+
+    // Other rules are in force: what these read is read again, and what a record says is not theirs.
+    let record = build(
+        &world.ago(48).await?,
+        "26.15.1",
+        &[check("native.tests", "pass", &[CORE])],
+    );
+    world.submit(&alice, c, &record).await?.map_err(fail)?;
+    world.store.judge(c, CORRELATION).await.map_err(fail)?;
+    world.review(c).await?;
+    assert_eq!(world.review_by(c, Some(OTHERS)).await?, reviewed(2, 0));
+    let rules = format!("engine_changed({RULES} {OTHERS})");
+    assert_eq!(
+        world.stands(&alice, c).await?,
+        [
+            "native.tests pass current".to_owned(),
+            format!("scan.code fail stale {rules}"),
+            format!("scan.dependencies pass stale {rules}"),
+        ]
+    );
+    // Where nobody says which rules are in force, nothing is said against these.
+    assert_eq!(world.review_by(c, None).await?, reviewed(0, 2));
+
+    // The access has to be proven again, and is; then it ends. What was checked is kept, and nothing is said to hold.
+    let expires = "UPDATE nv_asset_grants SET proof_verified_at = now() - interval '31 days', issued_at = now() - interval '31 days', expires_at = now()
+                    WHERE asset_id = $1::uuid AND state = 'verified'";
+    let proven = "UPDATE nv_asset_grants SET expires_at = now() + interval '30 days' WHERE asset_id = $1::uuid AND state = 'verified'";
+    let silent = async |world: &World| {
+        let of = world.of(&alice, c).await?;
+        let ended = |one: &ClaimView| {
+            one.state.as_deref() == Some("unknown") && told(one).contains("access_ended")
+        };
+        Ok::<_, Failure>((of.access, of.claims.iter().filter(|one| ended(one)).count()))
+    };
+    world.run(expires, c).await?;
+    assert_eq!(world.review_by(c, None).await?, reviewed(3, 0));
+    assert_eq!(silent(&world).await?, (false, 3));
+    world.run(proven, c).await?;
+    assert_eq!(world.review_by(c, None).await?, reviewed(0, 3));
+    assert_eq!(silent(&world).await?, (true, 0));
+    let ended = world
+        .store
+        .deselect(&alice.principal, &alice.workspace, c, CORRELATION)
+        .await;
+    ended.map_err(fail)?.map_err(fail)?;
+    assert_eq!(world.review_by(c, None).await?, reviewed(3, 0));
+    assert_eq!(silent(&world).await?, (false, 3));
+    world.end().await
+}
+
+/// The same documents and the same facts say the same, in whatever order they
+/// came; one that arrives late takes the place of none that is newer, and one
+/// that arrives twice is one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_order_and_the_number_of_arrivals_change_nothing() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 6).await?;
+    world.feed(1, &[runtime(1, "26.15.1")]).await?;
+    let old = build(&world.ago(72).await?, "26.15.0", &both());
+    let newer = build(&world.ago(48).await?, "26.15.1", &both());
+    let newest = build(
+        &world.ago(24).await?,
+        "26.15.0",
+        &[check("native.tests", "fail", &[RUST, CORE])],
+    );
+    let documents = [&old, &newer, &newest];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut ends = Vec::new();
+    for (asset, order) in assets.iter().zip(orders) {
+        for place in order {
+            let document = documents.get(place).ok_or("a document")?;
+            let first = world.submit(&alice, asset, document).await?.map_err(fail)?;
+            assert!(!first.again);
+            let again = world.submit(&alice, asset, document).await?.map_err(fail)?;
+            assert_eq!(
+                (again.record_id, again.again),
+                (first.record_id, true),
+                "the same document is one record"
+            );
+            world.review(asset).await?;
+        }
+        assert_eq!(world.review(asset).await?, None);
+        ends.push(world.stands(&alice, asset).await?);
+        // Each claim that another took the place of names the newest of its key, or one that itself names it.
+        let of = world.of(&alice, asset).await?;
+        assert_eq!(of.claims.len(), 7);
+        let heads: Vec<&str> = of
+            .claims
+            .iter()
+            .filter(|one| one.state.as_deref() != Some("replaced"))
+            .map(|one| one.key.as_str())
+            .collect();
+        assert_eq!(heads.len(), 3, "one of each key");
+        assert!(
+            of.claims
+                .iter()
+                .all(|one| (one.state.as_deref() == Some("replaced")) == one.replaced_by.is_some())
+        );
+    }
+    let expected = [
+        "deployed.runtime unknown unknown not_observed",
+        "native.tests fail current",
+        // The newest build has the runtime that is affected again.
+        "server.tests pass stale component_changed(26.15.1 26.15.0)",
+    ];
+    for end in ends {
+        assert_eq!(end, expected);
+    }
+    // Read by another process, it is the same.
+    let first = assets.first().ok_or("one")?;
+    let service = world.scratch.role(&common::ASSET_WRITES).await?;
+    let again = AssetStore::connect_lazy_in(&service, "public", common::PATIENT).map_err(fail)?;
+    assert_eq!(
+        again
+            .assurance(&alice.principal, &alice.workspace, Some(first))
+            .await
+            .map_err(fail)?
+            .map_err(fail)?,
+        world.read(&alice, Some(first)).await?
+    );
+    world.end().await
+}
+
+/// A workspace hands in, reads and takes back its own, and nothing of another:
+/// not by an asset's id, not by the same policy's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspaces_are_kept_apart() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, b] = [&hers, &his].map(|assets| assets.first().cloned().unwrap_or_default());
+    let record = build(
+        &world.ago(48).await?,
+        "26.15.1",
+        &[check("native.tests", "pass", &[CORE])],
+    );
+    assert_eq!(
+        world.submit(&bob, &a, &record).await?,
+        Err(Refused::Unknown)
+    );
+    for (who, asset) in [(&alice, &a), (&bob, &b)] {
+        let taken = world.submit(who, asset, &record).await?.map_err(fail)?;
+        assert!(!taken.again, "the same document of another is not theirs");
+        world.review(asset).await?;
+    }
+    let revoked = world
+        .store
+        .revoke_qualification_policy(
+            &bob.principal,
+            &bob.workspace,
+            ("release-gate", 1),
+            "Mine.",
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert_eq!(revoked, Ok(true));
+    assert_eq!(world.due().await?, std::slice::from_ref(&b));
+    world.review(&b).await?;
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        ["native.tests pass current"]
+    );
+    assert_eq!(
+        world.stands(&bob, &b).await?,
+        ["native.tests pass stale policy_revoked(release-gate 1)"]
+    );
+    let over = world
+        .store
+        .assurance(&bob.principal, &bob.workspace, Some(&a))
+        .await
+        .map_err(fail)?;
+    assert_eq!(over.map(|_| ()), Err(Refused::Unknown));
+    for (who, asset) in [(&alice, &a), (&bob, &b)] {
+        let all = world.read(who, None).await?;
+        let ids: Vec<&str> = all.assets.iter().map(|one| one.asset_id.as_str()).collect();
+        assert_eq!(ids, [asset.as_str()]);
+        assert!(all.assets.iter().all(|one| one.claims.len() == 1));
+    }
+
+    // Someone who no longer owns the workspace is refused, and nothing of theirs is kept.
+    sqlx::query(
+        "UPDATE nv_identity_principals SET status = 'suspended' WHERE principal_id = $1::uuid",
+    )
+    .bind(&bob.principal)
+    .execute(&mut world.owner)
+    .await?;
+    let another = with(record.clone(), "/name", "Another".into());
+    assert_eq!(
+        world.submit(&bob, &b, &another).await?,
+        Err(Refused::NotOwner)
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_assurance_records")
+        .fetch_one(&mut world.owner)
+        .await?;
+    assert_eq!(kept, 2);
+    world.end().await
+}
+
+/// What cannot be so is refused, and what was written is not rewritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let claims = [check("native.tests", "pass", &[CORE])];
+    let ahead = build(&world.ago(-1).await?, "26.15.1", &claims);
+    assert_eq!(
+        world.submit(&alice, &a, &ahead).await?,
+        Err(Refused::RecordAhead)
+    );
+    let record = build(&world.ago(48).await?, "26.15.1", &claims);
+    world.submit(&alice, &a, &record).await?.map_err(fail)?;
+    world.review(&a).await?;
+    sqlx::query(
+        "INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
+         SELECT gen_random_uuid(), workspace_id, asset_id, lpad(to_hex(n), 64, '0'), name, revision, policy_id, policy_version, observed_at, submitted_by, '{}'
+           FROM nv_assurance_records, generate_series(1, 499) n",
+    )
+    .execute(&mut world.owner)
+    .await?;
+    let another = build(&world.ago(47).await?, "26.15.1", &claims);
+    assert_eq!(
+        world.submit(&alice, &a, &another).await?,
+        Err(Refused::RecordsFull)
+    );
+    let again = world.submit(&alice, &a, &record).await?.map_err(fail)?;
+    assert!(again.again, "what is kept is still answered");
+
+    // The store's own role cannot change what was claimed, what it rested on, or what became of it.
+    let role = world.scratch.role(&common::ASSET_WRITES).await?;
+    let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
+    for statement in [
+        "UPDATE nv_assurance_records SET name = 'x'",
+        "UPDATE nv_assurance_claims SET outcome = 'pass'",
+        "UPDATE nv_assurance_components SET version = 'x'",
+        "UPDATE nv_assurance_needs SET name = 'x'",
+        "UPDATE nv_assurance_changes SET state = 'current'",
+        "UPDATE nv_assurance_revocations SET reason = 'x'",
+        "DELETE FROM nv_assurance_changes",
+        "DELETE FROM nv_assurance_claims",
+        "DELETE FROM nv_assurance_standings",
+    ] {
+        let refused = sqlx::raw_sql(statement).execute(&mut service).await;
+        let code = refused
+            .as_ref()
+            .err()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(sqlx::error::DatabaseError::code);
+        assert_eq!(code.as_deref(), Some("42501"), "{statement}");
+    }
+    service.close().await?;
+    world.end().await
+}
+
+/// Two reviews at once make one, and one beside a record that arrives misses
+/// nothing: what came meanwhile is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reviews_at_once_make_one_change() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world.feed(1, &[]).await?;
+    for n in 0..8 {
+        let hours = 100_i32.saturating_sub(n);
+        let record = build(&world.ago(hours).await?, "26.15.1", &both());
+        let (submitted, one, other, last) = tokio::join!(
+            world.submit(&alice, &a, &record),
+            world.review(&a),
+            world.review(&a),
+            world.review(&a)
+        );
+        submitted?.map_err(fail)?;
+        for review in [one, other, last] {
+            review?;
+        }
+        if world.due().await? == std::slice::from_ref(&a) {
+            world.review(&a).await?;
+        }
+        assert_eq!(world.due().await?, Vec::<String>::new());
+        let of = world.of(&alice, &a).await?;
+        let made = usize::try_from(n)?.saturating_add(1).saturating_mul(3);
+        assert_eq!(of.claims.len(), made);
+        assert_eq!(world.stands(&alice, &a).await?.len(), 3);
+        // Every claim was said once to stand, or to have been replaced at once, and never twice the same.
+        for claim in &of.claims {
+            let states: Vec<&str> = claim.changes.iter().map(|one| one.state.as_str()).collect();
+            assert!(
+                states
+                    .iter()
+                    .zip(states.iter().skip(1))
+                    .all(|(a, b)| a != b),
+                "{states:?}"
+            );
+        }
+    }
+    world.end().await
+}

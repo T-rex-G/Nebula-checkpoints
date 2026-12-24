@@ -4295,7 +4295,11 @@ const SITE_ROUTES: [&str; 10] = [
     "GET /api/assets/v1/sites/ID/observations",
 ];
 /// The repository half's, as the browser or GitHub does.
-const REPOSITORY_ROUTES: [&str; 27] = [
+const REPOSITORY_ROUTES: [&str; 31] = [
+    "GET /api/code-security/v1/assurance",
+    "POST /api/code-security/v1/assurance/policies/revoke",
+    "GET /api/code-security/v1/assets/ID/assurance",
+    "POST /api/code-security/v1/assets/ID/assurance/records",
     "GET /api/assets/v1/overview",
     "POST /api/assets/v1/connections/github/start",
     "GET /api/assets/v1/connections/github/setup",

@@ -250,6 +250,9 @@ pub struct Offer {
     pub authority_epoch: u64,
     pub engine_version: &'static str,
     pub ruleset: &'static str,
+    /// The digest of those rules, where the deployment pins one: a commit read
+    /// under another is read again.
+    pub ruleset_digest: Option<String>,
     pub budget: crate::scans::Budget,
 }
 
@@ -702,6 +705,7 @@ async fn known(
     let succeeded = sqlx::query_scalar(
         "SELECT scan_id::text FROM nv_code_scans
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state = 'succeeded' AND engine_version = $4 AND ruleset = $5
+            AND ($6::text IS NULL OR ruleset_digest = $6)
           ORDER BY requested_at DESC LIMIT 1",
     )
     .bind(&look.workspace_id)
@@ -709,12 +713,13 @@ async fn known(
     .bind(sha)
     .bind(offer.engine_version)
     .bind(offer.ruleset)
+    .bind(&offer.ruleset_digest)
     .fetch_optional(&mut *c)
     .await?;
     let last = sqlx::query_as(
         "SELECT scan_id::text, state, reason FROM nv_code_scans
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state NOT IN ('queued', 'running')
-            AND engine_version = $4 AND ruleset = $5
+            AND engine_version = $4 AND ruleset = $5 AND ($6::text IS NULL OR ruleset_digest IS NULL OR ruleset_digest = $6)
           ORDER BY requested_at DESC LIMIT 1",
     )
     .bind(&look.workspace_id)
@@ -722,17 +727,19 @@ async fn known(
     .bind(sha)
     .bind(offer.engine_version)
     .bind(offer.ruleset)
+    .bind(&offer.ruleset_digest)
     .fetch_optional(&mut *c)
     .await?;
     let tries = sqlx::query_scalar(
         "SELECT count(*) FROM nv_code_scans
           WHERE asset_id = $1::uuid AND commit_sha = $2 AND trigger <> 'person' AND requested_at > clock_timestamp() - interval '1 day'
-            AND engine_version = $3 AND ruleset = $4",
+            AND engine_version = $3 AND ruleset = $4 AND ($5::text IS NULL OR ruleset_digest IS NULL OR ruleset_digest = $5)",
     )
     .bind(&look.asset_id)
     .bind(sha)
     .bind(offer.engine_version)
     .bind(offer.ruleset)
+    .bind(&offer.ruleset_digest)
     .fetch_one(&mut *c)
     .await?;
     Ok(Known {

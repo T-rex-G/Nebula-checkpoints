@@ -348,6 +348,23 @@ fn plain(version: &str) -> bool {
     (1..=LONGEST_VERSION).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Whether advisories are read here for packages of this ecosystem, as an
+/// inventory names it. Of any other an advisory would not be heard.
+#[must_use]
+pub fn covers(ecosystem: &str) -> bool {
+    [
+        "npm",
+        "pypi",
+        "go",
+        "maven",
+        "packagist",
+        "rubygems",
+        "cargo",
+        "nuget",
+    ]
+    .contains(&ecosystem)
+}
+
 /// The inventory's name of an OSV ecosystem, a registry's address after it left aside.
 fn ecosystem_of(osv: &str) -> Option<&'static str> {
     Some(match osv.split(':').next()? {

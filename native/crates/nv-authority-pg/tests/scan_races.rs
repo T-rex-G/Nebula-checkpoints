@@ -4894,8 +4894,27 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
                                          direct, dev, path, state, brought, scan_id)
          SELECT gen_random_uuid(), workspace_id, asset_id, 'GHSA-35jh-r3h4-6jhm', repeat('d', 64), 'npm', 'lodash', '4.17.20', 'lock',
                 true, false, 'package-lock.json', 'affected', 'inventory', scan_id
-           FROM nv_code_scans WHERE scan_id = '{scan}';",
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
+         SELECT '{claimed}', workspace_id, asset_id, repeat('a', 64), 'Synthetic', commit_sha, 'gate', 1, now(), '{principal}', '{{}}'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
+         SELECT '{claimed}', workspace_id, asset_id, 'installed', 'npm', 'node', '26.15.1', 'synthetic' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_claims(claim_id, workspace_id, asset_id, key, title, scope, outcome, record_id, revision, engine, observed_at, fresh_until)
+         SELECT '{claimed}', workspace_id, asset_id, 'tests', 'Synthetic', 'All.', 'pass', '{claimed}', commit_sha, 'node', now(), now() + interval '1 day'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
+         SELECT '{claimed}', workspace_id, '{claimed}', 'installed', 'npm', 'node' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
+         SELECT '{claimed}', workspace_id, asset_id, 'current', '[]', 1, now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_changes(claim_id, seq, workspace_id, asset_id, state, because)
+         SELECT '{claimed}', 1, workspace_id, asset_id, 'current', '[]' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, reviewed_at)
+         SELECT asset_id, workspace_id, 'synthetic', now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_revocations(workspace_id, policy_id, policy_version, reason, revoked_by)
+         SELECT workspace_id, 'gate', 2, 'synthetic', '{principal}' FROM nv_code_scans WHERE scan_id = '{scan}';",
         scan = alpha.scan,
+        claimed = "5e5e5e5e-0000-4000-8000-000000000058",
         principal = alice.principal,
         site = "5e5e5e5e-0000-4000-8000-000000000048",
         policy = "5e5e5e5e-0000-4000-8000-000000000049",
@@ -4911,7 +4930,7 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .await?;
     owner.close().await?;
     assert!(
-        tables.len() >= 24,
+        tables.len() >= 36,
         "every table with row security: {tables:?}"
     );
 
@@ -4989,6 +5008,7 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     let (scan, hers, his) = (&alpha.scan, &alice.workspace, &bob.principal);
     let site = "5e5e5e5e-0000-4000-8000-000000000048";
     let policy = "5e5e5e5e-0000-4000-8000-000000000049";
+    let claimed = "5e5e5e5e-0000-4000-8000-000000000058";
     for forged in [
         format!(
             "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
@@ -5033,6 +5053,36 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
              VALUES (gen_random_uuid(), 1, '{hers}', '{asset}', '5e5e5e5e-0000-4000-8000-000000000056', gen_random_uuid(), 1, '{issuer}', 'look',
                      'branch_moved', 'main', 'pending')"
         ),
+        format!(
+            "INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
+             VALUES (gen_random_uuid(), '{hers}', '{asset}', repeat('f', 64), 'Forged', '{COMMIT}', 'gate', 1, now(), '{his}', '{{}}')"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
+             VALUES ('{claimed}', '{hers}', '{asset}', 'deployed', 'npm', 'node', '26.15.1', 'forged')"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_claims(claim_id, workspace_id, asset_id, key, title, scope, outcome, record_id, revision, engine, observed_at, fresh_until)
+             VALUES (gen_random_uuid(), '{hers}', '{asset}', 'forged', 'Forged', 'All.', 'pass', '{claimed}', '{COMMIT}', 'node', now(), now() + interval '1 day')"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
+             VALUES ('{claimed}', '{hers}', '{claimed}', 'installed', 'npm', 'node')"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
+             VALUES ('{claimed}', '{hers}', '{asset}', 'current', '[]', 9, now())"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_changes(claim_id, seq, workspace_id, asset_id, state, because)
+             VALUES ('{claimed}', 9, '{hers}', '{asset}', 'current', '[]')"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, reviewed_at) VALUES ('{asset}', '{hers}', 'forged', now())"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_revocations(workspace_id, policy_id, policy_version, reason, revoked_by) VALUES ('{hers}', 'gate', 1, 'forged', '{his}')"
+        ),
         // An operator's stop is the tables' owner's to write: the plane's role may not, in any workspace.
         format!(
             "INSERT INTO nv_asset_site_suspensions(workspace_id, target, reason) VALUES ('{hers}', 'forged.example.com', 'x')"
@@ -5056,6 +5106,8 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         format!(
             "UPDATE nv_asset_watches SET ended_at = now(), ended_reason = 'owner' WHERE workspace_id = '{hers}'"
         ),
+        format!("UPDATE nv_assurance_standings SET state = 'stale' WHERE workspace_id = '{hers}'"),
+        format!("UPDATE nv_assurance_reviews SET facts = 'x' WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_asset_events WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_code_scan_files WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_asset_site_observations WHERE workspace_id = '{hers}'"),

@@ -328,8 +328,10 @@ export function Failed({ said, retry, busy = false }: { readonly said: string; r
 }
 
 /* A question before something that cannot be undone here: the browser's own modal dialog, focus on the safe answer, and back where it came from. */
-export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, children, confirm, busy, incomplete = false, onConfirm, onCancel }: {
   readonly open: boolean; readonly title: string; readonly children: ReactNode; readonly confirm: string; readonly busy: boolean;
+  /* Something asked for in the dialog is still missing: it can be left, and not confirmed. */
+  readonly incomplete?: boolean;
   readonly onConfirm: () => void; readonly onCancel: () => void;
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -354,7 +356,7 @@ export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm,
       <div className="ws-dialog-body" id="wsDialogBody">{children}</div>
       <div className="ws-actions">
         <button ref={cancel} type="button" className="ws-btn ws-btn-secondary" onClick={onCancel} disabled={busy}>Cancel</button>
-        <button type="button" className="ws-btn ws-btn-primary" onClick={onConfirm} disabled={busy}>{busy ? `${confirm}…` : confirm}</button>
+        <button type="button" className="ws-btn ws-btn-primary" onClick={onConfirm} disabled={busy || incomplete}>{busy ? `${confirm}…` : confirm}</button>
       </div>
     </dialog>
   );

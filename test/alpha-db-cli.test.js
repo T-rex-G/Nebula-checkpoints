@@ -395,7 +395,7 @@ function ownershipDependencies(overrides = {}) {
   targetAt = null;
   /* So is a backup of a version this release does not have, which it could only have judged once the target was gone; an empty database's among them. */
   replaced = 0;
-  for (backupOf of ['058_of_a_later_release', '000_empty']) await assert.rejects(restoring({ missing: behind }), new RegExp(`this release has no migration ${backupOf}`));
+  for (backupOf of ['999_of_a_later_release', '000_empty']) await assert.rejects(restoring({ missing: behind }), new RegExp(`this release has no migration ${backupOf}`));
   assert.strictEqual(replaced, 0, 'nothing was replaced');
   /* One of a new database that its first run had only begun: the release has that version in the other lineage (ADR-126). */
   backupOf = '055_baseline';

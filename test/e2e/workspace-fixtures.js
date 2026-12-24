@@ -445,6 +445,132 @@ function watchStore() {
 }
 
 /*
+ * Earlier results as the plane keeps them (nv-authority-pg's assurance_view.rs): a build of payments-api was qualified
+ * on a runtime, with its core, which rests on something else, and with what is deployed not looked at; a scan claimed
+ * for itself. `affect` is an advisory that names the runtime. A record handed in is claimed at once and asked about by
+ * the next read, and takes the place of the older result of the same check; a policy taken back recalls what was made
+ * under it. Null for an address that is not one of these.
+ */
+function assuranceStore() {
+  const [payments, website] = REPOSITORIES;
+  const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
+  const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
+  const records = [];
+  let claims = [];
+  let advisories = [];
+  let minute = 1;
+  const change = (claim, state, because, replacedBy = null) => {
+    minute += 1;
+    const next = { seq: claim.changes.length + 1, at: at(minute), state, because, replacedBy };
+    Object.assign(claim, { state, because, replacedBy, since: next.at, changes: [next, ...claim.changes] });
+  };
+  const runtime = claim => claim.restsOn.find(one => one.kind === 'npm' && one.name === 'node' && one.layer === 'installed');
+  const reasons = claim => [
+    ...(runtime(claim)?.version === '26.15.0' && advisories.length
+      ? [{ why: 'advisory_affects', layer: 'installed', kind: 'npm', name: 'node', then: '26.15.0', advisory: 'GHSA-synt-hetc-node', fixed: '26.15.1' }] : []),
+    ...(claim.revoked ? [{ why: 'policy_revoked', then: `release-gate ${claim.evidence.record.policyVersion}` }] : []),
+    ...claim.restsOn.filter(one => one.version === null).map(({ layer, kind, name }) => ({ why: 'not_observed', layer, kind, name }))
+  ];
+  /* Asks about every result again, as the plane does within seconds of a change. */
+  const review = () => {
+    for (const claim of claims.filter(one => one.state !== 'replaced')) {
+      const newer = claims.find(one => one !== claim && one.key === claim.key && one.observedAt > claim.observedAt);
+      const because = reasons(claim);
+      const changed = because.some(one => one.why !== 'not_observed') ? 'stale' : because.length ? 'unknown' : 'current';
+      if (newer) change(claim, 'replaced', claim.because, newer.claimId);
+      else if (claim.state !== changed || JSON.stringify(claim.because) !== JSON.stringify(because)) change(claim, changed, because);
+    }
+  };
+  const take = document => {
+    const digest = String(records.length + 1).repeat(64);
+    const record = {
+      recordId: `4e1b2c3d-0000-4000-8000-00000000000${records.length + 1}`, name: document.name, digest, artifact: document.artifact ?? null, policyId: document.policy.id,
+      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true
+    };
+    records.push({ record, document });
+    const named = ({ layer, kind, name }) => document.components.find(one => one.layer === layer && one.kind === kind && one.name === name);
+    claims = [...document.claims.map((one, n) => ({
+      claimId: `3d1b2c3d-0000-4000-8000-0000000000${records.length}${n}`, key: one.key, title: one.title, scope: one.scope, outcome: one.outcome, revision: document.revision,
+      engine: one.engine.name, engineVersion: one.engine.version, engineDigest: one.engine.digest, observedAt: document.observedAt, freshUntil: '2027-01-19T10:00:00Z',
+      evidence: { scanId: null, record },
+      restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt)),
+      state: null, since: null, because: [], replacedBy: null, changes: []
+    })), ...claims];
+    return { status: 201, body: { recordId: record.recordId, again: false } };
+  };
+  const parts = () => {
+    const all = [...records].reverse().flatMap(({ document }) => document.components.map(one => part(one.layer, one.kind, one.name, one.version, one.foundIn, document.observedAt)));
+    return [...new Map([...all].reverse().map(one => [`${one.layer} ${one.kind} ${one.name}`, one])).values()];
+  };
+  const told = (assetId, all) => {
+    const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => ({ ...one, changes: all ? one.changes : [] }));
+    return { assetId, fullName: payments.fullName, access: true, reviewedAt: at(minute), claims: shown, parts: parts(), truncated: false };
+  };
+  const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
+  const other = {
+    assetId: website.assetId, fullName: website.fullName, access: true, reviewedAt: at(1), parts: [], truncated: false,
+    claims: [{
+      claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
+      outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',
+      evidence: { scanId: scan(20), record: null }, restsOn: [], state: 'current', since: at(1), because: [], replacedBy: null, changes: []
+    }]
+  };
+  const store = (url, method = 'GET', body = null) => {
+    const where = new URL(url, 'http://fixture.test').pathname;
+    const said = assets => ({ status: 200, body: { feed, assets, advisories, truncated: false } });
+    if (where === '/api/code-security/v1/assurance') {
+      const answer = said([told(payments.assetId, false), other]);
+      review();
+      return answer;
+    }
+    if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance`) return said([told(payments.assetId, true)]);
+    if (where === `/api/code-security/v1/assets/${website.assetId}/assurance`) return said([other]);
+    if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance/records` && method === 'POST') {
+      if (body.schema !== 'nebulavisory.qualification/1') {
+        return { status: 400, body: { code: 'ASSURANCE_RECORD_INVALID', error: 'This is not a qualification record in the form that is read here.' } };
+      }
+      const before = records.find(one => JSON.stringify(one.document) === JSON.stringify(body));
+      return before ? { status: 200, body: { recordId: before.record.recordId, again: true } } : take(body);
+    }
+    if (where === '/api/code-security/v1/assurance/policies/revoke' && method === 'POST') {
+      claims.filter(one => one.evidence.record?.policyVersion === body.policyVersion).forEach(one => { one.revoked = true; });
+      review();
+      return { status: 200, body: { revoked: true, again: false } };
+    }
+    return null;
+  };
+  store.affect = () => {
+    advisories = [{ id: 'GHSA-synt-hetc-node', aliases: ['CVE-2026-0000001'], severity: 'high', summary: 'Synthetic: a request can end the process', withdrawn: false }];
+    review();
+  };
+  take(qualification('2026-12-18T09:00:00Z', '26.15.0'));
+  review();
+  return store;
+}
+
+/* A qualification record: one build of a server and its core, on that runtime, and what was checked of it. */
+function qualification(observedAt, node, version = 1) {
+  const installed = { layer: 'installed', kind: 'npm', name: 'node', version: node, foundIn: 'node --version in the image' };
+  const rust = { layer: 'installed', kind: 'toolchain', name: 'rust', version: '1.95.0', foundIn: 'native/rust-toolchain.toml' };
+  const core = { layer: 'resolved', kind: 'source', name: 'native', version: '9f8e7d6c5b4a', foundIn: 'the tree of native/ at the commit' };
+  const deployed = { layer: 'deployed', kind: 'npm', name: 'node', version: null, foundIn: 'nobody looked at what is deployed' };
+  const check = (key, title, scope, outcome, on) => ({
+    key, title, scope, outcome, engine: { name: 'release gate', version: '24', digest: null }, freshDays: 30, restsOn: on.map(({ layer, kind, name }) => ({ layer, kind, name }))
+  });
+  return {
+    schema: 'nebulavisory.qualification/1', name: 'Release gate', revision: COMMIT.payments, artifact: `sha256:${'b'.repeat(64)}`, observedAt, policy: { id: 'release-gate', version },
+    components: [
+      { layer: 'declared', kind: 'npm', name: 'node', version: node, foundIn: '.nvmrc' }, installed, deployed, rust, core
+    ],
+    claims: [
+      check('server.tests', 'The server\'s tests pass', '464 programs.', 'pass', [installed]),
+      check('native.tests', 'The native core\'s tests pass', 'Both PostgreSQL versions.', 'pass', [rust, core]),
+      check('deployed.runtime', 'What is deployed is what was checked', 'The runtime alone.', 'unknown', [deployed])
+    ]
+  };
+}
+
+/*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
  */
@@ -458,6 +584,7 @@ function answer(url, { empty = false } = {}) {
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
   if (one) return DETAILS[one[1]] ? ok(DETAILS[one[1]]) : { status: 404, body: {} };
   if (/\/decisions$/.test(where.pathname)) return ok({ decisions: [] });
+  if (/\/assurance$/.test(where.pathname)) return empty ? ok({ feed: null, assets: [], advisories: [], truncated: false }) : assuranceStore()(url);
   const deps = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/dependencies(\/sbom)?$/.exec(where.pathname);
   const repo = deps && REPOSITORIES.find(one => one.assetId === deps[1]);
   if (deps && !repo) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
@@ -477,4 +604,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, watchStore, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, watchStore, assuranceStore, qualification, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

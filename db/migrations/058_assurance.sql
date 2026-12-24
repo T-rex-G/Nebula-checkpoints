@@ -1,0 +1,226 @@
+-- NX-7 (ADR-127): an earlier result is asked about again when something it
+-- rested on changes.
+--
+-- A check says what it came to once. What may be said of it later depends on
+-- things that change: the runtime it ran on, the source it read, the rules and
+-- the policy it was held to, what is known of its dependencies, the access to
+-- the repository. These tables keep the two apart: what was claimed, on what
+-- evidence, and what it rested on, which nothing changes; and whether it still
+-- stands, with every reason and every change of that kept.
+--
+-- Additive: eight tables, their indexes and policies, and two columns of the
+-- audit. No row or earlier object changes.
+
+-- 1. A qualification record: what the owner of a repository says was checked of
+-- one build of it, and what the build was made of. It is taken whole, as it was
+-- handed in, and never changed; the same document twice is one record. It is
+-- its author's word: nothing here says that it is true.
+CREATE TABLE nv_assurance_records (
+  record_id uuid PRIMARY KEY,
+  workspace_id uuid NOT NULL,
+  asset_id uuid NOT NULL,
+  digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+  name text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+  revision text NOT NULL CHECK (revision ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'),
+  -- The build's own digest, where there is one build.
+  artifact text CHECK (artifact ~ '^sha256:[0-9a-f]{64}$'),
+  policy_id text NOT NULL CHECK (policy_id ~ '^[a-z][a-z0-9.-]{0,63}$'),
+  policy_version integer NOT NULL CHECK (policy_version BETWEEN 1 AND 1000000),
+  -- The record's own word on when the checks were made.
+  observed_at timestamptz NOT NULL,
+  submitted_by uuid NOT NULL REFERENCES nv_identity_principals(principal_id) ON DELETE RESTRICT,
+  submitted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  document text NOT NULL CHECK (octet_length(document) BETWEEN 2 AND 65536),
+  UNIQUE (asset_id, digest),
+  UNIQUE (record_id, asset_id, workspace_id),
+  FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
+);
+CREATE INDEX nv_assurance_records_asset_idx ON nv_assurance_records(asset_id, observed_at DESC);
+
+-- 2. What the build was made of, as four questions that are never one: what is
+-- declared (a manifest or a pin says so), what that was resolved to (an image's
+-- digest, a lockfile's version), what is installed in what was built, and what
+-- was seen deployed. No version means that nobody observed it, and `found_in`
+-- says where it was read, or why it was not.
+CREATE TABLE nv_assurance_components (
+  record_id uuid NOT NULL,
+  workspace_id uuid NOT NULL,
+  asset_id uuid NOT NULL,
+  layer text NOT NULL CHECK (layer IN ('declared', 'resolved', 'installed', 'deployed')),
+  -- An ecosystem that advisories are written for, or a kind of its own: an image, a toolchain, a tree of sources.
+  kind text NOT NULL CHECK (kind ~ '^[a-z][a-z0-9-]{0,31}$'),
+  name text NOT NULL CHECK (length(name) BETWEEN 1 AND 256),
+  version text CHECK (length(version) BETWEEN 1 AND 160),
+  found_in text NOT NULL CHECK (length(found_in) BETWEEN 1 AND 200),
+  PRIMARY KEY (record_id, layer, kind, name),
+  FOREIGN KEY (record_id, asset_id, workspace_id) REFERENCES nv_assurance_records(record_id, asset_id, workspace_id) ON DELETE CASCADE
+);
+-- The newest version of one part, whichever record saw it.
+CREATE INDEX nv_assurance_components_part_idx ON nv_assurance_components(asset_id, layer, kind, name) WHERE version IS NOT NULL;
+
+-- 3. A claim: one thing that was checked, what it came to, and by what. Its
+-- evidence is a record above or a scan of this service, and never both. `key`
+-- names the check from one time to the next: the newest of one key is the one
+-- that is asked about, and an older one is kept as it was, with what became of
+-- it. What it came to is written once.
+CREATE TABLE nv_assurance_claims (
+  claim_id uuid PRIMARY KEY,
+  workspace_id uuid NOT NULL,
+  asset_id uuid NOT NULL,
+  key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9.-]{0,63}$'),
+  title text NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+  -- How far it looked, in its own words.
+  scope text NOT NULL CHECK (length(scope) BETWEEN 1 AND 500),
+  outcome text NOT NULL CHECK (outcome IN ('pass', 'fail', 'unknown')),
+  record_id uuid,
+  scan_id uuid,
+  revision text NOT NULL CHECK (revision ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'),
+  engine text NOT NULL CHECK (length(engine) BETWEEN 1 AND 80),
+  engine_version text CHECK (length(engine_version) BETWEEN 1 AND 80),
+  engine_digest text CHECK (engine_digest ~ '^[0-9a-f]{64}$'),
+  observed_at timestamptz NOT NULL,
+  fresh_until timestamptz NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CHECK ((record_id IS NULL) <> (scan_id IS NULL)),
+  CHECK (fresh_until > observed_at),
+  UNIQUE (record_id, key),
+  UNIQUE (scan_id, key),
+  UNIQUE (claim_id, asset_id, workspace_id),
+  FOREIGN KEY (record_id, asset_id, workspace_id) REFERENCES nv_assurance_records(record_id, asset_id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
+);
+CREATE INDEX nv_assurance_claims_asset_idx ON nv_assurance_claims(asset_id, key, observed_at DESC, claim_id);
+
+-- 4. What a claim of a record rests on: components of that record, and nothing
+-- else. A change of any other leaves it as it is.
+CREATE TABLE nv_assurance_needs (
+  claim_id uuid NOT NULL,
+  workspace_id uuid NOT NULL,
+  record_id uuid NOT NULL,
+  layer text NOT NULL,
+  kind text NOT NULL,
+  name text NOT NULL,
+  PRIMARY KEY (claim_id, layer, kind, name),
+  FOREIGN KEY (claim_id) REFERENCES nv_assurance_claims(claim_id) ON DELETE CASCADE,
+  FOREIGN KEY (record_id, layer, kind, name) REFERENCES nv_assurance_components(record_id, layer, kind, name) ON DELETE CASCADE
+);
+
+-- 5. Whether a claim stands, as it was last decided, with every reason, the
+-- gravest first. One that a newer claim of its key took the place of keeps the
+-- reasons it had, names the newer, and is asked about no more.
+CREATE TABLE nv_assurance_standings (
+  claim_id uuid PRIMARY KEY,
+  workspace_id uuid NOT NULL,
+  asset_id uuid NOT NULL,
+  state text NOT NULL CHECK (state IN ('current', 'stale', 'requalifying', 'unknown', 'replaced')),
+  because jsonb NOT NULL CHECK (jsonb_typeof(because) = 'array' AND octet_length(because::text) <= 65536),
+  replaced_by uuid REFERENCES nv_assurance_claims(claim_id) ON DELETE SET NULL,
+  seq integer NOT NULL CHECK (seq >= 1),
+  since timestamptz NOT NULL,
+  FOREIGN KEY (claim_id, asset_id, workspace_id) REFERENCES nv_assurance_claims(claim_id, asset_id, workspace_id) ON DELETE CASCADE,
+  CHECK (state = 'replaced' OR replaced_by IS NULL)
+);
+CREATE INDEX nv_assurance_standings_asset_idx ON nv_assurance_standings(workspace_id, asset_id);
+
+-- 6. Each change of that, numbered for its claim, with the reasons it had then.
+-- It is added to and never changed: the last of a claim's is its standing.
+CREATE TABLE nv_assurance_changes (
+  claim_id uuid NOT NULL,
+  seq integer NOT NULL CHECK (seq >= 1),
+  workspace_id uuid NOT NULL,
+  asset_id uuid NOT NULL,
+  at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  state text NOT NULL CHECK (state IN ('current', 'stale', 'requalifying', 'unknown', 'replaced')),
+  because jsonb NOT NULL CHECK (jsonb_typeof(because) = 'array' AND octet_length(because::text) <= 65536),
+  replaced_by uuid REFERENCES nv_assurance_claims(claim_id) ON DELETE SET NULL,
+  PRIMARY KEY (claim_id, seq),
+  FOREIGN KEY (claim_id, asset_id, workspace_id) REFERENCES nv_assurance_claims(claim_id, asset_id, workspace_id) ON DELETE CASCADE
+);
+CREATE INDEX nv_assurance_changes_asset_idx ON nv_assurance_changes(workspace_id, asset_id, at DESC);
+
+-- 7. What an asset's claims were last asked about with: every fact outside them
+-- that can change the answer, as one text. Where it is the same, and no claim
+-- has aged since, the answer is too, and nobody asks. `aged_at` is when the
+-- first of its claims stops being fresh.
+CREATE TABLE nv_assurance_reviews (
+  asset_id uuid PRIMARY KEY,
+  workspace_id uuid NOT NULL,
+  facts text NOT NULL CHECK (length(facts) <= 2000),
+  aged_at timestamptz,
+  reviewed_at timestamptz NOT NULL,
+  FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
+);
+
+-- 8. A policy that a workspace's records were made under, and that its owner
+-- takes back: what was made under that version is to be made again. It is not
+-- undone: another version is.
+CREATE TABLE nv_assurance_revocations (
+  workspace_id uuid NOT NULL REFERENCES nv_account_workspaces(workspace_id) ON DELETE CASCADE,
+  policy_id text NOT NULL CHECK (policy_id ~ '^[a-z][a-z0-9.-]{0,63}$'),
+  policy_version integer NOT NULL CHECK (policy_version BETWEEN 1 AND 1000000),
+  reason text NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+  revoked_by uuid NOT NULL REFERENCES nv_identity_principals(principal_id) ON DELETE RESTRICT,
+  revoked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (workspace_id, policy_id, policy_version)
+);
+
+-- A review that changed something is recorded as every other change is, with how
+-- many claims stand no longer and how many stand again.
+ALTER TABLE nv_asset_audit
+  ADD COLUMN claims_recalled integer CHECK (claims_recalled >= 0),
+  ADD COLUMN claims_restored integer CHECK (claims_restored >= 0);
+
+-- Who may read them is asked once per statement, as 054 has it; who may write
+-- them is asked for each row.
+ALTER TABLE nv_assurance_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_components ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_claims ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_needs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_standings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_assurance_revocations ENABLE ROW LEVEL SECURITY;
+CREATE POLICY nv_assurance_records_scope ON nv_assurance_records
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_components_scope ON nv_assurance_components
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_claims_scope ON nv_assurance_claims
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_needs_scope ON nv_assurance_needs
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_standings_scope ON nv_assurance_standings
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_changes_scope ON nv_assurance_changes
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_reviews_scope ON nv_assurance_reviews
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_assurance_revocations_scope ON nv_assurance_revocations
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')
+         OR workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))
+  WITH CHECK (nv_asset_scope(workspace_id));
+
+-- The native writer's role holds SELECT and INSERT on the records, components,
+-- claims, needs, changes and revocations, and UPDATE besides on the standings
+-- and the reviews alone (role-grants.ts): what was claimed, and what became of
+-- it, is added to and never rewritten. Run its statements after this file and
+-- before the plane starts, or the plane refuses to. The runtime role holds
+-- nothing on them.
+--
+-- It is not undone by hand: a plane starts only on the record of migrations it
+-- was built for. The way back is a backup taken before this file
+-- (docs/operations/runbooks/06-failed-deploy-rollback.md).

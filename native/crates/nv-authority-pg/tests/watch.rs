@@ -375,6 +375,7 @@ impl World {
             authority_epoch: found.grant.epoch,
             engine_version: "3.0.0",
             ruleset: "uranus-3.0.0",
+            ruleset_digest: None,
             budget: Budget::DEFAULT,
         })
     }
@@ -766,6 +767,67 @@ async fn a_commit_is_tried_again_unless_the_reason_is_its_own() -> Outcome {
             assert_eq!(settled, Settled::Nothing("no_new_commit"), "{ticket}");
         }
     }
+    world.scratch.drop().await
+}
+
+/// Other rules come into force: what a scan claimed by the ones before is not
+/// relied on, and where its owner has pushes followed, the repository is looked
+/// at now and its commit read again, though it did not move. Paused, it waits.
+#[tokio::test]
+async fn other_rules_have_a_commit_read_again() -> Outcome {
+    const BEFORE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const NOW: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    let world = World::new(&[101, 102]).await?;
+    let (asset, paused) = (world.asset(0)?, world.asset(1)?);
+    world.select(paused).await?;
+    let review = async |asset: &str, rules: &str| {
+        let review = world.store.review(asset, Some(rules), CORRELATION).await;
+        let one = review.map_err(fail)?.ok_or("a review that is due")?;
+        Ok::<_, Failure>((one.recalled, one.restored))
+    };
+    let by = "UPDATE nv_code_scans SET ruleset_digest = COALESCE(ruleset_digest, repeat('1', 64)) WHERE asset_id = $1::uuid";
+    for (ticket, asset) in [(1, asset), (4, paused)] {
+        world.follow(asset, PUSHES).await?.map_err(fail)?;
+        world.scans(asset, ticket, 'a').await?;
+        world.scan_ends(asset, "succeeded", "published").await?;
+        world.sql(by, asset).await?;
+        assert_eq!(review(asset, BEFORE).await?, (0, 0));
+        assert!(world.due(asset).await?.is_none(), "not for an hour");
+    }
+    world.pause(paused, true).await?.map_err(fail)?;
+    for asset in [asset, paused] {
+        assert_eq!(review(asset, NOW).await?, (1, 0));
+    }
+    assert!(world.due(paused).await?.is_none(), "it is paused");
+    let due = world.due(asset).await?.ok_or("it is due at once")?;
+    let look = world.begin(&due, 2).await?.ok_or("a look reserved")?;
+    let offer = Offer {
+        ruleset_digest: Some(NOW.to_owned()),
+        ..world.offer(asset).await?
+    };
+    let settled = world.settle_on(look, 'a', offer).await?.map_err(fail)?;
+    assert!(matches!(settled, Settled::Scan(_)), "{settled:?}");
+    // It is said to be under way, and is not asked for again meanwhile.
+    let state = "SELECT string_agg(DISTINCT t.state, ' ') FROM nv_assurance_standings t WHERE t.asset_id = q.asset AND t.state <> 'replaced'";
+    assert_eq!(review(asset, NOW).await?, (0, 0));
+    assert_eq!(world.text(state, asset).await?, "requalifying");
+    world.scan_ends(asset, "succeeded", "published").await?;
+    world
+        .sql(
+            "UPDATE nv_code_scans SET ruleset_digest = COALESCE(ruleset_digest, repeat('2', 64)) WHERE asset_id = $1::uuid",
+            asset,
+        )
+        .await?;
+    assert_eq!(review(asset, NOW).await?, (0, 1));
+    assert_eq!(world.text(state, asset).await?, "current");
+    // Read by the rules in force, the commit is known again.
+    let look = world.look(asset, 3).await?;
+    let offer = Offer {
+        ruleset_digest: Some(NOW.to_owned()),
+        ..world.offer(asset).await?
+    };
+    let settled = world.settle_on(look, 'a', offer).await?;
+    assert_eq!(settled, Ok(Settled::Nothing("no_new_commit")));
     world.scratch.drop().await
 }
 

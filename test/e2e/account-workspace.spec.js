@@ -1779,6 +1779,119 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   expect(sent.slice(-3).map(([method, , body]) => [method, body]), 'a pause renews and changes nothing').toEqual([['POST', { paused: true }], ['POST', { paused: false }], ['DELETE', null]]);
 });
 
+test('an advisory recalls the result that rests on it and no other, and the patched build brings it back with its history kept', async ({ page }, info) => {
+  const store = fixtures.assuranceStore();
+  const [payments] = fixtures.REPOSITORIES;
+  const sent = [];
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname.includes('/assurance'), (route, request) => {
+    const body = request.postDataJSON();
+    if (request.method() !== 'GET') sent.push([request.method(), new URL(request.url()).pathname]);
+    const answer = store(request.url(), request.method(), body);
+    return answer ? route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) }) : route.fallback();
+  });
+  await page.goto(`/workspace/security/code/assurance?repo=${payments.assetId}`);
+  await expect(heading(page)).toHaveText('Assurance');
+  const card = page.getByRole('region', { name: payments.fullName, exact: true });
+  const results = card.getByRole('list', { name: `Results of ${payments.fullName}` });
+  const result = title => results.locator(':scope > li').filter({ hasText: title });
+  const server = result('The server\'s tests pass');
+  const core = result('The native core\'s tests pass');
+  const deployed = result('What is deployed is what was checked');
+  await expect(results.locator(':scope > li')).toHaveCount(3);
+  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 not known');
+  await expect(server.locator('.ws-chip')).toHaveText('Holds');
+  await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
+  await expect(server).toContainText('It is its author\'s word.');
+  await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
+  await expect(deployed).toContainText('Nobody observed node, deployed. The record says: nobody looked at what is deployed');
+  await expect(deployed).toContainText('What to do: Look at node, deployed, and add a record that says what is there.');
+  await expect(server.getByText('What to do')).toHaveCount(0);
+
+  /* An advisory names the runtime. The open page is told, and one result changes. */
+  await expect.poll(async () => (await streams(page)).at(-1)?.url).toBe(FOLLOWING);
+  store.affect();
+  await tell(page, 'activity', { data: { events: [{
+    at: '2026-12-20T10:19:58Z', stage: 'assurance', decision: 'record', reason: 'claims_changed', actor: 'service', assetId: payments.assetId, fullName: payments.fullName, scanId: null,
+    eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null, claims: { recalled: 1, restored: 0 }
+  }] } });
+  await expect(server.locator('.ws-chip')).toHaveText('To check again');
+  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 to check again');
+  await expect(server).toContainText('It passed on');
+  await expect(server).toContainText('GHSA-synt-hetc-node names node 26.15.0, which it rests on. Fixed in 26.15.1.');
+  await expect(server).toContainText('An advisory names a version. Whether the fault can be reached in this repository is not said here.');
+  await expect(server).toContainText('What to do: Build with node 26.15.1 or later, check again, and add the new record here.');
+  await expect(core.locator('.ws-chip'), 'what does not rest on it stands').toHaveText('Holds');
+  await expect(core).not.toContainText('GHSA');
+  await expect(results.locator(':scope > li').first(), 'what asks for something is read first').toContainText('The server\'s tests pass');
+
+  /* What is declared, installed and deployed are three questions, and the one nobody asked says so. */
+  await card.getByText('What the build is made of: 3').click();
+  const made = card.getByRole(isPhone(info) ? 'list' : 'table', { name: `What the build of ${payments.fullName} is made of` });
+  await expect(made.getByRole(isPhone(info) ? 'listitem' : 'row').filter({ hasText: 'node' }))
+    .toHaveText(isPhone(info) ? 'node npmDeclared: 26.15.0Resolved: Not statedInstalled: 26.15.0Deployed: Not observed' : 'node npm26.15.0Not stated26.15.0Not observed');
+  await noGraveViolation(page);
+  await shoot(page, info, 'assurance-recalled');
+
+  /* A file that is no record is not sent, and one the service refuses is answered in its words. */
+  await card.getByText('Add a record, or take a policy back').click();
+  const choose = document => card.getByLabel('Add a qualification record (a JSON file of 32 KiB at most)')
+    .setInputFiles({ name: 'record.json', mimeType: 'application/json', buffer: Buffer.from(typeof document === 'string' ? document : JSON.stringify(document)) });
+  await choose('{');
+  await expect(card.getByRole('alert')).toHaveText('The file is not JSON.');
+  expect(sent).toEqual([]);
+  const patched = fixtures.qualification('2026-12-20T09:30:00Z', '26.15.1', 2);
+  await choose({ ...patched, schema: 'another/1' });
+  await expect(card.getByRole('alert')).toContainText('not a qualification record in the form that is read here');
+
+  /* The patched build, of which only the server was checked again: its result holds, the core's own still does, and what is deployed is still not known. */
+  await choose({ ...patched, claims: patched.claims.filter(one => one.key === 'server.tests') });
+  await expect(page.locator('.ws-notice').first()).toContainText('the record was added. What it says is asked about now.');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(async () => {
+    await page.clock.fastForward(3000);
+    await expect(server.locator('.ws-chip')).toHaveText('Holds', { timeout: 1000 });
+  }).toPass();
+  await expect(results.locator(':scope > li')).toHaveCount(3);
+  await expect(server).toContainText('under policy release-gate 2');
+  await expect(core).toContainText('under policy release-gate 1');
+  await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
+
+  /* From the claim to the change, and from the old evidence to the new: nothing of it is lost. */
+  await card.getByText('What became of each result', { exact: true }).click();
+  const history = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` });
+  await expect(history.locator(':scope > li')).toHaveCount(4);
+  const old = history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' });
+  await expect(old).toContainText('It passed on');
+  const steps = old.getByRole('listitem');
+  await expect(steps).toHaveCount(3);
+  await expect(steps.nth(0)).toContainText(': holds.');
+  await expect(steps.nth(1)).toContainText(': to check again. GHSA-synt-hetc-node names node 26.15.0');
+  await expect(steps.nth(2)).toContainText(/: replaced by a newer check\. The check of .+ took its place, record 2222222\./);
+  await noGraveViolation(page);
+  await shoot(page, info, 'assurance-history');
+  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
+  expect(widths.scroll, 'nothing runs off the page').toBeLessThanOrEqual(widths.view);
+  const wide = await card.evaluate(box => [...box.children].filter(one => one.getBoundingClientRect().right > box.getBoundingClientRect().right).length);
+  expect(wide, 'nor out of its card').toBe(0);
+
+  /* A policy is taken back with a reason, and recalls what was made under it. */
+  await card.getByRole('button', { name: 'Take back policy release-gate 2' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Take back policy release-gate 2?' });
+  await expect(dialog.getByRole('button', { name: 'Take it back', exact: true }), 'not without a reason').toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await card.getByRole('button', { name: 'Take back policy release-gate 2' }).click();
+  await dialog.getByLabel('Why').fill('It let a runtime by.');
+  await dialog.getByRole('button', { name: 'Take it back' }).click();
+  await expect(server.locator('.ws-chip')).toHaveText('To check again');
+  await expect(server).toContainText('The policy it was made under was taken back: release-gate 2.');
+  await expect(core.locator('.ws-chip')).toHaveText('Holds');
+  await expect(card.getByRole('button', { name: 'Take back policy release-gate 2' })).toHaveCount(0);
+  expect(sent.map(([, path]) => path.split('/').slice(-1)[0])).toEqual(['records', 'records', 'revoke']);
+});
+
 test('an export of everything reads what the answer was cut short of, and says so when it cannot', async ({ page }) => {
   await openPopulated(page, '/workspace/reports');
   const assetId = fixtures.REPOSITORIES[0].assetId;

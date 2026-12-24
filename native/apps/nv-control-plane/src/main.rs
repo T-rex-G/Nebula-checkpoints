@@ -447,7 +447,8 @@ async fn main() -> ExitCode {
         unasked.spawn(nv_control_plane::site_schedule::run(sites));
     }
     if let Some(assets) = repositories.clone() {
-        unasked.spawn(nv_control_plane::repo_watch::run(assets));
+        unasked.spawn(nv_control_plane::repo_watch::run(assets.clone()));
+        unasked.spawn(nv_control_plane::assurance::run(assets));
     }
     if let Some((core, feed)) = core.zip(feed) {
         unasked.spawn(nv_control_plane::advisory_feed::run(core.store, feed));

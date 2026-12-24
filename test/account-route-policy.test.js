@@ -67,18 +67,20 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     'GET /api/alpha/status', 'GET /api/assets/v1/activity', 'GET /api/assets/v1/activity/stream', 'GET /api/assets/v1/connections/github/callback',
     'GET /api/assets/v1/connections/github/setup', 'GET /api/assets/v1/overview', 'GET /api/assets/v1/sites',
     'GET /api/assets/v1/sites/:assetId', 'GET /api/assets/v1/sites/:assetId/observations', 'GET /api/capabilities',
+    'GET /api/code-security/v1/assets/:assetId/assurance',
     'GET /api/code-security/v1/assets/:assetId/changes', 'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
     'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'GET /api/code-security/v1/assets/:assetId/relationships',
-    'GET /api/code-security/v1/assets/:assetId/watch', 'GET /api/code-security/v1/findings', 'GET /api/code-security/v1/scans',
+    'GET /api/code-security/v1/assets/:assetId/watch', 'GET /api/code-security/v1/assurance', 'GET /api/code-security/v1/findings', 'GET /api/code-security/v1/scans',
     'GET /api/code-security/v1/scans/:scanId', 'GET /api/code-security/v1/watches', 'GET /api/config', 'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId',
     'GET /api/workspaces/current', 'GET /api/workspaces/current/contract', 'POST /api/account/session', 'POST /api/alpha/end',
     'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/connections/:connectionId/verify',
     'POST /api/assets/v1/connections/github/start', 'POST /api/assets/v1/repositories/:assetId/deselect',
     'POST /api/assets/v1/repositories/:assetId/select', 'POST /api/assets/v1/sites', 'POST /api/assets/v1/sites/:assetId/challenge',
     'POST /api/assets/v1/sites/:assetId/observe', 'POST /api/assets/v1/sites/:assetId/policy', 'POST /api/assets/v1/sites/:assetId/verify',
+    'POST /api/code-security/v1/assets/:assetId/assurance/records',
     'POST /api/code-security/v1/assets/:assetId/dependencies/consent',
     'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/head',
-    'POST /api/code-security/v1/assets/:assetId/watch', 'POST /api/code-security/v1/scans',
+    'POST /api/code-security/v1/assets/:assetId/watch', 'POST /api/code-security/v1/assurance/policies/revoke', 'POST /api/code-security/v1/scans',
     'POST /api/code-security/v1/scans/:scanId/cancel'
   ]);
   const guarded = new Map(inventory.map(route => [key(route), route.guards]));

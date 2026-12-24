@@ -48,7 +48,7 @@ const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
 const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
 
-function readFeed(one: unknown): Feed | null | undefined {
+export function readFeed(one: unknown): Feed | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
   const { name, asOf, takenAt, checkedAt, problem, old, lookedAt } = one;

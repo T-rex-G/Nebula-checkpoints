@@ -309,7 +309,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-table tbody th{font-weight:var(--font-weight-regular)}
 /* The first row has no rule of its own: the head's rule is above it, under its row header as under its cells. */
 .ws-table tbody tr:first-child :is(td,th){border-top:0}
-.ws-table td+td,.ws-table th+th{padding-left:var(--space-4)}
+.ws-table :is(td,th)+:is(td,th){padding-left:var(--space-4)}
 .ws-table td{font-variant-numeric:tabular-nums}
 .ws-table .ws-cell-end,.ws-table .ws-num{text-align:right}
 .ws-table .ws-cell-end{white-space:nowrap}
@@ -654,6 +654,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-copy-chip:hover{color:var(--text-primary);border-color:var(--border-strong)}
 .ws-ids summary{cursor:pointer;font-size:var(--font-size-sm);color:var(--text-secondary);width:max-content;max-width:100%}
 .ws-ids[open] summary{margin-bottom:var(--space-3)}
+/* An earlier result: its name and what may be said of it now stand on one line, and what is said beneath is never wider than its card. */
+.ws-claims .ws-row-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
+.ws-card>.ws-ids{min-width:0}
+.ws-owner-says>:not(summary)+*{margin-top:var(--space-3)}
 .ws-id-full{font-size:var(--font-size-xs);overflow-wrap:anywhere}
 /* Coverage: the selected repositories by where the latest scan left them; a part with none recedes in the legend. */
 .ws-coverage-block{display:grid;gap:var(--space-4);min-width:0}

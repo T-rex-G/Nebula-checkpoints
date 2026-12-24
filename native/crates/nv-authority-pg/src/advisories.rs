@@ -33,10 +33,10 @@ const JUDGED_AT_ONCE: usize = 64;
 /// The most that is told of what no longer stands, the latest first.
 const MAX_ENDED: i64 = 100;
 /// How long after its own date a feed is said to be old.
-const OLD_DAYS: i64 = 7;
+pub(crate) const OLD_DAYS: i64 = 7;
 /// How long after a look at its file nobody is taken to look at it any more; a
 /// plane that has one looks four times a minute.
-const LOOKED_MINUTES: i64 = 5;
+pub(crate) const LOOKED_MINUTES: i64 = 5;
 /// How far ahead of the clock a feed may be dated. One dated further would
 /// keep every later one out.
 const AHEAD_MINUTES: i64 = 5;
@@ -739,10 +739,19 @@ async fn known(
     c: &mut sqlx::PgConnection,
     stated: &[Stated],
 ) -> Result<Vec<(Advisory, String)>, sqlx::Error> {
-    let packages: HashSet<(&str, &str)> = stated
+    let packages = stated
         .iter()
         .map(|of| (of.ecosystem.as_str(), of.key.as_str()))
         .collect();
+    naming(c, packages).await
+}
+
+/// The advisories that stand and name one of these packages, each an
+/// ecosystem and the key of a name in it, and each with its revision.
+pub(crate) async fn naming(
+    c: &mut sqlx::PgConnection,
+    packages: HashSet<(&str, &str)>,
+) -> Result<Vec<(Advisory, String)>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.into_iter().unzip();
     let (mut known, mut after): (Vec<(Advisory, String)>, String) = (Vec::new(), String::new());
     loop {
@@ -851,13 +860,10 @@ async fn write(
     Ok(())
 }
 
-/// What is known of an asset by advisories, for the read of its dependencies;
-/// `scan` is its latest that succeeded.
-pub(crate) async fn known_of(
-    c: &mut sqlx::PgConnection,
-    [workspace, asset, scan]: [&str; 3],
-) -> Result<Known, sqlx::Error> {
-    let feed = sqlx::query(sqlx::AssertSqlSafe(format!(
+/// The feed as it is now: what was last taken of it, and how reading it goes.
+/// None where no deployment of this database ever had one.
+pub(crate) async fn feed_now(c: &mut sqlx::PgConnection) -> Result<Option<Standing>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT name, to_char(as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(taken_at AT TIME ZONE 'UTC', {TIME}) AS taken_at,
                 to_char(checked_at AT TIME ZONE 'UTC', {TIME}) AS checked_at, problem, COALESCE(as_of < now() - $1 * interval '1 day', false) AS old,
                 checked_at > now() - $2 * interval '1 minute' AS looked_at
@@ -869,7 +875,16 @@ pub(crate) async fn known_of(
     .await?
     .as_ref()
     .map(standing_of)
-    .transpose()?;
+    .transpose()
+}
+
+/// What is known of an asset by advisories, for the read of its dependencies;
+/// `scan` is its latest that succeeded.
+pub(crate) async fn known_of(
+    c: &mut sqlx::PgConnection,
+    [workspace, asset, scan]: [&str; 3],
+) -> Result<Known, sqlx::Error> {
+    let feed = feed_now(c).await?;
     let judged = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT j.scan_id::text AS scan_id, to_char(j.as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(j.judged_at AT TIME ZONE 'UTC', {TIME}) AS judged_at,
                 j.seq = f.seq AND j.scan_id = s.scan_id AS current, j.scan_id = $3::uuid AS of_latest, j.whole, j.components, j.found, j.kept

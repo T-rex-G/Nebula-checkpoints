@@ -43,7 +43,7 @@ export const GROUP_LABELS: Readonly<Record<NavGroup, string>> = Object.freeze({
 
 /* The marks a page is drawn with beside its name (features/shell/WorkspaceRail.tsx draws each). */
 export const PAGE_ICONS = Object.freeze([
-  'overview', 'assets', 'sites', 'findings', 'activity', 'reports', 'neural', 'code', 'secrets', 'dependencies', 'history', 'assessments', 'defense',
+  'overview', 'assets', 'sites', 'findings', 'activity', 'reports', 'neural', 'code', 'secrets', 'dependencies', 'history', 'assurance', 'assessments', 'defense',
   'agents', 'providers', 'tools', 'integrations', 'policies', 'audit', 'workspace', 'profile', 'sessions', 'appearance', 'privacy'
 ] as const);
 export type PageIcon = (typeof PAGE_ICONS)[number];
@@ -98,6 +98,8 @@ export const WORKSPACE_PAGES: readonly WorkspacePage[] = Object.freeze([
     purpose: 'What the code depends on, and the supply chain it is built through.', needs: CODE_NEEDS, part: true }),
   page({ path: '/workspace/security/code/scans', capability: 'security.code', label: 'Scan history', descriptor: 'Every scan, by repository', group: 'code', icon: 'history',
     purpose: 'Every scan of the selected repositories, newest first.', needs: CODE_NEEDS, part: true }),
+  page({ path: '/workspace/security/code/assurance', capability: 'security.code', label: 'Assurance', descriptor: 'What still holds', group: 'code', icon: 'assurance',
+    purpose: 'Which earlier results can still be relied on, and what changed under those that cannot.', needs: CODE_NEEDS, part: true }),
   page({ path: '/workspace/security/assessments', capability: 'security.assessments', label: 'Security Assessments', descriptor: 'Authorised testing', group: 'operations', icon: 'assessments',
     purpose: 'Assessments of the systems this workspace is authorised to assess.', needs: 'Assessments need proof that you control a system and your consent before anything is tested.' }),
   page({ path: '/workspace/security/defense', capability: 'security.defense', label: 'Cyber Defense', descriptor: 'Monitoring and response', group: 'operations', icon: 'defense',

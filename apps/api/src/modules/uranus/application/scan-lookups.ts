@@ -129,6 +129,8 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     /* An OSV query is answered only by `checked`: the engine reads any other batch answer as no answer. Elsewhere `unknown` is the source's answer that it has no such package. */
     const source = SOURCE_OF[question.kind];
     if (source) sources[source][body && (status === 'checked' || (status === 'unknown' && question.kind !== 'osv_query')) ? 'answered' : 'missed'] += 1;
+    /* Without its record an advisory has no fix and no severity, and the finding made of it is another one. */
+    if (question.kind === 'osv_record' && !(body && DEFINITE.has(status))) sources.advisories.missed += 1;
     if (SETTLED.has(status)) settled.set(question.kind, status);
     if (!body || !DEFINITE.has(status)) throw new Error(`The lookup was ${status}`);
     const text = typeof body.body === 'string' ? body.body : '';

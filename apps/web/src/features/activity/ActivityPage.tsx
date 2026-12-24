@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
-import { Callout, Failed, Reading, StatusChip, StatusMark, ToneIcon, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Reading, StatusChip, StatusMark, ToneIcon, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import {
@@ -26,7 +26,7 @@ import type { Activity, ActivityEvent, ActivityQuery, Decision, Facets, Followin
 import { useLiveActivity } from './use-live-activity.ts';
 import { shortCommit } from '../code-security/scan-model.ts';
 
-const UNREADABLE = 'The activity could not be read, so none is shown.';
+const UNREADABLE = 'The activity could not be read.';
 
 /* A decision's mark: its word in ink, and a shape for each in its tone, so the three differ without their tone. */
 function DecisionMark({ decision }: { readonly decision: Decision }): ReactElement {
@@ -137,15 +137,25 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
   };
 }
 
-/* Whether the page is being told, and what that means for the reader; said aloud when it stops and when it is so again, and not each time it connects anew. */
+/*
+ * Whether the page is being told, and what that means for the reader. It is said aloud when it stops and when it is so
+ * again, and not each time it connects anew; what was said aloud goes once it is no longer so.
+ */
 function FollowingSaid({ following, children }: { readonly following: Following; readonly children?: ReactNode }): ReactElement {
   const view = followingView(following);
   const was = useRef(following);
+  const stopped = useRef(false);
   const [aloud, setAloud] = useState('');
   useEffect(() => {
-    const stopped = following === 'off' && was.current !== 'off';
-    if (stopped) setAloud(followingView('off').sentence);
-    if (following === 'live') setAloud(now => (now ? followingView('live').sentence : ''));
+    if (following === 'connecting') setAloud('');
+    if (following === 'off' && was.current !== 'off') {
+      stopped.current = true;
+      setAloud(followingView('off').sentence);
+    }
+    if (following === 'live' && stopped.current) {
+      stopped.current = false;
+      setAloud(followingView('live').sentence);
+    }
     was.current = following;
   }, [following]);
   return (
@@ -244,18 +254,20 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
   const failedAgain = againFailed ? <Callout tone="critical" alert>{againFailed} {value.events.length ? 'The records below are from the earlier read.' : 'This is what the earlier read found.'}</Callout> : null;
   if (!value.events.length && !scan.scanId) {
     return (
-      <section className="ws-card ws-card-quiet" aria-labelledby="wsActivityEmpty">
-        <div className="ws-block-head">
-          <h2 className="ws-card-title" id="wsActivityEmpty">Nothing recorded yet</h2>
-          <FollowingSaid following={following} />
-        </div>
-        {failedAgain}
-        <p className="ws-text">Connecting GitHub, adding a repository, running a scan and deciding about a finding each leave a record here.</p>
-        <div className="ws-actions">
-          {link('/workspace/management/integrations', 'Go to Integrations')}
-          <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
-        </div>
-      </section>
+      <LeavesFocus to={() => { handTo.current = READ_AGAIN_ID; }}>
+        <section className="ws-card ws-card-quiet" aria-labelledby="wsActivityEmpty">
+          <div className="ws-block-head">
+            <h2 className="ws-card-title" id="wsActivityEmpty">Nothing recorded yet</h2>
+            <FollowingSaid following={following} />
+          </div>
+          {failedAgain}
+          <p className="ws-text">Connecting GitHub, adding a repository, running a scan and deciding about a finding each leave a record here.</p>
+          <div className="ws-actions">
+            {link('/workspace/management/integrations', 'Go to Integrations')}
+            <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
+          </div>
+        </section>
+      </LeavesFocus>
     );
   }
   /* A new narrowing is not a new read: what the last read found stops being marked, so nothing is marked new by a filter. */

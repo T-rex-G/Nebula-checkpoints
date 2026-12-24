@@ -2035,8 +2035,18 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             ["trend-kept", "change-f"],
             "dependency_registry_incomplete",
         ),
+        ("change-0008", ["trend-kept", "change-g"], unchecked),
+        ("change-0009", ["trend-kept", "change-h"], unchecked),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
+        // The one before as an earlier release left it: it never said what it had asked of licences and registries.
+        if key == "change-0009" {
+            let mut owner = scratch.owner().await?;
+            sqlx::query("UPDATE nv_code_scans SET coverage = coverage - 'change' WHERE idempotency_key = 'change-0008'")
+                .execute(&mut owner)
+                .await?;
+            owner.close().await?;
+        }
         let alone = Listing {
             files: vec![blob("a.js", &a_sha)],
             truncated: false,
@@ -2095,10 +2105,11 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(
         changes
             .iter()
-            .take(8)
+            .take(9)
             .map(|(_, change)| change.clone())
             .collect::<Vec<_>>(),
         [
+            of(2, true, 1, 1, false), // The one before does not say what it asked.
             of(2, true, 1, 1, false), // Registries left a question unanswered.
             of(2, true, 1, 1, true),  // Neither asked for licences.
             of(2, true, 1, 1, false), // This one did not, and the one before did.

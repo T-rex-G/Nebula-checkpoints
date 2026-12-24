@@ -22,6 +22,7 @@
  *     record afresh.
  */
 import type { Request, Response } from 'express';
+import { member } from '../../../platform/values/fields.ts';
 import type { LiveHub } from './live-hub.ts';
 import { WRITTEN, writeLiveClient } from './live-stream.ts';
 
@@ -83,11 +84,11 @@ const CONFIRMED_SINCE = /"code":\s*"ACCOUNT_REVERIFY"/;
 
 function pageOf(body: unknown): Page | null {
   if (typeof body !== 'object' || body === null) return null;
-  const { events, cursor, liveCursor, truncated } = body as Readonly<Record<string, unknown>>;
+  const [events, cursor] = [member(body, 'events'), member(body, 'cursor')];
   /* The newest page says where to follow from, and what it holds is the page's own to have read. */
-  const from = cursor ?? liveCursor;
+  const from = cursor ?? member(body, 'liveCursor');
   if (!Array.isArray(events) || typeof from !== 'string') return null;
-  return { kind: 'page', events: cursor === undefined ? [] : events, cursor: from, truncated: cursor !== undefined && truncated === true };
+  return { kind: 'page', events: cursor === undefined ? [] : events, cursor: from, truncated: cursor !== undefined && member(body, 'truncated') === true };
 }
 
 export function createActivityStream(deps: ActivityStreamDeps) {
@@ -117,14 +118,19 @@ export function createActivityStream(deps: ActivityStreamDeps) {
     let behind = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let open = true;
+    /* A page that has not taken the last of it holds its connection, and so its place, until it does or is dropped. */
     const close = (): void => {
       if (!open) return;
       open = false;
       clearTimeout(timer);
-      over();
+      timer = setTimeout(() => res.destroy(), stuckMs);
       res.end();
     };
-    res.on('close', close);
+    res.on('close', () => {
+      open = false;
+      clearTimeout(timer);
+      over();
+    });
     const say = (text: string): void => {
       said = Date.now();
       if (writeLiveClient(res, `${text}\n\n`) !== WRITTEN) close();
@@ -178,8 +184,11 @@ export function createActivityStream(deps: ActivityStreamDeps) {
       misses = 0;
       hand(answer);
     };
-    /* The cursor goes out at once: a browser cut off before anything is recorded still says where it was. */
-    say(`retry: ${RETRY_MS}\nid: ${cursor}`);
+    /*
+     * With nothing to hand over yet, the cursor goes out alone: a browser cut off before anything is recorded still says
+     * where it was. Otherwise it goes with the records it is after, and never ahead of them.
+     */
+    say(first.events.length ? `retry: ${RETRY_MS}` : `retry: ${RETRY_MS}\nid: ${cursor}`);
     hand(first);
   };
 

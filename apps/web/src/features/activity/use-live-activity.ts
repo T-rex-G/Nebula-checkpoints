@@ -15,7 +15,7 @@ import { activityStream, readFollowed } from './activity-model.ts';
 import type { ActivityEvent, Following } from './activity-model.ts';
 
 export interface Follower {
-  /* The stream is open: a page that follows from now on reads what it shows once more, for what came before that. */
+  /* The stream is open, or the service is heard on it again: a page that follows from now on reads what it shows once more, for what came before that. */
   readonly onOpen?: () => void;
   readonly onEvents: (events: readonly ActivityEvent[]) => void;
   /* Too much was missed to be told of one by one, what came could not be read, or the session has ended: what is shown has to be read again. */
@@ -35,6 +35,8 @@ export function useLiveActivity(workspaceId: string | null, after: string | null
   const told = useRef(follower);
   /* How far the page has been told, since it began at `after`. */
   const place = useRef({ after, at: after });
+  /* After a message it cannot read a page waits before it follows again, wherever from: the same one may still be ahead. */
+  const resting = useRef(false);
   useEffect(() => { told.current = follower; });
   useEffect(() => {
     if (!workspaceId || typeof EventSource === 'undefined') {
@@ -44,12 +46,16 @@ export function useLiveActivity(workspaceId: string | null, after: string | null
     setState('connecting');
     if (!visible) return undefined;
     if (place.current.after !== after) place.current = { after, at: after };
-    const source = new EventSource(activityStream(workspaceId, place.current.at));
     let timer: number | undefined;
     const anew = (ms: number): void => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAttempt(n => n + 1), ms);
+      timer = window.setTimeout(() => { resting.current = false; setAttempt(n => n + 1); }, ms);
     };
+    if (resting.current) {
+      anew(AGAIN_MS);
+      return () => window.clearTimeout(timer);
+    }
+    const source = new EventSource(activityStream(workspaceId, place.current.at));
     const stop = (now: Following, ms = AGAIN_MS): void => {
       source.close();
       setState(now);
@@ -69,10 +75,15 @@ export function useLiveActivity(workspaceId: string | null, after: string | null
     });
     on('quiet', () => {});
     on('waiting', () => setState('connecting'));
-    on('resumed', () => setState('live'));
+    /* The service is back, as when a stream opens: what failed while it was away is read once more. */
+    on('resumed', () => {
+      setState('live');
+      told.current.onOpen?.();
+    });
     on('activity', data => {
       const events = readFollowed(data);
       if (events) { told.current.onEvents(events); return; }
+      resting.current = true;
       stop('connecting');
       told.current.onStale();
     });

@@ -398,16 +398,18 @@ const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 /// detectors, ADR-120; none before there was a key), so what two scans say of
 /// one compares only under the same scheme, as every finding does only under
 /// the same ruleset. `limits` says what a scan could not look for ([`looked`]).
-const SCOPES: &str = "WITH latest AS (
+fn scopes() -> String {
+    format!(
+        "WITH latest AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
-               s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), previous AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
-               s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
@@ -417,7 +419,15 @@ const SCOPES: &str = "WITH latest AS (
           FROM nv_code_finding_decisions d
          WHERE d.workspace_id = $1::uuid AND ($2::uuid IS NULL OR d.asset_id = $2::uuid)
          ORDER BY d.asset_id, d.finding_id, d.decided_at DESC, d.decision_id DESC
-     ) ";
+     ) "
+    )
+}
+
+/// The limits of the scan `s`. A result that does not say what it changed is
+/// of a release whose worker could not say that licences or registries were
+/// not asked: whether they were is not known.
+const LIMITS: &str = "COALESCE(s.coverage -> 'limits', '[]'::jsonb) || CASE WHEN s.coverage ? 'change' THEN '[]'::jsonb
+                    ELSE '[\"dependency_licences_incomplete\", \"dependency_registry_incomplete\"]'::jsonb END";
 
 /// Whether a scan with these limits looked for what this rule reports. Most
 /// rules read the code alone. Some report what a source said of a dependency
@@ -650,7 +660,7 @@ async fn tracked(
     asset: Option<&str>,
 ) -> Result<Vec<Tracked>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{SCOPES}, listed AS MATERIALIZED (
+        "{scopes}, listed AS MATERIALIZED (
             SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, l.secret_scheme, r.full_name,
                    row_number() OVER (ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
                                                f.path NULLS LAST, f.line NULLS LAST, f.finding_id) AS place
@@ -686,6 +696,7 @@ async fn tracked(
            LEFT JOIN previous p ON p.asset_id = g.asset_id
            LEFT JOIN decided d ON d.asset_id = g.asset_id AND d.finding_id = g.finding_id
           ORDER BY g.place",
+        scopes = scopes(),
         over = MAX_TRACKED.saturating_add(1),
         looked = looked("f.rule_id", "p.limits")
     )))
@@ -708,11 +719,11 @@ async fn gone(
     asset: Option<&str>,
 ) -> Result<Vec<Resolved>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{SCOPES}, recent AS (
+        "{scopes}, recent AS (
             SELECT l.asset_id, l.complete AS latest_complete, l.limits AS latest_limits, b.*
               FROM latest l
              CROSS JOIN LATERAL (
-               SELECT s.scan_id, s.finished_at, s.ruleset_digest, s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               SELECT s.scan_id, s.finished_at, s.ruleset_digest, {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                       COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
                       row_number() OVER (ORDER BY s.finished_at DESC, s.scan_id) AS place
                  FROM nv_code_scans s
@@ -755,6 +766,7 @@ async fn gone(
                AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
           ) ended
           ORDER BY g.rank, g.full_name, g.path NULLS LAST, g.finding_id",
+        scopes = scopes(),
         over = MAX_RESOLVED.saturating_add(1),
         latest_looked = looked("g.rule_id", "g.latest_limits"),
         looked = looked("g.rule_id", "n.limits")

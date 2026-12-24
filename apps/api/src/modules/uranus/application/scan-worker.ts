@@ -173,9 +173,9 @@ function tracedOf(audit: unknown): { readonly counts: AnalysisCounts; readonly l
   return { counts, limit: typeof traced.limit === 'string' && Object.hasOwn(ANALYSIS_LIMITS, traced.limit) ? ANALYSIS_LIMITS[traced.limit] ?? null : null };
 }
 
-/* The limit of a source that was asked and answered nothing, or not everything: what its answers would have shown is not known. */
-const unanswered = (source: 'licences' | 'registry', tally: AnswerTally | undefined): readonly string[] =>
-  (tally?.missed ? [`dependency_${source}_${tally.answered ? 'incomplete' : 'not_checked'}`] : []);
+/* The limit of a source that was asked and answered nothing, or not everything, or was not asked of all there was: what it would have said is not known. */
+const unanswered = (source: 'licences' | 'registry', tally: AnswerTally | undefined, left: number): readonly string[] =>
+  (tally && (tally.missed || (tally.answered && left)) ? [`dependency_${source}_${tally.answered ? 'incomplete' : 'not_checked'}`] : []);
 
 export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, sources: Partial<SourceTallies> = {}): ScanCoverage {
   const { advisories } = sources;
@@ -203,7 +203,9 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   const nothingToAsk = !!engine && !!packages && engine.inventoryComplete !== false && countOf(engine.versions) === 0 && countOf(packages.declared) === 0;
   if (!nothingToAsk && !advisories?.answered) limits.push('dependency_advisories_not_checked');
   else if (!nothingToAsk && (advisories?.missed || engineGap)) limits.push('dependency_advisories_incomplete');
-  limits.push(...unanswered('licences', sources.licences), ...unanswered('registry', sources.registry));
+  /* What the engine left past its own bound on questions is not known either. */
+  const licences = isObject(audit) && isObject(audit.licences) && isObject(audit.licences.status) ? audit.licences.status : {};
+  limits.push(...unanswered('licences', sources.licences, countOf(licences.notAsked)), ...unanswered('registry', sources.registry, countOf(packages?.notChecked)));
   return {
     filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,

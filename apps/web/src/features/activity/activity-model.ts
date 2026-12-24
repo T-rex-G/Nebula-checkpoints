@@ -8,6 +8,7 @@
  * page has no words for is shown as its code, spelt out, never hidden.
  */
 
+import { COMMIT_SHA } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, isCount, shortCommit, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
@@ -79,9 +80,6 @@ const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
 const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/* A full commit id: forty of "3f9a…" match; "3f9a1c2" and "main" do not.
-   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B40%7D%24&testString=3f9a1c2d3f9a1c2d3f9a1c2d3f9a1c2d3f9a1c2d%0A3f9a1c2 */
-const COMMIT = /^[0-9a-f]{40}$/;
 /* A repository's name or a site's: a DNS name is at most 253 characters. */
 const NAME_MAX = 253;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
@@ -99,7 +97,7 @@ function readChange(value: unknown): ResultChange | null | undefined {
   if (value === undefined || value === null) return null;
   if (!isRecord(value)) return undefined;
   const { findings, complete, added, gone, alike } = value;
-  const since = optional(value.since, text => COMMIT.test(text));
+  const since = optional(value.since, text => COMMIT_SHA.test(text));
   if (!isCount(findings) || !isCount(added) || !isCount(gone) || typeof complete !== 'boolean' || typeof alike !== 'boolean' || since === undefined) return undefined;
   return Object.freeze({ findings, complete, since, added, gone, alike });
 }
@@ -115,7 +113,7 @@ function readEvent(value: unknown): ActivityEvent | null {
   const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
   const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
   const findingId = optional(value.findingId, text => FINDING_ID.test(text));
-  const commit = optional(value.commit ?? null, text => COMMIT.test(text));
+  const commit = optional(value.commit ?? null, text => COMMIT_SHA.test(text));
   const change = readChange(value.change);
   const { eventId } = value;
   if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;

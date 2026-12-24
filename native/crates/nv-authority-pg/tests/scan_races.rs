@@ -4029,7 +4029,7 @@ async fn scanned(
         "INSERT INTO nv_code_scans
          SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
                    'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
-                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb)
+                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb)
                                || CASE WHEN $7::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('secrets', jsonb_build_object('scheme', $7::text)) END,
                    'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
            FROM nv_code_scans s WHERE scan_id = $1::uuid",
@@ -4072,7 +4072,7 @@ async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Ou
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
     let first = ready(&store, &scratch, 2712).await?;
-    let mut owner = scratch.owner().await?;
+    let (mut owner, mut older) = (scratch.owner().await?, scratch.owner().await?);
     sqlx::query(
         "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = '2026-01-01T00:00:00Z', finding_count = 0,
                 stage = 'finished', lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, ruleset_digest = $2,
@@ -4126,6 +4126,29 @@ async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Ou
         said.sort();
         Ok::<_, Failure>(said)
     };
+    // A result of a release that could not say whether licences and registries were asked: nothing is made of it.
+    scan(1, &[], &["code0", "lic0", "osv0", "reg0"]).await?;
+    scan(2, &[], &[]).await?;
+    sqlx::query(
+        "UPDATE nv_code_scans SET coverage = coverage - 'change' WHERE workspace_id = $1::uuid",
+    )
+    .bind(&first.owner.workspace)
+    .execute(&mut older)
+    .await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code0 no_longer_found 02",
+            "lic0 not_seen never",
+            "osv0 no_longer_found 02",
+            "reg0 not_seen never"
+        ]
+    );
+    sqlx::query("DELETE FROM nv_code_scans WHERE workspace_id = $1::uuid AND scan_id <> $2::uuid")
+        .bind(&first.owner.workspace)
+        .bind(&first.scan)
+        .execute(&mut older)
+        .await?;
     scan(1, &[], &["code1", "lic1", "osv1", "reg1"]).await?;
     scan(2, &SOURCES, &[]).await?;
     assert_eq!(
@@ -4165,6 +4188,7 @@ async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Ou
         .all(|one| last.contains(&(*one).to_owned())),
         "{last:?}"
     );
+    older.close().await?;
     owner.close().await?;
     scratch.drop().await
 }

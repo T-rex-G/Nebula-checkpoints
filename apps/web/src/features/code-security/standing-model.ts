@@ -589,7 +589,7 @@ const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freez
 });
 export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
 const RESOLVED_LABELS: Readonly<Record<ResolvedState, string>> = Object.freeze({
-  no_longer_found: 'No longer found', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by a partial scan'
+  no_longer_found: 'No longer found', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by the latest scan'
 });
 export const resolvedLabel = (state: ResolvedState): string => RESOLVED_LABELS[state];
 /* The whole days a finding stood, from its first sighting to the scan that no longer found it; null when none has said so. */

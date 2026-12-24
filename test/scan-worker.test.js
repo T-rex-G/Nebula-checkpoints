@@ -339,7 +339,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const [all, some, no] = [{ answered: 2, missed: 0 }, { answered: 1, missed: 1 }, { answered: 0, missed: 3 }];
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: some, registry: no }).limits, ['dependency_licences_incomplete', 'dependency_registry_not_checked']);
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: no, registry: some }).limits, ['dependency_licences_not_checked', 'dependency_registry_incomplete']);
-    assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: all, registry: { answered: 0, missed: 0 } }).limits, [], 'answered, or never asked');
+    const never = { answered: 0, missed: 0 };
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: all, registry: never }).limits, [], 'answered, or never asked');
+    /* Past the engine's own bound on questions, a package is as little known as one nobody answered for. */
+    const bounded = { coverage: { ...whole, packages: { declared: 130, checked: 120, unknown: 0, notChecked: 10 } }, licences: { status: { versions: 700, notAsked: 100 } } };
+    assert.deepEqual(coverageOf(bounded, {}, { advisories: all, licences: all, registry: all }).limits, ['dependency_licences_incomplete', 'dependency_registry_incomplete']);
+    assert.deepEqual(coverageOf(bounded, {}, { advisories: all, licences: never, registry: never }).limits, [], 'where a source was not asked at all, nothing was left');
     /* The engine's own account: versions never asked, left unknown, or from an inventory it could not read whole. */
     for (const gap of [{ notChecked: 3 }, { unknown: 1 }, { inventoryComplete: false }]) {
       const short = { coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0, ...gap } } };

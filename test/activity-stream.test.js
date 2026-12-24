@@ -127,7 +127,7 @@ const refused = async (page, status, code) => {
     await until(() => page.ids().length === 2, 'what is after the cursor');
     assert.deepEqual([page.status, page.headers['content-type'], page.headers['cache-control'], page.headers['x-accel-buffering']],
       [200, 'text/event-stream', 'no-store, no-transform', 'no']);
-    assert.match(page.text, /^retry: 3000\nid: 0000003\n\n/, 'the browser is told how soon to connect again, and where from');
+    assert.match(page.text, /^retry: 3000\n\nid: 0000003\nevent: activity\n/, 'told how soon to connect again; and where from with the records themselves, never ahead of them');
     native.state.young = 2;
     native.record('alice', 2);
     await until(() => page.ids().length === 4, 'and what is recorded then');
@@ -187,9 +187,8 @@ const refused = async (page, status, code) => {
 
     /* ---- The session ends: told within a step, and closed ---- */
     native.state.refuse = true;
-    await until(() => confirmed.ended, 'it is closed');
+    await until(() => confirmed.ended && served.hub.count() === 0, 'it is closed');
     assert.equal(confirmed.events().at(-1), 'ended');
-    assert.equal(served.hub.count(), 0);
     /* And no stream opens on the plane's refusal: its answer is the answer. */
     await refused(follow(served.origin, { last: '0000003' }), 401, 'ACCOUNT_SIGNED_OUT');
     Object.assign(native.state, { refuse: null, replaced: null });
@@ -237,6 +236,20 @@ const refused = async (page, status, code) => {
     await deep.close();
   }
 
+  /* ---- One that is told so and does not take the last of it keeps its place until it is dropped, so that a place is what a connection costs ---- */
+  const held = createLiveHub({ maxTotal: 100, maxPerKey: 5 });
+  const untaken = await server(native.origin, {
+    stuckMs: TICK_MS * 10, hub: { ...held, add: (key, res, session) => { res.end = () => res; held.add(key, res, session); } }
+  });
+  try {
+    const far = follow(untaken.origin, { after: NOTHING });
+    await until(() => far.events().at(-1) === 'reset', 'it is told');
+    assert.deepEqual([far.ended, held.count()], [false, 1]);
+    await until(() => far.ended && held.count() === 0, 'and dropped');
+  } finally {
+    await untaken.close();
+  }
+
   /* ---- An account holds so many and a process so many; one that goes frees its place ---- */
   const narrow = await server(native.origin, { hub: createLiveHub({ maxTotal: 3, maxPerKey: 2 }) });
   try {
@@ -273,7 +286,8 @@ const refused = async (page, status, code) => {
     await until(() => quiet.events().filter(event => event === 'waiting').length > 1, 'and while nobody answers');
     native.state.down = false;
     await until(() => quiet.ended, 'it ends');
-    assert.deepEqual([[...new Set(quiet.events())].sort(), brief.hub.count()], [['quiet', 'resumed', 'waiting'], 0], 'with nothing to say for it: the browser connects again');
+    assert.deepEqual([...new Set(quiet.events())].sort(), ['quiet', 'resumed', 'waiting'], 'with nothing to say for it: the browser connects again');
+    await until(() => brief.hub.count() === 0, 'its place is free');
   } finally {
     native.state.down = false;
     await brief.close();

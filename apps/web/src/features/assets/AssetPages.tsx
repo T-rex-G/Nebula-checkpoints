@@ -11,7 +11,7 @@
  * disconnecting, selecting -- are said once in a live region and stay on
  * the page until the next one.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import {
@@ -174,18 +174,33 @@ export function Freshness({ held, again, what }: { readonly held: Pick<Held<unkn
   );
 }
 
-/* The overview, read when the page opens and again on reload; what is shown stays until the next answer replaces it. */
-export function useOverview(send: Send): { readonly standing: Loaded<Overview>; readonly reload: () => void } {
+/* What goes from the page without the reader's doing: when focus was in it, `to` says where it goes on, before it falls to the document. */
+export function LeavesFocus({ to, children }: { readonly to: () => void; readonly children: ReactNode }): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  const goOn = useRef(to);
+  useEffect(() => { goOn.current = to; });
+  useLayoutEffect(() => {
+    const held = box.current;
+    return () => { if (held?.contains(document.activeElement)) goOn.current(); };
+  }, []);
+  return <div ref={box} className="ws-contents">{children}</div>;
+}
+
+/*
+ * The overview, read when the page opens and again on reload; what is shown stays until the next answer replaces it.
+ * With `keep` it also stays when that answer is a failure: for a page that asks again by itself, beside reads that say so.
+ */
+export function useOverview(send: Send, keep = false): { readonly standing: Loaded<Overview>; readonly reload: () => void } {
   const [standing, setStanding] = useState<Loaded<Overview>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     void (async () => {
-      const answer = await send('GET', OVERVIEW_PATH);
-      if (live) setStanding(loaded(answer, readOverview, 'The answer about connected assets could not be read, so nothing is shown.'));
+      const next = loaded(await send('GET', OVERVIEW_PATH), readOverview, 'The answer about connected assets could not be read, so nothing is shown.');
+      if (live) setStanding(now => (keep && next.kind === 'failed' && now.kind === 'ready' ? now : next));
     })();
     return () => { live = false; };
-  }, [send, attempt]);
+  }, [send, attempt, keep]);
   const reload = useCallback(() => setAttempt(n => n + 1), []);
   return { standing, reload };
 }

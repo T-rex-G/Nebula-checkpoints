@@ -1436,7 +1436,9 @@ impl AssetStore {
 
 /// Keeps beside a result's coverage what it changed ([`crate::activity::Change`]),
 /// once the scan has succeeded: against the asset's result before it, chosen as
-/// findings.rs chooses the previous one. The worker has no say in it.
+/// findings.rs chooses the previous one. The worker has no say in it. A result
+/// without one is of a release whose worker could not say which sources were
+/// asked, and nothing is alike to it.
 const CHANGE: &str = "WITH this AS (
         SELECT * FROM nv_code_scans WHERE scan_id = $1::uuid
      ), before AS (
@@ -1453,7 +1455,7 @@ const CHANGE: &str = "WITH this AS (
               'gone', (SELECT count(*) FROM nv_code_scan_findings o WHERE o.scan_id = before.scan_id
                           AND NOT EXISTS (SELECT 1 FROM nv_code_scan_findings f WHERE f.scan_id = this.scan_id AND f.finding_id = o.finding_id)),
               'alike', COALESCE((this.coverage ->> 'complete')::boolean AND (before.coverage ->> 'complete')::boolean
-                          AND this.ruleset_digest = before.ruleset_digest
+                          AND this.ruleset_digest = before.ruleset_digest AND before.coverage ? 'change'
                           AND (this.coverage -> 'secrets' ->> 'scheme') IS NOT DISTINCT FROM (before.coverage -> 'secrets' ->> 'scheme')
                           AND NOT EXISTS (
                              SELECT 1 FROM unnest(ARRAY['advisories', 'licences', 'registry']) AS source

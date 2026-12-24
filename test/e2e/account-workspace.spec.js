@@ -674,7 +674,7 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   /* What an earlier scan found and the latest result does not hold: gone only after a whole scan, and never called fixed. */
   const gone = page.getByRole('region', { name: 'No longer in the latest results' });
   await expect(gone.getByRole('listitem').filter({ hasText: 'Any origin may read responses' })).toContainText('stood 9 days');
-  await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).toContainText('Not seen by a partial scan');
+  await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).toContainText('Not seen by the latest scan');
   await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).not.toContainText('stood');
   await expect(gone).toContainText('so it is not said to be fixed');
   /* From the figure to the findings it counts, kept in the address. */
@@ -1331,6 +1331,18 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   await expect.poll(last, 'it has read again, and has another place to go on from').toBe(`${FOLLOWING}&after=${cursor(reads)}`);
   await tell(page, 'open');
   await expect(card.locator('[aria-live="polite"]')).toHaveText('New records appear here as they are written, within seconds.');
+  await tell(page, 'error', { state: CONNECTING });
+  await expect(card.locator('[aria-live="polite"]'), 'and is not left standing once it is no longer so').toHaveText('');
+  await tell(page, 'open');
+
+  /* A message it cannot read may be ahead of wherever it reads again from: it waits before it follows, and does not go round. */
+  const before = { reads, opened: (await streams(page)).length };
+  await tell(page, 'activity', { data: { events: [{ ...nth(3), actor: 'someone-new' }] } });
+  await expect.poll(() => reads).toBe(before.reads + 1);
+  await expect(card).toContainText('New records do not appear just now.');
+  expect((await streams(page)).length, 'though it has another place to go on from').toBe(before.opened);
+  await reopened();
+  expect(await last()).toBe(`${FOLLOWING}&after=${cursor(reads)}`);
 
   /* More than a page is told of is not told: it stops, says so, and keeps what it shows. */
   await expect(items).toHaveCount(PAGE);
@@ -1358,7 +1370,9 @@ test('a workspace with nothing recorded says whether it is being told, and can b
   await noGraveViolation(page);
   ({ events } = fixtures.ACTIVITY);
   await empty.getByRole('button', { name: 'Read again' }).click();
-  await expect(page.getByRole('region', { name: 'Recorded activity' }).locator('.ws-activity-item')).toHaveCount(events.length);
+  const card = page.getByRole('region', { name: 'Recorded activity' });
+  await expect(card.locator('.ws-activity-item')).toHaveCount(events.length);
+  await expect(card.getByRole('button', { name: 'Read again' }), 'focus goes on with the page').toBeFocused();
 });
 
 test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {
@@ -1400,6 +1414,25 @@ test('a scan that begins elsewhere is shown at once, without asking', async ({ p
   down = false;
   await list.getByRole('button', { name: 'Read it again' }).click();
   await expect(list.getByRole('alert')).toHaveCount(0);
+  await expect(list.getByRole('heading', { name: `Scans of ${payments.fullName}` })).toBeFocused();
+  /* The service was away and is heard again on the same stream: what failed meanwhile is read once more. */
+  down = true;
+  await tell(page, 'waiting');
+  await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000b4' }] } });
+  await expect(list.getByRole('alert')).toBeVisible();
+  down = false;
+  await tell(page, 'resumed');
+  await expect(list.getByRole('alert')).toHaveCount(0);
+
+  /* A repository selected elsewhere can be chosen here at once, in the summary as in the list. */
+  const added = { ...fixtures.REPOSITORIES[1], assetId: '5a1b2c3d-0000-4000-8000-0000000000c9', fullName: 'octo-owner/added' };
+  await page.route(url => url.pathname === '/api/assets/v1/overview', async route => {
+    const { body } = fixtures.answer(route.request().url());
+    const like = body.repositories.find(one => one.assetId === fixtures.REPOSITORIES[1].assetId);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...body, repositories: [...body.repositories, { ...like, assetId: added.assetId, fullName: added.fullName }] }) });
+  });
+  await tell(page, 'activity', { data: { events: [{ ...recorded, stage: 'select', reason: 'granted', scanId: null, assetId: added.assetId, fullName: added.fullName, eventId: 'e0a1b2c3-0000-4000-8000-0000000000b5' }] } });
+  await expect(page.getByLabel('Selected repository').locator('option', { hasText: added.fullName })).toHaveCount(1);
 
   /* Too much missed to be told of: it reads once more and follows from now on, at once. */
   const opened = (await streams(page)).length;

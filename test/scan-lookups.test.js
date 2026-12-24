@@ -63,6 +63,10 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
   assert.equal([...licences.answers.values()][0].value, 'MIT');
   assert.ok(broker.sent.every(call => call.method === 'POST' && call.route === `/internal/scans/v1/${SCAN}/lookups` && call.lease === LEASE));
   assert.ok(broker.sent.every(call => Object.keys(call.body).sort().join() === 'identifiers,kind'), 'only the kind and the identifiers');
+  /* An advisory whose record is not answered has no fix and no severity: that the advisories were all answered is not so. */
+  const unread = lookupTransport({ call: async () => ({ status: 200, body: { status: 'unavailable', statusCode: 503 } }) }, SCAN, LEASE);
+  assert.equal((await fetchAdvisoryRecords(['GHSA-xvch-5gv4-984h'], unread.transport)).size, 0);
+  assert.deepEqual(unread.sources.advisories, { answered: 0, missed: 1 });
   assert.equal(tally.checked, 3);
   assert.deepEqual(sources, { advisories: { answered: 1, missed: 0 }, licences: { answered: 1, missed: 0 }, registry: { answered: 0, missed: 0 } }, 'only the OSV query counts as an advisory question');
 });
@@ -175,7 +179,7 @@ test('past the lookups\' time nothing is asked: each question is unavailable, an
   await assert.rejects(transport(query), /unavailable/);
   await assert.rejects(transport({ url: 'https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h', method: 'GET' }), /unavailable/);
   assert.equal(broker.sent.length, 1, 'asked only within the time');
-  assert.deepEqual(sources.advisories, { answered: 1, missed: 1 });
+  assert.deepEqual(sources.advisories, { answered: 1, missed: 2 }, 'the query, and the record');
   assert.equal(tally.unavailable, 2);
 });
 

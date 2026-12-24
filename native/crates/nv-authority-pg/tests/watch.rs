@@ -1223,6 +1223,13 @@ async fn one_connections_scans_read_so_many_files_an_hour() -> Outcome {
         "10",
         "it has waited for less long"
     );
+    // Both have waited over an hour: the one that has longer goes, and neither holds the other for ever.
+    world
+        .sql(
+            "UPDATE nv_asset_watches SET files_wait_since = files_wait_since - interval '61 minutes' WHERE asset_id = $1::uuid AND files_wait_since IS NOT NULL",
+            small,
+        )
+        .await?;
     world.scans(large, 11, 'c').await?;
     world.scan_ends(large, "succeeded", "published").await?;
     world.scans(small, 12, 'c').await?;

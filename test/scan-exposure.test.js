@@ -8,12 +8,16 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { runOnce, readLimits } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { exposureOf, keyFileShare, schemeOf, SECRET_LIMITS } = require('../apps/api/src/modules/uranus/application/scan-exposure.ts');
-const { detectInText, MAX_CANDIDATES_PER_FILE } = require('../apps/api/src/modules/quasar/domain.ts');
+const { detectInText, plausibleSecret, MAX_CANDIDATES_PER_FILE } = require('../apps/api/src/modules/quasar/domain.ts');
 
 const COMMIT = 'c'.repeat(40);
 const LEASE = 'lease-token-0123456789abcdef0123456789';
 const lent = seed => ({ key: crypto.createHmac('sha256', 'a master of the test\'s own').update(seed).digest('hex'), keyId: '0a1b2c3d' });
-const random = length => crypto.randomBytes(length * 2).toString('base64url').replace(/[-_]/g, 'x').slice(0, length);
+/* One key in some twenty thousand has a word in it that marks a placeholder, `fake` most often, and is rightly not taken for one: it is drawn again. */
+const random = length => {
+  const value = crypto.randomBytes(length * 2).toString('base64url').replace(/[-_]/g, 'x').slice(0, length);
+  return plausibleSecret(value) ? value : random(length);
+};
 const stripe = () => `${['sk', 'live'].join('_')}_${random(24)}`;
 const database = () => `mysql://reports:${random(20)}@db.reports-host.example/app`;
 const pem = () => crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -374,7 +378,7 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     const once = await scan([plain, { path: 'config/sums.toml', text: `url = "${address}"\n${sums}\n` }]);
     assert.deepEqual(places(once.credentials), [['config/sums.toml', 1, 'authenticated-url']], 'no second credential is made of what was blanked out');
     /* The same credential as written and, waived, in base64 further down: the first still stands. */
-    const secret = crypto.randomBytes(30).toString('base64').replace(/[+/=]/g, 'x').slice(0, 40);
+    const secret = random(40);
     const assignment = `aws_secret_access_key=${secret}`;
     const twice = await scan([plain, { path: 'config/twice.toml', text: `${assignment}\n${sums}\nold = "${Buffer.from(`${assignment}\n`).toString('base64')}" # nv-audit-ignore SCR-001 -- an old copy\n` }]);
     assert.deepEqual(places(twice.credentials), [['config/twice.toml', 1, 'aws-secret-access-key']]);

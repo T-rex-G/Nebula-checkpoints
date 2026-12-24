@@ -4,12 +4,13 @@
  * The native workspace's dependency edges, held to ADR-111 from what Cargo
  * itself resolves (`cargo metadata`), not from what a manifest says:
  *
- *  - the decision crates (contracts, CODEOWNERS, authority) reach no database
- *    driver, async runtime, network or HTTP crate, and no other crate of the
- *    workspace: they decide over facts handed in, and cannot fetch any;
- *  - the authority's store reaches the authority and the database, over
- *    rustls as a client only, and no HTTP crate, no OpenSSL and no other
- *    crate of the workspace;
+ *  - the decision crates (contracts, CODEOWNERS, manifests, authority) reach no
+ *    database driver, async runtime, network or HTTP crate, and no other crate
+ *    of the workspace: they decide over facts handed in, and cannot fetch any;
+ *  - the authority's store reaches the two whose decisions it writes in the
+ *    transaction that read their facts (the authority, and what manifests and
+ *    advisories say), and the database, over rustls as a client only: no HTTP
+ *    crate, no OpenSSL and no other crate of the workspace;
  *  - the GitHub adapter reaches no database driver and no server crate, and
  *    no other workspace crate; its simulator reaches the adapter and no
  *    database driver, and nothing depends on it;
@@ -42,10 +43,10 @@ const STORING_OR_SERVING = Object.freeze([...STORING, 'axum', 'tower-http']);
 const CRATES = Object.freeze({
   'nv-contracts': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-codeowners': { workspace: [], forbidden: INPUT_OUTPUT },
-  /* What a dependency lookup may name (ADR-114): it reads text it is handed, and nothing else. */
+  /* What a dependency lookup may name (ADR-114), and what an advisory says of it (ADR-125): it reads text it is handed, and nothing else. */
   'nv-manifests': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-authority': { workspace: [], forbidden: INPUT_OUTPUT },
-  'nv-authority-pg': { workspace: ['nv-authority'], forbidden: SERVING },
+  'nv-authority-pg': { workspace: ['nv-authority', 'nv-manifests'], forbidden: SERVING },
   /* The GitHub adapter (ADR-112): an HTTPS client and nothing that stores or serves. */
   'nv-github': { workspace: [], forbidden: STORING_OR_SERVING },
   /* The local simulator: the adapter's codec behind a server; nothing ships it. */

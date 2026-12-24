@@ -199,7 +199,7 @@ const BROWSER = {
     assert.deepEqual(JSON.parse(consented.body.toString('utf8')), consent);
     /* So do what an owner has followed, and a site's registration, challenge, scope and observation; the plane decides what each may be. */
     for (const [route, body] of [
-      [`/api/code-security/v1/assets/${ID}/watch`, { onPush: true, every: 'week', paused: false }],
+      [`/api/code-security/v1/assets/${ID}/watch`, { onPush: true, every: 'week' }],
       ['/api/assets/v1/sites', { domain: 'example.test' }],
       [`/api/assets/v1/sites/${ID}/challenge`, { method: 'dns_txt' }],
       [`/api/assets/v1/sites/${ID}/policy`, { paths: ['/'] }],

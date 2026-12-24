@@ -52,25 +52,58 @@ const PROOF_MICROS: i64 = 23 * 3_600 * 1_000_000;
 /// How long an authority must still last then.
 const LEFT_MICROS: i64 = 3_600 * 1_000_000;
 
-/// Looks at what is due for as long as it is let run, or returns at once
-/// where the deployment takes no scan workers: nothing would be read.
-pub async fn run(assets: Assets) {
-    if assets.worker_digest.is_none() {
-        return;
+/// The most parts of what is past its time that are let go of in one go.
+const TIDY_PARTS: usize = 20;
+
+/// The operator's setting `NV_AUTOMATIC_SCANS`: `0` stops every automatic scan
+/// of the deployment, whatever its owners approved, and keeps their approvals.
+///
+/// # Errors
+///
+/// Any other value than `0` and `1`: a switch that is misspelt must not be read
+/// as on.
+pub fn allowed(setting: Option<&str>) -> Result<bool, String> {
+    match setting {
+        None | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(_) => Err("NV_AUTOMATIC_SCANS must be 1 or 0 when set".to_owned()),
     }
+}
+
+/// Looks at what is due for as long as it is let run, where this deployment
+/// makes looks at all. What is past its time is let go of either way: an
+/// approval ends on its date also where nothing is read on it.
+pub async fn run(assets: Assets) {
     let mut looks = JoinSet::new();
     let mut tidied = Instant::now();
     loop {
         tokio::time::sleep(EVERY).await;
         while looks.try_join_next().is_some() {}
-        begin(&assets, &mut looks).await;
+        if assets.makes_looks() {
+            begin(&assets, &mut looks).await;
+        }
         if tidied.elapsed() >= TIDY {
             tidied = Instant::now();
-            if let Err(error) = assets.store.tidy_watches().await {
+            tidy(&assets).await;
+        }
+    }
+}
+
+/// Lets go of what is past its time, a part after another while there is more,
+/// so that a backlog shrinks however fast it was made.
+async fn tidy(assets: &Assets) {
+    let correlation = mint_correlation_id();
+    for _ in 0..TIDY_PARTS {
+        match assets.store.tidy_watches(&correlation).await {
+            Ok(tidied) if tidied.more => {}
+            Ok(_) => return,
+            Err(error) => {
                 tracing::warn!(?error, "what is past its time was not let go of");
+                return;
             }
         }
     }
+    tracing::warn!("more is past its time than one round lets go of");
 }
 
 /// Looks at what is due now, and waits for each: how many looks were begun.
@@ -109,11 +142,13 @@ async fn look(assets: &Assets, due: &Due) {
     let Some(look) = given(reserved, "a look at a branch").flatten() else {
         return;
     };
-    let asked = tokio::time::timeout(ASKED, ask(assets, &look, &correlation)).await;
+    let mut verified = false;
+    let asked = ask(assets, &look, &correlation, &mut verified);
+    let asked = tokio::time::timeout(ASKED, asked).await;
     let (found, branch, pin) = match asked.unwrap_or(Err(ProviderFailure::Timeout.code())) {
         Ok(found) => found,
         Err(reason) => {
-            let failed = store.fail_look(look, reason, &correlation).await;
+            let failed = store.fail_look(look, reason, verified, &correlation).await;
             given(failed, "a look that failed");
             return;
         }
@@ -156,13 +191,16 @@ async fn look(assets: &Assets, due: &Due) {
 /// Where the branch is, and the authority it was asked under. The connection is
 /// verified again first, once and for no one, when its proof is over or nearly,
 /// or when GitHub answers as if the repository were gone, moved or closed to
-/// the app: that reads its name by its id, and ends what GitHub took away.
+/// the app: that reads its name by its id, and ends what GitHub took away. The
+/// second is asked when looks begin to fail and once a day while they go on
+/// (`may_verify`): a branch that stays unreadable is no reason to list a whole
+/// installation at every look. `verified` says that it was, whatever comes next.
 async fn ask(
     assets: &Assets,
     look: &Look,
     correlation: &str,
+    verified: &mut bool,
 ) -> Result<(Authorised, String, PinnedRevision), &'static str> {
-    let mut verified = false;
     loop {
         let read = assets
             .store
@@ -180,7 +218,7 @@ async fn ask(
             Some(&found),
         );
         let reason = match allowed {
-            Ok(()) if verified || !ends_soon(&found.grant) => {
+            Ok(()) if *verified || !ends_soon(&found.grant) => {
                 match pin_head(assets, &look.workspace_id, &found).await {
                     Ok((branch, pin)) => return Ok((found, branch, pin)),
                     Err(
@@ -188,7 +226,7 @@ async fn ask(
                         | ProviderFailure::Rejected
                         | ProviderFailure::Forbidden
                         | ProviderFailure::Unauthorized),
-                    ) => error.code(),
+                    ) if look.may_verify => error.code(),
                     Err(error) => return Err(error.code()),
                 }
             }
@@ -196,10 +234,9 @@ async fn ask(
             Err(reason @ ("proof_stale" | "fenced")) => reason,
             Err(reason) => return Err(reason),
         };
-        if verified {
+        if *verified {
             return Err(reason);
         }
-        verified = true;
         let connection = assets
             .store
             .connection_for_asset(&look.approved_by, &look.workspace_id, &look.asset_id)
@@ -215,6 +252,7 @@ async fn ask(
         if !recorded {
             return Err(Refused::Changed.reason());
         }
+        *verified = true;
     }
 }
 
@@ -225,36 +263,52 @@ fn ends_soon(grant: &GrantRow) -> bool {
         || grant.expires_at.micros().saturating_sub(now) < LEFT_MICROS
 }
 
-/// What an owner sends to have a repository followed.
+/// What an owner sends: what they approve, for ninety days from now, or that
+/// what they approved is paused or goes on. Never both, so that a page that
+/// shows an old approval cannot renew or change it by a pause.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Asked {
-    on_push: bool,
-    every: Option<String>,
-    paused: bool,
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+enum Asked {
+    Approve {
+        on_push: bool,
+        every: Option<String>,
+    },
+    Pause {
+        paused: bool,
+    },
 }
 
-/// The wish a body states, when it states one that asks for something.
-fn wish_of(body: &[u8]) -> Option<Wish> {
-    let asked: Asked = serde_json::from_slice(body).ok()?;
-    let every = match asked.every {
-        None => None,
-        Some(text) => Some(Every::from_text(&text)?),
-    };
-    (asked.on_push || every.is_some()).then_some(Wish {
-        on_push: asked.on_push,
-        every,
-        paused: asked.paused,
-    })
+/// What a body asks for, when it is something this plane does.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Approve(Wish),
+    Pause(bool),
 }
 
-/// What the workspace follows, and what its scans wait for.
+fn change_of(body: &[u8]) -> Option<Change> {
+    match serde_json::from_slice(body).ok()? {
+        Asked::Pause { paused } => Some(Change::Pause(paused)),
+        Asked::Approve { on_push, every } => {
+            let every = match every {
+                None => None,
+                Some(text) => Some(Every::from_text(&text)?),
+            };
+            (on_push || every.is_some()).then_some(Change::Approve(Wish { on_push, every }))
+        }
+    }
+}
+
+/// What the workspace follows, whether this deployment looks at any of it, and
+/// what its scans wait for.
 async fn listed(assets: &Assets, who: &Caller, correlation: &str) -> Response {
     match assets.store.watches(&who.principal, &who.workspace).await {
         Ok(Ok(watches)) => finish(
-            Json(
-                json!({ "watches": watches, "most": WATCHES_PER_WORKSPACE, "queue": queue(assets) }),
-            )
+            Json(json!({
+                "watches": watches,
+                "most": WATCHES_PER_WORKSPACE,
+                "looks": assets.makes_looks(),
+                "queue": queue(assets),
+            }))
             .into_response(),
             correlation,
         ),
@@ -313,18 +367,27 @@ async fn set(
     if !is_lower_uuid(&asset) {
         return refused(Refused::Unknown, &correlation);
     }
-    let Some(wish) = wish_of(&body) else {
+    let Some(change) = change_of(&body) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "WATCH_INVALID",
-            "Say whether to scan on each push, every day or every week, and whether it is paused.",
+            "Say whether to scan on each push, every day or every week, or only whether to pause.",
             &correlation,
         );
     };
-    let done = assets
-        .store
-        .set_watch(&who.principal, &who.workspace, &asset, wish, &correlation)
-        .await;
+    let (store, principal, workspace) = (&assets.store, &who.principal, &who.workspace);
+    let done = match change {
+        Change::Approve(wish) => {
+            store
+                .set_watch(principal, workspace, &asset, wish, &correlation)
+                .await
+        }
+        Change::Pause(paused) => {
+            store
+                .pause_watch(principal, workspace, &asset, paused, &correlation)
+                .await
+        }
+    };
     match done {
         Ok(Ok(())) => listed(&assets, &who, &correlation).await,
         Ok(Err(refusal)) => refused(refusal, &correlation),
@@ -371,36 +434,44 @@ pub fn routes(assets: Assets) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::{Every, Wish, wish_of};
+    use super::{Change, Every, Wish, allowed, change_of};
 
     #[test]
-    fn a_wish_asks_for_something_and_says_nothing_else() {
-        assert_eq!(
-            wish_of(br#"{"onPush":true,"every":null,"paused":false}"#),
-            Some(Wish {
-                on_push: true,
-                every: None,
-                paused: false
-            })
-        );
-        assert_eq!(
-            wish_of(br#"{"onPush":false,"every":"week","paused":true}"#),
-            Some(Wish {
-                on_push: false,
-                every: Some(Every::Week),
-                paused: true
-            })
-        );
+    fn an_owner_approves_or_pauses_and_never_both() {
+        let approve = |on_push, every| Some(Change::Approve(Wish { on_push, every }));
+        for (body, asked) in [
+            (r#"{"onPush":true,"every":null}"#, approve(true, None)),
+            (
+                r#"{"onPush":false,"every":"week"}"#,
+                approve(false, Some(Every::Week)),
+            ),
+            (r#"{"paused":true}"#, Some(Change::Pause(true))),
+            (r#"{"paused":false}"#, Some(Change::Pause(false))),
+        ] {
+            assert_eq!(change_of(body.as_bytes()), asked, "{body}");
+        }
         for refused in [
-            r#"{"onPush":false,"every":null,"paused":false}"#,
-            r#"{"onPush":true,"every":"hour","paused":false}"#,
-            r#"{"onPush":true,"every":24,"paused":false}"#,
-            r#"{"onPush":"yes","every":"day","paused":false}"#,
-            r#"{"onPush":true,"every":"day"}"#,
-            r#"{"onPush":true,"every":"day","paused":false,"expiresAt":"2099-01-01"}"#,
+            r#"{"onPush":false,"every":null}"#,
+            r#"{"onPush":true,"every":"hour"}"#,
+            r#"{"onPush":true,"every":24}"#,
+            r#"{"onPush":"yes","every":"day"}"#,
+            r#"{"onPush":true,"every":"day","paused":false}"#,
+            r#"{"onPush":true,"every":"day","expiresAt":"2099-01-01"}"#,
+            r#"{"paused":"yes"}"#,
+            "{}",
             "",
         ] {
-            assert_eq!(wish_of(refused.as_bytes()), None, "{refused}");
+            assert_eq!(change_of(refused.as_bytes()), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_switch_that_is_misspelt_is_not_on() {
+        assert_eq!(allowed(None), Ok(true));
+        assert_eq!(allowed(Some("1")), Ok(true));
+        assert_eq!(allowed(Some("0")), Ok(false));
+        for setting in ["", "off", "false", "no", "00"] {
+            assert!(allowed(Some(setting)).is_err(), "{setting}");
         }
     }
 }

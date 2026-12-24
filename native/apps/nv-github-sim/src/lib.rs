@@ -93,6 +93,8 @@ struct Repository {
     commits: Vec<Commit>,
     /// Names it had, which redirect.
     former: Vec<String>,
+    /// A tag, left at the first commit it was at.
+    tag: Option<String>,
 }
 
 struct Commit {
@@ -426,6 +428,7 @@ fn repository(raw: &Value) -> Result<(u64, Repository), String> {
                 blobs,
             }],
             former: Vec::new(),
+            tag: optional_text(raw, "tag")?.map(str::to_owned),
         })
     };
     read()
@@ -1203,7 +1206,12 @@ impl World {
         reference: &str,
     ) -> Result<Response, Refusal> {
         let (_, repository) = self.readable(bearer, owner, name)?;
-        let commit = if reference == repository.default_branch {
+        // As Git reads a name: `heads/` names a branch and nothing else, and a
+        // bare name is a tag's before it is a branch's.
+        let branch = reference.strip_prefix("heads/");
+        let commit = if branch.is_none() && repository.tag.as_deref() == Some(reference) {
+            repository.commits.last()
+        } else if branch.unwrap_or(reference) == repository.default_branch {
             repository.commits.first()
         } else {
             repository.commits.iter().find(|one| one.id == reference)

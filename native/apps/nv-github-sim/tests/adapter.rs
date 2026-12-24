@@ -535,6 +535,40 @@ async fn an_overreaching_provider_answers_a_wider_scope_than_asked() -> Outcome 
     Ok(())
 }
 
+/// A tag may have the branch's name: a bare name is then the tag's, and
+/// `heads/` names the branch.
+#[tokio::test]
+async fn a_tag_of_the_branchs_name_takes_the_bare_name_alone() -> Outcome {
+    let harness = start(false).await?;
+    let github = harness.adapter(Duration::from_secs(2))?;
+    let token = github
+        .installation_token(7, READ, None)
+        .await
+        .or_fail("token")?;
+    let first = github
+        .commit(&token, ALPHA, "heads/main")
+        .await
+        .or_fail("commit")?;
+    harness.sim.update_repository(
+        101,
+        &json!({ "tag": "main", "files": [{ "path": "README.md", "content": "moved\n" }] }),
+    )?;
+    assert_eq!(
+        github.commit(&token, ALPHA, "main").await,
+        Ok(first.clone())
+    );
+    let branch = github
+        .commit(&token, ALPHA, "heads/main")
+        .await
+        .or_fail("commit")?;
+    assert_ne!(branch, first);
+    assert_eq!(
+        github.commit(&token, ALPHA, "heads/other").await,
+        Err(GithubError::NotFound)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn scenario_changes_reach_live_tokens() -> Outcome {
     let harness = start(false).await?;

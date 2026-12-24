@@ -22,15 +22,16 @@ export type Schedule = (typeof SCHEDULES)[number];
 export const WATCH_STATES = Object.freeze(['active', 'paused', 'ended'] as const);
 export type WatchState = (typeof WATCH_STATES)[number];
 
-/* What an owner approves for one repository: the body the service takes. */
+/* What an owner approves for one repository, for ninety days from then. */
 export interface Wish {
   readonly onPush: boolean;
   readonly every: Schedule | null;
-  readonly paused: boolean;
 }
+/* The body the service takes: an approval, or a pause and its end. Never both, so that a pause renews and changes nothing. */
+export type WatchChange = Wish | { readonly paused: boolean };
 
 /* A repository's latest approval, one that ended included. */
-export interface Watch extends Omit<Wish, 'paused'> {
+export interface Watch extends Wish {
   readonly assetId: string;
   /* The branch looked at: the repository's default one. */
   readonly branch: string;
@@ -39,6 +40,7 @@ export interface Watch extends Omit<Wish, 'paused'> {
   readonly endedAt: string | null;
   readonly approvedAt: string;
   readonly expiresAt: string;
+  /* When a look was last answered or failed; null until one was. */
   readonly lastLookAt: string | null;
   readonly lastOutcome: string | null;
   /* How many looks in a row have failed. */
@@ -55,6 +57,8 @@ export interface Watches {
   readonly watches: readonly Watch[];
   /* The most repositories a workspace may have scanned on their own. */
   readonly most: number;
+  /* Whether this service looks at any of them at all: its operator lets it, and it has scanners. */
+  readonly looks: boolean;
   readonly queue: Queue | null;
 }
 
@@ -89,10 +93,10 @@ function readWatch(one: unknown): Watch | null {
 
 /* The answer to a read, a change or an end alike: every repository's latest approval, or null when any part is not what the service writes. */
 export function readWatches(body: unknown): Watches | null {
-  if (!isRecord(body) || !Array.isArray(body.watches) || !isCount(body.most)) return null;
+  if (!isRecord(body) || !Array.isArray(body.watches) || !isCount(body.most) || typeof body.looks !== 'boolean') return null;
   const queue = readQueue(body.queue);
   const watches = body.watches.map(readWatch);
-  return queue !== undefined && watches.every((one): one is Watch => one !== null) ? Object.freeze({ watches, most: body.most, queue }) : null;
+  return queue !== undefined && watches.every((one): one is Watch => one !== null) ? Object.freeze({ watches, most: body.most, looks: body.looks, queue }) : null;
 }
 
 function readEvent(one: unknown): BranchEvent | null {
@@ -121,6 +125,9 @@ export function nextWatchPoll(at: { readonly state: WatchState | null; readonly 
 
 /* ---- Words ---------------------------------------------------------------------- */
 
+/* What the service does about what is approved: `looks` and its queue, as it answers them with the approvals. */
+export type Service = Pick<Watches, 'looks' | 'queue'>;
+
 const LOOKS: Readonly<Record<WatchState, Look>> = Object.freeze({
   active: { tone: 'good', glyph: 'check' },
   paused: { tone: 'neutral', glyph: 'dash' },
@@ -128,14 +135,17 @@ const LOOKS: Readonly<Record<WatchState, Look>> = Object.freeze({
 });
 const OFF: Look = Object.freeze({ tone: 'neutral', glyph: 'ring' });
 const FAILING: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
-export function watchLook(watch: Watch | null): Look {
+/* On for its owner, and nothing comes of it: the looks fail, or the service makes none. */
+const idle = (watch: Watch, service: Service): boolean => watch.state === 'active' && (watch.failures > 0 || !service.looks);
+export function watchLook(watch: Watch | null, service: Service): Look {
   if (!watch) return OFF;
-  return watch.state === 'active' && watch.failures > 0 ? FAILING : LOOKS[watch.state];
+  return idle(watch, service) ? FAILING : LOOKS[watch.state];
 }
 const LABELS: Readonly<Record<WatchState, string>> = Object.freeze({ active: 'On', paused: 'Paused', ended: 'Off' });
-export function watchLabel(watch: Watch | null): string {
+export function watchLabel(watch: Watch | null, service: Service): string {
   if (!watch) return LABELS.ended;
-  return watch.state === 'active' && watch.failures > 0 ? 'On, not getting through' : LABELS[watch.state];
+  if (!idle(watch, service)) return LABELS[watch.state];
+  return service.looks ? 'On, not getting through' : 'On, not running';
 }
 
 const EVERY: Readonly<Record<Schedule, string>> = Object.freeze({ day: 'every day', week: 'every week' });
@@ -147,7 +157,7 @@ export function wishText(watch: Pick<Watch, 'onPush' | 'every' | 'branch'>): str
 }
 
 /* What the form's button does: each save is a new approval, for ninety days from then, so one unchanged is a renewal. */
-export function submitLabel(live: Watch | null, wish: Omit<Wish, 'paused'>): string {
+export function submitLabel(live: Watch | null, wish: Wish): string {
   if (!live) return 'Turn on for 90 days';
   return live.onPush === wish.onPush && live.every === wish.every ? 'Renew for 90 days' : 'Save, for 90 days';
 }
@@ -158,17 +168,17 @@ const ENDED: Readonly<Record<string, string>> = Object.freeze({
   expired: 'Ended: its ninety days are over.',
   approver_not_owner: 'Ended: whoever turned it on no longer owns this workspace.'
 });
-/* What the state means for the reader, its times as `time` writes them. */
-export function watchSentence(watch: Watch | null, time: (at: string) => string): string {
+/* What the state means for the reader, its times as `time` writes them. A schedule scans a commit again that it has scanned; pushes alone do not. */
+export function watchSentence(watch: Watch | null, service: Service, time: (at: string) => string): string {
   if (!watch) return 'Off. This repository is scanned only when you ask.';
   if (watch.state === 'ended') return `${ENDED[watch.endedReason ?? ''] ?? 'Ended.'} This repository is scanned only when you ask.`;
   const until = `until ${time(watch.expiresAt)}`;
-  return watch.state === 'paused'
-    ? `Paused: nothing is scanned on its own until you resume it. It was to be scanned ${wishText(watch)}, ${until}.`
-    : `Scanned ${wishText(watch)}, ${until}. A new commit is scanned once.`;
+  if (watch.state === 'paused') return `Paused: nothing is scanned on its own until you resume it. It was to be scanned ${wishText(watch)}, ${until}.`;
+  if (!service.looks) return `Turned on, but this service makes no automatic scans at present. Once it does, this repository is scanned ${wishText(watch)}, ${until}.`;
+  return `Scanned ${wishText(watch)}, ${until}.${watch.every ? '' : ' A new commit is scanned once.'}`;
 }
 
-/* What came of a look, or of a move the service learned of. */
+/* What came of a look at the branch. */
 const OUTCOMES: Readonly<Record<string, string>> = Object.freeze({
   scan_queued: 'a scan was queued',
   no_new_commit: 'nothing new, its commit is already scanned',
@@ -176,31 +186,32 @@ const OUTCOMES: Readonly<Record<string, string>> = Object.freeze({
   cannot_be_scanned: 'its commit could not be scanned, so it is left until the next one',
   tried_too_often: 'its commit was tried three times in a day with no result, so it is tried again later',
   scan_under_way: 'a scan was under way, so it looks again once that ends',
-  no_room: 'waiting for room: scans started on their own take half of the workspace\'s places at most, with time between them',
-  watch_ended: 'automatic scans ended before it was looked at'
+  look_lost: 'the service stopped before it was answered',
+  no_room: 'scans started on their own take half of the workspace\'s places at most, with time between them'
 });
 export const outcomeText = (outcome: string): string => OUTCOMES[outcome] ?? reasonLabel(outcome);
 
 /* Where the looks at the branch stand, while it is scanned on its own; null otherwise. */
-export function lookText(watch: Watch, queue: Queue | null, time: (at: string) => string): string | null {
+export function lookText(watch: Watch, { looks, queue }: Service, time: (at: string) => string): string | null {
   if (watch.state !== 'active') return null;
   if (queue && !queue.workers) return 'No scanner is set up for this service, so nothing is looked at until its operator sets one up.';
+  if (!looks) return 'This service\'s operator has switched automatic scans off, so nothing is looked at until they are switched on again.';
   if (watch.liveScanId) return `A scan is under way. ${watch.branch} is looked at again once it ends.`;
   const next = watch.nextLookAt ? ` Next look: ${time(watch.nextLookAt)}.` : '';
-  if (!watch.lastLookAt || !watch.lastOutcome) return `${watch.branch} has not been looked at yet. The first look follows within moments.`;
+  if (watch.lastOutcome === 'no_room') return `Waiting for room before ${watch.branch} is looked at: ${outcomeText(watch.lastOutcome)}.${next}`;
+  if (!watch.lastLookAt || !watch.lastOutcome) return `${watch.branch} has not been looked at yet.${next}`;
   if (watch.failures > 0) {
-    return `${watch.failures === 1 ? 'The last look' : `The last ${watch.failures} looks`} did not get through: ${reasonLabel(watch.lastOutcome)}.${next}`;
+    return `${watch.failures === 1 ? 'The last look' : `The last ${watch.failures} looks`} did not get through: ${outcomeText(watch.lastOutcome)}.${next}`;
   }
   return `Last look at ${watch.branch}, ${time(watch.lastLookAt)}: ${outcomeText(watch.lastOutcome)}.${next}`;
 }
 
 /* Whether pushes arrive at all: until one has, only the hourly look finds what is new. Null when pushes were not asked for. */
-export function deliveryText(watch: Watch, time: (at: string) => string): string | null {
+export function deliveryText(watch: Watch, { looks }: Service, time: (at: string) => string): string | null {
   if (watch.state !== 'active' || !watch.onPush) return null;
   const waiting = watch.pending ? ` ${watch.pending === 1 ? 'One push waits' : `${watch.pending} pushes wait`} for the next look.` : '';
-  return watch.lastDeliveryAt
-    ? `GitHub last told of a push ${time(watch.lastDeliveryAt)}.${waiting}`
-    : `GitHub has told of no push yet. Until it does, ${watch.branch} is looked at about once an hour.`;
+  if (watch.lastDeliveryAt) return `GitHub last told of a push ${time(watch.lastDeliveryAt)}.${waiting}`;
+  return `GitHub has told of no push yet.${looks ? ` Until it does, ${watch.branch} is looked at about once an hour.` : ''}`;
 }
 
 /* One move of the branch: "main went from 1a2b3c4 to 5d6e7f8". */
@@ -209,11 +220,17 @@ export function moveText(event: Pick<BranchEvent, 'branch' | 'before' | 'after'>
   const from = event.before ? ` from ${shortCommit(event.before)}` : '';
   return `${event.branch} went${from}${to}`;
 }
-export const sourceText = (event: Pick<BranchEvent, 'source'>): string => (event.source === 'delivery' ? 'GitHub told of a push' : 'Found by a look; no push had told of it');
-export function eventOutcome(event: Pick<BranchEvent, 'outcome'>): string {
-  const said = event.outcome ? outcomeText(event.outcome) : 'waiting for the next look';
-  return `${said.charAt(0).toUpperCase()}${said.slice(1)}.`;
-}
+export const sourceText = (event: Pick<BranchEvent, 'source'>): string => (event.source === 'delivery' ? 'GitHub told of a push' : 'Found by a look');
+/* What the look that followed a move came to. It read where the branch then was, which may be a later commit than the move's own. */
+const MOVES: Readonly<Record<string, string>> = Object.freeze({
+  scan_queued: 'A scan was queued, of the commit the branch was then at.',
+  no_new_commit: 'The branch was then at a commit that is already scanned.',
+  cancelled: 'The branch was then at a commit whose scan was cancelled, so it is left alone.',
+  cannot_be_scanned: 'The branch was then at a commit that could not be scanned.',
+  tried_too_often: 'The branch was then at a commit tried three times in a day with no result. It is tried again later.',
+  watch_ended: 'Automatic scans ended before the branch was looked at.'
+});
+export const eventOutcome = ({ outcome }: Pick<BranchEvent, 'outcome'>): string => (outcome ? MOVES[outcome] ?? `${reasonLabel(outcome)}.` : 'Waiting for the next look.');
 
 /* Why a scan exists, beside when; null for one a person asked for, which is every scan until an owner turns this on. */
 const TRIGGERS: Readonly<Record<Exclude<ScanTrigger, 'person'>, string>> = Object.freeze({

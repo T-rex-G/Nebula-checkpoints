@@ -59,7 +59,7 @@ async function measure({ count, ask, cookie, deliver, change, timePasses, query,
   /* Followed for the first time: each is scanned once, as many at a time as a workspace may have of these. */
   await all(id => `/api/assets/v1/repositories/${id}/select`);
   const asked = Date.now();
-  await all(id => `/api/code-security/v1/assets/${id}/watch`, { onPush: true, every: null, paused: false });
+  await all(id => `/api/code-security/v1/assets/${id}/watch`, { onPush: true, every: null });
   await quiet('the first scan of each', 'catch_up');
   const firstMs = Date.now() - asked;
 

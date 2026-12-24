@@ -3445,7 +3445,7 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
         let json = [("Content-Type", "application/json")];
         http(gate.plane, "POST", &watch, cookie, &json, &body.to_string()).await
     };
-    let pushes = json!({ "onPush": true, "every": null, "paused": false });
+    let pushes = json!({ "onPush": true, "every": null });
     let select = format!("/api/assets/v1/repositories/{asset}/select");
     let selected = async || -> Outcome {
         let answer = gate.plane("POST", &select, Some(&cookie)).await?;
@@ -3523,9 +3523,15 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
         (Some(&bob_cookie), &pushes, 409, "WATCH_NOT_SELECTED"),
         (
             Some(&cookie),
-            &json!({ "onPush": false, "every": null, "paused": false }),
+            &json!({ "onPush": false, "every": null }),
             400,
             "WATCH_INVALID",
+        ),
+        (
+            Some(&cookie),
+            &json!({ "paused": false }),
+            409,
+            "WATCH_NOT_ON",
         ),
     ] {
         let answer = follow(who.map(String::as_str), body).await?;
@@ -3536,6 +3542,31 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
     }
     selected().await?;
     assert_eq!(said().await?, ("active".to_owned(), "-".to_owned(), 0));
+    // Paused, it is not looked at, and its approval keeps its dates.
+    let dates = async || -> Result<Value, Failure> {
+        let answer = gate
+            .plane("GET", "/api/code-security/v1/watches", Some(&cookie))
+            .await?;
+        assert_eq!(at(&answer.body, &["looks"]), &json!(true));
+        let one = at(&answer.body, &["watches"])
+            .get(0)
+            .cloned()
+            .ok_or("a watch")?;
+        Ok(json!([
+            at(&one, &["approvedAt"]),
+            at(&one, &["expiresAt"]),
+            at(&one, &["state"])
+        ]))
+    };
+    let approved = dates().await?;
+    for (paused, looks) in [(true, 0), (true, 0), (false, 1)] {
+        let answer = follow(Some(&cookie), &json!({ "paused": paused })).await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        if looks == 0 {
+            assert_eq!(turn().await?, 0);
+        }
+    }
+    assert_eq!(dates().await?, approved);
 
     // The first look: the branch has not been read, and nobody pushed.
     assert_eq!(turn().await?, 1);
@@ -3547,10 +3578,11 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
         .to_owned();
 
     // It is claimed; the branch moves on; it reads what it was queued for.
+    // A tag of the branch's name stays where the branch was, and leads nothing astray.
     let (scan, lease) = claimed().await?;
     gate.sim.update_repository(
         101,
-        &json!({ "files": [{ "path": "moved.js", "content": "1\n" }] }),
+        &json!({ "tag": "main", "files": [{ "path": "moved.js", "content": "1\n" }] }),
     )?;
     let after = "b".repeat(40);
     let changed = push(&before, &after);
@@ -3617,7 +3649,10 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
         assert_eq!(at(event, &[key]), &value, "{key}");
     }
     let strangers = gate.plane("GET", &watch, Some(&bob_cookie)).await?;
-    assert_eq!(at(&strangers.body, &["events"]), &json!([]));
+    assert_eq!(
+        (strangers.status, at(&strangers.body, &["code"])),
+        (404, &json!("ASSET_NOT_FOUND"))
+    );
 
     // Its owner deselects it while a worker reads: no step of that scan is let
     // through, nothing more is looked at, and a push is no reason to.
@@ -3641,6 +3676,28 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
     assert_eq!(turn().await?, 1);
     let failed = ("active".to_owned(), "provider_unavailable".to_owned(), 1);
     assert_eq!(said().await?, failed);
+    // A branch that GitHub says is not there: the installation is read again
+    // for the first look that finds it so, and not for each that follows.
+    let lists = || {
+        gate.sim
+            .requests()
+            .iter()
+            .filter(|one| one.path == "/installation/repositories")
+            .count()
+    };
+    let listed = lists();
+    gate.sim
+        .set_fault("/repos/octo-owner/alpha/commits/", Fault::Status(404), 4);
+    for failures in 2..=4 {
+        assert_eq!(turn().await?, 1);
+        assert_eq!(said().await?.2, failures);
+    }
+    assert_eq!(lists(), listed + 1);
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::query("UPDATE nv_asset_watches SET verified_at = verified_at - interval '1 day'")
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
     gate.sim.update_repository(
         101,
         &json!({ "full_name": "octo-owner/alpha-two", "default_branch": "trunk",

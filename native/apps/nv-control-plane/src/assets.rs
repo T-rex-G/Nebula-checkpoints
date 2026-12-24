@@ -162,6 +162,8 @@ pub struct Assets {
     pub(crate) ruleset_pin: Option<Arc<str>>,
     /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
     pub(crate) lookups: Option<crate::lookups::Lookups>,
+    /// Whether the operator lets repositories be scanned on their own (ADR-123).
+    automatic: bool,
 }
 
 impl std::ops::Deref for Assets {
@@ -186,7 +188,22 @@ impl Assets {
             scan_secrets: None,
             ruleset_pin: None,
             lookups: None,
+            automatic: true,
         }
+    }
+
+    /// Whether repositories their owners had followed are scanned on their own,
+    /// as [`crate::repo_watch::allowed`] reads it from the deployment's setting.
+    #[must_use]
+    pub fn with_automatic_scans(mut self, allowed: bool) -> Self {
+        self.automatic = allowed;
+        self
+    }
+
+    /// Whether this deployment looks at what is followed: the operator lets it,
+    /// and there are workers to read what a look finds.
+    pub(crate) fn makes_looks(&self) -> bool {
+        self.automatic && self.worker_digest.is_some()
     }
 
     /// Lets the plane ask the dependency sources the owner consents to (ADR-114).
@@ -356,12 +373,17 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
         Refused::NotSelected => (
             StatusCode::CONFLICT,
             "WATCH_NOT_SELECTED",
-            "Only the owner who selected this repository can have it followed, while it is selected.",
+            "Only the owner who selected this repository can turn on its automatic scans, while it is selected.",
+        ),
+        Refused::NotWatched => (
+            StatusCode::CONFLICT,
+            "WATCH_NOT_ON",
+            "This repository's automatic scans are off or have ended. Turn them on first.",
         ),
         Refused::WatchesFull => (
             StatusCode::CONFLICT,
             "WATCH_LIMIT",
-            "This workspace follows as many repositories as it may. Stop following one first.",
+            "This workspace has automatic scans on for as many repositories as it may. Turn them off for one first.",
         ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,

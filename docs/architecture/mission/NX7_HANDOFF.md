@@ -14,13 +14,16 @@ here is a dependency, a permission to reach a target, or a feature of this relea
 **Scans by a push or a schedule** ([ADR-123](../ARCHITECTURE_DECISIONS.md), migration 056). An owner
 turns them on for one selected repository, for ninety days at most. A signed push brings a look at
 the branch, and the look decides; a push that never came is found by the look made about once an
-hour. Nothing is on by default, and nothing of it is deployed.
+hour. Nothing is on by default, an operator can stop all of it (`NV_AUTOMATIC_SCANS=0` on the control
+plane), and nothing of it is deployed.
 
 **Shown locally**, against the simulator and with the processes a deployment runs
 (`node native/slice/vertical-slice.cjs`): a push delivered twice and an earlier one delivered last bring
 one scan, of where the branch is; the finding that was mended is no longer found and the one put in is
 new; a move no push told of is found; the control plane killed right after it answered for a push
-scans it once it is started again; disconnecting ends it. The page left open shows all of it.
+scans it once it is started again; a day on, a schedule scans the same commit again; disconnecting ends
+it. The page left open shows all of it. The hour, the day and the five minutes between two scans are not
+waited for: the run moves its own database's times back.
 
 **Measured on 24 December 2026** (`NV_SLICE_MEASURE=12` before the same command), on one machine of four cores with
 PostgreSQL 17 beside it, one scanner, 12 repositories of one small file each, and three pushes for
@@ -30,15 +33,16 @@ each repository, every one delivered twice:
 |---|---|
 | Pushes delivered, kept, kept twice, left unanswered | 72, 36, 0, 0 |
 | Scans made of them | 12, one for each repository |
-| From delivery to its answer | 18 ms at the middle, 36 ms at the 95th of a hundred |
+| From delivery to its answer | 18 ms at the middle, 37 ms at the 95th of a hundred |
 | From the push to its scan in the queue | 16 s at the middle, 26 s at the most: three seconds wait for more pushes, and then a workspace's repositories are looked at one every two seconds, which is about what one scanner needs for each. A single push takes three to five |
-| From the queue to the result | 1.5 s at the middle, 2.1 s at the most |
-| Kept for each push | about 1.4 KB, its indexes included, for ninety days |
-| Processor time of the control plane: ten idle seconds, and the whole burst | 10 ms, and 0.2 s |
-| Memory of the control plane, the server and the scanner | 13, 212 and 134 MB |
+| From the queue to the result | 1.7 s at the middle, 2.2 s at the most |
+| Kept for each push | about 1.6 KB, its indexes included, for ninety days |
+| Processor time of the control plane: ten idle seconds, and the whole burst | 20 ms, and 0.2 s |
+| Memory of the control plane, the server and the scanner | 13, 218 and 141 MB |
 
 One run each, of tiny repositories, and a simulator that answers at once: this is what the loop adds, and says
-nothing of GitHub's own delay or of a large repository.
+nothing of GitHub's own delay or of a large repository. Nor do these repositories meet a bound: a
+workspace that is pushed to all day waits for the five minutes, the 24 scans and the hour's files of ADR-123.
 
 **What only the owner can do, once a deployment runs 056:** run the native grants again, then
 subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
@@ -280,8 +284,8 @@ In the order that looks useful. None is promised.
    still says that no integration is connected and that accounts are synthetic, on a wide screen.
 9. **One baseline for the database, and fewer migrations** (asked for by the owner on 24 December).
    It belongs to the same consolidation, comes after the routes and tables of item 8 are decided, and
-   before new migrations pile up. A database made from nothing runs 55 files today, and some only take
-   back what an earlier one made. In this order:
+   before new migrations pile up. A database made from nothing runs 56 files (056 is the continuous
+   loop's), and some only take back what an earlier one made. In this order:
    - *First, what becomes of the databases at 042.* An applied migration is never rewritten. While a
      database that has some of the 55 may still be carried forward, the files stay as they are and
      their record stays readable.

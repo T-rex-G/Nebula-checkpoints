@@ -29,16 +29,20 @@ const watch = (over = {}) => ({
   lastDeliveryAt: null, pending: 0, liveScanId: null, ...over
 });
 const queue = { workers: true, workerAskedAt: '2026-12-20T10:00:01Z', full: false, atOnce: 4 };
-const answer = (watches, over = {}) => ({ watches, most: 50, queue, ...over });
+const answer = (watches, over = {}) => ({ watches, most: 50, looks: true, queue, ...over });
 const one = over => readWatches(answer([watch(over)])).watches[0];
+/* A service that looks; one its operator switched off; one with no scanner. */
+const service = { looks: true, queue };
+const off = { looks: false, queue };
+const bare = { looks: false, queue: { ...queue, workers: false } };
 
 /* Read as written, or not at all. */
-assert.deepEqual(readWatches(answer([])), { watches: [], most: 50, queue });
+assert.deepEqual(readWatches(answer([])), { watches: [], most: 50, looks: true, queue });
 const { fullName: _, ...kept } = watch();
 assert.deepEqual(one(), kept);
 assert.equal(one({ state: 'ended', endedReason: 'owner', endedAt: '2026-12-21T09:00:00Z' }).endedReason, 'owner');
 for (const [why, body] of [
-  ['no list', { most: 50, queue }], ['no bound', { watches: [], queue }], ['a queue that is not one', answer([], { queue: { workers: 'yes' } })],
+  ['no list', { most: 50, looks: true, queue }], ['no bound', { watches: [], looks: true, queue }], ['not whether it looks at all', { watches: [], most: 50, queue }], ['a queue that is not one', answer([], { queue: { workers: 'yes' } })],
   ['a state it does not know', answer([watch({ state: 'on' })])], ['a schedule it does not know', answer([watch({ every: 'hour' })])],
   ['ended with no reason', answer([watch({ state: 'ended' })])], ['a reason while it is on', answer([watch({ endedReason: 'owner' })])],
   ['a count below nought', answer([watch({ pending: -1 })])], ['no end to the approval', answer([watch({ expiresAt: null })])], ['one of two broken', answer([watch(), watch({ branch: '' })])]
@@ -57,17 +61,28 @@ for (const [why, over] of [['another source', { source: 'person' }], ['settled w
 assert.equal(readBranchEvents({}), null);
 
 /* Off until turned on; paused, over and failing are never "On" alone. */
-assert.deepEqual([null, one(), one({ state: 'paused' }), one({ state: 'ended', endedReason: 'expired' }), one({ failures: 2, lastOutcome: 'provider_timeout' })].map(watchLabel),
-  ['Off', 'On', 'Paused', 'Off', 'On, not getting through']);
-assert.equal(watchLook(one()).tone, 'good');
-assert.notEqual(watchLook(one({ failures: 1 })).tone, 'good');
-assert.equal(watchSentence(null, time), 'Off. This repository is scanned only when you ask.');
-assert.equal(watchSentence(one(), time), 'Scanned when main moves, and every day, until <2027-03-20T09:00:00Z>. A new commit is scanned once.');
-assert.equal(watchSentence(one({ every: null }), time), 'Scanned when main moves, until <2027-03-20T09:00:00Z>. A new commit is scanned once.');
-assert.equal(watchSentence(one({ onPush: false, every: 'week' }), time), 'Scanned every week, until <2027-03-20T09:00:00Z>. A new commit is scanned once.');
-assert.match(watchSentence(one({ state: 'paused' }), time), /^Paused: nothing is scanned on its own until you resume it\./);
+const all = [null, one(), one({ state: 'paused' }), one({ state: 'ended', endedReason: 'expired' }), one({ failures: 2, lastOutcome: 'provider_timeout' })];
+assert.deepEqual(all.map(each => watchLabel(each, service)), ['Off', 'On', 'Paused', 'Off', 'On, not getting through']);
+assert.equal(watchLook(one(), service).tone, 'good');
+assert.notEqual(watchLook(one({ failures: 1 }), service).tone, 'good');
+assert.equal(watchSentence(null, service, time), 'Off. This repository is scanned only when you ask.');
+/* A schedule scans its commit again; pushes alone never do. */
+assert.equal(watchSentence(one(), service, time), 'Scanned when main moves, and every day, until <2027-03-20T09:00:00Z>.');
+assert.equal(watchSentence(one({ every: null }), service, time), 'Scanned when main moves, until <2027-03-20T09:00:00Z>. A new commit is scanned once.');
+assert.equal(watchSentence(one({ onPush: false, every: 'week' }), service, time), 'Scanned every week, until <2027-03-20T09:00:00Z>.');
+assert.match(watchSentence(one({ state: 'paused' }), service, time), /^Paused: nothing is scanned on its own until you resume it\./);
+/* Where the service looks at nothing, what is turned on is never said to run, nor a look or an hour promised. */
+for (const at of [off, bare]) {
+  assert.deepEqual(all.map(each => watchLabel(each, at)), ['Off', 'On, not running', 'Paused', 'Off', 'On, not running']);
+  assert.notEqual(watchLook(one(), at).tone, 'good');
+  assert.match(watchSentence(one(), at, time), /^Turned on, but this service makes no automatic scans at present\./);
+  assert.match(lookText(one(), at, time), /nothing is looked at until/);
+  assert.equal(deliveryText(one(), at, time), 'GitHub has told of no push yet.');
+}
+assert.match(lookText(one(), off, time), /operator has switched automatic scans off/);
+assert.match(lookText(one(), bare, time), /^No scanner is set up/);
 for (const endedReason of ['owner', 'access_ended', 'expired', 'approver_not_owner', 'one_from_later']) {
-  const said = watchSentence(one({ state: 'ended', endedReason }), time);
+  const said = watchSentence(one({ state: 'ended', endedReason }), service, time);
   assert.match(said, /^(Turned off|Ended)/, endedReason);
   assert.match(said, /scanned only when you ask\.$/, endedReason);
 }
@@ -78,22 +93,28 @@ assert.equal(submitLabel(one(), { onPush: true, every: 'day' }), 'Renew for 90 d
 assert.equal(submitLabel(one(), { onPush: true, every: 'week' }), 'Save, for 90 days');
 
 /* Where the looks stand. */
-assert.equal(lookText(one(), queue, time), 'Last look at main, <2026-12-20T10:00:00Z>: nothing new, its commit is already scanned. Next look: <2026-12-20T11:00:00Z>.');
-assert.match(lookText(one({ lastLookAt: null, lastOutcome: null }), queue, time), /^main has not been looked at yet\./);
-assert.match(lookText(one({ liveScanId: SCAN, nextLookAt: null }), queue, time), /^A scan is under way\./);
-assert.equal(lookText(one({ failures: 1, lastOutcome: 'provider_timeout' }), queue, time), 'The last look did not get through: GitHub did not answer in time. Next look: <2026-12-20T11:00:00Z>.');
-assert.match(lookText(one({ failures: 3, lastOutcome: 'provider_forbidden' }), queue, time), /^The last 3 looks did not get through: GitHub refused access\./);
-assert.match(lookText(one(), { ...queue, workers: false }, time), /^No scanner is set up/, 'nothing is promised where nothing scans');
-for (const state of ['paused', 'ended']) assert.equal(lookText(one({ state, endedReason: state === 'ended' ? 'owner' : null }), queue, time), null);
+assert.equal(lookText(one(), service, time), 'Last look at main, <2026-12-20T10:00:00Z>: nothing new, its commit is already scanned. Next look: <2026-12-20T11:00:00Z>.');
+assert.equal(lookText(one({ lastLookAt: null, lastOutcome: null }), service, time), 'main has not been looked at yet. Next look: <2026-12-20T11:00:00Z>.');
+assert.match(lookText(one({ liveScanId: SCAN, nextLookAt: null }), service, time), /^A scan is under way\./);
+assert.equal(lookText(one({ failures: 1, lastOutcome: 'provider_timeout' }), service, time), 'The last look did not get through: GitHub did not answer in time. Next look: <2026-12-20T11:00:00Z>.');
+assert.match(lookText(one({ failures: 3, lastOutcome: 'provider_forbidden' }), service, time), /^The last 3 looks did not get through: GitHub refused access\./);
+assert.match(lookText(one({ failures: 1, lastOutcome: 'look_lost' }), service, time), /^The last look did not get through: the service stopped before it was answered\./);
+/* Waiting for a place is that, whether or not it was ever looked at and whatever failed before. */
+for (const over of [{}, { lastLookAt: null }, { failures: 2 }]) {
+  assert.match(lookText(one({ lastOutcome: 'no_room', ...over }), service, time), /^Waiting for room before main is looked at: .+\. Next look: </, JSON.stringify(over));
+}
+for (const state of ['paused', 'ended']) assert.equal(lookText(one({ state, endedReason: state === 'ended' ? 'owner' : null }), service, time), null);
 
 /* Whether pushes arrive: one told of is never said to be scanned. */
-assert.match(deliveryText(one(), time), /^GitHub has told of no push yet\. .*about once an hour\.$/);
-assert.equal(deliveryText(one({ lastDeliveryAt: '2026-12-20T10:00:00Z', pending: 2 }), time), 'GitHub last told of a push <2026-12-20T10:00:00Z>. 2 pushes wait for the next look.');
-assert.equal(deliveryText(one({ onPush: false }), time), null);
+assert.match(deliveryText(one(), service, time), /^GitHub has told of no push yet\. .*about once an hour\.$/);
+assert.equal(deliveryText(one({ lastDeliveryAt: '2026-12-20T10:00:00Z', pending: 2 }), service, time), 'GitHub last told of a push <2026-12-20T10:00:00Z>. 2 pushes wait for the next look.');
+assert.equal(deliveryText(one({ onPush: false }), service, time), null);
 assert.equal(moveText(events()[0]), 'main went from aaaaaaa to bbbbbbb');
 assert.equal(moveText(events({ before: null })[0]), 'main went to bbbbbbb');
 assert.notEqual(sourceText(events()[0]), sourceText(events({ source: 'look' })[0]));
-assert.equal(eventOutcome(events()[0]), 'A scan was queued.');
+/* What a move led to is said of where the branch then was: a later push may have moved it on. */
+assert.equal(eventOutcome(events()[0]), 'A scan was queued, of the commit the branch was then at.');
+assert.match(eventOutcome(events({ outcome: 'no_new_commit' })[0]), /^The branch was then at/);
 assert.equal(eventOutcome(events({ state: 'pending', outcome: null, scanId: null })[0]), 'Waiting for the next look.');
 assert.deepEqual([null, ...SCAN_TRIGGERS].map(triggerText), [null, null, 'after a push', 'on its schedule', 'after the branch had moved']);
 
@@ -103,7 +124,17 @@ const store = native('crates', 'nv-authority-pg', 'src', 'watch.rs');
 const written = [...new Set([...store.matchAll(/(?:Nothing|Later)\("([a-z_]+)"|"(scan_queued|watch_[a-z_]+)"/g)].map(match => match[1] ?? match[2]).filter(code => code !== 'watch_id'))];
 assert.ok(written.length >= 14, `the store's codes are found: ${written.join(' ')}`);
 const spelt = code => code.replaceAll('_', ' ');
-for (const code of written) assert.notEqual(outcomeText(code), spelt(code), `${code} has words`);
+for (const code of ["'look_lost'", "'no_room'"]) assert.ok(store.includes(code), `the store writes ${code}`);
+/* What became of a watch is the last look's to say, or the activity's; `watch_ended` is an event's alone, where it is read below. */
+for (const code of [...written, 'look_lost']) assert.notEqual(outcomeText(code), spelt(code), `${code} has words`);
+/* What settles an event: a look's answer, or the end of the approval. */
+const settles = [...new Set([...store.matchAll(/(?:Nothing\(|settle_events\(c, &watch, None, )"([a-z_]+)"/g)].map(match => match[1])), 'scan_queued'];
+assert.ok(settles.length >= 6, `what settles an event is found: ${settles.join(' ')}`);
+for (const outcome of settles) assert.notEqual(eventOutcome({ outcome }).toLowerCase(), `${reasonLabel(outcome)}.`, `${outcome} says what became of the move`);
+/* Why a look is refused is the authority's to say (connection.rs): each of its reasons has words. */
+const denials = [...native('crates', 'nv-authority', 'src', 'connection.rs').matchAll(/AssetDenial::\w+(?:\(_\))? => "([a-z_]+)"/g)].map(match => match[1]);
+assert.ok(denials.length >= 20, `the authority's reasons are found: ${denials.join(' ')}`);
+for (const code of denials) assert.notEqual(reasonLabel(code), spelt(code), `${code} has words`);
 const loop = native('apps', 'nv-control-plane', 'src', 'repo_watch.rs');
 for (const code of ['proof_stale', 'store_unavailable']) {
   assert.ok(loop.includes(`"${code}"`), `the loop writes ${code}`);

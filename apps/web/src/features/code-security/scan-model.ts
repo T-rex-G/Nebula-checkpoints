@@ -576,7 +576,7 @@ const INCOMPLETE_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' })
 export const coverageLook = (complete: boolean): Look => (complete ? COMPLETE_LOOK : INCOMPLETE_LOOK);
 
 /* Reasons that only repeat the state say nothing more; the rest in words, and one with no words here as recorded. */
-const ECHOES = new Set(['requested', 'queued', 'running', 'published', 'cancelled']);
+const ECHOES = new Set(['admitted', 'requested', 'queued', 'running', 'published', 'cancelled']);
 const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
   attempts_spent: 'It was tried as many times as a scan may be, and did not finish.',
   budget_exceeded: 'It went past the budget a scan is given.',

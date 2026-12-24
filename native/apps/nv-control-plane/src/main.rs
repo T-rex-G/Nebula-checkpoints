@@ -36,7 +36,8 @@
 //! characters, not the worker's secret), when set, has every scan look for
 //! committed credentials under fingerprints keyed by it (ADR-120). Keep that
 //! file as long as the database: another key makes every credential another
-//! finding.
+//! finding. `NV_AUTOMATIC_SCANS=0` stops every automatic scan of the
+//! deployment, whatever owners turned on (ADR-123); unset, or `1`, is on.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
@@ -281,7 +282,9 @@ async fn repositories(core: Core) -> Result<Assets, String> {
         Some(lookups) => assets.with_lookups(lookups),
         None => assets,
     };
-    broker(assets)
+    let automatic =
+        nv_control_plane::repo_watch::allowed(variable("NV_AUTOMATIC_SCANS")?.as_deref())?;
+    broker(assets.with_automatic_scans(automatic))
 }
 
 /// What the deployment configured, each part verified: the sessions' store,

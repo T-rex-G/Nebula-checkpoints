@@ -1,10 +1,12 @@
 -- NX-7 (ADR-123): a connected repository is followed because its owner asked.
 --
 -- 1. A watch is what an owner approved for one repository: look when a push is
--- delivered, scan on a schedule, or both. It lasts ninety days at most, and
--- only its owner's new approval makes another. It ends with the access it
--- stands on, and selecting the repository again brings none back. No
--- repository has one before its owner asks: nobody is followed silently.
+-- delivered, scan on a schedule, or both. It lasts ninety days at most. While
+-- it stands an owner may change it or approve it for ninety days again: that is
+-- the same row, so it forgets nothing of what it was told or has looked at. It
+-- ends with the access it stands on, and selecting the repository again brings
+-- none back. No repository has one before its owner asks: nobody is followed
+-- silently.
 --
 -- The lower half of its columns is the plane's own: when it next looks at the
 -- branch, the one look under way (by a digest, as a scan's lease), and what the
@@ -21,15 +23,24 @@ CREATE TABLE nv_asset_watches (
   expires_at timestamptz NOT NULL,
   paused_at timestamptz,
   ended_at timestamptz,
-  ended_reason text CHECK (ended_reason IN ('owner', 'replaced', 'access_ended', 'expired', 'approver_not_owner')),
+  ended_reason text CHECK (ended_reason IN ('owner', 'access_ended', 'expired', 'approver_not_owner')),
   next_look_at timestamptz NOT NULL DEFAULT now(),
   -- No push brings a look before this: the pause after a look, a failure's or a bound's.
   not_before timestamptz NOT NULL DEFAULT now(),
   look_digest text CHECK (look_digest ~ '^[0-9a-f]{64}$'),
   look_until timestamptz,
+  -- Looks in a row that failed, the one under way among them until it is settled.
   failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  -- When the last look began, and when the last one was answered or failed: only
+  -- the second, with what came of it, is anyone's to be told.
   last_look_at timestamptz,
+  settled_at timestamptz,
   last_outcome text CHECK (last_outcome ~ '^[a-z][a-z0-9_]{0,63}$'),
+  -- Where the branch was at the last look that was answered. The repository's own
+  -- head_sha moves whenever anyone asks, so it cannot say what a look found moved.
+  seen_sha text CHECK (seen_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'),
+  -- When a look that failed last had the connection verified: once a day at most.
+  verified_at timestamptz,
   last_scheduled_at timestamptz,
   last_delivery_at timestamptz,
   UNIQUE (watch_id, workspace_id, asset_id),
@@ -127,6 +138,7 @@ CREATE POLICY nv_asset_events_scope ON nv_asset_events
 -- nv_code_scan_files (role-grants.ts): run its statements after this file and
 -- before the plane starts, or the plane refuses to.
 --
--- To undo, by hand and before any automatic scan: drop the three columns of
--- nv_code_scans, with which their constraints and indexes go, then
--- nv_asset_events and nv_asset_watches. Nothing else refers to them.
+-- It is not undone by hand: a plane starts only on the record of migrations it
+-- was built for, and with the grants it names, so dropping these tables leaves a
+-- database that no release accepts. The way back is a backup taken before this
+-- file (docs/operations/runbooks/06-failed-deploy-rollback.md).

@@ -314,12 +314,13 @@ async function main() {
     };
     let host = await launch();
     /* The plane killed with no warning: the host stops the rest and exits, as it tells its platform to start it again, and it is. */
-    const restart = async () => {
+    const restart = async whileDown => {
       const planes = execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(host.pid)], { encoding: 'utf8' }).split('\n').filter(line => line.includes(planeBinary));
       assert.equal(planes.length, 1, `the host runs one plane: ${JSON.stringify(planes)}`);
       const gone = new Promise(resolve => host.once('exit', resolve));
       process.kill(Number.parseInt(planes[0], 10), 'SIGKILL');
       assert.notEqual(await gone, 0, 'the host does not go on without its plane');
+      await whileDown();
       host = await launch();
     };
     assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
@@ -748,7 +749,8 @@ async function main() {
     /*
      * 6. Automatic scans (ADR-123), from the owner's word to a finding that is gone. Off until the owner turns them on. Then a
      * push told twice, and one told after a later one, bring a single scan, of where the branch is; a move no push told of
-     * is found by the look; and the plane killed as soon as it has taken a push loses nothing.
+     * is found by the look; the plane killed as soon as it has taken a push loses nothing; and a day on, a schedule scans the
+     * same commit again.
      */
     const watchPath = `/api/code-security/v1/assets/${alpha[1]}/watch`;
     const watchNow = async (who = owner) => (await ask('/api/code-security/v1/watches', { cookie: who.cookie })).body.watches.find(one => one.assetId === alpha[1]);
@@ -761,13 +763,16 @@ async function main() {
         await new Promise(resolve => setTimeout(resolve, 250));
       }
     };
+    /* The run's own database, as its own superuser. */
+    const asAdmin = work => onDatabase(urlAs(new URL(ADMIN).username, decodeURIComponent(new URL(ADMIN).password)), work);
     /*
-     * The minutes kept between automatic scans, passed at once, on the run's own database as its own superuser: the next look
-     * is then an hour off, so only a push brings it on, or due, as it is once that hour has passed with no push.
+     * The minutes kept between automatic scans, passed at once: the next look is then an hour off, so only a push brings it
+     * on; or due, as it is once that hour has passed with no push; or due with a day passed for the schedule too.
      */
-    const timePasses = look => onDatabase(urlAs(new URL(ADMIN).username, decodeURIComponent(new URL(ADMIN).password)), async admin => {
+    const timePasses = look => asAdmin(async admin => {
       await admin.query("UPDATE nv_code_scans SET requested_at = requested_at - interval '10 minutes' WHERE finished_at IS NOT NULL");
-      await admin.query("UPDATE nv_asset_watches SET not_before = now(), next_look_at = now() + $1::int4 * interval '1 hour' WHERE ended_at IS NULL", [look === 'due' ? 0 : 1]);
+      await admin.query(`UPDATE nv_asset_watches SET not_before = now(), next_look_at = now() + $1::int4 * interval '1 hour', last_scheduled_at = last_scheduled_at - $2::int4 * interval '1 day'
+                          WHERE ended_at IS NULL`, [look === 'an hour off' ? 1 : 0, look === 'a day on' ? 1 : 0]);
     });
     /* The repository changes at GitHub; answered with the commit its branch is then at, asked as the app asks. */
     const commitNow = async files => {
@@ -779,7 +784,7 @@ async function main() {
       const minted = await fetch(`${SIM}/app/installations/7/access_tokens`, { method: 'POST', headers: { ...asked, authorization: `Bearer ${jwt}` } });
       const { token } = await minted.json();
       assert(token, `the simulator mints a token: ${minted.status}`);
-      const head = await (await fetch(`${SIM}/repos/octo-owner/alpha/commits/main`, { headers: { ...asked, authorization: `Bearer ${token}` } })).json();
+      const head = await (await fetch(`${SIM}/repos/octo-owner/alpha/commits/heads/main`, { headers: { ...asked, authorization: `Bearer ${token}` } })).json();
       assert.match(head.sha, /^[0-9a-f]{40}$/, JSON.stringify(head));
       return head.sha;
     };
@@ -791,7 +796,7 @@ async function main() {
     const [{ commit: scanned }] = await scansNow();
     assert.equal(await watchNow(), undefined, 'nothing is scanned on its own before its owner asks');
     assert.equal((await push(scanned, scanned)).status, 202, 'a push to a repository nobody asked for is taken and does nothing');
-    for (const [method, body] of [['POST', { onPush: true, every: null, paused: false }], ['DELETE', undefined], ['GET', undefined]]) {
+    for (const [method, body] of [['POST', { onPush: true, every: null }], ['POST', { paused: true }], ['DELETE', undefined], ['GET', undefined]]) {
       const theirs = await ask(watchPath, { method, cookie: other.cookie, body });
       assert(theirs.status >= 400 && theirs.status < 500, `another workspace's ${method} is refused: ${theirs.status}`);
     }
@@ -837,12 +842,22 @@ async function main() {
     const survived = await commitNow([plain, { path: 'src/more.js', content: 'export const more = 2;\n' }]);
     await timePasses('an hour off');
     assert.equal((await push(untold, survived)).status, 202);
-    await restart();
-    assert.equal((await watchNow()).pending, 1, 'the push taken is still there to be answered');
+    /* Read while no plane runs: one started again answers it within moments. */
+    await restart(async () => {
+      const { rows } = await asAdmin(admin => admin.query("SELECT after_sha FROM nv_asset_events WHERE state = 'pending'"));
+      assert.deepEqual(rows, [{ after_sha: survived }], 'the push taken is still there to be answered');
+    });
     await eventually('the scan of the push taken before the plane was killed', succeeded('push', survived));
+    /* A schedule as well, by the owner's hand on the page left open through all of it: a day on, the commit is scanned again though the branch has not moved. */
+    await own.getByLabel('And on a schedule').selectOption({ label: 'Yes, every day' });
+    await own.getByRole('button', { name: 'Save, for 90 days' }).click();
+    await own.getByText('Scanned when main moves, and every day, until', { exact: false }).waitFor();
+    await timePasses('a day on');
+    await eventually('the scan of the schedule', succeeded('schedule', survived));
     const acts = (await ask('/api/assets/v1/activity', { cookie: owner.cookie })).body.events.filter(one => one.stage === 'watch' || /^admitted_/.test(one.reason));
-    assert.deepEqual(acts.map(one => [one.reason, one.actor]).reverse(), [['watch_set', 'you'], ['admitted_push', 'service'], ['admitted_catch_up', 'service'], ['admitted_push', 'service']],
-      `the owner turned it on, and the service did the rest: ${JSON.stringify(acts)}`);
+    assert.deepEqual(acts.map(one => [one.reason, one.actor]).reverse(),
+      [['watch_set', 'you'], ['admitted_push', 'service'], ['admitted_catch_up', 'service'], ['admitted_push', 'service'], ['watch_changed', 'you'], ['admitted_schedule', 'service']],
+      `the owner turned it on and changed it, and the service did the rest: ${JSON.stringify(acts)}`);
 
     if (MEASURE) {
       const child = pid => execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(line => [Number.parseInt(line, 10), line]);
@@ -850,7 +865,7 @@ async function main() {
         count: MEASURE, ask, cookie: owner.cookie, eventually, timePasses,
         deliver: (id, name, one) => deliver('push', { ref: 'refs/heads/main', before: one.before, after: one.after, repository: { id, full_name: name, pushed_at: now() }, installation: { id: 7 } }, { id: one.id }),
         change: (id, files) => fetch(`${SIM}/_sim/repositories/${id}`, { method: 'POST', body: JSON.stringify({ files }) }),
-        query: (text, values) => onDatabase(urlAs(new URL(ADMIN).username, decodeURIComponent(new URL(ADMIN).password)), async admin => (await admin.query(text, values)).rows),
+        query: (text, values) => asAdmin(async admin => (await admin.query(text, values)).rows),
         processes: () => Object.fromEntries([['plane', planeBinary], ['server', 'apps/api'], ['worker', 'worker']].flatMap(([name, mark]) => child(host.pid).filter(([, line]) => line.includes(mark)).slice(0, 1).map(([pid]) => [name, pid])))
       });
     }
@@ -893,7 +908,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed), webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

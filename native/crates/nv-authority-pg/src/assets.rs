@@ -258,6 +258,8 @@ pub enum Refused {
     QueueFull,
     /// Only who selected the repository, and still has it selected, may have it followed.
     NotSelected,
+    /// The repository has no automatic scans that stand: none to pause or resume.
+    NotWatched,
     /// The workspace follows as many repositories as it may
     /// ([`crate::watch::WATCHES_PER_WORKSPACE`]).
     WatchesFull,
@@ -285,6 +287,7 @@ impl Refused {
             Self::AuthorityChanged => "authority_changed",
             Self::QueueFull => "scan_queue_full",
             Self::NotSelected => "not_selected",
+            Self::NotWatched => "not_watched",
             Self::WatchesFull => "watches_full",
             Self::Site(refusal) => refusal.reason(),
         }
@@ -1712,8 +1715,9 @@ async fn observe(
         .bind(by_owner)
         .execute(&mut *c)
         .await?;
-        // Not after a look's own: two that fail in turn would keep waking each other.
-        if seen.source != "admission" {
+        // Not after a look's own: two that fail in turn would keep waking each
+        // other. After an owner's, whatever they asked it for.
+        if by_owner || seen.source != "admission" {
             look_again(c, connection).await?;
         }
     }

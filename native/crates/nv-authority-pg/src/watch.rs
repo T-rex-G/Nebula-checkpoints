@@ -45,10 +45,17 @@ const SPACING_SECONDS: i64 = 300;
 pub const AUTOMATIC_PER_DAY: i64 = 24;
 /// How often in a day one commit is tried again after a failure that was not its own.
 const TRIES_PER_COMMIT: i64 = 3;
-/// The most files automatic scans read through one connection in an hour. Each
-/// is a request to GitHub, which allows an installation 5,000 an hour at least:
-/// half is left to what people ask for.
+/// Why a scan failed when what is in the commit is the reason: trying again
+/// would say the same. Every other reason says nothing of the commit.
+const ITS_OWN: [&str; 3] = ["budget_exceeded", "engine_error", "publication_invalid"];
+/// The files automatic scans may read through one connection in an hour. Each is
+/// a request to GitHub, which allows an installation 5,000 an hour at least, so
+/// half is left to what people ask for. What a scan will read is not known
+/// before it has: it is taken to be what the repository's last one did. One
+/// repository larger than all of it is read when nothing else was in that hour.
 const FILES_PER_HOUR: i64 = 2_500;
+/// What a scan is taken to read of a repository that none has read yet.
+const FILES_UNKNOWN: i64 = 500;
 /// How long a push waits for the ones that follow it.
 const BURST_SECONDS: i64 = 3;
 /// The least time between two looks at one repository.
@@ -60,7 +67,9 @@ const CATCH_UP_SECONDS: i64 = 3_600;
 /// How long an event is kept.
 const EVENT_DAYS: i32 = 90;
 /// The most files of dropped listings one call lets go of.
-const FILES_AT_ONCE: i64 = 5_000;
+const FILES_AT_ONCE: u64 = 5_000;
+/// The most listings one call begins to drop, and the most approvals it ends.
+const AT_ONCE: u64 = 20;
 /// The most events one read of a repository's gives, the latest first.
 const EVENTS_SHOWN: i64 = 20;
 
@@ -104,12 +113,12 @@ impl Every {
     }
 }
 
-/// What an owner approves for one repository.
+/// What an owner approves for one repository. Whether it is paused is no part of
+/// it: that is asked for on its own, so nobody renews an approval by pausing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wish {
     pub on_push: bool,
     pub every: Option<Every>,
-    pub paused: bool,
 }
 
 /// Why an automatic scan exists.
@@ -154,19 +163,20 @@ pub struct WatchView {
     pub every: Option<&'static str>,
     /// `active`, `paused` or `ended`.
     pub state: &'static str,
-    /// Why it ended: `owner`, `replaced`, `access_ended`, `expired` or `approver_not_owner`.
+    /// Why it ended: `owner`, `access_ended`, `expired` or `approver_not_owner`.
     pub ended_reason: Option<String>,
     pub ended_at: Option<String>,
     pub approved_at: String,
     pub expires_at: String,
-    /// When the plane last asked where the branch is, and what came of it.
+    /// When the last look was answered or failed, and what came of it. One that
+    /// is under way is not told of; `no_room` says that one waits for a place.
     pub last_look_at: Option<String>,
     pub last_outcome: Option<String>,
     /// How many looks in a row have failed.
     pub failures: i32,
     /// When it next asks; none while paused, ended, or while a scan is queued or running.
     pub next_look_at: Option<String>,
-    /// When a push to the branch last arrived; none yet, under this approval.
+    /// When a push to the branch last arrived; none yet, under any approval.
     pub last_delivery_at: Option<String>,
     /// Pushes that arrived and no look has answered yet.
     pub pending: i64,
@@ -179,7 +189,7 @@ pub struct WatchView {
 #[serde(rename_all = "camelCase")]
 pub struct EventView {
     pub event_id: String,
-    /// `delivery`: a signed push told of it. `look`: a look found it, and nothing had told.
+    /// `delivery`: a signed push told of it. `look`: a look found it, and no push here had.
     pub source: String,
     pub branch: String,
     /// The tips the provider gave; what was scanned is the scan's own to say.
@@ -213,6 +223,10 @@ pub struct Look {
     /// Whose approval it is made on, and so whose standing.
     pub approved_by: String,
     pub trigger: Trigger,
+    /// Whether the connection may be verified for it, if the provider answers as
+    /// though the access were gone: once when looks begin to fail, and once a
+    /// day while they go on failing.
+    pub may_verify: bool,
     watch_id: String,
     digest: String,
     /// What was received by then is what this look answers.
@@ -269,7 +283,16 @@ pub struct Push<'a> {
     pub moved: &'a BranchMove,
 }
 
-/// What the scans of a repository say of one commit.
+/// What [`AssetStore::tidy_watches`] let go of, and whether it stopped at what
+/// one call may: there is more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tidied {
+    pub gone: u64,
+    pub more: bool,
+}
+
+/// What the scans of a repository say of one commit, by the engine and the
+/// rules a scan would have now: what others said of it is not known of these.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Known {
     /// A scan that read it.
@@ -285,7 +308,7 @@ enum Decision {
     Scan,
     /// Settled without one, by this scan.
     Nothing(&'static str, String),
-    /// Tried as often as it may be today, and never read.
+    /// Not now: it is asked again in a minute.
     Later(&'static str),
 }
 
@@ -295,6 +318,8 @@ enum Decision {
 /// its scan, or what is in it cannot be scanned. A scan that lost its access, its
 /// worker or GitHub says nothing of the commit, so it is tried again, a few
 /// times a day: whoever can make a scan fail must not choose what is not read.
+/// Tried that often, what was pushed is answered so, and the hourly looks try
+/// again a day after: another commit does not wait for it.
 fn decide(trigger: Trigger, known: Known) -> Decision {
     if trigger == Trigger::Schedule {
         return Decision::Scan;
@@ -306,34 +331,49 @@ fn decide(trigger: Trigger, known: Known) -> Decision {
         if state == "cancelled" {
             return Decision::Nothing("cancelled", scan);
         }
-        if matches!(
-            reason.as_str(),
-            "budget_exceeded" | "engine_error" | "publication_invalid"
-        ) {
+        if ITS_OWN.contains(&reason.as_str()) {
             return Decision::Nothing("cannot_be_scanned", scan);
         }
-    }
-    if known.tries >= TRIES_PER_COMMIT {
-        return Decision::Later("tried_too_often");
+        if known.tries >= TRIES_PER_COMMIT {
+            return Decision::Nothing("tried_too_often", scan);
+        }
     }
     Decision::Scan
 }
 
 /// How long after its `failures`th failure in a row a look is made again, in
-/// seconds: from half a minute, doubling, to the hour a branch is looked at
-/// anyway.
+/// seconds: from the minute between any two, doubling, to the hour a branch is
+/// looked at anyway.
 fn backoff(failures: i32) -> i64 {
     let doubled = u32::try_from(failures.saturating_sub(1))
         .ok()
-        .and_then(|n| 30_i64.checked_shl(n.min(16)));
-    doubled.unwrap_or(30).min(CATCH_UP_SECONDS)
+        .and_then(|n| REST_SECONDS.checked_shl(n.min(16)));
+    doubled.unwrap_or(REST_SECONDS).min(CATCH_UP_SECONDS)
 }
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
 /// When there is room for one more automatic scan of the repository, if not
-/// now: past the workspace's, the repository's or its connection's bound.
-const ROOM: &str = "SELECT (extract(epoch FROM GREATEST(
+/// now: past the workspace's, the repository's or its connection's bound. Of the
+/// files, what a scan that is queued or running may still read counts too, or
+/// several asked for at once would each find that nothing has been read.
+const ROOM: &str = "WITH read AS (
+     SELECT s.asset_id, s.state IN ('queued', 'running') AS live, s.files_served
+       FROM nv_asset_repositories mine
+       JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id
+       JOIN nv_code_scans s ON s.asset_id = r.asset_id AND s.trigger <> 'person' AND s.requested_at > clock_timestamp() - interval '1 day'
+      WHERE mine.asset_id = $2::uuid AND mine.workspace_id = $1::uuid
+        AND (s.state IN ('queued', 'running') OR s.claimed_at > clock_timestamp() - interval '1 hour')
+   ), expected AS (
+     SELECT a.asset_id, COALESCE((SELECT n.files_served FROM nv_code_scans n WHERE n.asset_id = a.asset_id AND n.state = 'succeeded'
+                                   ORDER BY n.finished_at DESC LIMIT 1), $8) AS likely
+       FROM (SELECT asset_id FROM read WHERE live UNION SELECT $2::uuid) a
+   ), files AS (
+     SELECT COALESCE(sum(CASE WHEN read.live THEN GREATEST(read.files_served, e.likely) ELSE read.files_served END), 0) AS charged,
+            COALESCE(bool_or(read.live), false) AS live
+       FROM read LEFT JOIN expected e ON e.asset_id = read.asset_id
+   )
+   SELECT (extract(epoch FROM GREATEST(
      CASE WHEN (SELECT count(*) FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.state IN ('queued', 'running') AND s.trigger <> 'person') >= $3
             OR (SELECT count(*) FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.state IN ('queued', 'running')) >= $4
           THEN k.at + interval '1 minute' END,
@@ -341,13 +381,10 @@ const ROOM: &str = "SELECT (extract(epoch FROM GREATEST(
      (SELECT s.requested_at + interval '1 day' FROM nv_code_scans s
        WHERE s.asset_id = $2::uuid AND s.trigger <> 'person' AND s.requested_at > k.at - interval '1 day'
        ORDER BY s.requested_at DESC OFFSET $6 - 1 LIMIT 1),
-     CASE WHEN (SELECT COALESCE(sum(s.files_served), 0) FROM nv_asset_repositories mine
-                  JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id
-                  JOIN nv_code_scans s ON s.asset_id = r.asset_id AND s.trigger <> 'person' AND s.requested_at > k.at - interval '1 day'
-                 WHERE mine.asset_id = $2::uuid AND mine.workspace_id = $1::uuid AND s.claimed_at > k.at - interval '1 hour') >= $7
-          THEN k.at + interval '10 minutes' END)) * 1000000)::int8 AS until,
+     CASE WHEN files.charged > 0 AND files.charged + (SELECT likely FROM expected WHERE asset_id = $2::uuid) > $7
+          THEN k.at + CASE WHEN files.live THEN interval '1 minute' ELSE interval '10 minutes' END END)) * 1000000)::int8 AS until,
      (extract(epoch FROM k.at) * 1000000)::int8 AS now
-   FROM (SELECT clock_timestamp() AS at) k";
+   FROM (SELECT clock_timestamp() AS at) k, files";
 
 /// The instant [`ROOM`] gives, when it is still to come.
 async fn full_until(
@@ -363,6 +400,7 @@ async fn full_until(
         .bind(SPACING_SECONDS)
         .bind(AUTOMATIC_PER_DAY)
         .bind(FILES_PER_HOUR)
+        .bind(FILES_UNKNOWN)
         .fetch_one(&mut *c)
         .await?;
     let now: i64 = row.try_get("now")?;
@@ -413,47 +451,65 @@ pub(crate) async fn end_watches(
     let mut count = 0_u64;
     for (watch, workspace, asset) in ended {
         settle_events(c, &watch, None, "watch_ended", None).await?;
-        if reason != "replaced" {
-            let said = match reason {
-                "access_ended" => "watch_access_ended",
-                "expired" => "watch_expired",
-                "approver_not_owner" => "watch_approver_not_owner",
-                _ => "watch_ended",
-            };
-            audit(
-                c,
-                Some(&workspace),
-                "watch",
-                "record",
-                said,
-                correlation,
-                actor,
-                None,
-                Some(&asset),
-            )
-            .await?;
-        }
+        let said = match reason {
+            "access_ended" => "watch_access_ended",
+            "expired" => "watch_expired",
+            "approver_not_owner" => "watch_approver_not_owner",
+            _ => "watch_ended",
+        };
+        audit(
+            c,
+            Some(&workspace),
+            "watch",
+            "record",
+            said,
+            correlation,
+            actor,
+            None,
+            Some(&asset),
+        )
+        .await?;
         count = count.saturating_add(1);
     }
     Ok(count)
 }
 
-/// After a verification that passed: a watch that was failing looks again at
-/// once, for what it failed on may be mended.
+/// After a verification that passed: a watch that was failing looks again, as
+/// soon as two looks may follow one another, for what it failed on may be
+/// mended. One whose look was lost is failing too; one that is looking is not.
 pub(crate) async fn look_again(
     c: &mut sqlx::PgConnection,
     connection: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE nv_asset_watches w SET failures = 0, not_before = now(), next_look_at = now()
+        "UPDATE nv_asset_watches w
+            SET failures = 0, look_digest = NULL, look_until = NULL,
+                not_before = GREATEST(clock_timestamp(), w.last_look_at + $2::int8 * interval '1 second'),
+                next_look_at = GREATEST(clock_timestamp(), w.last_look_at + $2::int8 * interval '1 second')
            FROM nv_asset_repositories r
           WHERE r.asset_id = w.asset_id AND r.connection_id = $1::uuid AND w.ended_at IS NULL
-            AND w.failures > 0 AND w.look_digest IS NULL",
+            AND w.failures > 0 AND (w.look_until IS NULL OR w.look_until <= clock_timestamp())",
     )
     .bind(connection)
+    .bind(REST_SECONDS)
     .execute(&mut *c)
     .await?;
     Ok(())
+}
+
+/// Whether the repository is one of the workspace's, selected or not.
+async fn holds_asset(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid)",
+    )
+    .bind(workspace)
+    .bind(asset)
+    .fetch_one(&mut *c)
+    .await
 }
 
 /// The live watch of a repository, locked.
@@ -505,10 +561,13 @@ fn view_of(row: &PgRow) -> Result<WatchView, sqlx::Error> {
 /// what is said of this one.
 struct Next<'a> {
     outcome: &'a str,
-    /// Seconds from now before which no push brings another.
-    rest: i64,
-    /// Whether to look again as soon as that: something still waits.
+    /// Where it found the branch, when that was answered; none when it waits,
+    /// so that the look that answers it still sees what moved.
+    seen: Option<&'a str>,
+    /// Whether to look again as soon as may be: something still waits.
     soon: bool,
+    /// Whether it made the schedule's scan. An hour on it is looked up whether
+    /// that scan read the commit, and the schedule waits from now.
     scheduled: bool,
 }
 
@@ -516,23 +575,24 @@ async fn rest(c: &mut sqlx::PgConnection, watch: &str, next: &Next<'_>) -> Resul
     sqlx::query(
         "WITH k AS (SELECT clock_timestamp() AS at, random() AS r)
          UPDATE nv_asset_watches w
-            SET look_digest = NULL, look_until = NULL, failures = 0, last_outcome = $2,
+            SET look_digest = NULL, look_until = NULL, failures = 0, last_outcome = $2, settled_at = k.at, seen_sha = COALESCE($7, w.seen_sha),
                 not_before = k.at + $3::int8 * interval '1 second',
                 last_scheduled_at = CASE WHEN $5 THEN k.at ELSE w.last_scheduled_at END,
                 next_look_at = GREATEST(k.at + $3::int8 * interval '1 second', LEAST(
                   CASE WHEN $4 OR EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') THEN k.at END,
                   -- A tenth either way, so that what was approved together is not asked together for ever.
-                  CASE WHEN w.on_push THEN k.at + $6::int8 * (0.9 + 0.2 * k.r) * interval '1 second' END,
+                  CASE WHEN w.on_push OR $5 THEN k.at + $6::int8 * (0.9 + 0.2 * k.r) * interval '1 second' END,
                   CASE WHEN w.every_hours IS NOT NULL
                        THEN COALESCE(CASE WHEN $5 THEN k.at ELSE w.last_scheduled_at END, k.at) + w.every_hours * interval '1 hour' END))
            FROM k WHERE w.watch_id = $1::uuid",
     )
     .bind(watch)
     .bind(next.outcome)
-    .bind(next.rest)
+    .bind(REST_SECONDS)
     .bind(next.soon)
     .bind(next.scheduled)
     .bind(CATCH_UP_SECONDS)
+    .bind(next.seen)
     .execute(&mut *c)
     .await?;
     Ok(())
@@ -545,6 +605,7 @@ async fn failed(
     c: &mut sqlx::PgConnection,
     look: &Look,
     reason: &str,
+    verified: bool,
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     let before: Option<String> =
@@ -553,10 +614,14 @@ async fn failed(
             .fetch_one(&mut *c)
             .await?;
     sqlx::query(
-        "UPDATE nv_asset_watches SET look_digest = NULL, look_until = NULL, last_outcome = $2 WHERE watch_id = $1::uuid",
+        "UPDATE nv_asset_watches
+            SET look_digest = NULL, look_until = NULL, last_outcome = $2, settled_at = clock_timestamp(),
+                verified_at = CASE WHEN $3 THEN clock_timestamp() ELSE verified_at END
+          WHERE watch_id = $1::uuid",
     )
     .bind(&look.watch_id)
     .bind(reason)
+    .bind(verified)
     .execute(&mut *c)
     .await?;
     if before.as_deref() != Some(reason) {
@@ -592,39 +657,48 @@ async fn held(c: &mut sqlx::PgConnection, look: &Look) -> Result<bool, sqlx::Err
     .is_some())
 }
 
-/// What the repository's scans say of `sha`.
+/// What the repository's scans say of `sha`, of those the engine and the rules
+/// on offer made: after either changes, a commit is read again.
 async fn known(
     c: &mut sqlx::PgConnection,
-    workspace: &str,
-    asset: &str,
+    look: &Look,
     sha: &str,
+    offer: &Offer,
 ) -> Result<Known, sqlx::Error> {
     let succeeded = sqlx::query_scalar(
         "SELECT scan_id::text FROM nv_code_scans
-          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state = 'succeeded'
+          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state = 'succeeded' AND engine_version = $4 AND ruleset = $5
           ORDER BY requested_at DESC LIMIT 1",
     )
-    .bind(workspace)
-    .bind(asset)
+    .bind(&look.workspace_id)
+    .bind(&look.asset_id)
     .bind(sha)
+    .bind(offer.engine_version)
+    .bind(offer.ruleset)
     .fetch_optional(&mut *c)
     .await?;
     let last = sqlx::query_as(
         "SELECT scan_id::text, state, reason FROM nv_code_scans
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state NOT IN ('queued', 'running')
+            AND engine_version = $4 AND ruleset = $5
           ORDER BY requested_at DESC LIMIT 1",
     )
-    .bind(workspace)
-    .bind(asset)
+    .bind(&look.workspace_id)
+    .bind(&look.asset_id)
     .bind(sha)
+    .bind(offer.engine_version)
+    .bind(offer.ruleset)
     .fetch_optional(&mut *c)
     .await?;
     let tries = sqlx::query_scalar(
         "SELECT count(*) FROM nv_code_scans
-          WHERE asset_id = $1::uuid AND commit_sha = $2 AND trigger <> 'person' AND requested_at > clock_timestamp() - interval '1 day'",
+          WHERE asset_id = $1::uuid AND commit_sha = $2 AND trigger <> 'person' AND requested_at > clock_timestamp() - interval '1 day'
+            AND engine_version = $3 AND ruleset = $4",
     )
-    .bind(asset)
+    .bind(&look.asset_id)
     .bind(sha)
+    .bind(offer.engine_version)
+    .bind(offer.ruleset)
     .fetch_one(&mut *c)
     .await?;
     Ok(Known {
@@ -634,22 +708,12 @@ async fn known(
     })
 }
 
-/// Keeps where the provider says the default branch is, and what it calls it:
-/// where it was when last asked.
+/// Keeps where the provider says the default branch is, and what it calls it.
 async fn keep_head(
     c: &mut sqlx::PgConnection,
     look: &Look,
     head: &Head,
-) -> Result<Option<String>, sqlx::Error> {
-    let before: Option<String> = sqlx::query_scalar(
-        "SELECT head_sha FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND head_branch = $3",
-    )
-    .bind(&look.workspace_id)
-    .bind(&look.asset_id)
-    .bind(&head.branch)
-    .fetch_optional(&mut *c)
-    .await?
-    .flatten();
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE nv_asset_repositories SET default_branch = $3, head_branch = $3, head_sha = $4, head_checked_at = clock_timestamp()
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
@@ -660,15 +724,45 @@ async fn keep_head(
     .bind(&head.sha)
     .execute(&mut *c)
     .await?;
-    Ok(before)
+    Ok(())
+}
+
+/// Writes down that the default branch is not where the last look found it,
+/// when no push that arrived here names where it is now.
+async fn write_move(
+    c: &mut sqlx::PgConnection,
+    look: &Look,
+    head: &Head,
+    outcome: &str,
+    scan: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source,
+                                     kind, branch, before_sha, after_sha, state, outcome, settled_at, scan_id)
+         SELECT gen_random_uuid(), 1, g.workspace_id, g.asset_id, w.watch_id, g.authority_id, g.epoch, g.proof_issuer, 'look', 'branch_moved', $4,
+                w.seen_sha, $5, 'settled', $6, clock_timestamp(), $7::uuid
+           FROM nv_asset_watches w JOIN nv_asset_grants g ON g.asset_id = w.asset_id AND g.workspace_id = w.workspace_id AND g.state = 'verified'
+          WHERE w.watch_id = $1::uuid AND w.workspace_id = $2::uuid AND w.asset_id = $3::uuid AND w.seen_sha <> $5
+            AND NOT EXISTS (SELECT 1 FROM nv_asset_events e
+                             WHERE e.asset_id = w.asset_id AND e.workspace_id = w.workspace_id AND e.source = 'delivery' AND e.after_sha = $5)",
+    )
+    .bind(&look.watch_id)
+    .bind(&look.workspace_id)
+    .bind(&look.asset_id)
+    .bind(&head.branch)
+    .bind(&head.sha)
+    .bind(outcome)
+    .bind(scan)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
 }
 
 impl AssetStore {
-    /// Sets what an owner approves for a repository they selected: a new
-    /// approval of ninety days, in the place of the one before it. When only
-    /// `paused` differs from what stands, that is all that changes, and the
-    /// approval keeps its date. No scan is touched: one already queued or
-    /// running goes on.
+    /// Approves automatic scans of a repository its owner selected, for ninety
+    /// days from now. One that stands is approved again and changed in its
+    /// place, so what it was told, its last looks and a pause go on. No scan is
+    /// touched: one already queued or running goes on.
     ///
     /// # Errors
     ///
@@ -706,32 +800,38 @@ impl AssetStore {
                 }) {
                     return Ok(Err(Refused::NotSelected));
                 }
-                let live = live_watch(c, &w, &a).await?;
                 let every = wish.every.map(Every::hours);
-                if let Some(row) = &live
-                    && row.try_get::<bool, _>("standing")?
-                    && row.try_get::<bool, _>("on_push")? == wish.on_push
-                    && row.try_get::<Option<i32>, _>("every_hours")? == every
-                    && row.try_get::<bool, _>("paused")? != wish.paused
-                {
-                    sqlx::query(
-                        "UPDATE nv_asset_watches
-                            SET paused_at = CASE WHEN $2 THEN clock_timestamp() END, look_digest = NULL, look_until = NULL,
-                                not_before = GREATEST(clock_timestamp(), last_look_at + $3::int8 * interval '1 second'),
-                                next_look_at = GREATEST(clock_timestamp(), last_look_at + $3::int8 * interval '1 second')
-                          WHERE watch_id = $1::uuid",
-                    )
-                    .bind(row.try_get::<String, _>("watch_id")?)
-                    .bind(wish.paused)
-                    .bind(REST_SECONDS)
-                    .execute(&mut *c)
-                    .await?;
-                    let said = if wish.paused { "watch_paused" } else { "watch_resumed" };
-                    audit(c, Some(&w), "watch", "record", said, &k, Some(&p), None, Some(&a)).await?;
-                    return Ok(Ok(()));
+                if let Some(row) = live_watch(c, &w, &a).await? {
+                    if row.try_get::<bool, _>("standing")? {
+                        let same = row.try_get::<bool, _>("on_push")? == wish.on_push
+                            && row.try_get::<Option<i32>, _>("every_hours")? == every;
+                        // Not before what a failure or a bound has it wait for: approving
+                        // again is no way round either.
+                        sqlx::query(
+                            "UPDATE nv_asset_watches w
+                                SET approved_by = $2::uuid, on_push = $3, every_hours = $4, approved_at = now(), expires_at = now() + $5::int4 * interval '1 day',
+                                    next_look_at = GREATEST(clock_timestamp(), w.not_before),
+                                    last_scheduled_at = GREATEST(w.last_scheduled_at,
+                                      (SELECT max(s.finished_at) FROM nv_code_scans s WHERE s.workspace_id = w.workspace_id AND s.asset_id = w.asset_id
+                                          AND s.state = 'succeeded' AND s.finished_at > now() - $4::int4 * interval '1 hour'))
+                              WHERE w.watch_id = $1::uuid",
+                        )
+                        .bind(row.try_get::<String, _>("watch_id")?)
+                        .bind(&p)
+                        .bind(wish.on_push)
+                        .bind(every)
+                        .bind(APPROVED_DAYS)
+                        .execute(&mut *c)
+                        .await?;
+                        let said = if same { "watch_renewed" } else { "watch_changed" };
+                        audit(c, Some(&w), "watch", "allow", said, &k, Some(&p), None, Some(&a)).await?;
+                        return Ok(Ok(()));
+                    }
+                    end_watches(c, std::slice::from_ref(&a), "expired", None, &k).await?;
                 }
                 let others: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM nv_asset_watches WHERE workspace_id = $1::uuid AND asset_id <> $2::uuid AND ended_at IS NULL",
+                    "SELECT count(*) FROM nv_asset_watches
+                      WHERE workspace_id = $1::uuid AND asset_id <> $2::uuid AND ended_at IS NULL AND expires_at > clock_timestamp()",
                 )
                 .bind(&w)
                 .bind(&a)
@@ -740,24 +840,25 @@ impl AssetStore {
                 if others >= WATCHES_PER_WORKSPACE {
                     return Ok(Err(Refused::WatchesFull));
                 }
-                end_watches(c, std::slice::from_ref(&a), "replaced", Some(&p), &k).await?;
                 // A schedule counts from the last scan that read the repository, so
-                // one just made is not made again at once.
+                // one just made is not made again at once. A move is one from where
+                // the branch was when anyone last asked.
                 sqlx::query(
                     "INSERT INTO nv_asset_watches(watch_id, workspace_id, asset_id, approved_by, on_push, every_hours, approved_at, expires_at,
-                                                  paused_at, last_scheduled_at)
-                     SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5, now(), now() + $7::int4 * interval '1 day',
-                            CASE WHEN $6 THEN now() END,
+                                                  last_scheduled_at, seen_sha, last_delivery_at)
+                     SELECT gen_random_uuid(), r.workspace_id, r.asset_id, $3::uuid, $4, $5, now(), now() + $6::int4 * interval '1 day',
                             (SELECT max(s.finished_at) FROM nv_code_scans s
-                              WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'
-                                AND s.finished_at > now() - $5::int4 * interval '1 hour')",
+                              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
+                                AND s.finished_at > now() - $5::int4 * interval '1 hour'),
+                            r.head_sha,
+                            (SELECT max(b.last_delivery_at) FROM nv_asset_watches b WHERE b.asset_id = r.asset_id AND b.workspace_id = r.workspace_id)
+                       FROM nv_asset_repositories r WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid",
                 )
                 .bind(&w)
                 .bind(&a)
                 .bind(&p)
                 .bind(wish.on_push)
                 .bind(every)
-                .bind(wish.paused)
                 .bind(APPROVED_DAYS)
                 .execute(&mut *c)
                 .await?;
@@ -768,11 +869,67 @@ impl AssetStore {
         .await
     }
 
-    /// Ends what an owner approved. No scan is touched.
+    /// Pauses what an owner approved, or resumes it. The approval keeps its
+    /// date, and one already as asked is left as it is. No scan is touched.
     ///
     /// # Errors
     ///
-    /// Any [`StoreError`].
+    /// [`Refused::NotWatched`] when none stands; any [`StoreError`].
+    pub async fn pause_watch(
+        &self,
+        principal: &str,
+        workspace: &str,
+        asset_id: &str,
+        paused: bool,
+        correlation: &str,
+    ) -> Outcome<()> {
+        let (p, w, a, k) = (
+            principal.to_owned(),
+            workspace.to_owned(),
+            asset_id.to_owned(),
+            correlation.to_owned(),
+        );
+        self.transact(Scope::Owner { principal, workspace }, move |c| {
+            Box::pin(async move {
+                admission(c, &w).await?;
+                let live = live_watch(c, &w, &a).await?;
+                let Some(row) = live else {
+                    return Ok(Err(Refused::NotWatched));
+                };
+                if !row.try_get::<bool, _>("standing")? {
+                    return Ok(Err(Refused::NotWatched));
+                }
+                if row.try_get::<bool, _>("paused")? == paused {
+                    return Ok(Ok(()));
+                }
+                // A look under way settles nothing from here on, and is not charged for it.
+                sqlx::query(
+                    "UPDATE nv_asset_watches
+                        SET paused_at = CASE WHEN $2 THEN clock_timestamp() END, look_digest = NULL, look_until = NULL,
+                            failures = GREATEST(failures - CASE WHEN look_digest IS NULL THEN 0 ELSE 1 END, 0),
+                            next_look_at = GREATEST(clock_timestamp(), not_before, last_look_at + $3::int8 * interval '1 second')
+                      WHERE watch_id = $1::uuid",
+                )
+                .bind(row.try_get::<String, _>("watch_id")?)
+                .bind(paused)
+                .bind(REST_SECONDS)
+                .execute(&mut *c)
+                .await?;
+                let said = if paused { "watch_paused" } else { "watch_resumed" };
+                audit(c, Some(&w), "watch", "record", said, &k, Some(&p), None, Some(&a)).await?;
+                Ok(Ok(()))
+            })
+        })
+        .await
+    }
+
+    /// Ends what an owner approved; one that is over already is left as it is.
+    /// No scan is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Unknown`] for a repository this workspace does not hold; any
+    /// [`StoreError`].
     pub async fn end_watch(
         &self,
         principal: &str,
@@ -793,10 +950,14 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    if live_watch(c, &w, &a).await?.is_none() {
+                    if !holds_asset(c, &w, &a).await? {
                         return Ok(Err(Refused::Unknown));
                     }
-                    end_watches(c, std::slice::from_ref(&a), "owner", Some(&p), &k).await?;
+                    // An approval being made at this moment is made first, and ended.
+                    admission(c, &w).await?;
+                    if live_watch(c, &w, &a).await?.is_some() {
+                        end_watches(c, std::slice::from_ref(&a), "owner", Some(&p), &k).await?;
+                    }
                     Ok(Ok(()))
                 })
             },
@@ -821,7 +982,8 @@ impl AssetStore {
                             to_char(CASE WHEN w.ended_at IS NULL AND w.expires_at <= now() THEN w.expires_at ELSE w.ended_at END AT TIME ZONE 'UTC', {TIME}) AS ended_text,
                             to_char(w.approved_at AT TIME ZONE 'UTC', {TIME}) AS approved_text,
                             to_char(w.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
-                            to_char(w.last_look_at AT TIME ZONE 'UTC', {TIME}) AS looked_text, w.last_outcome, w.failures,
+                            to_char(w.settled_at AT TIME ZONE 'UTC', {TIME}) AS looked_text, w.last_outcome,
+                            w.failures - CASE WHEN w.look_digest IS NULL THEN 0 ELSE 1 END AS failures,
                             to_char(CASE WHEN w.ended_at IS NULL AND w.expires_at > now() AND w.paused_at IS NULL AND live.scan_id IS NULL
                                          THEN w.next_look_at END AT TIME ZONE 'UTC', {TIME}) AS next_text,
                             to_char(w.last_delivery_at AT TIME ZONE 'UTC', {TIME}) AS delivered_text,
@@ -858,14 +1020,7 @@ impl AssetStore {
         let (w, a) = (workspace.to_owned(), asset_id.to_owned());
         self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                let held: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid)",
-                )
-                .bind(&w)
-                .bind(&a)
-                .fetch_one(&mut *c)
-                .await?;
-                if !held {
+                if !holds_asset(c, &w, &a).await? {
                     return Ok(Err(Refused::Unknown));
                 }
                 let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1037,9 +1192,11 @@ impl AssetStore {
 
     /// Reserves a look at a repository's branch, and charges it: until it is
     /// settled the next is as far off as after a failure. None when it is not
-    /// due after all, when there is no room for the scan it could lead to (it
-    /// waits for that, and nobody is asked), or when the approval is over: its
-    /// ninety days have passed, or who gave it is no longer the owner.
+    /// due after all, when another of the workspace is under way, when there is
+    /// nothing to look for yet (a schedule alone, before its time) or no room
+    /// for the scan it could lead to (it waits, and nobody is asked), or when
+    /// the approval is over: its ninety days have passed, or who gave it is no
+    /// longer the owner.
     ///
     /// # Errors
     ///
@@ -1055,15 +1212,14 @@ impl AssetStore {
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
                 let (w, a) = (due.workspace_id.as_str(), due.asset_id.as_str());
+                // One look of a workspace is begun at a time, by every plane there is.
+                admission(c, w).await?;
                 let Some(row) = sqlx::query(
-                    "SELECT approved_by::text, failures, expires_at > clock_timestamp() AS standing,
-                            EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') AS pushed,
-                            COALESCE(every_hours IS NOT NULL
-                                     AND (last_scheduled_at IS NULL OR last_scheduled_at + every_hours * interval '1 hour' <= clock_timestamp()), false) AS scheduled
+                    "SELECT approved_by::text, failures, expires_at > clock_timestamp() AS standing
                        FROM nv_asset_watches w
                       WHERE watch_id = $1::uuid AND workspace_id = $2::uuid AND asset_id = $3::uuid
                         AND ended_at IS NULL AND paused_at IS NULL AND next_look_at <= clock_timestamp()
-                        AND (look_until IS NULL OR look_until <= clock_timestamp())
+                        AND NOT EXISTS (SELECT 1 FROM nv_asset_watches o WHERE o.workspace_id = $2::uuid AND o.look_until > clock_timestamp())
                         FOR NO KEY UPDATE",
                 )
                 .bind(&due.watch_id)
@@ -1086,6 +1242,43 @@ impl AssetStore {
                     end_watches(c, std::slice::from_ref(&due.asset_id), reason, None, &k).await?;
                     return Ok(Ok(None));
                 }
+                // Read once the row is held: a push it waited for has been written down.
+                let why = sqlx::query(
+                    "SELECT on_push, EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') AS pushed,
+                            COALESCE(every_hours IS NOT NULL
+                                     AND (last_scheduled_at IS NULL OR last_scheduled_at + every_hours * interval '1 hour' <= clock_timestamp()), false) AS scheduled,
+                            -- The schedule's scan did not read its commit, for no reason of the commit's, and none has since: it is owed still.
+                            COALESCE((SELECT s.state IN ('failed', 'fenced') AND s.reason <> ALL ($2)
+                                             AND NOT EXISTS (SELECT 1 FROM nv_code_scans n WHERE n.asset_id = s.asset_id AND n.state = 'succeeded'
+                                                                AND n.requested_at > s.requested_at)
+                                        FROM nv_code_scans s
+                                       WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule' ORDER BY s.requested_at DESC LIMIT 1), false)
+                              AND every_hours IS NOT NULL
+                              AND (SELECT count(*) FROM nv_code_scans s WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule'
+                                      AND s.requested_at > clock_timestamp() - interval '1 day') < $3 AS owed,
+                            failures = 0 OR verified_at IS NULL OR verified_at < clock_timestamp() - interval '1 day' AS may_verify
+                       FROM nv_asset_watches w WHERE watch_id = $1::uuid",
+                )
+                .bind(&due.watch_id)
+                .bind(ITS_OWN.as_slice())
+                .bind(TRIES_PER_COMMIT)
+                .fetch_one(&mut *c)
+                .await?;
+                // A schedule first: its scan answers what was pushed too.
+                let trigger = if why.try_get::<bool, _>("scheduled")? || why.try_get::<bool, _>("owed")? {
+                    Trigger::Schedule
+                } else if why.try_get::<bool, _>("pushed")? {
+                    Trigger::Push
+                } else if why.try_get::<bool, _>("on_push")? {
+                    Trigger::CatchUp
+                } else {
+                    // Followed on a schedule alone: the branch may move, and that is no reason.
+                    sqlx::query("UPDATE nv_asset_watches SET next_look_at = last_scheduled_at + every_hours * interval '1 hour' WHERE watch_id = $1::uuid")
+                        .bind(&due.watch_id)
+                        .execute(&mut *c)
+                        .await?;
+                    return Ok(Ok(None));
+                };
                 if let Some(until) = full_until(c, w, a).await? {
                     sqlx::query(
                         "UPDATE nv_asset_watches SET last_outcome = 'no_room',
@@ -1102,7 +1295,10 @@ impl AssetStore {
                 let failures = row.try_get::<i32, _>("failures")?.saturating_add(1);
                 let covers: i64 = sqlx::query_scalar(
                     "UPDATE nv_asset_watches w
-                        SET look_digest = $2, look_until = k.at + $3::int8 * interval '1 second', last_look_at = k.at, failures = $4,
+                        SET -- One still held here was lost with its plane, and is told of as that.
+                            last_outcome = CASE WHEN w.look_digest IS NULL THEN w.last_outcome ELSE 'look_lost' END,
+                            settled_at = CASE WHEN w.look_digest IS NULL THEN w.settled_at ELSE w.look_until END,
+                            look_digest = $2, look_until = k.at + $3::int8 * interval '1 second', last_look_at = k.at, failures = $4,
                             not_before = k.at + $5::int8 * interval '1 second', next_look_at = k.at + $5::int8 * interval '1 second'
                        FROM (SELECT clock_timestamp() AS at) k
                       WHERE w.watch_id = $1::uuid
@@ -1115,18 +1311,12 @@ impl AssetStore {
                 .bind(backoff(failures))
                 .fetch_one(&mut *c)
                 .await?;
-                let trigger = if row.try_get::<bool, _>("pushed")? {
-                    Trigger::Push
-                } else if row.try_get::<bool, _>("scheduled")? {
-                    Trigger::Schedule
-                } else {
-                    Trigger::CatchUp
-                };
                 Ok(Ok(Some(Look {
                     workspace_id: due.workspace_id,
                     asset_id: due.asset_id,
                     approved_by: approver,
                     trigger,
+                    may_verify: why.try_get("may_verify")?,
                     watch_id: due.watch_id,
                     digest,
                     covers: Instant::from_micros(covers),
@@ -1176,10 +1366,10 @@ impl AssetStore {
                     .await?;
                 let now = now.as_ref().map(authorised).transpose()?;
                 if let Err(reason) = judge(now.as_ref()) {
-                    failed(c, &look, reason, &k).await?;
+                    failed(c, &look, reason, false, &k).await?;
                     return Ok(Ok(Settled::Refused(reason)));
                 }
-                let before = keep_head(c, &look, &head).await?;
+                keep_head(c, &look, &head).await?;
                 // Read under the admission's lock: no scan is queued beside this.
                 let under_way: Option<String> = sqlx::query_scalar(
                     "SELECT scan_id::text FROM nv_code_scans WHERE asset_id = $1::uuid AND state IN ('queued', 'running')",
@@ -1190,7 +1380,7 @@ impl AssetStore {
                 let decision = if under_way.is_some() {
                     Decision::Later("scan_under_way")
                 } else {
-                    decide(look.trigger, known(c, w, a, &head.sha).await?)
+                    decide(look.trigger, known(c, &look, &head.sha, &offer).await?)
                 };
                 let decision = match decision {
                     Decision::Scan if full_until(c, w, a).await?.is_some() => Decision::Later("no_room"),
@@ -1198,9 +1388,7 @@ impl AssetStore {
                 };
                 let (settled, outcome, scan) = match decision {
                     Decision::Later(why) => {
-                        // Tried today as often as it may be, a commit waits an hour and not a minute.
-                        let wait = if why == "tried_too_often" { CATCH_UP_SECONDS } else { REST_SECONDS };
-                        rest(c, &look.watch_id, &Next { outcome: why, rest: wait, soon: true, scheduled: false }).await?;
+                        rest(c, &look.watch_id, &Next { outcome: why, seen: None, soon: true, scheduled: false }).await?;
                         return Ok(Ok(Settled::Later(why)));
                     }
                     Decision::Nothing(why, scan) => (Settled::Nothing(why), why, scan),
@@ -1240,29 +1428,12 @@ impl AssetStore {
                     }
                 };
                 let answered = settle_events(c, &look.watch_id, Some(look.covers), outcome, Some(&scan)).await?;
-                // The branch had moved, and no push told: written down as what was missed.
-                if answered == 0 && before.as_deref().is_some_and(|sha| sha != head.sha) {
-                    sqlx::query(
-                        "INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source,
-                                                     kind, branch, before_sha, after_sha, state, outcome, settled_at, scan_id)
-                         SELECT gen_random_uuid(), 1, $2::uuid, $3::uuid, $1::uuid, g.authority_id, g.epoch, g.proof_issuer, 'look', 'branch_moved', $4, $5, $6,
-                                'settled', $7, clock_timestamp(), $8::uuid
-                           FROM nv_asset_grants g WHERE g.asset_id = $3::uuid AND g.workspace_id = $2::uuid AND g.state = 'verified'",
-                    )
-                    .bind(&look.watch_id)
-                    .bind(w)
-                    .bind(a)
-                    .bind(&head.branch)
-                    .bind(&before)
-                    .bind(&head.sha)
-                    .bind(outcome)
-                    .bind(&scan)
-                    .execute(&mut *c)
-                    .await?;
+                if answered == 0 {
+                    write_move(c, &look, &head, outcome, &scan).await?;
                 }
                 let next = Next {
                     outcome,
-                    rest: REST_SECONDS,
+                    seen: Some(&head.sha),
                     soon: false,
                     scheduled: look.trigger == Trigger::Schedule,
                 };
@@ -1278,8 +1449,9 @@ impl AssetStore {
         .await
     }
 
-    /// Ends a look that could not be made, and says why. It keeps what it was
-    /// charged: the next is that much later.
+    /// Ends a look that could not be made, and says why, and whether it had the
+    /// connection verified. It keeps what it was charged: the next is that much
+    /// later.
     ///
     /// # Errors
     ///
@@ -1289,6 +1461,7 @@ impl AssetStore {
         &self,
         look: Look,
         reason: &'static str,
+        verified: bool,
         correlation: &str,
     ) -> Outcome<()> {
         let k = correlation.to_owned();
@@ -1297,24 +1470,42 @@ impl AssetStore {
                 if !held(c, &look).await? {
                     return Ok(Err(Refused::Changed));
                 }
-                failed(c, &look, reason, &k).await?;
+                failed(c, &look, reason, verified, &k).await?;
                 Ok(Ok(()))
             })
         })
         .await
     }
 
-    /// Lets go of what is kept for a time only: events of more than ninety
-    /// days, and the listings of automatic scans that are no longer among the
-    /// two an asset's changes are read from, a bounded part at each call. A
-    /// scan says its listing is gone before the first of it is.
+    /// Ends the approvals that are over, paused ones too: past their date, or
+    /// their approver suspended. And lets go of what is kept for a time only:
+    /// events of more than ninety days, and the listings of automatic scans
+    /// that are no longer among the two an asset's changes are read from. A
+    /// scan says its listing is going before the first of it is, and that it is
+    /// gone when nothing of it is left. A bounded part at each call; several
+    /// planes may call at once.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
-    pub async fn tidy_watches(&self) -> Result<u64, StoreError> {
-        self.transact(Scope::System, |c| {
+    pub async fn tidy_watches(&self, correlation: &str) -> Result<Tidied, StoreError> {
+        let k = correlation.to_owned();
+        self.transact(Scope::System, move |c| {
             Box::pin(async move {
+                // Those another transaction holds are left for the next call, and are waited for by none.
+                let over: Vec<(String, bool)> = sqlx::query_as(
+                    "SELECT w.asset_id::text, w.expires_at <= clock_timestamp()
+                       FROM nv_asset_watches w JOIN nv_identity_principals p ON p.principal_id = w.approved_by
+                      WHERE w.ended_at IS NULL AND (w.expires_at <= clock_timestamp() OR p.status <> 'active')
+                      ORDER BY w.expires_at LIMIT $1 FOR NO KEY UPDATE OF w SKIP LOCKED",
+                )
+                .bind(i64::try_from(AT_ONCE).unwrap_or(i64::MAX))
+                .fetch_all(&mut *c)
+                .await?;
+                for (asset, expired) in &over {
+                    let reason = if *expired { "expired" } else { "approver_not_owner" };
+                    end_watches(c, std::slice::from_ref(asset), reason, None, &k).await?;
+                }
                 let events = sqlx::query(
                     "DELETE FROM nv_asset_events WHERE event_id IN (
                        SELECT event_id FROM nv_asset_events WHERE received_at < now() - $1::int4 * interval '1 day' ORDER BY received_at LIMIT 500)",
@@ -1324,7 +1515,7 @@ impl AssetStore {
                 .await?
                 .rows_affected();
                 // Which two are compared is `changes.rs`'s order.
-                sqlx::query(
+                let begun = sqlx::query(
                     "UPDATE nv_code_scans SET listing = 'dropping' WHERE scan_id IN (
                        SELECT s.scan_id FROM nv_code_scans s
                         WHERE s.trigger <> 'person' AND s.listing = 'kept' AND s.finished_at IS NOT NULL
@@ -1332,26 +1523,33 @@ impl AssetStore {
                                OR (SELECT count(*) FROM nv_code_scans n
                                     WHERE n.workspace_id = s.workspace_id AND n.asset_id = s.asset_id AND n.state = 'succeeded'
                                       AND (n.finished_at > s.finished_at OR n.finished_at = s.finished_at AND n.scan_id < s.scan_id)) >= 2)
-                        ORDER BY s.finished_at LIMIT 20)",
+                        ORDER BY s.finished_at LIMIT $1)",
                 )
+                .bind(i64::try_from(AT_ONCE).unwrap_or(i64::MAX))
                 .execute(&mut *c)
-                .await?;
+                .await?
+                .rows_affected();
                 let files = sqlx::query(
                     "DELETE FROM nv_code_scan_files WHERE (scan_id, path) IN (
                        SELECT f.scan_id, f.path FROM nv_code_scans s JOIN nv_code_scan_files f ON f.scan_id = s.scan_id
                         WHERE s.trigger <> 'person' AND s.listing = 'dropping' LIMIT $1)",
                 )
-                .bind(FILES_AT_ONCE)
+                .bind(i64::try_from(FILES_AT_ONCE).unwrap_or(i64::MAX))
                 .execute(&mut *c)
                 .await?
                 .rows_affected();
-                // Fewer than were asked for: nothing is left of any of them.
-                if i64::try_from(files).is_ok_and(|files| files < FILES_AT_ONCE) {
-                    sqlx::query("UPDATE nv_code_scans SET listing = 'dropped' WHERE trigger <> 'person' AND listing = 'dropping'")
-                        .execute(&mut *c)
-                        .await?;
-                }
-                Ok(Ok(events.saturating_add(files)))
+                // Not by how many went: two planes that choose the same rows each count
+                // only their own, and neither may say of what is left that it is gone.
+                sqlx::query(
+                    "UPDATE nv_code_scans s SET listing = 'dropped' WHERE s.trigger <> 'person' AND s.listing = 'dropping'
+                        AND NOT EXISTS (SELECT 1 FROM nv_code_scan_files f WHERE f.scan_id = s.scan_id)",
+                )
+                .execute(&mut *c)
+                .await?;
+                Ok(Ok(Tidied {
+                    gone: events.saturating_add(files),
+                    more: files >= FILES_AT_ONCE || begun >= AT_ONCE || u64::try_from(over.len()).is_ok_and(|n| n >= AT_ONCE),
+                }))
             })
         })
         .await?
@@ -1361,7 +1559,7 @@ impl AssetStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decision, Known, TRIES_PER_COMMIT, Trigger, backoff, decide};
+    use super::{Decision, ITS_OWN, Known, TRIES_PER_COMMIT, Trigger, backoff, decide};
 
     fn known(succeeded: bool, last: Option<(&str, &str)>, tries: i64) -> Known {
         Known {
@@ -1384,9 +1582,12 @@ mod tests {
                 decide(trigger, known(false, Some(("cancelled", "cancelled")), 0)),
                 Decision::Nothing("cancelled", "last".to_owned())
             );
-            for own in ["budget_exceeded", "engine_error", "publication_invalid"] {
+            for own in ITS_OWN {
                 assert_eq!(
-                    decide(trigger, known(false, Some(("failed", own)), 1)),
+                    decide(
+                        trigger,
+                        known(false, Some(("failed", own)), TRIES_PER_COMMIT)
+                    ),
                     Decision::Nothing("cannot_be_scanned", "last".to_owned())
                 );
             }
@@ -1408,7 +1609,7 @@ mod tests {
                         trigger,
                         known(false, Some((state, reason)), TRIES_PER_COMMIT)
                     ),
-                    Decision::Later("tried_too_often")
+                    Decision::Nothing("tried_too_often", "last".to_owned())
                 );
             }
         }
@@ -1428,7 +1629,10 @@ mod tests {
     #[test]
     fn a_look_that_keeps_failing_is_made_less_often_and_never_given_up() {
         let waits: Vec<i64> = (1..=10).map(backoff).collect();
-        assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
-        assert_eq!((backoff(0), backoff(i32::MAX)), (30, 3600));
+        assert_eq!(
+            waits,
+            [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600, 3600]
+        );
+        assert_eq!((backoff(0), backoff(i32::MAX)), (60, 3600));
     }
 }

@@ -76,14 +76,15 @@ pub trait RepositoryProvider: Send + Sync {
         locator: &str,
     ) -> impl Future<Output = Result<Located, ProviderFailure>> + Send;
 
-    /// The immutable revision `reference` names now. `locator` is the
-    /// provider's current path to the repository, shown and never trusted.
+    /// The immutable revision `branch` is at now: the branch's, also where the
+    /// repository has a tag of its name. `locator` is the provider's current
+    /// path to the repository, shown and never trusted.
     fn pin(
         &self,
         credential: &Self::Credential,
         identity: &RepositoryIdentity,
         locator: &str,
-        reference: &str,
+        branch: &str,
     ) -> impl Future<Output = Result<PinnedRevision, ProviderFailure>> + Send;
 
     /// The pinned revision's tree, as the provider lists it.
@@ -264,10 +265,10 @@ impl RepositoryProvider for Github {
         credential: &InstallationToken,
         identity: &RepositoryIdentity,
         locator: &str,
-        reference: &str,
+        branch: &str,
     ) -> Result<PinnedRevision, ProviderFailure> {
         let sha = self
-            .commit(credential, locator, reference)
+            .commit(credential, locator, &format!("heads/{branch}"))
             .await
             .map_err(failure_of)?;
         PinnedRevision::new(identity.clone(), &sha).ok_or(ProviderFailure::Malformed)

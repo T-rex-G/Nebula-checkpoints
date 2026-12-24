@@ -17,8 +17,7 @@ import type { Loaded, Send } from '../assets/AssetPages.tsx';
 import {
   SCHEDULES, deliveryText, eventOutcome, everyLabel, lookText, moveText, readBranchEvents, readWatches, sourceText, submitLabel, watchLabel, watchLook, watchPath, watchSentence
 } from './watch-model.ts';
-import type { BranchEvent, Schedule, Watch, Wish } from './watch-model.ts';
-import type { Queue } from './scan-model.ts';
+import type { BranchEvent, Schedule, WatchChange, Watches, Wish } from './watch-model.ts';
 
 /* The moves of the branch the service took in, the latest first: read once opened, and again when `asOf` says that more has happened since. */
 function BranchEvents({ assetId, asOf, send, onOpen }: {
@@ -63,47 +62,52 @@ function BranchEvents({ assetId, asOf, send, onOpen }: {
 
 type Action = 'save' | 'pause' | 'end';
 
-export function RepositoryWatch({ assetId, fullName, watch, queue, send, onChanged, onOpen }: {
-  readonly assetId: string; readonly fullName: string; readonly watch: Watch | null; readonly queue: Queue | null; readonly send: Send;
-  readonly onChanged: (said: string) => void; readonly onOpen: (scanId: string) => void;
+export function RepositoryWatch({ assetId, fullName, standing, send, onChanged, onOpen }: {
+  readonly assetId: string; readonly fullName: string; readonly standing: Watches; readonly send: Send;
+  /* What to say, and how everything now stands where the answer says it. */
+  readonly onChanged: (said: string, now: Watches | null) => void; readonly onOpen: (scanId: string) => void;
 }): ReactElement {
+  const watch = standing.watches.find(one => one.assetId === assetId) ?? null;
   const live = watch && watch.state !== 'ended' ? watch : null;
   /* What the owner has changed in the form; the rest is as it was last approved. */
-  const [edit, setEdit] = useState<Partial<Omit<Wish, 'paused'>>>({});
+  const [edit, setEdit] = useState<Partial<Wish>>({});
   const { onPush, every } = { onPush: watch?.onPush ?? true, every: watch?.every ?? null, ...edit };
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [title, group, schedule] = [useId(), useId(), useId()];
   /* A button pressed keeps focus while its request is out. Turned off, its button goes, so focus goes to this heading. */
   const heading = useRef<HTMLHeadingElement>(null);
-  const act = async (what: Action, method: 'POST' | 'DELETE', wish?: Wish): Promise<void> => {
+  const act = async (what: Action, method: 'POST' | 'DELETE', change?: WatchChange): Promise<void> => {
     if (busy) return;
     setBusy(what);
     setError(null);
-    const answer = await send(method, watchPath(assetId), wish);
+    const answer = await send(method, watchPath(assetId), change);
     setBusy(null);
     if (!answer) { setError(NO_ANSWER); return; }
     if (!succeeded(answer)) { setError(failureText(answer)); return; }
     if (what === 'end') heading.current?.focus();
-    const now = readWatches(answer.body)?.watches.find(one => one.assetId === assetId);
-    onChanged(`${fullName}: ${now ? watchSentence(now, formatInstant) : 'the service did not say how automatic scans now stand.'}`);
+    if (what === 'save') setEdit({});
+    /* Shown from the answer itself: a button read again only later could be pressed for what it no longer does. */
+    const now = readWatches(answer.body);
+    const one = now?.watches.find(each => each.assetId === assetId) ?? null;
+    onChanged(`${fullName}: ${now ? watchSentence(one, now, formatInstant) : 'the service did not say how automatic scans now stand.'}`, now);
   };
-  const label = (what: Action, idle: string): string => (busy === what ? 'Saving…' : idle);
+  const label = (what: Action, rest: string): string => (busy === what ? 'Saving…' : rest);
   const paused = live?.state === 'paused';
-  const looked = live ? lookText(live, queue, formatInstant) : null;
-  const delivered = live ? deliveryText(live, formatInstant) : null;
+  const looked = live ? lookText(live, standing, formatInstant) : null;
+  const delivered = live ? deliveryText(live, standing, formatInstant) : null;
   return (
     <section className="ws-block" aria-labelledby={title}>
       <div className="ws-block-head">
         <h2 className="ws-section-title" id={title} ref={heading} tabIndex={-1}>Automatic scans</h2>
-        <StatusChip look={watchLook(watch)}>{watchLabel(watch)}</StatusChip>
+        <StatusChip look={watchLook(watch, standing)}>{watchLabel(watch, standing)}</StatusChip>
       </div>
-      <p className="ws-text">{watchSentence(watch, formatInstant)}</p>
+      <p className="ws-text">{watchSentence(watch, standing, formatInstant)}</p>
       {looked ? <p className="ws-text ws-muted">{looked}</p> : null}
       {delivered ? <p className="ws-text ws-muted">{delivered}</p> : null}
       <form className="ws-form" onSubmit={event => {
         event.preventDefault();
-        void act('save', 'POST', { onPush, every, paused });
+        void act('save', 'POST', { onPush, every });
       }}>
         <div className="ws-field" role="group" aria-labelledby={group}>
           <p className="ws-field-label" id={group}>Scan it on its own</p>
@@ -125,7 +129,7 @@ export function RepositoryWatch({ assetId, fullName, watch, queue, send, onChang
           {live ? (
             <>
               <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy ? true : undefined}
-                onClick={() => { void act('pause', 'POST', { onPush: live.onPush, every: live.every, paused: !paused }); }}>{label('pause', paused ? 'Resume' : 'Pause')}</button>
+                onClick={() => { void act('pause', 'POST', { paused: !paused }); }}>{label('pause', paused ? 'Resume' : 'Pause')}</button>
               <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy ? true : undefined}
                 onClick={() => { void act('end', 'DELETE'); }}>{label('end', 'Turn off')}</button>
             </>

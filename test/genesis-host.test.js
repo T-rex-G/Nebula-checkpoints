@@ -17,8 +17,12 @@ const { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvi
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
-  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_DEPENDENCY_LOOKUPS', 'NV_DEPENDENCY_LOOKUP_BASE']) {
+  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_AUTOMATIC_SCANS', 'NV_DEPENDENCY_LOOKUPS', 'NV_DEPENDENCY_LOOKUP_BASE']) {
   assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
+}
+/* The operator's switch for automatic scans reaches the plane as it is set, a misspelt one too, which the plane refuses to start on. */
+for (const value of ['0', '1', 'off', '']) {
+  assert.equal(planeEnvironment({ NODE_ENV: 'production', NV_AUTOMATIC_SCANS: value }).NV_AUTOMATIC_SCANS, value);
 }
 /* The server's, kept from the plane. (NV_NATIVE_ASSETS_URL is the host's to set for the server, to the plane's loopback address.) */
 for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA', 'NV_NATIVE_PUSH_MAX_MB']) {

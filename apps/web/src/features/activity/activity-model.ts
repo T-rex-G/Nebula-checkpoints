@@ -166,6 +166,7 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   watch_expired: 'ended after its ninety days',
   watch_approver_not_owner: 'ended: whoever turned them on is no longer the owner',
   watches_full: 'as many repositories have them as a workspace may',
+  not_watched: 'it has no automatic scans to pause, resume or turn off',
   not_selected: 'the repository is not selected',
   store_unavailable: 'the service could not read its records',
   not_owner: 'not the workspace owner',

@@ -22,6 +22,7 @@ const {
   SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, lockUnread, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
+const { plausibleSecret } = require('../apps/api/src/modules/quasar/domain.ts');
 const { suppression } = require('../apps/api/src/modules/uranus/domain/audit-text.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
@@ -595,7 +596,11 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
    * it again, and the value is nowhere in what is published. The values are made here, at random.
    */
   {
-    const value = () => `${['sk', 'live'].join('_')}_${crypto.randomBytes(18).toString('base64url').replace(/[-_]/g, 'x').slice(0, 24)}`;
+    /* One in some twenty thousand has a word in it that marks a placeholder, and is rightly not taken for a credential: it is drawn again. */
+    const value = () => {
+      const drawn = `${['sk', 'live'].join('_')}_${crypto.randomBytes(18).toString('base64url').replace(/[-_]/g, 'x').slice(0, 24)}`;
+      return plausibleSecret(drawn) ? drawn : value();
+    };
     const [first, second] = [value(), value()];
     const envFile = secret => ({ [sha(7)]: { path: 'config/app.env', text: `APP_NAME=fixture\nSTRIPE_SECRET_KEY=${secret}\n` },
       [sha(8)]: { path: 'deploy/app.yaml', text: `name: fixture\nstripe_key: ${secret}\nbackup_key: ${secret}\n` } });

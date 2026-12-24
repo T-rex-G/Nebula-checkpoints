@@ -1143,6 +1143,124 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(page.getByRole('heading', { name: 'Weak hash used for a token' })).toBeVisible();
 });
 
+/* In the browser's own place, streams that a test speaks through: each one opened is kept, with its address, and the last is the one spoken to. */
+const followable = page => page.addInitScript(() => {
+  window.__streams = [];
+  window.EventSource = class extends EventTarget {
+    static CLOSED = 2;
+
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 0;
+      window.__streams.push(this);
+    }
+
+    close() { this.readyState = 2; }
+  };
+});
+const [CONNECTING, OPEN, CLOSED] = [0, 1, 2];
+const tell = (page, name, { data, state = OPEN } = {}) => page.evaluate(([named, body, at]) => {
+  const stream = window.__streams.at(-1);
+  stream.readyState = at;
+  stream.dispatchEvent(body === null ? new Event(named) : new MessageEvent(named, { data: JSON.stringify(body) }));
+}, [name, data ?? null, state]);
+const streams = page => page.evaluate(() => window.__streams.map(({ url, readyState }) => ({ url, readyState })));
+const inView = (page, visible) => page.evaluate(state => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, visible ? 'visible' : 'hidden');
+
+test('activity is told as it is recorded, each record once, and the page says whether it is being told', async ({ page }, info) => {
+  let reads = 0;
+  const cursor = nth => `176622600012345${nth}_00000000-0000-0000-0000-000000000000`;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
+    reads += 1;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pagedActivity(route.request().url()), liveCursor: cursor(reads) }) });
+  });
+  await page.goto('/workspace/activity');
+  const card = page.getByRole('region', { name: 'Recorded activity' });
+  const items = card.locator('.ws-activity-item');
+  await expect(items).toHaveCount(PAGE);
+  await expect(card).toContainText('New records do not appear just now. None is lost');
+  expect((await streams(page)).at(-1).url, 'followed from where the read left off').toBe(`/api/assets/v1/activity/stream?after=${cursor(reads)}`);
+  await tell(page, 'open');
+  await expect(card).toContainText('New records appear here as they are written, within seconds.');
+
+  /* A result that is published comes with what it changed, its commit, and where it leads. */
+  const [payments] = fixtures.REPOSITORIES;
+  const published = {
+    at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: '9c1b2c3d-0000-4000-8000-000000000012', eventId: 'e0a1b2c3-0000-4000-8000-0000000000a1', scanStage: 'publishing', findingId: null, commit: 'e5a7c9b1'.repeat(5),
+    change: { findings: 7, complete: true, since: '3f9a1c2d'.repeat(5), added: 2, gone: 1, alike: true }
+  };
+  await tell(page, 'activity', { data: { events: [published] } });
+  await expect(items).toHaveCount(PAGE + 1);
+  await expect(items.first()).toContainText('Scan: result published');
+  await expect(items.first()).toContainText('New since the last read');
+  await expect(items.first()).toContainText('7 findings. New since 3f9a1c2: 2. No longer found since 3f9a1c2: 1.');
+  await expect(items.first()).toContainText(`${payments.fullName} at e5a7c9b`);
+  await expect(items.first().getByRole('link', { name: /^Open the scan/ })).toHaveAttribute('href', /scan=9c1b2c3d-0000-4000-8000-000000000012$/);
+  await expect(card.getByRole('status')).toContainText('1 new since the last read.');
+  /* The stream may bring it again, and what the page had read: each stays once. */
+  await tell(page, 'activity', { data: { events: [published, fixtures.ACTIVITY.events[0]] } });
+  await tell(page, 'activity', { data: { events: [{ ...published, reason: 'attempt_started', change: null, at: '2026-12-20T10:19:40Z', eventId: 'e0a1b2c3-0000-4000-8000-0000000000a0' }] } });
+  await expect(items).toHaveCount(PAGE + 2);
+  await expect(items.first()).toContainText('Scan: result published');
+  await expect(items.nth(1)).toContainText('Scan: an attempt started');
+  await noGraveViolation(page);
+  await shoot(page, info, 'activity-live');
+
+  /* Cut off, the browser connects again on its own, and it is said; told that too much was missed, the page reads afresh and follows from there. */
+  await tell(page, 'error', { state: CONNECTING });
+  await expect(card).toContainText('None is lost: they come once this page is connected again.');
+  await tell(page, 'open');
+  const before = reads;
+  await tell(page, 'reset');
+  await expect.poll(() => reads).toBe(before + 1);
+  await expect(items).toHaveCount(PAGE);
+  await expect.poll(async () => (await streams(page)).at(-1).url).toContain(cursor(reads));
+  await tell(page, 'open');
+  await expect(card).toContainText('within seconds.');
+
+  /* One page in view, one stream; none for a page that is not. */
+  const open = async () => (await streams(page)).filter(one => one.readyState !== CLOSED).length;
+  expect(await open()).toBe(1);
+  await inView(page, false);
+  await expect.poll(open).toBe(0);
+  await inView(page, true);
+  await expect.poll(open).toBe(1);
+
+  /* Refused, the page is not told, says so, and works by reading again. */
+  await tell(page, 'error', { state: CLOSED });
+  await expect(card).toContainText('New records do not appear on their own. Read again to see them.');
+  await card.getByRole('button', { name: 'Read again' }).click();
+  await expect.poll(() => reads).toBeGreaterThan(before + 1);
+});
+
+test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const begun = { ...fixtures.SCANS[payments.assetId][0], scanId: '9c1b2c3d-0000-4000-8000-0000000000b1', state: 'queued', stage: 'queued', reason: 'admitted', findingCount: null, finishedAt: null };
+  let scans = fixtures.SCANS[payments.assetId];
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/code-security/v1/scans', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ scans }) }));
+  await page.goto('/workspace/security/code');
+  const list = page.getByRole('region', { name: `Scans of ${payments.fullName}` });
+  await expect(list.locator('.ws-scan-row, li').first()).toBeVisible();
+  expect((await streams(page)).at(-1).url, 'from now on').toBe('/api/assets/v1/activity/stream');
+  await tell(page, 'open');
+  await expect(list).not.toContainText('Queued');
+  scans = [begun, ...scans];
+  await tell(page, 'activity', { data: { events: [{
+    at: '2026-12-20T10:19:58Z', stage: 'admission', decision: 'allow', reason: 'admitted', actor: 'member', assetId: payments.assetId, fullName: payments.fullName, scanId: begun.scanId,
+    eventId: 'e0a1b2c3-0000-4000-8000-0000000000b2', scanStage: null, findingId: null
+  }] } });
+  await expect(list).toContainText('Queued');
+});
+
 test('the branch is checked when asked, and what it says is of that moment', async ({ page }, info) => {
   const sent = [];
   const assetId = fixtures.REPOSITORIES[0].assetId;

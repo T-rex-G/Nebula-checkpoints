@@ -48,8 +48,16 @@ workspace that is pushed to all day waits for the five minutes, the 24 scans and
 subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
 it the hourly look does the same work later.
 
-**Not built yet:** a live stream (the page asks every fifteen seconds), a second provider in the
-simulator, and advisories judged again when they change.
+**Activity as it is recorded** ([ADR-124](../ARCHITECTURE_DECISIONS.md), no migration). The Activity page
+follows what the control plane records, and Code Security reads again as soon as something of a repository
+is. A published result says how many findings are new and how many are no longer found since the
+result before it, or that the two scans did not look at the same things. The same run has both accounts
+follow through the server while the plane is killed, and the server with it, and then compares them with
+the database. Of 138 records, those of the measured burst among them, none was lost, none of another workspace was
+told, and one came twice. A record reached the page after 1.9 s at the middle, 3.0 s at the 95th of a hundred
+and 5.8 s at the most. With four pages following, the control plane took 30 ms of processor time in ten idle seconds.
+
+**Not built yet:** a second provider in the simulator, and advisories judged again when they change.
 
 ## Research register
 

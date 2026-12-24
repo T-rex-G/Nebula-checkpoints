@@ -34,7 +34,7 @@ The root also holds the manifests and tool settings (`package.json`,
 | GitHub provider | `apps/api/src/modules/github-provider/` | The GitHub App and the provider's client |
 | Workbench | `apps/api/src/modules/workbench/` | Repository reads and the retired writes |
 | Corona | `apps/api/src/modules/corona/` | Safeguards, snapshots, recovery previews and the evidence chain |
-| Pulsar | `apps/api/src/modules/pulsar/` | The GitHub webhook intake, the live stream and the activity feed |
+| Pulsar | `apps/api/src/modules/pulsar/` | The GitHub webhook intake, the live streams and the activity feed |
 | Kepler | `apps/api/src/modules/kepler/` | Governance policy, reviews, delivery and exports |
 | Uranus | `apps/api/src/modules/uranus/` | Code audits and their analysis worker |
 | Quasar | `apps/api/src/modules/quasar/` | Exposure scanning |

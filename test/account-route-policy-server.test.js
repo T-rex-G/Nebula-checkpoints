@@ -198,8 +198,9 @@ async function main() {
     const bridged = Object.entries(INTENDED_CHANGES.addedRoutes).filter(([route, added]) => route.includes(' /api/') && added.heldBy === 'test/native-assets-bridge.test.js')
       .map(([route]) => route);
     assert.equal(bridged.length, 37, 'the bridged /api routes are the thirty-seven the native plane serves');
-    assert.deepEqual([...decidedRoutes].filter(route => !pinned.has(route)).sort(), ['DELETE /api/account/session', 'POST /api/account/session', ...bridged].sort(),
-      'the matrix pins every decided route but the sign-in and sign-out, which the sections below hold, and the bridged routes');
+    assert.deepEqual([...decidedRoutes].filter(route => !pinned.has(route)).sort(),
+      ['DELETE /api/account/session', 'POST /api/account/session', 'GET /api/assets/v1/activity/stream', ...bridged].sort(),
+      'the matrix pins every decided route but the sign-in and sign-out, which the sections below hold, and the bridged routes with the stream beside them');
     assert.deepEqual([...pinned].filter(route => !decidedRoutes.has(route)), [], 'and nothing the table does not decide');
 
     /* 2. Pinned answers: anonymous and with a live account session, each route as it answered before the policy. */

@@ -4,7 +4,8 @@
  * shape, with the risk it carries, and received: its sender's rate, its
  * storage, its evidence and its broadcast, to the address the deployment
  * gives GitHub; the live streams each event is written to, which drop a
- * reader too far behind rather than buffering for it; the
+ * reader too far behind rather than buffering for it, and those that follow
+ * what the native control plane records in a workspace; the
  * activity feed merged from what each repository answered; and the routes
  * that connect, read and stream a repository's events. The rest of the
  * server reaches this module through this file only.
@@ -15,6 +16,8 @@ export type { Risk, RiskContext, RiskEvent, RiskReason, WebhookEvent } from './d
 export { verifyGithubSignature } from './domain/webhook-signature.ts';
 export { DROPPED, ENDED, MAX_LIVE_CLIENT_BUFFER_BYTES, WRITTEN, canAcceptLiveClient, writeLiveClient } from './application/live-stream.ts';
 export type { LiveWrite, LiveWriteOptions } from './application/live-stream.ts';
+export { createActivityStream } from './application/activity-stream.ts';
+export type { ActivityStreamDeps } from './application/activity-stream.ts';
 export { createLiveHub } from './application/live-hub.ts';
 export type { LiveClient, LiveHub, LiveHubLimits } from './application/live-hub.ts';
 export { WEBHOOK_NETWORK_LIMIT, WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, createWebhookLimiter } from './application/webhook-limiter.ts';

@@ -14,9 +14,11 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
-  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend
+  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { activityStream } from '../activity/activity-model.ts';
+import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
@@ -33,16 +35,6 @@ import { WATCHES_PATH, nextWatchPoll, readWatches, triggerText } from './watch-m
 import { repositoryInNeural } from '../neural/neural-address.ts';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
-
-export function useVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
-  useEffect(() => {
-    const changed = (): void => setVisible(document.visibilityState === 'visible');
-    document.addEventListener('visibilitychange', changed);
-    return () => document.removeEventListener('visibilitychange', changed);
-  }, []);
-  return visible;
-}
 
 function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   if (!commit) return <>Not fixed yet</>;
@@ -453,6 +445,16 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const timer = window.setTimeout(() => setWatchesAgain(n => n + 1), watchPoll);
     return () => window.clearTimeout(timer);
   }, [watchPoll]);
+
+  /*
+   * And at once when the service records something of a repository: a scan asked for, begun or ended by anyone, or its
+   * approval changed. The stream says that something happened; what is shown is what is read then. What nothing is
+   * recorded of, such as a look that found nothing new, is what the reads above are for.
+   */
+  const readAgain = (): void => setScansAgain(n => n + 1);
+  useLiveActivity(repositories.length ? activityStream(null) : null, {
+    onOpen: readAgain, onStale: readAgain, onEvents: events => { if (events.some(event => event.assetId !== null)) readAgain(); }
+  });
 
   /* The service has looked, or a scan began or ended, with nobody here asking: the list is read again. A whole scan can pass between two reads, so one in progress is not the only sign. */
   const stirred = useRef<{ readonly assetId: string | null; readonly mark: string } | null>(null);

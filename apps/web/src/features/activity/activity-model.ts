@@ -9,7 +9,7 @@
  */
 
 import type { Look } from '../assets/assets-model.ts';
-import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
+import { SCAN_STAGES, isCount, shortCommit, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
 import { NO_FILTERS } from '../code-security/standing-model.ts';
 import { SITES_PAGE } from '../sites/sites-model.ts';
@@ -34,6 +34,23 @@ export interface ActivityEvent {
   readonly scanStage: string | null;
   /* For a triage decision recorded since migration 045: the finding it was about. Null on other stages and earlier rows. */
   readonly findingId: string | null;
+  /* The commit of the scan it is about, while the scan is kept. */
+  readonly commit: string | null;
+  /* For a published result: what it changed. Null for one published before that was kept. */
+  readonly change: ResultChange | null;
+}
+
+/* What a published result holds, and how it differs from the repository's result before it. */
+export interface ResultChange {
+  readonly findings: number;
+  /* Whether every eligible file was read. */
+  readonly complete: boolean;
+  /* The commit of the result before; null when this is the first. */
+  readonly since: string | null;
+  readonly added: number;
+  readonly gone: number;
+  /* Whether the two scans looked at the same things, so that a difference is one in the code. */
+  readonly alike: boolean;
 }
 
 export interface Activity {
@@ -41,6 +58,8 @@ export interface Activity {
   /* Older records remain than were read; nextCursor asks for them. */
   readonly truncated: boolean;
   readonly nextCursor: string | null;
+  /* Where to follow what is recorded next from; null when the plane did not say. */
+  readonly liveCursor: string | null;
 }
 
 const DECISIONS: ReadonlySet<string> = new Set(['allow', 'deny', 'record']);
@@ -60,6 +79,9 @@ const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
 const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* A full commit id: forty of "3f9a…" match; "3f9a1c2" and "main" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B40%7D%24&testString=3f9a1c2d3f9a1c2d3f9a1c2d3f9a1c2d3f9a1c2d%0A3f9a1c2 */
+const COMMIT = /^[0-9a-f]{40}$/;
 /* A repository's name or a site's: a DNS name is at most 253 characters. */
 const NAME_MAX = 253;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
@@ -70,6 +92,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function optional(value: unknown, valid: (text: string) => boolean): string | null | undefined {
   if (value === null) return null;
   return typeof value === 'string' && valid(value) ? value : undefined;
+}
+
+/* None said, by a plane of before it was kept, is none; anything the plane would not write refuses. */
+function readChange(value: unknown): ResultChange | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const { findings, complete, added, gone, alike } = value;
+  const since = optional(value.since, text => COMMIT.test(text));
+  if (!isCount(findings) || !isCount(added) || !isCount(gone) || typeof complete !== 'boolean' || typeof alike !== 'boolean' || since === undefined) return undefined;
+  return Object.freeze({ findings, complete, since, added, gone, alike });
 }
 
 function readEvent(value: unknown): ActivityEvent | null {
@@ -83,10 +115,18 @@ function readEvent(value: unknown): ActivityEvent | null {
   const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
   const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
   const findingId = optional(value.findingId, text => FINDING_ID.test(text));
+  const commit = optional(value.commit ?? null, text => COMMIT.test(text));
+  const change = readChange(value.change);
   const { eventId } = value;
   if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;
-  if (typeof eventId !== 'string' || !ID.test(eventId)) return null;
-  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId });
+  if (commit === undefined || change === undefined || typeof eventId !== 'string' || !ID.test(eventId)) return null;
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId, commit, change });
+}
+
+/* Every event of a list, or null when any is not what the plane writes. */
+function readEvents(list: readonly unknown[]): readonly ActivityEvent[] | null {
+  const events = list.map(readEvent);
+  return events.every((event): event is ActivityEvent => event !== null) ? Object.freeze(events) : null;
 }
 
 /* The plane's answer, or null when any part of it is not what the plane sends. */
@@ -94,10 +134,44 @@ export function readActivity(body: unknown): Activity | null {
   if (!isRecord(body) || !Array.isArray(body.events) || typeof body.truncated !== 'boolean') return null;
   if (body.events.length > MAX_EVENTS) return null;
   const nextCursor = optional(body.nextCursor ?? null, text => CURSOR.test(text));
-  if (nextCursor === undefined) return null;
-  const events = body.events.map(readEvent);
-  if (events.some(event => event === null)) return null;
-  return Object.freeze({ events: Object.freeze(events as ActivityEvent[]), truncated: body.truncated, nextCursor });
+  const liveCursor = optional(body.liveCursor ?? null, text => CURSOR.test(text));
+  const events = readEvents(body.events);
+  if (nextCursor === undefined || liveCursor === undefined || !events) return null;
+  return Object.freeze({ events, truncated: body.truncated, nextCursor, liveCursor });
+}
+
+/* ---- Following what is recorded next -------------------------------------------------------- */
+
+/* The stream of what is recorded after a cursor the plane gave, or, with none, from when it opens. */
+export const activityStream = (after: string | null): string => `${ACTIVITY_PATH}/stream${after ? `?after=${encodeURIComponent(after)}` : ''}`;
+
+/* Whether a page is being told of what is recorded: it is, it is not just now, or it is not at all. */
+export type Following = 'live' | 'connecting' | 'off';
+const FOLLOWING: Readonly<Record<Following, { readonly label: string; readonly look: Look; readonly sentence: string }>> = Object.freeze({
+  live: { label: 'Live', look: { tone: 'good', glyph: 'dot' }, sentence: 'New records appear here as they are written, within seconds.' },
+  connecting: { label: 'Connecting', look: { tone: 'neutral', glyph: 'ring' }, sentence: 'New records do not appear just now. None is lost: they come once this page is connected again.' },
+  off: { label: 'Not live', look: { tone: 'neutral', glyph: 'dash' }, sentence: 'New records do not appear on their own. Read again to see them.' }
+});
+export const followingView = (state: Following) => FOLLOWING[state];
+
+/* What one message of the stream brought, or null when it is not what the server writes. */
+export function readFollowed(text: unknown): readonly ActivityEvent[] | null {
+  if (typeof text !== 'string') return null;
+  try {
+    const body: unknown = JSON.parse(text);
+    return isRecord(body) && Array.isArray(body.events) && body.events.length <= MAX_EVENTS ? readEvents(body.events) : null;
+  } catch {
+    return null;
+  }
+}
+
+/* Records that came while the page was open, above those shown and by their time, each once by its id: the stream may bring one again. */
+export function withNewer(shown: Activity, came: readonly ActivityEvent[]): Activity {
+  const held = new Set(shown.events.map(event => event.eventId));
+  const added = came.filter(event => !held.has(event.eventId));
+  if (!added.length) return shown;
+  const events = [...added.reverse(), ...shown.events].sort((a, b) => Number(a.at < b.at) - Number(a.at > b.at));
+  return Object.freeze({ ...shown, events: Object.freeze(events) });
 }
 
 /* What a page asks for: older than a cursor the plane gave, and only events of a stage, a decision, a repository or a scan. */
@@ -128,7 +202,7 @@ export const olderStillApplies = (asked: ShownRead, now: ShownRead): boolean => 
 export function withOlder(shown: Activity, older: Activity): Activity {
   const held = new Set(shown.events.map(event => event.eventId));
   const added = older.events.filter(event => !held.has(event.eventId));
-  return Object.freeze({ events: Object.freeze([...shown.events, ...added]), truncated: older.truncated, nextCursor: older.nextCursor });
+  return Object.freeze({ ...shown, events: Object.freeze([...shown.events, ...added]), truncated: older.truncated, nextCursor: older.nextCursor });
 }
 
 const STAGES: Readonly<Record<string, string>> = Object.freeze({
@@ -455,7 +529,24 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
   site_read_limit: 'Nothing was read or counted. Try again later.',
   site_suspended: 'Nothing was read. The operator of this deployment stopped reads of this site and can lift that.'
 });
+/*
+ * What a result changed, in figures the plane counted. A difference is called new or no longer found only where the two
+ * scans looked at the same things; elsewhere it is said to be a difference between two results, and not one in the code.
+ */
+export function changeText({ findings, complete, since, added, gone, alike }: ResultChange): string {
+  const held = findings === 0 ? 'No findings' : `${findings} ${findings === 1 ? 'finding' : 'findings'}`;
+  const short = complete ? null : 'Not every file was read.';
+  const said = (parts: readonly (string | null)[]): string => [...parts, short].filter(Boolean).join(' ');
+  if (since === null) return said([`${held}, in the repository's first result.`]);
+  const before = shortCommit(since);
+  if (!added && !gone) return said([`${held}, the same as at ${before}.`]);
+  const [came, went] = alike ? [`New since ${before}`, `No longer found since ${before}`] : [`Not in the result at ${before}`, `In the result at ${before}, and not here`];
+  return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null,
+    alike ? null : 'The two scans did not look at the same things, so this need not be a change in the code.']);
+}
+
 export function meaningOf(event: ActivityEvent): string | null {
+  if (event.change) return `The scan finished and its result was published. ${changeText(event.change)}`;
   if (event.stage === 'watch' && event.decision === 'deny' && event.actor === 'service') return 'The repository could not be looked at. It is tried again, less often while that goes on, and is told here again only if the reason changes.';
   const said = own(MEANINGS, event.reason);
   if (said) return said;

@@ -10,8 +10,9 @@ import type { Application } from 'express';
 import { projectCapabilities } from './commonjs.ts';
 import { withdrawEveryCapability } from './withdrawn-capabilities.ts';
 import { GithubAppError, createGithubAppState, verifyGithubAppState } from '../modules/github-provider/index.ts';
+import { createActivityStream } from '../modules/pulsar/index.ts';
 import {
-  CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountPageRoute, registerAccountRoutes, registerAccountSessionRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
+  CSRF_TTL_MS, STEP_UP_TTL_MS, accountCookieName, identityKey, isGithubAccount, registerAccountPageRoute, registerAccountRoutes, registerAccountSessionRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
   registerAlphaPrivacyRoutes, registerGithubAppRoutes, registerMeRoute, registerOAuthRoutes, registerSecurityRoutes, registerSignOutRoute
 } from '../modules/identity-access/index.ts';
 import { normalizePolicyScope } from '../modules/kepler/index.ts';
@@ -76,7 +77,17 @@ export function registerSessionSurface(app: Application, release: Release, setti
      * (NV_NATIVE_ASSETS_URL): behind this pipeline like the account's own, and decided by the plane. A route of a half it
      * does not serve is not registered, so nothing of it is ever asked of the plane.
      */
-    if (env.nativeAssets) registerNativeAssetRoutes(app, { target: env.nativeAssets, serves: halves });
+    if (env.nativeAssets) {
+      /* Its live activity is counted by whose session it is, beside the other streams this process holds, and told when the process stops. */
+      const follow = createActivityStream({
+        target: env.nativeAssets, hub: core.liveHub, fail: sendFailure,
+        accountOf: async req => {
+          const state = await core.accountSessionFor?.(req, readCookie(req, accountCookieName(process.env.NODE_ENV === 'production')) ?? '');
+          return state && !('superseded' in state) ? state.principalId : null;
+        }
+      });
+      registerNativeAssetRoutes(app, { target: env.nativeAssets, serves: halves, follow });
+    }
     registerAccountPageRoute(app, {
       page: release.webBuild.accountPage, frontendApi: env.accountIdentity.issuer, publishableKey: env.accountIdentity.publishableKey,
       production: () => process.env.NODE_ENV === 'production'

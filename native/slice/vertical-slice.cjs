@@ -23,7 +23,9 @@
  * scans. The owner has the repository scanned on its own (ADR-123): signed
  * pushes, repeated and out of order, bring one scan of where the branch is;
  * a move no push told of is found by a look; a push taken just before the
- * plane is killed is scanned once it is started again. A signed delivery
+ * plane is killed is scanned once it is started again. Both accounts follow
+ * the activity through all of it (ADR-124): each is told of every record of
+ * its own workspace and of no other, and a session ended ends its stream. A signed delivery
  * through the server's webhook narrows the installation; an unsigned one
  * changes nothing. Disconnecting fences the repository, a scan is then
  * refused, and automatic scans end. Each page has no critical or serious axe
@@ -49,7 +51,8 @@ const { accountPagePolicy } = require('../../apps/api/src/modules/identity-acces
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
 const { serverEntry } = require('../../test/helpers/server-entry');
-const { measure, measuredRepositories } = require('./continuous-measure.cjs');
+const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
+const { follow } = require('./follower.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -79,6 +82,7 @@ const OUTCOME_REFUSED = 'The connection was refused, so nothing was connected.';
 
 const children = [];
 const pages = [];
+const followers = [];
 let logs = '';
 const secretOf = () => crypto.randomBytes(24).toString('hex');
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -189,11 +193,15 @@ async function openShell(page, shell, state) {
 }
 
 async function accessible(page, label) {
-  /* Contrast is read once nothing is half faded in: every animation in the workspace ends, so this wait does too. */
+  /*
+   * From the top, where nothing lies under the bar along it: a button scrolled almost wholly behind the bar's own is counted
+   * as too small. Contrast is read once nothing is half faded in: every animation in the workspace ends, so this wait does too.
+   */
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   const grave = result.violations.filter(violation => ['critical', 'serious'].includes(violation.impact));
-  assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
+  assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => `${node.target.join(' ')} (${node.failureSummary})`).join(', ')}`), [], `${label}: no critical or serious axe violation`);
 }
 
 /* The facts of a band whose value does not stand level with the values of the others in its row, by caption. */
@@ -607,10 +615,10 @@ async function main() {
       `the decision is the owner's own and names its repository and its finding (045): ${JSON.stringify(triaged)}`);
     assert(activity.body.events.every(one => (one.stage === 'triage') === (one.findingId !== null)), 'only a decision names a finding');
     assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
-    /* The record's own id, for a scan's steps the stage it had reached (043), for a decision its finding (045): none names a principal or a connection. */
-    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
+    /* The record's own id, for a scan's steps its commit and the stage it had reached (043), for a result what it changed (ADR-124), for a decision its finding (045): none names a principal or a connection. */
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'change', 'commit', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
-      'an event carries exactly its eleven fields: no principal, correlation or connection id leaves the plane');
+      'an event carries exactly its thirteen fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
     assert.equal(theirActivity.status, 200);
     assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');
@@ -800,6 +808,17 @@ async function main() {
       const theirs = await ask(watchPath, { method, cookie: other.cookie, body });
       assert(theirs.status >= 400 && theirs.status < 500, `another workspace's ${method} is refused: ${theirs.status}`);
     }
+    /* From here on both accounts follow what is recorded (ADR-124), the owner in a page of their own as well, left open to the end. */
+    const following = { owner: follow({ origin: ORIGIN, cookie: owner.cookie }), other: follow({ origin: ORIGIN, cookie: other.cookie }) };
+    followers.push(following.owner, following.other);
+    const live = await first.context.newPage();
+    pages.push(live);
+    await openShell(live, shell, owner.state);
+    await live.goto('/workspace/activity');
+    await live.getByText('New records appear here as they are written', { exact: false }).waitFor();
+    await eventually('both streams', async () => following.owner.opened && following.other.opened);
+    const recordedFrom = Date.now();
+
     await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
     const own = first.page.getByRole('region', { name: 'Automatic scans' });
     await own.getByText('Off. This repository is scanned only when you ask.').waitFor();
@@ -870,6 +889,40 @@ async function main() {
       });
     }
 
+    /*
+     * What was recorded meanwhile was told, all of it, though the plane was killed and the server with it: each stream
+     * connected again from where it was, and holds what the database holds of its own workspace and nothing else.
+     */
+    const auditOf = async who => (await asAdmin(admin => admin.query('SELECT audit_id::text AS id, (extract(epoch FROM at) * 1000)::int8 AS at FROM nv_asset_audit WHERE workspace_id = $1::uuid',
+      [who.state.body.workspace.id]))).rows.map(one => ({ id: one.id, at: Number(one.at) }));
+    const missing = async () => (await auditOf(owner)).filter(one => one.at >= recordedFrom && !following.owner.told.has(one.id));
+    await eventually('every record told', async () => (await missing()).length === 0);
+    for (const [who, seen] of [[owner, following.owner], [other, following.other]]) {
+      const theirs = new Set((await auditOf(who)).map(one => one.id));
+      assert.deepEqual([...seen.told.keys()].filter(id => !theirs.has(id)), [], 'a stream tells of its own workspace alone');
+    }
+    assert(following.owner.opened > 1, 'the stream was cut off with the plane, and opened again');
+    const came = (await auditOf(owner)).filter(one => one.at >= recordedFrom).map(one => following.owner.told.get(one.id) - one.at);
+    console.log(`slice live activity: ${JSON.stringify({ recorded: came.length, lost: 0, connections: following.owner.opened, toldAgain: following.owner.repeated, recordedToTold: spread(came) })}`);
+    /* The page left open holds them too, with no reload, and says what a result changed. */
+    const records = live.getByRole('region', { name: 'Recorded activity' });
+    await records.getByText('Scan requested: made on its own, on its schedule', { exact: false }).first().waitFor();
+    await records.getByText(/New since [0-9a-f]{7}: \d+\. No longer found since [0-9a-f]{7}: \d+\./).first().waitFor();
+    await records.getByText('New records appear here as they are written', { exact: false }).waitFor();
+    await accessible(live, 'Activity, followed');
+    await shoot(live, 'activity-followed');
+    await live.close();
+    /* A session that ends takes its stream with it. */
+    const leaving = await signIn('user_sliceOther', 'sess_leaving');
+    const left = follow({ origin: ORIGIN, cookie: leaving.cookie });
+    followers.push(left);
+    await eventually('its stream', async () => left.opened);
+    const signedOut = await ask('/api/account/session', { method: 'DELETE', cookie: leaving.cookie });
+    assert(signedOut.status >= 200 && signedOut.status < 300, `signed out: ${signedOut.status}`);
+    const leftAt = Date.now();
+    await eventually('the end of its stream', async () => left.ended);
+    assert(Date.now() - leftAt < 10000, 'told within a step or two');
+
     /* 7. GitHub's other deliveries: unsigned changes nothing; signed, a removed repository is removed. */
     const removal = { action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] };
     const unsigned = await deliver('installation_repositories', removal, { signature: `sha256=${'0'.repeat(64)}` });
@@ -917,6 +970,7 @@ async function main() {
     console.error(logs);
     throw error;
   } finally {
+    await Promise.all(followers.map(one => one.stop()));
     if (browser) await browser.close().catch(() => {});
     /* Each process asked to stop, and waited for: the host stops its own in turn before the database is removed. */
     await Promise.all(children.map(child => (child.exitCode !== null || child.signalCode !== null ? null : new Promise(resolve => {

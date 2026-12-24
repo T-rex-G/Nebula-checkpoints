@@ -18,8 +18,9 @@ makes it follow what changes. In this order, each in small pull requests:
    provider, or a schedule the owner chose, leads to a scan of one commit, to
    what changed in its findings, and to live activity. An advisory that changes
    is judged against the inventory already held. *(Proposed: scans by a push or
-   a schedule, [ADR-123](../architecture/ARCHITECTURE_DECISIONS.md). To come:
-   the live stream, a second provider simulated, and advisories.)*
+   a schedule, and activity followed as it is recorded, ADR-123 and ADR-124 of
+   the [decisions](../architecture/ARCHITECTURE_DECISIONS.md). To come: a second
+   provider simulated, and advisories.)*
 3. A measured candidate of the engine beside the qualified 3.0.0.
 4. Assurance Recall: a conclusion is marked stale when what it stood on moves,
    and only then.

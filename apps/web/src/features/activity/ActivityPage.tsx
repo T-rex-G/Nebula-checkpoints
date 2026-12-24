@@ -8,9 +8,9 @@
  * its tint only adds to them.
  *
  * Narrowing is by stage, decision and repository, among the records read, each choice with how many it would show;
- * older records are read on request, and one scan's whole history is the plane's to narrow to. Nothing here is live:
- * the page reads what was recorded when it was opened and when asked to read again, says when, and marks what a read
- * again found that the read before did not.
+ * older records are read on request, and one scan's whole history is the plane's to narrow to. The page reads what was
+ * recorded when it was opened and when asked to read again, and says when; from there it follows what is recorded next
+ * (use-live-activity.ts), and says whether it is being told of it. What came since the read is marked, either way.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
@@ -19,10 +19,12 @@ import { Callout, Failed, Reading, StatusChip, StatusMark, ToneIcon, When, loade
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import {
-  ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
-  facetCounts, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, withKeys, olderStillApplies, withOlder
+  ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, activityStream, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
+  facetCounts, followingView, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, withKeys, olderStillApplies, withNewer, withOlder
 } from './activity-model.ts';
-import type { Activity, ActivityQuery, Decision, Facets, KeyedEvent, ShownRead } from './activity-model.ts';
+import type { Activity, ActivityEvent, ActivityQuery, Decision, Facets, Following, KeyedEvent, ShownRead } from './activity-model.ts';
+import { useLiveActivity } from './use-live-activity.ts';
+import { shortCommit } from '../code-security/scan-model.ts';
 
 const UNREADABLE = 'The activity could not be read, so none is shown.';
 
@@ -40,11 +42,19 @@ interface Reads {
   readonly loadOlder: () => void;
   /* When the records shown were read, by this browser's clock. */
   readonly readAt: string | null;
-  /* Keys the latest read holds and the successful read before it does not; null when there is nothing to compare or the reader has moved on. */
+  /*
+   * Keys the latest read holds and the successful read before it does not, and those of what came since it; null when
+   * there is nothing to compare or the reader has moved on.
+   */
   readonly fresh: ReadonlySet<string> | null;
+  /* Whether the page is being told of what is recorded next. */
+  readonly following: Following;
   readonly reload: () => void;
   readonly settle: () => void;
 }
+
+/* The most records followed onto one page; past it the newest are read afresh, and the rest are older records again. */
+const MOST_SHOWN = 1000;
 
 /*
  * The activity, its newest page read once and again on request, narrowed by the plane to the filter given, and older
@@ -85,6 +95,21 @@ function useActivity(deps: PageDeps, filter: ActivityQuery): Reads {
     void read();
     return () => { live = false; };
   }, [send, attempt, path]);
+  const reload = useCallback(() => setAttempt(n => n + 1), []);
+  /* What is recorded next, from where the read left off, of the scan alone where one is chosen. */
+  const came = (events: readonly ActivityEvent[]): void => {
+    const last = held.current;
+    if (last?.path !== path || activity.kind !== 'ready') return;
+    const news = events.filter(event => !last.keys.has(event.eventId) && (!filter.scanId || event.scanId === filter.scanId));
+    if (!news.length) return;
+    if (activity.value.events.length + news.length > MOST_SHOWN) { reload(); return; }
+    const keys = news.map(event => event.eventId);
+    held.current = { path, keys: new Set([...last.keys, ...keys]) };
+    setActivity(now => (now.kind === 'ready' ? { kind: 'ready', value: withNewer(now.value, news) } : now));
+    setFresh(now => new Set([...(now ?? []), ...keys]));
+  };
+  const from = activity.kind === 'ready' ? activity.value.liveCursor : null;
+  const following = useLiveActivity(from ? activityStream(from) : null, { onEvents: came, onStale: reload });
   const cursor = activity.kind === 'ready' ? activity.value.nextCursor : null;
   const loadOlder = useCallback(() => {
     const asked = shown.current;
@@ -100,8 +125,7 @@ function useActivity(deps: PageDeps, filter: ActivityQuery): Reads {
     })();
   }, [cursor, loadingOlder, send, filter, path]);
   return {
-    activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh,
-    reload: useCallback(() => setAttempt(n => n + 1), []),
+    activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload,
     settle: useCallback(() => setFresh(null), [])
   };
 }
@@ -152,6 +176,7 @@ function EventRow({ event, arrived, focusedScan, onScan, link }: {
         {meaning ? <p className="ws-activity-meaning">{meaning}</p> : null}
         <p className="ws-activity-meta">
           {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
+          {event.commit ? <> at <span className="ws-mono">{shortCommit(event.commit)}</span></> : null}
           {to ? <> · {link(to.to, to.text, `${to.text}: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
           {event.scanId && event.scanId !== focusedScan ? (
             <> · <button type="button" className="ws-link-button" onClick={() => onScan(event.scanId as string)}>Only this scan</button></>
@@ -170,7 +195,7 @@ const OLDEST_ID = 'wsActivityOldest';
 export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   /* The plane narrows to one scan, so its whole history is read; stage, decision and repository narrow what was read. */
   const [scan, setScan] = useState<ActivityQuery>({ scanId: null });
-  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, reload, settle } = useActivity(deps, scan);
+  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload, settle } = useActivity(deps, scan);
   const [facets, setFacets] = useState<Facets>(NO_FACETS);
   const decisionId = useId();
   const keyed = useMemo(() => (activity.kind === 'ready' ? withKeys(activity.value.events) : []), [activity]);
@@ -189,6 +214,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
   if (activity.kind === 'loading') return <Reading what="Reading the workspace's activity…" />;
   if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
   const { value } = activity;
+  const live = followingView(following);
   if (!value.events.length && !scan.scanId) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsActivityEmpty">
@@ -224,9 +250,10 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
     <section className="ws-card ws-activity-card" aria-labelledby={TITLE_ID}>
       <div className="ws-block-head">
         <h2 className="ws-card-title" id={TITLE_ID} tabIndex={-1}>Recorded activity</h2>
+        <StatusChip look={live.look}>{live.label}</StatusChip>
         <p className="ws-text ws-muted">
           {value.truncated ? `The newest ${value.events.length} records read; older ones are kept and can be read below.` : `${value.events.length} records, newest first.`}{' '}
-          {readAt ? <>Read <When at={readAt} />.</> : null}
+          {readAt ? <>Read <When at={readAt} />.</> : null} {live.sentence}
         </p>
       </div>
       {againFailed ? <Callout tone="critical" alert>{againFailed} The records below are from the earlier read.</Callout> : null}

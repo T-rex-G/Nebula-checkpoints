@@ -7,8 +7,15 @@
 //! owner as every other read is. It names no principal: an event is the
 //! reader's own, another member's, or the service's (a provider delivery or a
 //! worker's step). Correlation ids, authority and connection ids stay inside.
+//!
+//! It is read two ways: back in time from the newest, a page at a time, and
+//! forward from a cursor, for a reader that follows what is recorded next
+//! (NX-7). A record's instant is taken before its transaction commits, so a
+//! later instant can be seen first. Forward reading therefore steps past an
+//! instant only once no transaction can still add to it ([`SETTLED_SECONDS`]):
+//! none is lost, and a young one may be given again, by the same id.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
@@ -55,7 +62,40 @@ pub struct Event {
     /// For a triage decision (045): the finding it concerns. None for a
     /// decision recorded before the audit kept it.
     pub finding_id: Option<String>,
+    /// The commit of the scan it is about, while the scan is kept.
+    pub commit: Option<String>,
+    /// For a published result: what it changed. None for one published
+    /// before that was kept.
+    pub change: Option<Change>,
 }
+
+/// What a published result holds, and how it differs from the asset's result
+/// before it: counted as it was published, in its own transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub findings: i64,
+    /// Whether the scan read every file it called eligible.
+    pub complete: bool,
+    /// The commit of the result before, or none: this is the asset's first.
+    pub since: Option<String>,
+    /// Findings it holds that the result before did not.
+    pub added: i64,
+    /// Findings the result before held that it does not.
+    pub gone: i64,
+    /// Whether the two looked alike: both read everything, under the same
+    /// rules, the same naming of credentials and the same advisory lookups,
+    /// none left unanswered. Where they did not, a finding that is gone may
+    /// only not have been looked for, and one added may be old.
+    pub alike: bool,
+}
+
+/// How long a record may still be on its way. Its instant is no earlier than
+/// its transaction's start, and a store's transaction is given three seconds
+/// in all ([`crate::Limits`]), its commit included; this leaves two more.
+const SETTLED_SECONDS: i64 = 5;
+/// Before every id of its instant.
+const NO_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// A page of events, newest first, and whether older ones were left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +105,22 @@ pub struct Activity {
     pub truncated: bool,
     /// Where the next, older page starts, while one remains: give it back as `before`.
     pub next_cursor: Option<String>,
+    /// For the newest page: where to follow from. Given back as `after`, it
+    /// brings all that is recorded from then on, and the youngest events of
+    /// this page again.
+    pub live_cursor: Option<String>,
+}
+
+/// What was recorded after a cursor, the oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Since {
+    pub events: Vec<Event>,
+    /// Whether more is recorded already.
+    pub truncated: bool,
+    /// Where to go on from: given back as `after`. An event younger than
+    /// [`SETTLED_SECONDS`] is after it still, and comes again.
+    pub cursor: String,
 }
 
 /// Where a page starts: before this event, by its instant (microseconds
@@ -132,7 +188,45 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
         event_id: row.try_get("event_id")?,
         scan_stage: row.try_get("scan_stage")?,
         finding_id: row.try_get("finding_id")?,
+        commit: row.try_get("commit_sha")?,
+        change: row
+            .try_get::<Option<String>, _>("change")?
+            .and_then(|text| serde_json::from_str(&text).ok()),
     })
+}
+
+/// An event's columns, for the reader `$2`, of the audit rows `a` of the
+/// workspace `$1`, with its instant to the microsecond.
+fn events() -> String {
+    format!(
+        "SELECT to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason,
+                CASE WHEN a.actor_principal_id IS NULL THEN '{service}'
+                     WHEN a.actor_principal_id = $2::uuid THEN '{you}'
+                     ELSE '{member}' END AS actor,
+                a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
+                a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
+                CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change,
+                (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
+           FROM nv_asset_audit a
+           LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid
+           LEFT JOIN nv_asset_sites s ON s.asset_id = a.asset_id AND s.workspace_id = $1::uuid
+           LEFT JOIN nv_code_scans n ON n.scan_id = a.job_id AND n.workspace_id = $1::uuid
+          WHERE a.workspace_id = $1::uuid",
+        service = actor::SERVICE,
+        you = actor::YOU,
+        member = actor::MEMBER,
+    )
+}
+
+/// The instant before which nothing more can be recorded, in microseconds:
+/// read by the transaction's own clock, which is no later than its snapshot.
+async fn settled(c: &mut sqlx::PgConnection) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT (extract(epoch FROM now() - $1 * interval '1 second') * 1000000)::int8",
+    )
+    .bind(SETTLED_SECONDS)
+    .fetch_one(&mut *c)
+    .await
 }
 
 impl AssetStore {
@@ -172,18 +266,18 @@ impl AssetStore {
                         .before
                         .map(|cursor| (cursor.micros, cursor.event_id))
                         .unzip();
+                    let live_cursor = match micros {
+                        Some(_) => None,
+                        None => Some(
+                            Cursor {
+                                micros: settled(c).await?,
+                                event_id: NO_ID.to_owned(),
+                            }
+                            .to_string(),
+                        ),
+                    };
                     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "SELECT to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason,
-                                CASE WHEN a.actor_principal_id IS NULL THEN '{service}'
-                                     WHEN a.actor_principal_id = $2::uuid THEN '{you}'
-                                     ELSE '{member}' END AS actor,
-                                a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
-                                a.audit_id::text AS event_id, a.scan_stage, a.finding_id,
-                                (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
-                           FROM nv_asset_audit a
-                           LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid
-                           LEFT JOIN nv_asset_sites s ON s.asset_id = a.asset_id AND s.workspace_id = $1::uuid
-                          WHERE a.workspace_id = $1::uuid
+                        "{}
                             AND ($3::int8 IS NULL
                                  OR (a.at, a.audit_id) < (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid))
                             AND ($5::text IS NULL OR a.stage = $5)
@@ -192,9 +286,7 @@ impl AssetStore {
                             AND ($8::uuid IS NULL OR a.job_id = $8::uuid)
                           ORDER BY a.at DESC, a.audit_id DESC
                           LIMIT $9",
-                        service = actor::SERVICE,
-                        you = actor::YOU,
-                        member = actor::MEMBER,
+                        events()
                     )))
                     .bind(&w)
                     .bind(&p)
@@ -225,6 +317,75 @@ impl AssetStore {
                         events,
                         truncated,
                         next_cursor,
+                        live_cursor,
+                    }))
+                })
+            },
+        )
+        .await
+    }
+
+    /// What was recorded in the workspace after a cursor, for its active
+    /// owner, the oldest first and at most [`MAX_EVENTS`]. Read again and
+    /// again from the cursor each answer gives, it brings every event at
+    /// least once.
+    ///
+    /// # Errors
+    ///
+    /// The database's, when it cannot be read.
+    pub async fn activity_since(
+        &self,
+        principal: &str,
+        workspace: &str,
+        after: Cursor,
+    ) -> Outcome<Since> {
+        let (w, p) = (workspace.to_owned(), principal.to_owned());
+        self.snapshot(
+            Scope::Owner {
+                principal,
+                workspace,
+            },
+            move |c| {
+                Box::pin(async move {
+                    let settled = settled(c).await?;
+                    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "{}
+                            AND (a.at, a.audit_id) > (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid)
+                          ORDER BY a.at, a.audit_id
+                          LIMIT $5",
+                        events()
+                    )))
+                    .bind(&w)
+                    .bind(&p)
+                    .bind(after.micros)
+                    .bind(&after.event_id)
+                    .bind(MAX_EVENTS.saturating_add(1))
+                    .fetch_all(&mut *c)
+                    .await?;
+                    let kept = usize::try_from(MAX_EVENTS).unwrap_or(usize::MAX);
+                    let truncated = rows.len() > kept;
+                    rows.truncate(kept);
+                    // As far as nothing can be added any more, and never past an event left out.
+                    let mut cursor = after;
+                    for row in &rows {
+                        let micros: i64 = row.try_get("at_micros")?;
+                        if micros < settled {
+                            cursor = Cursor {
+                                micros,
+                                event_id: row.try_get("event_id")?,
+                            };
+                        }
+                    }
+                    if !truncated && cursor.micros < settled {
+                        cursor = Cursor {
+                            micros: settled,
+                            event_id: NO_ID.to_owned(),
+                        };
+                    }
+                    Ok(Ok(Since {
+                        events: rows.iter().map(event_of).collect::<Result<_, _>>()?,
+                        truncated,
+                        cursor: cursor.to_string(),
                     }))
                 })
             },
@@ -235,7 +396,13 @@ impl AssetStore {
 
 #[cfg(test)]
 mod tests {
-    use super::Cursor;
+    use super::{Cursor, SETTLED_SECONDS};
+
+    #[test]
+    fn nothing_settles_while_a_transaction_may_still_add_to_it() {
+        let longest = crate::Limits::DEFAULT.read.as_secs();
+        assert!(u64::try_from(SETTLED_SECONDS).unwrap_or(0) >= longest + 2);
+    }
 
     #[test]
     fn a_cursor_reads_back_what_it_wrote_and_nothing_else() {

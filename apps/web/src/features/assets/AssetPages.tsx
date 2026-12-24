@@ -65,6 +65,17 @@ export function loaded<T>(answer: Answer | null, read: (body: unknown) => T | nu
   return value === null ? { kind: 'failed', said: unreadable } : { kind: 'ready', value };
 }
 
+/* Whether the page is in view, so that nothing is asked for one that is not. */
+export function useVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const changed = (): void => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', changed);
+    return () => document.removeEventListener('visibilitychange', changed);
+  }, []);
+  return visible;
+}
+
 /* A page seen again this long after its read is read again on its own; until then, only when asked. */
 const REVISIT_MS = 300_000;
 /* A read kept with when it was made. One made again that fails takes nothing from what is shown: it is said beside it. */

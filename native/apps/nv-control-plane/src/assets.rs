@@ -689,9 +689,16 @@ fn activity_page(raw: Option<&str>) -> Option<nv_authority_pg::activity::Page> {
     Some(page)
 }
 
-/// The workspace's recorded decisions, newest first, a page at a time, for
-/// its owner: no principal, correlation, authority or connection id leaves
-/// the plane.
+/// The cursor a reader follows from, when that is all the query says.
+fn activity_after(raw: Option<&str>) -> Option<nv_authority_pg::activity::Cursor> {
+    let text = raw?.strip_prefix("after=")?;
+    nv_authority_pg::activity::Cursor::parse(text)
+}
+
+/// The workspace's recorded decisions for its owner, a page at a time: newest
+/// first, or, with `after` and nothing else, what was recorded since then,
+/// oldest first. No principal, correlation, authority or connection id
+/// leaves the plane.
 async fn activity(
     State(core): State<Core>,
     headers: HeaderMap,
@@ -702,6 +709,17 @@ async fn activity(
         Ok(who) => who,
         Err(response) => return response,
     };
+    if let Some(after) = activity_after(raw.as_deref()) {
+        return match core
+            .store
+            .activity_since(&who.principal, &who.workspace, after)
+            .await
+        {
+            Ok(Ok(since)) => finish(Json(since).into_response(), &correlation),
+            Ok(Err(refusal)) => refused(refusal, &correlation),
+            Err(_) => unavailable(&correlation),
+        };
+    }
     let Some(page) = activity_page(raw.as_deref()) else {
         return refuse(
             StatusCode::BAD_REQUEST,

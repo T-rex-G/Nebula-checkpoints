@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
-  activityPath, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
+  activityPath, activityStream, readFollowed, followingView, withNewer, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
 const { addressFilters } = require('../apps/web/src/features/code-security/findings-address.ts');
 
@@ -26,6 +26,8 @@ const event = (overrides = {}) => ({
   assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, findingId: null, ...overrides
 });
 const CURSOR = `1766256000123456_${ASSET}`;
+const COMMIT = '3f9a1c2d'.repeat(5);
+const CHANGE = Object.freeze({ findings: 6, complete: true, since: COMMIT, added: 2, gone: 1, alike: true });
 
 /* Reading the plane's answer. */
 {
@@ -33,7 +35,8 @@ const CURSOR = `1766256000123456_${ASSET}`;
   assert.ok(read, 'a well-formed answer is read');
   assert.equal(read.events.length, 2);
   assert.equal(read.events[1].scanId, SCAN);
-  assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false, nextCursor: null }, 'an empty workspace reads empty');
+  assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false, nextCursor: null, liveCursor: null }, 'an empty workspace reads empty');
+  assert.equal(readActivity({ events: [], truncated: false, liveCursor: CURSOR }).liveCursor, CURSOR, 'where to follow from');
   assert.equal(readActivity({ events: [event()], truncated: true, nextCursor: CURSOR }).nextCursor, CURSOR, 'where the older page starts');
   assert.equal(readActivity({ events: [event({ stage: 'scan', scanStage: 'reading' })], truncated: false }).events[0].scanStage, 'reading');
   assert.equal(readActivity({ events: [event({ stage: 'triage', findingId: 'f-sql_orders' })], truncated: false }).events[0].findingId, 'f-sql_orders',
@@ -64,7 +67,12 @@ for (const [why, body] of [
   ['a finding id migration 045 refuses', { events: [event({ stage: 'triage', findingId: 'f sql' })], truncated: false }],
   ['an empty finding id', { events: [event({ stage: 'triage', findingId: '' })], truncated: false }],
   ['a finding id too long', { events: [event({ stage: 'triage', findingId: 'f'.repeat(129) })], truncated: false }],
-  ['a cursor the plane would not write', { events: [], truncated: true, nextCursor: 'yesterday' }]
+  ['a cursor the plane would not write', { events: [], truncated: true, nextCursor: 'yesterday' }],
+  ['nowhere to follow from', { events: [], truncated: false, liveCursor: 'now' }],
+  ['a commit that is not one', { events: [event({ commit: 'main' })], truncated: false }],
+  ['a change without its figures', { events: [event({ change: { ...CHANGE, added: undefined } })], truncated: false }],
+  ['a change since something that is no commit', { events: [event({ change: { ...CHANGE, since: 'before' } })], truncated: false }],
+  ['a change that does not say whether the two are alike', { events: [event({ change: { ...CHANGE, alike: 'yes' } })], truncated: false }]
 ]) {
   assert.equal(readActivity(body), null, `refused: ${why}`);
 }
@@ -249,6 +257,42 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.equal(stageNote(event({ stage: 'scan', reason: 'lease_lapsed', scanStage: 'pondering' })), null, 'a stage with no words here is not said');
   assert.equal(reasonLabel('attempts_spent'), 'no attempts left');
   assert.equal(reasonLabel('provider_unavailable'), 'GitHub could not be asked');
+}
+
+/* What came while the page was open: each once, by its time, above what was read; and where the page stands with older records is left alone. */
+{
+  assert.equal(activityStream(null), '/api/assets/v1/activity/stream');
+  assert.equal(activityStream(CURSOR), `/api/assets/v1/activity/stream?after=${CURSOR}`);
+  const at = minute => `2026-12-17T09:${minute}:00Z`;
+  const read = readActivity({ events: [event({ at: at(30) }), event({ at: at(28) })], truncated: true, nextCursor: CURSOR, liveCursor: CURSOR });
+  const [late, first, second] = [event({ at: at(29) }), event({ at: at(31) }), event({ at: at(31) })];
+  const now = withNewer(read, readFollowed(JSON.stringify({ events: [read.events[0], late, first, second] })));
+  assert.deepEqual(now.events.map(one => one.eventId), [second, first, read.events[0], late, read.events[1]].map(one => one.eventId));
+  assert.deepEqual([now.truncated, now.nextCursor, now.liveCursor], [true, CURSOR, CURSOR]);
+  assert.equal(withNewer(now, readFollowed(JSON.stringify({ events: [first, late] }))), now, 'what came already changes nothing');
+  const older = withOlder(now, readActivity({ events: [event({ at: at(20) })], truncated: false }));
+  assert.deepEqual([older.events.length, older.truncated, older.nextCursor, older.liveCursor], [6, false, null, CURSOR]);
+  /* What is not what the server writes brings nothing. */
+  for (const text of [undefined, '', '{', '[]', '{"events":{}}', JSON.stringify({ events: [event({ actor: 'alice' })] }), JSON.stringify({ events: Array.from({ length: MAX_EVENTS + 1 }, () => event()) })]) {
+    assert.equal(readFollowed(text), null, String(text).slice(0, 40));
+  }
+  assert.deepEqual(['live', 'connecting', 'off'].map(state => followingView(state).label), ['Live', 'Connecting', 'Not live']);
+  assert.match(followingView('off').sentence, /Read again/, 'a page that is not told says what to do');
+}
+
+/* What a result changed: new and no longer found are said only where the two scans looked at the same things. */
+{
+  const said = change => meaningOf(readActivity({ events: [event({ stage: 'scan', decision: 'allow', reason: 'published', commit: COMMIT, change: { ...CHANGE, ...change } })], truncated: false }).events[0]);
+  assert.equal(said({}), 'The scan finished and its result was published. 6 findings. New since 3f9a1c2: 2. No longer found since 3f9a1c2: 1.');
+  assert.match(said({ findings: 0, added: 0 }), /published\. No findings\. No longer found since 3f9a1c2: 1\.$/, 'only what there is');
+  assert.match(said({ gone: 0 }), /published\. 6 findings\. New since 3f9a1c2: 2\.$/);
+  assert.match(said({ findings: 1, added: 0, gone: 0 }), /1 finding, the same as at 3f9a1c2\.$/);
+  assert.match(said({ since: null, added: 0, gone: 0, alike: false }), /6 findings, in the repository's first result\.$/);
+  assert.match(said({ since: null, added: 0, gone: 0, alike: false, complete: false }), /first result\. Not every file was read\.$/);
+  const unlike = said({ alike: false, complete: false });
+  assert.match(unlike, /6 findings\. Not in the result at 3f9a1c2: 2\. In the result at 3f9a1c2, and not here: 1\. The two scans .*need not be a change in the code\. Not every file was read\.$/);
+  assert.doesNotMatch(unlike, /New since|No longer found/);
+  assert.equal(meaningOf(event({ stage: 'scan', decision: 'allow', reason: 'published' })), 'The scan finished and its result was published.', 'one of before it was kept');
 }
 
 /* An older page joins only the list it was asked under: another filter or a newer read of the same drops it. */

@@ -273,6 +273,7 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   policy_revoked: 'a policy was taken back',
   watches_full: 'as many repositories have them as a workspace may',
   records_full: 'the repository keeps as many records as it may',
+  checks_full: 'the repository\'s records claim as many different checks as they may',
   record_ahead: 'the record says it was observed in the future',
   not_watched: 'it has no automatic scans to pause, resume or turn off',
   not_selected: 'the repository is not selected',
@@ -597,7 +598,7 @@ export function advisoriesText({ begun, ended }: AdvisoryCounts, reason: string)
 export function claimsText({ recalled, restored }: ClaimCounts): string {
   const results = (n: number, one: string, many: string): string => `${n} earlier ${n === 1 ? `result ${one}` : `results ${many}`}`;
   return [
-    recalled ? results(recalled, 'is not to be relied on as it stands: something under it changed.', 'are not to be relied on as they stand: something under them changed.') : null,
+    recalled ? results(recalled, 'can no longer be relied on as it stands.', 'can no longer be relied on as they stand.') : null,
     restored ? results(restored, 'holds again.', 'hold again.') : null
   ].filter(Boolean).join(' ');
 }

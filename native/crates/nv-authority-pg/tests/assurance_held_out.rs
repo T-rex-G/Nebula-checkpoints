@@ -1,13 +1,15 @@
 //! The held-out cases of ADR-127, told to the real store step by step. They
 //! were written from the requirement's words by authors who had not seen this
 //! code, and each answer was given by two judges who worked apart
-//! (`held-out/recall.json` says how). What is counted is what matters to a
-//! reader: a result said to hold that does not, and one recalled that nothing
-//! touched.
+//! (`held-out/recall.json` says how, and `held-out/recall-short.json`). What
+//! is counted is what matters to a reader: a result said to hold that does
+//! not, and one recalled that nothing touched.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 
 use nv_authority_pg::advisories::Feed;
+use nv_authority_pg::assets::Refused;
 use nv_authority_pg::assurance::Record;
 use nv_manifests::advisory::Advisory;
 use serde::Deserialize;
@@ -34,10 +36,12 @@ struct Case {
 
 /// A name of a case as the digest or the commit it stands for.
 fn named(name: &str, length: usize) -> String {
-    let mut hex: String = Sha256::digest(name.as_bytes())
+    let mut hex = Sha256::digest(name.as_bytes())
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
     hex.truncate(length);
     hex
 }
@@ -67,7 +71,6 @@ struct Telling<'a> {
     /// How often the feed was told of, and in which state it is.
     told: i32,
     feed: String,
-    rules: String,
 }
 
 impl Telling<'_> {
@@ -256,13 +259,13 @@ impl Telling<'_> {
         self.feed().await
     }
 
+    /// One that nobody heard of is withdrawn from nothing: the feed is another file that says the same.
     async fn withdraw(&mut self, step: &Value, nth: u32) -> Outcome {
         let one = self.advisories.get_mut(text(step, "withdraw")?);
-        let fields = one
-            .and_then(Value::as_object_mut)
-            .ok_or("an advisory that is there")?;
-        fields.insert("modified".to_owned(), modified(nth).into());
-        fields.insert("withdrawn".to_owned(), modified(nth).into());
+        if let Some(fields) = one.and_then(Value::as_object_mut) {
+            fields.insert("modified".to_owned(), modified(nth).into());
+            fields.insert("withdrawn".to_owned(), modified(nth).into());
+        }
         self.feed().await
     }
 
@@ -270,13 +273,19 @@ impl Telling<'_> {
         let version = step.get("revoke").and_then(Value::as_i64).unwrap_or(1);
         let policy = ("gate", i32::try_from(version)?);
         let (principal, workspace) = (&self.who.principal, &self.who.workspace);
-        self.world
-            .store
-            .revoke_qualification_policy(principal, workspace, policy, "Held out.", CORRELATION)
-            .await
-            .map_err(fail)?
-            .map_err(fail)?;
-        Ok(())
+        let store = &self.world.store;
+        let revoked = store.revoke_qualification_policy(
+            principal,
+            workspace,
+            policy,
+            "Held out.",
+            CORRELATION,
+        );
+        match revoked.await.map_err(fail)? {
+            // A policy that nothing was made under is not taken back.
+            Ok(_) | Err(Refused::Unknown) => Ok(()),
+            Err(refused) => Err(fail(refused)),
+        }
     }
 
     async fn access(&mut self, step: &Value) -> Outcome {
@@ -314,8 +323,7 @@ impl Telling<'_> {
         } else if is("branch") {
             self.branch(text(step, "branch")?).await
         } else if is("rules") {
-            self.rules = named(text(step, "rules")?, 64);
-            Ok(())
+            self.rules(text(step, "rules")?).await
         } else if is("advisory") {
             self.advisory(step, nth).await
         } else if is("withdraw") {
@@ -336,15 +344,21 @@ impl Telling<'_> {
         }
     }
 
-    /// What the plane does within seconds of any change.
+    /// What the plane does within seconds of any change, in two loops of which
+    /// either may come first.
     async fn follow(&mut self) -> Outcome {
-        let store = &self.world.store;
-        store.judge(&self.asset, CORRELATION).await.map_err(fail)?;
-        store
-            .review(&self.asset, Some(&self.rules), CORRELATION)
-            .await
-            .map_err(fail)?;
+        let (store, asset) = (&self.world.store, &self.asset);
+        store.review(asset, CORRELATION).await.map_err(fail)?;
+        store.judge(asset, CORRELATION).await.map_err(fail)?;
+        store.review(asset, CORRELATION).await.map_err(fail)?;
         Ok(())
+    }
+
+    /// Which rules are in force, as a plane that starts with them says it.
+    async fn rules(&mut self, name: &str) -> Outcome {
+        let digest = named(name, 64);
+        let said = self.world.store.rules_in_force("3.0.0", Some(&digest));
+        said.await.map_err(fail)
     }
 
     /// What is said of the newest result of each check, in the judges' three words.
@@ -356,13 +370,14 @@ impl Telling<'_> {
         let claims = assets.iter().flat_map(|one| &one.claims);
         Ok(claims
             .filter_map(|claim| {
-                let word = match claim.state.as_deref()? {
-                    "replaced" => return None,
-                    "current" => "current",
-                    "stale" => "recheck",
+                let word = match claim.state.as_deref() {
+                    None => "unasked",
+                    Some("replaced") => return None,
+                    Some("current") => "current",
+                    Some("stale") => "recheck",
                     // Under way: for what it was recalled for.
-                    "requalifying" if changed(&claim.because) => "recheck",
-                    _ => "unknown",
+                    Some("requalifying") if changed(&claim.because) => "recheck",
+                    Some(_) => "unknown",
                 };
                 Some((claim.key.clone(), word))
             })
@@ -414,8 +429,8 @@ async fn told(
         advisories: BTreeMap::new(),
         told: 0,
         feed: "current".to_owned(),
-        rules: named("R1", 64),
     };
+    telling.rules("R1").await?;
     telling.feed().await?;
     for (nth, step) in (1_u32..).zip(&case.steps) {
         telling
@@ -430,26 +445,33 @@ async fn told(
 /// Every held-out case, each in a workspace of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_held_out_cases_are_said_as_their_judges_say_them() -> Outcome {
-    let held: HeldOut = serde_json::from_str(include_str!("held-out/recall.json"))?;
+    let mut cases = Vec::new();
+    for set in [
+        include_str!("held-out/recall.json"),
+        include_str!("held-out/recall-short.json"),
+    ] {
+        cases.extend(serde_json::from_str::<HeldOut>(set)?.cases);
+    }
+    assert_eq!(cases.len(), 81);
     let mut world = World::new().await?;
-    // By what is said and what was judged.
-    let mut counted: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    // How many results are rightly said so, and each that is not.
+    let mut right: BTreeMap<&str, usize> = BTreeMap::new();
     let mut wrong = Vec::new();
-    for (n, case) in (1_u64..).zip(&held.cases) {
-        let said = told(&mut world, n, case).await?;
+    for (n, case) in (1_u64..).zip(&cases) {
+        let heard = told(&mut world, n, case).await?;
         for (check, truth) in &case.truth {
-            let word = said.get(check).copied().unwrap_or("nothing");
-            let count = counted.entry((word, truth.as_str())).or_default();
-            *count = count.saturating_add(1);
-            if word != truth {
-                wrong.push(format!("{} {check}: said {word}, judged {truth}", case.id));
+            // Of what is not claimed nobody is told that it holds: without any feed there is no claim about advisories.
+            let said = heard.get(check).copied().unwrap_or("unknown");
+            if said == truth {
+                let count = right.entry(said).or_default();
+                *count = count.saturating_add(1);
+            } else {
+                wrong.push(format!("{} {check}: said {said}, judged {truth}", case.id));
             }
         }
     }
-    println!(
-        "held out: {} cases; said, judged and how many: {counted:?}",
-        held.cases.len()
-    );
     assert_eq!(wrong, Vec::<String>::new());
+    let judged = BTreeMap::from([("current", 105), ("recheck", 68), ("unknown", 26)]);
+    assert_eq!(right, judged, "none was passed over");
     world.end().await
 }

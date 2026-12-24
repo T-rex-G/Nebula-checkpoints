@@ -388,7 +388,12 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
         Refused::RecordsFull => (
             StatusCode::CONFLICT,
             "ASSURANCE_RECORDS_LIMIT",
-            "This repository keeps as many qualification records as it may.",
+            "This repository has the 500 qualification records it may ever have. None is taken away for another, so no further build of it can be recorded here.",
+        ),
+        Refused::ChecksFull => (
+            StatusCode::CONFLICT,
+            "ASSURANCE_CHECKS_LIMIT",
+            "The records of this repository claim 200 different checks at most. A check keeps its key from one build to the next: a key with a build's number in it is another check each time.",
         ),
         Refused::RecordAhead => (
             StatusCode::BAD_REQUEST,

@@ -772,7 +772,8 @@ async fn a_commit_is_tried_again_unless_the_reason_is_its_own() -> Outcome {
 
 /// Other rules come into force: what a scan claimed by the ones before is not
 /// relied on, and where its owner has pushes followed, the repository is looked
-/// at now and its commit read again, though it did not move. Paused, it waits.
+/// at as soon as the pause after the last look is over, and its commit read
+/// again, though it did not move. Paused by its owner, it waits.
 #[tokio::test]
 async fn other_rules_have_a_commit_read_again() -> Outcome {
     const BEFORE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -781,7 +782,9 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     let (asset, paused) = (world.asset(0)?, world.asset(1)?);
     world.select(paused).await?;
     let review = async |asset: &str, rules: &str| {
-        let review = world.store.review(asset, Some(rules), CORRELATION).await;
+        let said = world.store.rules_in_force("3.0.0", Some(rules)).await;
+        said.map_err(fail)?;
+        let review = world.store.review(asset, CORRELATION).await;
         let one = review.map_err(fail)?.ok_or("a review that is due")?;
         Ok::<_, Failure>((one.recalled, one.restored))
     };
@@ -798,8 +801,15 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     for asset in [asset, paused] {
         assert_eq!(review(asset, NOW).await?, (1, 0));
     }
+    assert!(world.due(asset).await?.is_none(), "it was just looked at");
+    let next = "SELECT (w.next_look_at = w.not_before)::text FROM nv_asset_watches w WHERE w.asset_id = q.asset";
+    assert_eq!(world.text(next, asset).await?, "true");
+    let over = "UPDATE nv_asset_watches SET not_before = now(), next_look_at = LEAST(next_look_at, now()) WHERE asset_id = $1::uuid AND next_look_at = not_before";
+    for asset in [asset, paused] {
+        world.sql(over, asset).await?;
+    }
     assert!(world.due(paused).await?.is_none(), "it is paused");
-    let due = world.due(asset).await?.ok_or("it is due at once")?;
+    let due = world.due(asset).await?.ok_or("it is due")?;
     let look = world.begin(&due, 2).await?.ok_or("a look reserved")?;
     let offer = Offer {
         ruleset_digest: Some(NOW.to_owned()),
@@ -818,7 +828,8 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
             asset,
         )
         .await?;
-    assert_eq!(review(asset, NOW).await?, (0, 1));
+    // It stands, and does not hold again: this scan says nothing of what it read, so it never passed.
+    assert_eq!(review(asset, NOW).await?, (0, 0));
     assert_eq!(world.text(state, asset).await?, "current");
     // Read by the rules in force, the commit is known again.
     let look = world.look(asset, 3).await?;

@@ -447,9 +447,10 @@ function watchStore() {
 /*
  * Earlier results as the plane keeps them (nv-authority-pg's assurance_view.rs): a build of payments-api was qualified
  * on a runtime, with its core, which rests on something else, and with what is deployed not looked at; a scan claimed
- * for itself. `affect` is an advisory that names the runtime. A record handed in is claimed at once and asked about by
- * the next read, and takes the place of the older result of the same check; a policy taken back recalls what was made
- * under it. Null for an address that is not one of these.
+ * for itself. `affect` is an advisory that names the runtime. As the plane does, it asks about the results a while after
+ * a change and not at once: until `review`, or two reads later, what stood is told as not asked about. A record handed in
+ * takes the place of the older result of the same check; a policy taken back recalls what was made under it. Null for an
+ * address that is not one of these.
  */
 function assuranceStore() {
   const [payments, website] = REPOSITORIES;
@@ -459,6 +460,8 @@ function assuranceStore() {
   let claims = [];
   let advisories = [];
   let minute = 1;
+  /* How many reads until the plane has asked again; none while it has. */
+  let due = 0;
   const change = (claim, state, because, replacedBy = null) => {
     minute += 1;
     const next = { seq: claim.changes.length + 1, at: at(minute), state, because, replacedBy };
@@ -473,6 +476,7 @@ function assuranceStore() {
   ];
   /* Asks about every result again, as the plane does within seconds of a change. */
   const review = () => {
+    due = 0;
     for (const claim of claims.filter(one => one.state !== 'replaced')) {
       const newer = claims.find(one => one !== claim && one.key === claim.key && one.observedAt > claim.observedAt);
       const because = reasons(claim);
@@ -496,6 +500,7 @@ function assuranceStore() {
       restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt)),
       state: null, since: null, because: [], replacedBy: null, changes: []
     })), ...claims];
+    due = 2;
     return { status: 201, body: { recordId: record.recordId, again: false } };
   };
   const parts = () => {
@@ -503,12 +508,13 @@ function assuranceStore() {
     return [...new Map([...all].reverse().map(one => [`${one.layer} ${one.kind} ${one.name}`, one])).values()];
   };
   const told = (assetId, all) => {
-    const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => ({ ...one, changes: all ? one.changes : [] }));
-    return { assetId, fullName: payments.fullName, access: true, reviewedAt: at(minute), claims: shown, parts: parts(), truncated: false };
+    const known = one => (due && one.state === 'current' ? { ...one, state: null, since: null } : one);
+    const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known({ ...one, changes: all ? one.changes : [] }));
+    return { assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), claims: shown, parts: parts(), truncated: false, partsTruncated: false };
   };
   const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
-    assetId: website.assetId, fullName: website.fullName, access: true, reviewedAt: at(1), parts: [], truncated: false,
+    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), parts: [], truncated: false, partsTruncated: false,
     claims: [{
       claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
       outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',
@@ -520,7 +526,8 @@ function assuranceStore() {
     const said = assets => ({ status: 200, body: { feed, assets, advisories, truncated: false } });
     if (where === '/api/code-security/v1/assurance') {
       const answer = said([told(payments.assetId, false), other]);
-      review();
+      if (due === 1) review();
+      else if (due) due -= 1;
       return answer;
     }
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance`) return said([told(payments.assetId, true)]);
@@ -534,15 +541,16 @@ function assuranceStore() {
     }
     if (where === '/api/code-security/v1/assurance/policies/revoke' && method === 'POST') {
       claims.filter(one => one.evidence.record?.policyVersion === body.policyVersion).forEach(one => { one.revoked = true; });
-      review();
+      due = 2;
       return { status: 200, body: { revoked: true, again: false } };
     }
     return null;
   };
   store.affect = () => {
     advisories = [{ id: 'GHSA-synt-hetc-node', aliases: ['CVE-2026-0000001'], severity: 'high', summary: 'Synthetic: a request can end the process', withdrawn: false }];
-    review();
+    due = 9;
   };
+  store.review = review;
   take(qualification('2026-12-18T09:00:00Z', '26.15.0'));
   review();
   return store;

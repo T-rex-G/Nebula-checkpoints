@@ -58,9 +58,13 @@ pub struct Claim<'a> {
     /// Whether the claim is that no advisory names what it rests on. Then an
     /// advisory is what a failure of it says, and one that goes ends it.
     pub of_advisories: bool,
+    /// Whether part of what it is about was not seen when it was made. That is
+    /// then why it could not say, whatever an advisory said beside it.
+    pub unseen: bool,
     pub needs: &'a [Need<'a>],
-    /// The digest of the rules that made it, where the claim names one.
-    pub engine: Option<&'a str>,
+    /// The version of the engine that made it and the digest of its rules, each
+    /// where the claim names it.
+    pub engine: [Option<&'a str>; 2],
     /// The commit it is of, where it is about the head of a branch.
     pub revision: Option<&'a str>,
     /// Until when it is fresh, in microseconds since the epoch.
@@ -87,8 +91,8 @@ pub struct Now<'a> {
     pub at: i64,
     /// Whether the workspace may still read the asset.
     pub access: bool,
-    /// The digest of the rules in force, where it is known.
-    pub engine: Option<&'a str>,
+    /// The version in force and the digest of its rules, each where it is known.
+    pub engine: [Option<&'a str>; 2],
     /// Where the branch is, where it is known.
     pub head: Option<&'a str>,
     /// Whether the policy the check was made under was revoked.
@@ -206,7 +210,8 @@ const fn of(why: Why) -> Because {
 }
 
 /// Whether both are known, and are not the same.
-fn differs(then: Option<&str>, now: Option<&str>) -> bool {
+#[must_use]
+pub fn differs(then: Option<&str>, now: Option<&str>) -> bool {
     then.zip(now).is_some_and(|(then, now)| then != now)
 }
 
@@ -241,7 +246,7 @@ fn by_needs(claim: &Claim<'_>) -> Vec<Because> {
             }
         }
     }
-    if (failed && !certain) || (unsure && !certain && !possible) {
+    if (failed && !certain) || (unsure && !claim.unseen && !certain && !possible) {
         because.push(of(Why::AdvisoryGone));
     }
     because
@@ -250,18 +255,21 @@ fn by_needs(claim: &Claim<'_>) -> Vec<Because> {
 /// What may be said of `claim` now, and every reason, the gravest first.
 #[must_use]
 pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
-    // Silence says something only where somebody listens.
-    let listens = claim.of_advisories
-        || claim
-            .needs
-            .iter()
-            .any(|need| need.watched && need.version.is_some());
+    // A pass alone rests on what no advisory says, and silence says something
+    // only where somebody listens. What failed did, whoever reads the feed since.
+    let watched = |need: &Need<'_>| need.watched && need.version.is_some();
+    let listens =
+        claim.outcome == Outcome::Pass && (claim.of_advisories || claim.needs.iter().any(watched));
+    let mut rules = claim.engine.into_iter().zip(now.engine);
     let mut because = by_needs(claim);
     because.extend(
         [
             (Why::AccessEnded, !now.access),
             (Why::RevisionMoved, differs(claim.revision, now.head)),
-            (Why::EngineChanged, differs(claim.engine, now.engine)),
+            (
+                Why::EngineChanged,
+                rules.any(|(then, now)| differs(then, now)),
+            ),
             (Why::PolicyRevoked, now.revoked),
             (Why::Aged, now.at > claim.fresh_until),
             (Why::SourceMissing, listens && now.source == Source::Missing),

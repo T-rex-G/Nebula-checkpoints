@@ -1,0 +1,355 @@
+{"about": [
+  "The second set of held-out cases of ADR-127, of 24 December 2026, made as the first was (recall.json) by three other authors and judged by two others, who agreed on all 81 results. The first set's cases are long, and in them one reason can hide another: a fault in what is said of an inventory that is not whole was met by one of them and seen by none. So each of these tries one thing. They were fixed before the code was run against them, and are not changed when it disagrees.",
+  "The authors were told one thing more than the first: what the service's own two checks come to when a scan did not see everything."
+],
+"cases": [
+  {"id": "d1", "story": "The whole repository was scanned without a grave finding, and then another scan was asked for that has not finished.",
+   "steps": [
+     {"scan": 6, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.21"]},
+     {"scanning": true}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d2", "story": "A scan of part of the repository saw two grave findings and no packages at all, and afterwards an advisory for lodash was published.",
+   "steps": [
+     {"scan": 8, "commit": "c1", "rules": "R1", "grave": 2, "whole": false, "packages": []},
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d3", "story": "A whole scan saw two packages and no grave finding, and afterwards an advisory was published for a range of versions of one of them.",
+   "steps": [
+     {"scan": 10, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.20", "npm|express|4.19.2"]},
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "d4", "story": "An advisory was fixed in the very version the whole scan then saw, and later the advisory was corrected to a later fixed version.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "pypi|requests", "from": "2.0.0", "to": "2.31.0"},
+     {"scan": 1, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["pypi|requests|2.31.0"]},
+     {"advisory": "ADV-1", "of": "pypi|requests", "from": "2.0.0", "to": "2.32.0"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "d5", "story": "With an advisory for axios already published, part of the repository was scanned and axios 1.6.0 was seen, and then the advisory's range was corrected from 1.7.0 to 1.7.4 at its upper end.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "npm|axios", "from": "1.0.0", "to": "1.7.0"},
+     {"scan": 1, "commit": "c1", "rules": "R1", "grave": 0, "whole": false, "packages": ["npm|axios|1.6.0"]},
+     {"advisory": "ADV-1", "of": "npm|axios", "from": "1.0.0", "to": "1.7.4"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d6", "story": "A whole scan found a package named by the one published advisory, and then that advisory was withdrawn.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "npm|axios", "from": "1.0.0", "to": "1.7.4"},
+     {"scan": 1, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|axios|1.6.0"]},
+     {"withdraw": "ADV-1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "d7", "story": "Two advisories were published for the same package, a whole scan saw that package, and then one of the two advisories was withdrawn.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "cargo|tokio", "from": "1.0.0", "to": "1.38.0"},
+     {"advisory": "ADV-2", "of": "cargo|tokio", "from": "1.20.0", "to": "1.40.0"},
+     {"scan": 1, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["cargo|tokio|1.30.0"]},
+     {"withdraw": "ADV-1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d8", "story": "After a whole scan saw lodash 4.17.20 an advisory was published with 4.17.21 as the fixed version, and then it was corrected to give 4.17.20 as the fixed version.",
+   "steps": [
+     {"scan": 12, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.20"]},
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"},
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.20"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d9", "story": "Only part of the repository was scanned, without a grave finding, and afterwards an advisory was published for a package that part contained.",
+   "steps": [
+     {"scan": 9, "commit": "c1", "rules": "R1", "grave": 0, "whole": false, "packages": ["pypi|django|4.2.0"]},
+     {"advisory": "ADV-1", "of": "pypi|django", "from": "4.0.0", "to": "4.2.8"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "d10", "story": "A whole scan saw that the repository uses no packages, and since then nobody has read the feed of advisories.",
+   "steps": [
+     {"scan": 20, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": []},
+     {"feed": "unread"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d11", "story": "A whole scan had one grave finding and saw one package that no advisory named, and since then the feed has become more than a week old.",
+   "steps": [
+     {"scan": 20, "commit": "c1", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|express|4.19.2"]},
+     {"feed": "old"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "unknown"}},
+  {"id": "d12", "story": "There never was a feed of advisories, and the whole repository was scanned without a grave finding and with one package seen.",
+   "steps": [
+     {"feed": "missing"},
+     {"scan": 2, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["go|golang.org/x/net|0.20.0"]}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "unknown"}},
+  {"id": "d13", "story": "A whole scan found a package named by a published advisory, and since then nobody has read the feed.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "go|golang.org/x/net", "from": "0.1.0", "to": "0.23.0"},
+     {"scan": 1, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["go|golang.org/x/net|0.20.0"]},
+     {"feed": "unread"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d14", "story": "A whole scan of commit c1 had one grave finding, and then the branch moved on to commit c2.",
+   "steps": [
+     {"scan": 7, "commit": "c1", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|express|4.19.2"]},
+     {"branch": "c2"}
+   ],
+   "truth": {"scan.code": "recheck", "scan.dependencies": "recheck"}},
+  {"id": "d15", "story": "Commit c1 was scanned as a whole, the branch moved to commit c2, and then the branch was set back to commit c1.",
+   "steps": [
+     {"scan": 7, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|express|4.19.2"]},
+     {"branch": "c2"},
+     {"branch": "c1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d16", "story": "The whole repository was scanned by rules R1 without a grave finding, and then rules R2 were put in force.",
+   "steps": [
+     {"scan": 7, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|express|4.19.2"]},
+     {"rules": "R2"}
+   ],
+   "truth": {"scan.code": "recheck", "scan.dependencies": "recheck"}},
+  {"id": "d17", "story": "Rules R2 were put in force, a scan by them of two hours ago came in, and after it came in an older scan of the same commit made thirty hours ago by rules R1.",
+   "steps": [
+     {"rules": "R2"},
+     {"scan": 2, "commit": "c1", "rules": "R2", "grave": 0, "whole": true, "packages": ["npm|express|4.19.2"]},
+     {"scan": 30, "commit": "c1", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|express|4.19.2"]}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "d18", "story": "After a scan of commit c1 with lodash 4.17.20 an advisory for lodash was published, the branch moved to commit c2, and c2 was scanned as a whole with lodash 4.17.21.",
+   "steps": [
+     {"scan": 48, "commit": "c1", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|lodash|4.17.20"]},
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"},
+     {"branch": "c2"},
+     {"scan": 1, "commit": "c2", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.21"]}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "e1", "story": "A build was checked with a failing outcome, and a later look at the build saw express at another version.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|express|4.19.0"], "checks": {"header-handling": ["fail", 30, "installed|npm|express"]}},
+     {"record": 5, "parts": ["installed|npm|express|4.21.0"], "checks": {}}
+   ],
+   "truth": {"header-handling": "recheck"}},
+  {"id": "e2", "story": "A build was checked about six weeks ago, and five hours ago somebody saw the same part at the same version without checking anything.",
+   "steps": [
+     {"record": 1000, "parts": ["installed|npm|fastify|4.28.0"], "checks": {"load-test": ["pass", 30, "installed|npm|fastify"]}},
+     {"record": 5, "parts": ["installed|npm|fastify|4.28.0"], "checks": {}}
+   ],
+   "truth": {"load-test": "recheck"}},
+  {"id": "e3", "story": "A build was checked five hours ago, and afterwards a sighting from three days ago was handed in that shows zod at another version.",
+   "steps": [
+     {"record": 5, "parts": ["installed|npm|zod|3.23.8"], "checks": {"input-validation": ["pass", 30, "installed|npm|zod"]}},
+     {"record": 72, "parts": ["installed|npm|zod|3.22.4"], "checks": {}}
+   ],
+   "truth": {"input-validation": "current"}},
+  {"id": "e4", "story": "Two checks were made of one build, each resting on a part of its own, and a later sighting shows both parts, one of them at another version.",
+   "steps": [
+     {"record": 96, "parts": ["installed|pypi|jinja2|3.1.3", "installed|pypi|sqlalchemy|2.0.30"], "checks": {"template-escaping": ["pass", 30, "installed|pypi|jinja2"], "query-binding": ["pass", 30, "installed|pypi|sqlalchemy"]}},
+     {"record": 6, "parts": ["installed|pypi|jinja2|3.1.4", "installed|pypi|sqlalchemy|2.0.30"], "checks": {}}
+   ],
+   "truth": {"query-binding": "current", "template-escaping": "recheck"}},
+  {"id": "e5", "story": "A check was made of the installed vite, and later the manifest was seen to declare another version while the installed one was seen as before.",
+   "steps": [
+     {"record": 72, "parts": ["declared|npm|vite|5.4.0", "installed|npm|vite|5.4.0"], "checks": {"bundle-review": ["pass", 30, "installed|npm|vite"]}},
+     {"record": 5, "parts": ["declared|npm|vite|5.4.2", "installed|npm|vite|5.4.0"], "checks": {}}
+   ],
+   "truth": {"bundle-review": "current"}},
+  {"id": "e6", "story": "After a check had passed, an advisory came whose range is introduced at the very version that is installed.",
+   "steps": [
+     {"record": 48, "parts": ["installed|npm|undici|6.6.0"], "checks": {"proxy-review": ["pass", 30, "installed|npm|undici"]}},
+     {"advisory": "ADV-6", "of": "npm|undici", "from": "6.6.0", "to": "6.11.1"}
+   ],
+   "truth": {"proxy-review": "recheck"}},
+  {"id": "e7", "story": "After a check had passed, an advisory came whose range is fixed in the very version that is installed.",
+   "steps": [
+     {"record": 48, "parts": ["installed|npm|undici|6.11.1"], "checks": {"proxy-review": ["pass", 30, "installed|npm|undici"]}},
+     {"advisory": "ADV-7", "of": "npm|undici", "from": "6.0.0", "to": "6.11.1"}
+   ],
+   "truth": {"proxy-review": "current"}},
+  {"id": "e8", "story": "A check passed on a Go module at 0.9.0, and then an advisory came for the versions from 0.2.0 up to 0.17.0.",
+   "steps": [
+     {"record": 48, "parts": ["installed|go|golang.org/x/net|0.9.0"], "checks": {"http2-limits": ["pass", 30, "installed|go|golang.org/x/net"]}},
+     {"advisory": "ADV-8", "of": "go|golang.org/x/net", "from": "0.2.0", "to": "0.17.0"}
+   ],
+   "truth": {"http2-limits": "recheck"}},
+  {"id": "e9", "story": "An advisory for pillow was heard of first, and then a record of a build from three days ago was handed in.",
+   "steps": [
+     {"advisory": "ADV-9", "of": "pypi|pillow", "from": "10.0.0", "to": "10.3.0"},
+     {"record": 72, "parts": ["installed|pypi|pillow|10.2.0"], "checks": {"image-parsing": ["pass", 30, "installed|pypi|pillow"]}}
+   ],
+   "truth": {"image-parsing": "recheck"}},
+  {"id": "e10", "story": "A check passed on the npm package redis, and then an advisory came for the PyPI package redis.",
+   "steps": [
+     {"record": 48, "parts": ["installed|npm|redis|4.5.1"], "checks": {"cache-isolation": ["pass", 30, "installed|npm|redis"]}},
+     {"advisory": "ADV-10", "of": "pypi|redis", "from": "4.0.0", "to": "4.5.4"}
+   ],
+   "truth": {"cache-isolation": "current"}},
+  {"id": "e11", "story": "A record names a passed check of the running image; the image that was built was looked at, and the one that runs was not.",
+   "steps": [
+     {"record": 24, "parts": ["resolved|image|api|1.8.0", "deployed|image|api|-"], "checks": {"runtime-hardening": ["pass", 30, "deployed|image|api"]}}
+   ],
+   "truth": {"runtime-hardening": "unknown"}},
+  {"id": "e12", "story": "A check of an installed package failed, and in the same record nobody had looked at the running image.",
+   "steps": [
+     {"record": 24, "parts": ["installed|pypi|requests|2.32.3", "deployed|image|worker|-"], "checks": {"tls-verification": ["fail", 30, "installed|pypi|requests"]}}
+   ],
+   "truth": {"tls-verification": "current"}},
+  {"id": "e13", "story": "A check came out undecided, and then an advisory came for a range that holds the installed version of the crate.",
+   "steps": [
+     {"record": 72, "parts": ["installed|cargo|tokio|1.38.0"], "checks": {"cancellation-safety": ["unknown", 30, "installed|cargo|tokio"]}},
+     {"advisory": "ADV-13", "of": "cargo|tokio", "from": "1.30.0", "to": "1.38.2"}
+   ],
+   "truth": {"cancellation-safety": "recheck"}},
+  {"id": "e14", "story": "A check of the toolchain came out undecided, and since then nobody has read the feed of advisories.",
+   "steps": [
+     {"record": 72, "parts": ["installed|toolchain|node|26.15.0"], "checks": {"reproducible-build": ["unknown", 30, "installed|toolchain|node"]}},
+     {"feed": "unread"}
+   ],
+   "truth": {"reproducible-build": "current"}},
+  {"id": "e15", "story": "A result from five hours ago was handed in first, and then a result of the same check from about six weeks ago.",
+   "steps": [
+     {"record": 5, "parts": ["installed|npm|helmet|7.1.0"], "checks": {"security-headers": ["pass", 30, "installed|npm|helmet"]}},
+     {"record": 1000, "parts": ["installed|npm|helmet|7.1.0"], "checks": {"security-headers": ["pass", 30, "installed|npm|helmet"]}}
+   ],
+   "truth": {"security-headers": "current"}},
+  {"id": "e16", "story": "A check passed three days ago, and five hours ago the same check was made of a build with a newer pg and failed.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|pg|8.11.0"], "checks": {"connection-encryption": ["pass", 30, "installed|npm|pg"]}},
+     {"record": 5, "parts": ["installed|npm|pg|8.12.0"], "checks": {"connection-encryption": ["fail", 30, "installed|npm|pg"]}}
+   ],
+   "truth": {"connection-encryption": "current"}},
+  {"id": "e17", "story": "A record was handed in, an advisory for lodash came, and then the very same record was handed in a second time.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|lodash|4.17.20"], "checks": {"object-merging": ["pass", 30, "installed|npm|lodash"]}},
+     {"advisory": "ADV-17", "of": "npm|lodash", "from": "4.0.0", "to": "4.17.21"},
+     {"record": 72, "parts": ["installed|npm|lodash|4.17.20"], "checks": {"object-merging": ["pass", 30, "installed|npm|lodash"]}}
+   ],
+   "truth": {"object-merging": "recheck"}},
+  {"id": "e18", "story": "A check failed under the first version of the policy, and then the owner took that version back.",
+   "steps": [
+     {"record": 48, "parts": ["resolved|source|billing|2.3.0"], "checks": {"access-review": ["fail", 30, "resolved|source|billing"]}},
+     {"revoke": 1}
+   ],
+   "truth": {"access-review": "recheck"}},
+  {"id": "f1", "story": "A build was checked, an advisory was published for one of its packages, and the publisher then withdrew that advisory.",
+   "steps": [
+     {"record": 72, "parts": ["installed|pypi|requests|2.31.0"], "checks": {"unit.tests": ["pass", 30, "installed|pypi|requests"]}},
+     {"advisory": "ADV-1", "of": "pypi|requests", "from": "2.0.0", "to": "2.32.0"},
+     {"withdraw": "ADV-1"}
+   ],
+   "truth": {"unit.tests": "current"}},
+  {"id": "f2", "story": "An advisory for a package was known, the service scanned the whole branch that uses the package, and the advisory was then withdrawn.",
+   "steps": [
+     {"advisory": "ADV-1", "of": "npm|lodash", "from": "4.17.0", "to": "4.17.21"},
+     {"scan": 5, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.20"]},
+     {"withdraw": "ADV-1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "recheck"}},
+  {"id": "f3", "story": "After a build was checked, one advisory was published for its package, and a withdrawal came in for an advisory id nobody had heard of.",
+   "steps": [
+     {"record": 48, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"advisory": "ADV-1", "of": "npm|node", "from": "26.0.0", "to": "26.15.1"},
+     {"withdraw": "ADV-2"}
+   ],
+   "truth": {"unit.tests": "recheck"}},
+  {"id": "f4", "story": "A build failed a check, access to the repository ended, and access was later restored.",
+   "steps": [
+     {"record": 60, "parts": ["installed|cargo|serde|1.0.200"], "checks": {"licence.review": ["fail", 30, "installed|cargo|serde"]}},
+     {"access": "ended"},
+     {"access": "restored"}
+   ],
+   "truth": {"licence.review": "current"}},
+  {"id": "f5", "story": "Access to the repository ended after a build was checked, an advisory for its package was published in the meantime, and access was then restored.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"access": "ended"},
+     {"advisory": "ADV-1", "of": "npm|node", "from": "26.0.0", "to": "26.15.1"},
+     {"access": "restored"}
+   ],
+   "truth": {"unit.tests": "recheck"}},
+  {"id": "f6", "story": "Two packages of a build were checked, an advisory was published for one of them, and the feed then went unread for a while before it was read again.",
+   "steps": [
+     {"record": 96, "parts": ["installed|npm|node|26.15.0", "installed|npm|lodash|4.17.21"], "checks": {"node.tests": ["pass", 30, "installed|npm|node"], "lodash.tests": ["pass", 30, "installed|npm|lodash"]}},
+     {"advisory": "ADV-1", "of": "npm|node", "from": "26.0.0", "to": "26.15.1"},
+     {"feed": "unread"},
+     {"feed": "current"}
+   ],
+   "truth": {"lodash.tests": "current", "node.tests": "recheck"}},
+  {"id": "f7", "story": "The feed went unread after a build was checked, and when it was read again what it held was more than a week old.",
+   "steps": [
+     {"record": 48, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"feed": "unread"},
+     {"feed": "old"}
+   ],
+   "truth": {"unit.tests": "unknown"}},
+  {"id": "f8", "story": "In a workspace that never had an advisory feed, a build was handed in with one check of its toolchain and one check of an npm package.",
+   "steps": [
+     {"feed": "missing"},
+     {"record": 24, "parts": ["installed|toolchain|go|1.26.0", "installed|npm|lodash|4.17.21"], "checks": {"compile": ["pass", 30, "installed|toolchain|go"], "lodash.tests": ["pass", 30, "installed|npm|lodash"]}}
+   ],
+   "truth": {"compile": "current", "lodash.tests": "unknown"}},
+  {"id": "f9", "story": "The service scanned the whole branch and found one grave finding, other rules were put in force, and then the first rules were put back.",
+   "steps": [
+     {"scan": 10, "commit": "c1", "rules": "R1", "grave": 1, "whole": true, "packages": ["npm|lodash|4.17.21"]},
+     {"rules": "R2"},
+     {"rules": "R1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "f10", "story": "The service scanned the whole branch, the branch moved to another commit, and then it was put back at the commit that was scanned.",
+   "steps": [
+     {"scan": 8, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.21"]},
+     {"branch": "c2"},
+     {"branch": "c1"}
+   ],
+   "truth": {"scan.code": "current", "scan.dependencies": "current"}},
+  {"id": "f11", "story": "The service scanned the branch at one commit and later at the next, and then the branch was put back at the first commit.",
+   "steps": [
+     {"scan": 20, "commit": "c1", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.21"]},
+     {"scan": 5, "commit": "c2", "rules": "R1", "grave": 0, "whole": true, "packages": ["npm|lodash|4.17.21"]},
+     {"branch": "c1"}
+   ],
+   "truth": {"scan.code": "recheck", "scan.dependencies": "recheck"}},
+  {"id": "f12", "story": "Two packages of a build were checked, a later build had other versions of both, and the newest build has the first version of node again and still the other version of lodash.",
+   "steps": [
+     {"record": 96, "parts": ["installed|npm|node|26.15.0", "installed|npm|lodash|4.17.20"], "checks": {"node.tests": ["pass", 30, "installed|npm|node"], "lodash.tests": ["pass", 30, "installed|npm|lodash"]}},
+     {"record": 48, "parts": ["installed|npm|node|26.15.1", "installed|npm|lodash|4.17.21"], "checks": {}},
+     {"record": 24, "parts": ["installed|npm|node|26.15.0", "installed|npm|lodash|4.17.21"], "checks": {}}
+   ],
+   "truth": {"lodash.tests": "recheck", "node.tests": "current"}},
+  {"id": "f13", "story": "A build was checked with one version of node, a build of twelve hours ago was seen with another, and a record of two days ago with the first version was handed in last.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"record": 12, "parts": ["installed|npm|node|26.15.1"], "checks": {}},
+     {"record": 48, "parts": ["installed|npm|node|26.15.0"], "checks": {}}
+   ],
+   "truth": {"unit.tests": "recheck"}},
+  {"id": "f14", "story": "Two checks were made under the first policy, that policy was taken back, and a newer record under the second policy repeats one of the two checks.",
+   "steps": [
+     {"record": 72, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"], "licence.review": ["pass", 30, "installed|npm|node"]}},
+     {"revoke": 1},
+     {"record": 6, "policy": 2, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}}
+   ],
+   "truth": {"licence.review": "recheck", "unit.tests": "current"}},
+  {"id": "f15", "story": "The same check was made three days ago under policy 2 and six hours ago under policy 1, and then policy 1 was taken back.",
+   "steps": [
+     {"record": 72, "policy": 2, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"record": 6, "parts": ["installed|npm|node|26.15.0"], "checks": {"unit.tests": ["pass", 30, "installed|npm|node"]}},
+     {"revoke": 1}
+   ],
+   "truth": {"unit.tests": "recheck"}},
+  {"id": "f16", "story": "A build was checked under policy 2, and the owner then took back policy 1, under which no record had been made.",
+   "steps": [
+     {"record": 30, "policy": 2, "parts": ["installed|pypi|requests|2.32.0"], "checks": {"unit.tests": ["pass", 30, "installed|pypi|requests"]}},
+     {"revoke": 1}
+   ],
+   "truth": {"unit.tests": "current"}},
+  {"id": "f17", "story": "A check that may be relied on for thirty days was made 719 hours ago.",
+   "steps": [
+     {"record": 719, "parts": ["installed|toolchain|go|1.26.0"], "checks": {"compile": ["pass", 30, "installed|toolchain|go"]}}
+   ],
+   "truth": {"compile": "current"}},
+  {"id": "f18", "story": "A check that may be relied on for seven days was made 169 hours ago, and the very same record was handed in a second time.",
+   "steps": [
+     {"record": 169, "parts": ["installed|toolchain|go|1.26.0"], "checks": {"compile": ["pass", 7, "installed|toolchain|go"]}},
+     {"record": 169, "parts": ["installed|toolchain|go|1.26.0"], "checks": {"compile": ["pass", 7, "installed|toolchain|go"]}}
+   ],
+   "truth": {"compile": "recheck"}}
+]}

@@ -314,8 +314,8 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
 /* A repository's earlier results asked about again: how many, and where to see why. What each came to is not said to have changed. */
 {
   const asked = (claims, more = {}) => readActivity({ events: [event({ stage: 'assurance', actor: 'service', reason: 'claims_changed', claims, ...more })], truncated: false })?.events[0];
-  assert.equal(meaningOf(asked({ recalled: 1, restored: 2 })), '1 earlier result is not to be relied on as it stands: something under it changed. 2 earlier results hold again.');
-  assert.equal(meaningOf(asked({ recalled: 2, restored: 0 })), '2 earlier results are not to be relied on as they stand: something under them changed.');
+  assert.equal(meaningOf(asked({ recalled: 1, restored: 2 })), '1 earlier result can no longer be relied on as it stands. 2 earlier results hold again.');
+  assert.equal(meaningOf(asked({ recalled: 2, restored: 0 })), '2 earlier results can no longer be relied on as they stand.');
   assert.equal(meaningOf(asked({ recalled: 0, restored: 1 })), '1 earlier result holds again.');
   assert.deepEqual(eventLink(asked({ recalled: 1, restored: 0 })), { to: `/workspace/security/code/assurance?repo=${ASSET}`, text: 'See what still holds' });
   assert.deepEqual(eventLink(asked(null, { reason: 'policy_revoked', actor: 'you', assetId: null, fullName: null })), { to: '/workspace/security/code/assurance', text: 'See what still holds' });

@@ -4379,6 +4379,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             include_str!("../src/head.rs"),
             include_str!("../src/repo_watch.rs"),
             include_str!("../src/relationships.rs"),
+            include_str!("../src/assurance.rs"),
         ])
     );
 

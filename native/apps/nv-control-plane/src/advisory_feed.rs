@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nv_authority_pg::StoreError;
@@ -20,6 +21,7 @@ use nv_github::codec;
 use nv_manifests::advisory::{Advisory, instant};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Notify;
 
 use crate::mint_correlation_id;
 
@@ -92,14 +94,16 @@ pub struct Round {
     pub more: bool,
 }
 
-/// Looks at the file and judges what is due for as long as it is let run. A
-/// round of judging ends where the next look is due, however many are left.
-pub async fn run(store: AssetStore, path: PathBuf) {
+/// Looks at the file and judges what is due for as long as it is let run, and
+/// tells `first` once it has looked. A round of judging ends where the next
+/// look is due, however many are left.
+pub async fn run(store: AssetStore, path: PathBuf, first: Arc<Notify>) {
     let (mut seen, mut looked) = (Seen::default(), None::<Instant>);
     loop {
         if looked.is_none_or(|at| at.elapsed() >= LOOK) {
             looked = Some(Instant::now());
             look(&store, &path, &mut seen).await;
+            first.notify_one();
         }
         if !judge(&store, &mut seen).await.more {
             tokio::time::sleep(EVERY).await;

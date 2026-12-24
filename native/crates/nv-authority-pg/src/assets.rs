@@ -204,6 +204,11 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT_UPDATE,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_assurance_rules",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
         // The operator's feed of advisories, which is nobody's in particular,
         // and what it says of each repository (057, advisories.rs).
         TableGrant {
@@ -340,6 +345,9 @@ pub enum Refused {
     /// The repository keeps as many qualification records as it may
     /// ([`crate::assurance::RECORDS_PER_ASSET`]).
     RecordsFull,
+    /// The repository's records claim as many different checks as they may
+    /// ([`crate::assurance::CHECKS_PER_ASSET`]).
+    ChecksFull,
     /// A qualification record says that it was observed in the future.
     RecordAhead,
     /// A site operation the site's own rules refuse (`nv_authority::site`).
@@ -366,6 +374,7 @@ impl Refused {
             Self::NotWatched => "not_watched",
             Self::WatchesFull => "watches_full",
             Self::RecordsFull => "records_full",
+            Self::ChecksFull => "checks_full",
             Self::RecordAhead => "record_ahead",
             Self::Site(refusal) => refusal.reason(),
         }

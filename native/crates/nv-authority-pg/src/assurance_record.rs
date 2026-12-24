@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use nv_authority::assurance::Outcome;
 use nv_authority::clock::rfc3339_micros;
+use nv_manifests::name_key;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,6 +27,9 @@ const MOST_CLAIMS: usize = 50;
 const MOST_NEEDS: usize = 50;
 /// How long a claim may say that it is fresh.
 const FRESH_DAYS: std::ops::RangeInclusive<i32> = 1..=365;
+/// The first moment a record may have been observed at, in microseconds since
+/// the epoch: 1 January 2020. What is before is a clock that was never set.
+const EARLIEST: i64 = 1_577_836_800_000_000;
 /// What this service claims of its own scans begins so; no record's claim does.
 pub(crate) const OWN: &str = "scan.";
 
@@ -99,7 +103,8 @@ pub struct Record {
     pub name: String,
     pub revision: String,
     pub artifact: Option<String>,
-    pub observed_at: String,
+    /// In microseconds since the epoch.
+    pub observed_at: i64,
     pub policy: Policy,
     pub components: Vec<Component>,
     pub claims: Vec<Claimed>,
@@ -171,6 +176,9 @@ impl Record {
         }
         let unreadable = "record_unreadable";
         let read = Document::deserialize(document).map_err(|_| unreadable)?;
+        let observed_at = rfc3339_micros(&read.observed_at)
+            .filter(|at| *at >= EARLIEST)
+            .ok_or(unreadable)?;
         let sound = read.schema == SCHEMA
             && said(&read.name, 120)
             && is_hex(&read.revision, &[40, 64])
@@ -179,7 +187,6 @@ impl Record {
                     .strip_prefix("sha256:")
                     .is_some_and(|hex| is_hex(hex, &[64]))
             })
-            && rfc3339_micros(&read.observed_at).is_some()
             && is_name(&read.policy.id, b".-", 64)
             && (1..=1_000_000).contains(&read.policy.version)
             && (1..=MOST_COMPONENTS).contains(&read.components.len())
@@ -199,9 +206,15 @@ impl Record {
                 name: one.name.clone(),
             })
             .collect();
+        // One part is there once, however it is spelt.
+        let parts: HashSet<_> = read
+            .components
+            .iter()
+            .map(|one| (&one.layer, &one.kind, name_key(&one.kind, &one.name)))
+            .collect();
         let keys: HashSet<&str> = read.claims.iter().map(|one| one.key.as_str()).collect();
         let once = |one: &Claimed| one.rests_on.iter().collect::<HashSet<_>>().len();
-        if named.len() < read.components.len()
+        if parts.len() < read.components.len()
             || keys.len() < read.claims.len()
             || read.claims.iter().any(|one| once(one) < one.rests_on.len())
         {
@@ -215,7 +228,7 @@ impl Record {
             name: read.name,
             revision: read.revision,
             artifact: read.artifact,
-            observed_at: read.observed_at,
+            observed_at,
             policy: read.policy,
             components: read.components,
             claims: read.claims,
@@ -276,6 +289,8 @@ mod tests {
             ("/revision", json!("main")),
             ("/artifact", json!("latest")),
             ("/observedAt", json!("yesterday")),
+            ("/observedAt", json!("0000-01-01T00:00:00Z")),
+            ("/observedAt", json!("2019-12-31T23:59:59Z")),
             ("/policy/id", json!("Release gate")),
             ("/policy/version", json!(0)),
             ("/components", json!([])),
@@ -317,6 +332,21 @@ mod tests {
             with("/claims/0/restsOn", json!([node, node])).map(|_| ()),
             Err("record_repeats")
         );
+        // One part twice, spelt another way the second time.
+        let part = |name: &str| json!({ "layer": "installed", "kind": "pypi", "name": name, "version": "6.0", "foundIn": "a list" });
+        let of = json!([{ "layer": "installed", "kind": "pypi", "name": "Py_YAML" }]);
+        for (other, said) in [("py.yaml", Err("record_repeats")), ("yaml", Ok(()))] {
+            let mut document = whole();
+            for (place, value) in [
+                ("/components", json!([part("Py_YAML"), part(other)])),
+                ("/claims/0/restsOn", of.clone()),
+            ] {
+                if let Some(at) = document.pointer_mut(place) {
+                    *at = value;
+                }
+            }
+            assert_eq!(Record::read(&document).map(|_| ()), said, "{other}");
+        }
         let mut document = whole();
         if let Some(claims) = document
             .pointer_mut("/claims")

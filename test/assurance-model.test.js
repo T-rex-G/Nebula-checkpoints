@@ -22,10 +22,11 @@ const claim = (more = {}) => ({
 });
 const reason = (why, more = {}) => ({ why, ...more });
 const NAMED = Object.freeze({ id: 'GHSA-node', aliases: ['CVE-2026-1'], severity: 'high', summary: 'Synthetic.', withdrawn: false });
-const answer = (claims, more = {}) => ({
-  feed: null, truncated: false, advisories: [NAMED],
-  assets: [{ assetId: ASSET, fullName: 'octo/payments', access: true, reviewedAt: '2026-12-21T11:00:05Z', claims, parts: [part('installed', '26.15.0'), part('deployed', null)], truncated: false }], ...more
+const repository = (claims, more = {}) => ({
+  assetId: ASSET, fullName: 'octo/payments', access: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
+  truncated: false, partsTruncated: false, ...more
 });
+const answer = (claims, more = {}) => ({ feed: null, truncated: false, advisories: [NAMED], assets: [repository(claims)], ...more });
 const read = (...claims) => {
   const got = model.readAssurance(answer(claims));
   assert(got, 'the plane writes this');
@@ -43,6 +44,10 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   ];
   for (const more of wrong) assert.equal(model.readAssurance(answer([claim(), claim(more)])), null, JSON.stringify(more));
   for (const more of [{ truncated: 'no' }, { feed: 'none' }, { advisories: [{ id: 'x' }] }, { assets: null }]) assert.equal(model.readAssurance(answer([], more)), null, JSON.stringify(more));
+  for (const more of [{ asked: undefined }, { asked: 1 }, { truncated: null }, { partsTruncated: undefined }, { access: 'yes' }]) assert.equal(model.readAssurance(answer([], { assets: [repository([], more)] })), null, JSON.stringify(more));
+  /* A result that is said to stand while the service says it has not asked is no answer. */
+  assert.equal(model.readAssurance(answer([], { assets: [repository([claim()], { asked: false })] })), null);
+  assert(model.readAssurance(answer([], { assets: [repository([claim({ state: null, since: null })], { asked: false })] })));
   for (const body of [null, [], 'x']) assert.equal(model.readAssurance(body), null);
   assert.deepEqual(model.readTaken({ recordId: 'r', again: false }), { again: false });
   assert.equal(model.readTaken({ recordId: 'r' }), null);
@@ -62,7 +67,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     }
   }
   assert.deepEqual(['pass current', 'fail current', 'unknown current', 'pass stale', 'pass requalifying', 'pass unknown', 'pass null', 'fail replaced'].map(key => seen.get(key)),
-    ['Holds', 'Failed', 'Could not say', 'To check again', 'Being checked again', 'Not known', 'Not asked yet', 'Replaced by a newer check']);
+    ['Holds', 'Failed', 'Could not say', 'To check again', 'Being checked again', 'Not known', 'Being asked about', 'Replaced by a newer check']);
   assert.equal(model.cameText(read(claim())[0], when), 'It passed on 2026-12-21, at commit aaaaaaa, by node 26.15.0.');
 }
 
@@ -93,6 +98,9 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     assert.doesNotMatch(model.nextStep(ofRecord, ASSET).text, /undefined|null/);
     assert.doesNotMatch(model.reasonText(ofRecord.because[0], ofRecord, when), /undefined|null/, why);
   }
+  /* A feed that cannot be read now says why, and not that nobody reads it. */
+  const [broken] = read(claim({ state: 'unknown', because: [reason('source_unread', { problem: 'feed_unreadable' })] }));
+  assert.match(model.reasonText(broken.because[0], broken, when), /as it is now cannot be read: its file is not in the form.*is not known\.$/);
   const unfixed = read(claim({ state: 'stale', because: [{ ...AFFECTED, fixed: null }] }))[0];
   assert.match(model.reasonText(unfixed.because[0], unfixed, when), /No fixed version is known here\.$/);
   assert.match(model.nextStep(unfixed, ASSET).text, /a version of node that is not named/);
@@ -114,9 +122,17 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const unsure = claim({ claimId: 'c4', key: 'd', title: 'D', state: 'unknown', because: [reason('not_observed', { layer: 'deployed', kind: 'npm', name: 'node' })] });
   const gone = claim({ claimId: 'c5', key: 'b', title: 'B', state: 'replaced', because: [AFFECTED], replacedBy: 'c2' });
   const all = read(claim(), failed, unsure, stale, gone);
-  assert.deepEqual(model.tally(all), { holds: 1, failed: 1, again: 1, unknown: 1, all: 4 });
+  assert.deepEqual(model.tally(all), { holds: 1, failed: 1, again: 1, unasked: 0, unknown: 1, all: 4 });
   assert.deepEqual(model.inOrder(all).map(one => one.claimId), ['c2', 'c3', 'c4', 'c1']);
-  const verdict = (...claims) => model.tallyVerdict(model.tally(read(...claims))).label;
+  const verdictOf = (claims, more = {}) => model.tallyVerdict(model.readAssurance(answer([], { assets: [repository(claims, more)] })).assets[0]);
+  const verdict = (...claims) => verdictOf(claims).label;
+  /* Nothing good is said of a repository that was not asked about, or of which not all is here; what is wrong already is said all the same. */
+  const waiting = claim({ state: null, since: null });
+  assert.equal(verdictOf([waiting], { asked: false }).label, 'Being asked about');
+  assert.equal(verdictOf([], { asked: false }).label, 'Being asked about');
+  assert.equal(verdictOf([waiting, stale], { asked: false }).label, '1 to check again');
+  assert.equal(verdictOf([claim()], { truncated: true }).label, '1 holds, not all are listed');
+  for (const more of [{ asked: false }, { truncated: true }]) assert.notEqual(verdictOf(more.asked === false ? [waiting] : [claim()], more).look.tone, 'good', JSON.stringify(more));
   assert.equal(verdict(claim(), failed, unsure, stale), '1 to check again');
   assert.equal(verdict(claim(), failed, unsure), '1 failed');
   assert.equal(verdict(claim(), unsure), '1 not known');
@@ -124,6 +140,19 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(verdict(claim()), 'It holds');
   assert.equal(verdict(), 'Nothing checked');
   assert.equal(verdict(claim({ outcome: 'unknown' })), '1 not known', 'a check that could not say is not one that holds');
+}
+
+/* The page asks again while something is about to be known, and says so where the service has not been able to ask for minutes. */
+{
+  const [asset] = model.readAssurance(answer([claim()])).assets;
+  const late = { ...asset, asked: false };
+  const at = seconds => Date.parse(asset.reviewedAt) + seconds * 1000;
+  assert.equal(model.overdueText(asset, at(9999), when), null, 'nothing is late that was asked about');
+  assert.equal(model.overdueText(late, at(299), when), null, 'seconds are no delay');
+  assert.match(model.overdueText(late, at(301), when), /last asked about, on 2026-12-21, .*none is said to hold\.$/);
+  assert.equal(model.overdueText({ ...late, reviewedAt: null }, at(9999), when), null, 'a first result was never asked about, and is no change');
+  const open = (claims, more) => model.isOpen(repository(claims, more));
+  assert.deepEqual([open([claim()]), open([claim()], { asked: false }), open([claim({ state: null })]), open([claim({ state: 'requalifying', because: [AFFECTED] })])], [false, true, true, true]);
 }
 
 /* The build in four layers, never one for another: a layer nobody named is not stated, and one nobody looked at is not observed. */

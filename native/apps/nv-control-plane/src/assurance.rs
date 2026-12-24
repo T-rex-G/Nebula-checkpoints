@@ -10,9 +10,12 @@
 //! The loop asks the database every few seconds which repositories' facts are
 //! other than when their claims were last asked about, and asks again of those
 //! alone. It reads nothing else and asks nobody: an advisory comes by the
-//! operator's file (ADR-125), a commit by a scan, a build by its record.
+//! operator's file (ADR-125), a commit by a scan, a build by its record. What
+//! could not be asked again is not said to stand meanwhile: the store sees to
+//! that when it is read, whether this loop runs or not.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -27,40 +30,67 @@ use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{LONGEST, Record};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{Notify, Semaphore};
 
 use crate::advisory_feed::EVERY;
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
 use crate::mint_correlation_id;
-use crate::scans::{PREFIX, STANDING_BYTES};
+use crate::scans::{ENGINE_VERSION, PREFIX, STANDING_BYTES};
 
-/// How long a repository that could not be asked about is left before it is tried again.
+/// How long a repository that could not be asked about is left before it is
+/// tried again: a minute, twice as long each time after, and about an hour at
+/// the most.
 const AGAIN: Duration = Duration::from_secs(60);
+const DOUBLED_AT_MOST: u32 = 6;
 /// How many repositories are asked for at once.
 const AT_ONCE: i64 = 100;
+/// The longest that the first round waits for the first look at the feed.
+const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// The longest reason a policy is taken back for.
 const LONGEST_REASON: usize = 500;
+/// How many answers are read at once, which is fewer than the store has
+/// connections, and how long a caller waits for a place among them.
+static READS: Semaphore = Semaphore::const_new(2);
+const PATIENT: Duration = Duration::from_secs(2);
 
-/// The repositories that could not be asked about, and when.
-pub type Failed = HashMap<String, Instant>;
+/// The repositories that could not be asked about: when last, and how often in a row.
+pub type Failed = HashMap<String, (Instant, u32)>;
 
-/// Asks about what is due for as long as it is let run.
-pub async fn run(assets: Assets) {
+fn left_for(times: u32) -> Duration {
+    AGAIN.saturating_mul(2_u32.pow(times.saturating_sub(1).min(DOUBLED_AT_MOST)))
+}
+
+/// Asks about what is due for as long as it is let run. Where the deployment
+/// has a feed, `looked` tells of the first look at it: before that it has not
+/// been read for as long as the plane was down, and every claim that listens to
+/// it would be recalled for nothing.
+pub async fn run(assets: Assets, looked: Option<Arc<Notify>>) {
+    if let Some(looked) = looked {
+        let _ = tokio::time::timeout(FIRST_LOOK, looked.notified()).await;
+    }
+    let pin = assets.ruleset_pin.as_deref();
+    while let Err(error) = assets.store.rules_in_force(ENGINE_VERSION, pin).await {
+        tracing::warn!(?error, "the rules in force could not be written down");
+        tokio::time::sleep(EVERY).await;
+    }
     let mut failed = Failed::new();
     loop {
-        if !round(&assets.store, assets.ruleset_pin.as_deref(), &mut failed).await {
+        if !round(&assets.store, &mut failed).await {
             tokio::time::sleep(EVERY).await;
         }
     }
 }
 
-/// Asks about every repository that is due, `engine` being the digest of the
-/// rules in force, and says whether more are due already. One that cannot be
-/// is left for a while, and holds up no other.
-pub async fn round(store: &AssetStore, engine: Option<&str>, failed: &mut Failed) -> bool {
-    failed.retain(|_, at| at.elapsed() < AGAIN);
-    let left = i64::try_from(failed.len()).unwrap_or(i64::MAX);
-    let most = AT_ONCE.saturating_add(left);
-    let due = match store.to_review(engine, most).await {
+/// Asks about every repository that is due, and says whether more are due
+/// already. One that cannot be is left for a while, and holds up no other.
+pub async fn round(store: &AssetStore, failed: &mut Failed) -> bool {
+    failed.retain(|_, (at, times)| at.elapsed() < left_for(*times).saturating_mul(2));
+    let aside = failed
+        .iter()
+        .filter(|(_, (at, times))| at.elapsed() < left_for(*times))
+        .map(|(asset, _)| asset.clone())
+        .collect();
+    let due = match store.to_review(aside, AT_ONCE).await {
         Ok(due) => due,
         Err(error) => {
             tracing::warn!(
@@ -73,12 +103,10 @@ pub async fn round(store: &AssetStore, engine: Option<&str>, failed: &mut Failed
     let listed = i64::try_from(due.len()).unwrap_or(i64::MAX);
     let mut asked = false;
     for asset in due {
-        if failed.contains_key(&asset) {
-            continue;
-        }
-        match store.review(&asset, engine, &mint_correlation_id()).await {
+        match store.review(&asset, &mint_correlation_id()).await {
             Ok(Some(one)) => {
                 asked = true;
+                failed.remove(&asset);
                 let (recalled, restored) = (one.recalled, one.restored);
                 if recalled > 0 || restored > 0 {
                     tracing::info!(
@@ -100,11 +128,12 @@ pub async fn round(store: &AssetStore, engine: Option<&str>, failed: &mut Failed
                     asset,
                     "a repository's claims could not be asked about"
                 );
-                failed.insert(asset, Instant::now());
+                let times = failed.get(&asset).map_or(0, |(_, times)| *times);
+                failed.insert(asset, (Instant::now(), times.saturating_add(1)));
             }
         }
     }
-    listed >= most && asked
+    listed >= AT_ONCE && asked
 }
 
 /// What the workspace, or one repository of it, may rely on.
@@ -117,6 +146,9 @@ async fn told(assets: &Assets, headers: &HeaderMap, asset_id: Option<&str>) -> R
     if asset_id.is_some_and(|id| !is_lower_uuid(id)) {
         return refused(Refused::Unknown, &correlation);
     }
+    let Ok(Ok(_place)) = tokio::time::timeout(PATIENT, READS.acquire()).await else {
+        return unavailable(&correlation);
+    };
     let read = assets
         .store
         .assurance(&who.principal, &who.workspace, asset_id);

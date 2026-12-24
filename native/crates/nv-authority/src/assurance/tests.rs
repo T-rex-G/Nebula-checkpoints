@@ -25,8 +25,9 @@ const fn claim<'a>(outcome: Outcome, needs: &'a [Need<'a>]) -> Claim<'a> {
     Claim {
         outcome,
         of_advisories: false,
+        unseen: false,
         needs,
-        engine: Some("e1"),
+        engine: [Some("3.0.0"), Some("e1")],
         revision: Some("r1"),
         fresh_until: 30 * DAY,
     }
@@ -35,7 +36,7 @@ const fn claim<'a>(outcome: Outcome, needs: &'a [Need<'a>]) -> Claim<'a> {
 const NOW: Now<'static> = Now {
     at: DAY,
     access: true,
-    engine: Some("e1"),
+    engine: [Some("3.0.0"), Some("e1")],
     head: Some("r1"),
     revoked: false,
     source: Source::Current,
@@ -118,7 +119,16 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
         (
             "other rules",
             Now {
-                engine: Some("e2"),
+                engine: [Some("3.0.0"), Some("e2")],
+                ..NOW
+            },
+            State::Stale,
+            vec![Why::EngineChanged],
+        ),
+        (
+            "another engine, of whose rules nobody says which they are",
+            Now {
+                engine: [Some("3.0.1"), None],
                 ..NOW
             },
             State::Stale,
@@ -220,7 +230,7 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
         (
             "what is not known now is no change",
             Now {
-                engine: None,
+                engine: [None, None],
                 head: None,
                 ..NOW
             },
@@ -288,6 +298,18 @@ fn a_claim_about_advisories_ends_with_what_it_said() {
             "{outcome:?} {needs:?}"
         );
     }
+    // Not all of it was seen: that is why it could not say, and no advisory that is not there is gone.
+    for (needs, state, why) in [
+        (&none, State::Current, vec![]),
+        (&maybe, State::Current, vec![]),
+        (&one, State::Stale, vec![Why::AdvisoryAffects]),
+    ] {
+        let part = Claim {
+            unseen: true,
+            ..about(Outcome::Unknown, needs)
+        };
+        assert_eq!(said(&part, &NOW), (state, why), "in part: {needs:?}");
+    }
     // It rests on the source even where it names no package at all.
     let missing = Now {
         source: Source::Missing,
@@ -297,6 +319,19 @@ fn a_claim_about_advisories_ends_with_what_it_said() {
         said(&about(Outcome::Pass, &[]), &missing),
         (State::Unknown, vec![Why::SourceMissing])
     );
+    // What failed, or could not say, does not rest on silence: nobody reads the feed, and it is still so.
+    for (outcome, needs) in [
+        (Outcome::Fail, &one),
+        (Outcome::Unknown, &maybe),
+        (Outcome::Unknown, &one),
+    ] {
+        let stale = said(&about(outcome, needs), &NOW);
+        assert_eq!(said(&about(outcome, needs), &missing), stale, "{outcome:?}");
+        assert_eq!(
+            said(&claim(outcome, &[RUNTIME]), &missing),
+            (State::Current, vec![])
+        );
+    }
 }
 
 #[test]
@@ -346,7 +381,7 @@ proptest! {
             .map(|(version, since, watched, named)| Need { version: version.as_deref(), since: since.as_deref(), watched: *watched, named })
             .collect();
         let claim = Claim { of_advisories: about, ..claim(outcome, &read) };
-        let now = Now { at: at.saturating_mul(DAY), access, engine: engine.as_deref(), head: head.as_deref(), revoked, source, checking };
+        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), revoked, source, checking };
         let (state, because) = stand(&claim, &now);
         prop_assert_eq!(state == State::Current, because.is_empty());
         prop_assert!(because.is_sorted());

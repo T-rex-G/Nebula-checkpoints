@@ -107,11 +107,12 @@ const PROBLEMS: Readonly<Record<string, string>> = Object.freeze({
   feed_ahead: 'it is dated in the future',
   feed_older: 'it is dated no later than the one taken last'
 });
+/* What is wrong with the feed's file, by the service's own word for it. */
+export const problemText = (problem: string): string => PROBLEMS[problem] ?? problem.replaceAll('_', ' ');
 /* Why the file as it is now was not taken, and what that leaves; null where nothing is wrong. */
 export function feedProblem(feed: Feed): string | null {
   if (!feed.problem) return null;
-  const why = PROBLEMS[feed.problem] ?? feed.problem.replaceAll('_', ' ');
-  return `The feed as it is now was not taken: ${why}. ${feed.asOf ? 'What is said here is by the one taken last.' : 'Nothing has been judged by it yet.'}`;
+  return `The feed as it is now was not taken: ${problemText(feed.problem)}. ${feed.asOf ? 'What is said here is by the one taken last.' : 'Nothing has been judged by it yet.'}`;
 }
 
 /* How many advisories name a version of a repository for certain, and how many more may: each once, however many versions it names. */

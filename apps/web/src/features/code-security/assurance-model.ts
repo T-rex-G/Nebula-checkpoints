@@ -3,11 +3,12 @@
  * (nv-authority-pg's assurance_view.rs), and put into words. Two things are never mixed: what a check came to, which
  * does not change, and what may be said of it now. A pass that something recalled is said to have passed then, and to be
  * checked again; it is never shown as a pass. What nobody observed is said to be not observed, and what an advisory
- * names is said to be named, not to be reachable.
+ * names is said to be named, not to be reachable. Nor is anything called complete that the service cut short, or said to
+ * hold that it has not asked about since something changed.
  */
 import { ASSETS_PAGE, INTEGRATIONS_PAGE } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { readFeed } from './known-model.ts';
+import { problemText, readFeed } from './known-model.ts';
 import type { Feed } from './known-model.ts';
 
 export const ASSURANCE_PATH = '/api/code-security/v1/assurance';
@@ -33,6 +34,8 @@ type Why = (typeof WHYS)[number];
 export interface Reason {
   readonly why: Why; readonly layer: Layer | null; readonly kind: string | null; readonly name: string | null;
   readonly then: string | null; readonly now: string | null; readonly advisory: string | null; readonly fixed: string | null;
+  /* What keeps the feed's file from being read. */
+  readonly problem: string | null;
 }
 /* One part of a build at the version it was seen at; none where nobody observed it, and then `foundIn` says why. */
 export interface Part {
@@ -48,13 +51,17 @@ export interface Claim {
   readonly claimId: string; readonly key: string; readonly title: string; readonly scope: string; readonly outcome: Outcome; readonly revision: string;
   readonly engine: string; readonly engineVersion: string | null; readonly engineDigest: string | null; readonly observedAt: string; readonly freshUntil: string;
   readonly scanId: string | null; readonly record: QualificationRecord | null; readonly restsOn: readonly Part[];
-  /* Null before the service first asked whether it stands. */
+  /* Null before the service first asked whether it stands, and while something has changed that it has not asked about yet. */
   readonly state: State | null; readonly since: string | null; readonly because: readonly Reason[]; readonly replacedBy: string | null;
   readonly changes: readonly ClaimChange[];
 }
 export interface AssuredRepository {
-  readonly assetId: string; readonly fullName: string; readonly access: boolean; readonly reviewedAt: string | null;
-  readonly claims: readonly Claim[]; readonly parts: readonly Part[]; readonly truncated: boolean;
+  readonly assetId: string; readonly fullName: string; readonly access: boolean;
+  /* Whether its results were asked about with everything as it is now, and when they last were. */
+  readonly asked: boolean; readonly reviewedAt: string | null;
+  readonly claims: readonly Claim[]; readonly parts: readonly Part[];
+  /* Whether more was claimed of it than is told, and whether it has more parts. */
+  readonly truncated: boolean; readonly partsTruncated: boolean;
 }
 export interface NamedAdvisory { readonly id: string; readonly aliases: readonly string[]; readonly severity: string | null; readonly summary: string; readonly withdrawn: boolean }
 export interface Assurance {
@@ -78,10 +85,10 @@ const every = <T>(value: unknown, read: (one: unknown) => T | undefined): readon
 
 function readReason(one: unknown): Reason | undefined {
   if (!isRecord(one)) return undefined;
-  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null } = one;
+  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, problem = null } = one;
   if (!oneOf(WHYS, why) || !(layer === null || oneOf(LAYERS, layer))) return undefined;
-  if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed)) return undefined;
-  return { why, layer, kind, name, then, now, advisory, fixed };
+  if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed) || !textOrNull(problem)) return undefined;
+  return { why, layer, kind, name, then, now, advisory, fixed, problem };
 }
 
 function readPart(one: unknown): Part | undefined {
@@ -128,11 +135,14 @@ function readClaim(one: unknown): Claim | undefined {
 
 function readAsset(one: unknown): AssuredRepository | undefined {
   if (!isRecord(one)) return undefined;
-  const { assetId, fullName, access, reviewedAt, truncated } = one;
+  const { assetId, fullName, access, asked, reviewedAt, truncated, partsTruncated } = one;
   const claims = every(one.claims, readClaim);
   const parts = every(one.parts, readPart);
-  if (!isText(assetId) || !isText(fullName) || !isBool(access) || !textOrNull(reviewedAt) || !isBool(truncated) || !claims || !parts) return undefined;
-  return { assetId, fullName, access, reviewedAt, claims, parts, truncated };
+  if (!isText(assetId) || !isText(fullName) || !isBool(access) || !isBool(asked) || !textOrNull(reviewedAt) || !isBool(truncated) || !isBool(partsTruncated)) return undefined;
+  if (!claims || !parts) return undefined;
+  /* Where not everything was asked about, nothing stands, or the answer is not one. */
+  if (!asked && claims.some(claim => claim.state === 'current')) return undefined;
+  return { assetId, fullName, access, asked, reviewedAt, claims, parts, truncated, partsTruncated };
 }
 
 function readNamed(one: unknown): NamedAdvisory | undefined {
@@ -170,7 +180,7 @@ const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.f
   unknown: { label: 'Not known', look: look('warning', 'dash') },
   replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
 });
-const UNASKED: Verdict = Object.freeze({ label: 'Not asked yet', look: look('pending', 'ring') });
+const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
 
 export function verdictOf({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): Verdict {
   if (state === null) return UNASKED;
@@ -219,7 +229,9 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
   not_observed: (reason, claim) => `Nobody observed ${partOf(reason)}.${observedNote(reason, claim)}`,
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
-  source_unread: () => `The feed of advisories is not read any more, ${NOBODY_SAYS}.`,
+  source_unread: ({ problem }) => (problem
+    ? `The feed of advisories as it is now cannot be read: ${problemText(problem)}. Whether one in it names what this rests on is not known.`
+    : `The feed of advisories is not read any more, ${NOBODY_SAYS}.`),
   source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.'
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
@@ -266,25 +278,39 @@ export const NAMED_NOT_REACHED = 'An advisory names a version. Whether the fault
 
 /* ---- A repository at a glance ----------------------------------------------------- */
 
-export interface Tally { readonly holds: number; readonly failed: number; readonly again: number; readonly unknown: number; readonly all: number }
+export interface Tally { readonly holds: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
 export function tally(claims: readonly Claim[]): Tally {
   const newest = claims.filter(one => one.state !== 'replaced');
   const count = (is: (one: Claim) => boolean): number => newest.filter(is).length;
   const counted = {
     holds: count(holds),
     failed: count(one => one.state === 'current' && one.outcome === 'fail'),
-    again: count(one => one.state === 'stale' || one.state === 'requalifying')
+    again: count(one => one.state === 'stale' || one.state === 'requalifying'),
+    unasked: count(one => one.state === null)
   };
-  return { ...counted, unknown: newest.length - counted.holds - counted.failed - counted.again, all: newest.length };
+  return { ...counted, unknown: newest.length - counted.holds - counted.failed - counted.again - counted.unasked, all: newest.length };
 }
 
-export function tallyVerdict({ holds: held, failed, again, unknown, all }: Tally): Verdict {
-  if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
+/* The gravest of it first, and that all is well only where all of it is here and was asked about. */
+export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'truncated'>): Verdict {
+  const { holds: held, failed, again, unasked, unknown, all } = tally(claims);
   if (again) return { label: `${again} to check again`, look: look('serious', 'alert') };
   if (failed) return { label: `${failed} failed`, look: look('critical', 'cross') };
+  if (unasked || !asked) return UNASKED;
+  if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
   if (unknown) return { label: `${unknown} not known`, look: look('warning', 'dash') };
+  if (truncated) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}, not all are listed`, look: look('warning', 'dash') };
   return { label: held === 1 ? 'It holds' : `All ${held} hold`, look: look('good', 'check') };
 }
+
+/* The service asks again within seconds. For longer than this it could not, and that is said. */
+const OVERDUE_MS = 300_000;
+export function overdueText({ asked, reviewedAt }: Pick<AssuredRepository, 'asked' | 'reviewedAt'>, now: number, when: When): string | null {
+  if (asked || !reviewedAt || now - Date.parse(reviewedAt) < OVERDUE_MS) return null;
+  return `Something has changed since these results were last asked about, on ${when(reviewedAt)}, and the service has not been able to ask about them again. Until it has, none is said to hold.`;
+}
+/* Whether the page asks again by itself for a while: something is about to be known. */
+export const isOpen = ({ asked, claims }: AssuredRepository): boolean => !asked || claims.some(one => one.state === null || one.state === 'requalifying');
 
 /* The order they are read in: what asks for something first, and by name within that. */
 const URGENCY: readonly ((claim: Claim) => boolean)[] = Object.freeze([

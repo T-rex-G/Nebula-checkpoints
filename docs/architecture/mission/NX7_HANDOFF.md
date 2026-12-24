@@ -150,7 +150,7 @@ Site Guard, BrutJS.
 
 ## Our own incident, as Recall's first real scenario
 
-Recall says which earlier results a change makes doubtful. So far it has met only cases its own
+Recall says which earlier results a change makes doubtful. In NX-6 it met only cases its own
 author invented (NX6 §7). This one happened, to us, and its truth was settled by others.
 
 | When (UTC) | What was known | What our gates said |
@@ -178,8 +178,21 @@ vulnerable Node, and no payload is kept.
    installed, reachable and exploited are five questions.
 7. *Without any model* the answer is the same.
 
-What exists already: the daily question and its matrix ([SELF_AUDIT](../../operations/SELF_AUDIT.md)),
-which is prepared and not active. What is missing: a record of what is deployed, and events kept.
+What existed before: the daily question and its matrix ([SELF_AUDIT](../../operations/SELF_AUDIT.md)),
+which is prepared and not active.
+
+**What there is of it since 24 December**, on a branch and never deployed (ADR-127). A build's record
+keeps the four facts apart, and `scripts/qualification-record.js` writes one of this repository. The
+slice takes it through points 1 to 3 and 5 to 7 with real processes, on an advisory made for it, which
+is not Node's own. Of point 4 there is all but the last sentence: a feed that is missing, old or not
+read is said so, and none is asked first about a version known to be affected, so a feed that has
+simply left the advisory out says nothing. Whoever keeps the feed answers for that. On 27 held-out cases
+with 118 results, written and judged by others than the code's author, every answer was the judges':
+nothing was said to hold that did not, and nothing recalled that no change had touched
+(`tests/assurance_held_out.rs`). Authors and judges were model agents, and the question was put in words by
+whoever wrote the code: it is not yet the measure of a stranger.
+
+What is missing: a record of what is deployed that somebody other than the owner makes.
 
 ## Register of 23 December 2026
 
@@ -277,7 +290,8 @@ In the order that looks useful. None is promised.
    from the agent that asks.
 3. Instructions kept apart from content, and memory with provenance and quarantine.
 4. Limits on cost and resources that no score overrides.
-5. Security Assurance Recall on live results, from the signals NX-6 records.
+5. Security Assurance Recall on live results (proposed, a first slice: ADR-127). After it: a collector of
+   what is deployed, and records of builds made by the pipeline that built them.
 6. Carried over from NX-6: scans started by a schedule or a push (proposed: the section above);
    restore from a preview;
    snapshots of tags; organization installations; approvals and a merge gate; signed exports and

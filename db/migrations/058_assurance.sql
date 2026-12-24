@@ -8,7 +8,7 @@
 -- evidence, and what it rested on, which nothing changes; and whether it still
 -- stands, with every reason and every change of that kept.
 --
--- Additive: eight tables, their indexes and policies, and two columns of the
+-- Additive: nine tables, their indexes and policies, and two columns of the
 -- audit. No row or earlier object changes.
 
 -- 1. A qualification record: what the owner of a repository says was checked of
@@ -52,11 +52,16 @@ CREATE TABLE nv_assurance_components (
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 256),
   version text CHECK (length(version) BETWEEN 1 AND 160),
   found_in text NOT NULL CHECK (length(found_in) BETWEEN 1 AND 200),
+  -- One part however a record spells it, as the inventories have their packages (`name_key`): no letter case,
+  -- and for PyPI its separators are one.
+  part text NOT NULL GENERATED ALWAYS AS (
+    CASE WHEN kind = 'pypi' THEN regexp_replace(lower(name COLLATE "C"), '[-_.]+', '-', 'g') ELSE lower(name COLLATE "C") END) STORED,
   PRIMARY KEY (record_id, layer, kind, name),
+  UNIQUE (record_id, layer, kind, part),
   FOREIGN KEY (record_id, asset_id, workspace_id) REFERENCES nv_assurance_records(record_id, asset_id, workspace_id) ON DELETE CASCADE
 );
 -- The newest version of one part, whichever record saw it.
-CREATE INDEX nv_assurance_components_part_idx ON nv_assurance_components(asset_id, layer, kind, name) WHERE version IS NOT NULL;
+CREATE INDEX nv_assurance_components_part_idx ON nv_assurance_components(asset_id, layer, kind, part);
 
 -- 3. A claim: one thing that was checked, what it came to, and by what. Its
 -- evidence is a record above or a scan of this service, and never both. `key`
@@ -105,6 +110,7 @@ CREATE TABLE nv_assurance_needs (
   FOREIGN KEY (claim_id) REFERENCES nv_assurance_claims(claim_id) ON DELETE CASCADE,
   FOREIGN KEY (record_id, layer, kind, name) REFERENCES nv_assurance_components(record_id, layer, kind, name) ON DELETE CASCADE
 );
+CREATE INDEX nv_assurance_needs_part_idx ON nv_assurance_needs(record_id, layer, kind, name);
 
 -- 5. Whether a claim stands, as it was last decided, with every reason, the
 -- gravest first. One that a newer claim of its key took the place of keeps the
@@ -122,6 +128,7 @@ CREATE TABLE nv_assurance_standings (
   CHECK (state = 'replaced' OR replaced_by IS NULL)
 );
 CREATE INDEX nv_assurance_standings_asset_idx ON nv_assurance_standings(workspace_id, asset_id);
+CREATE INDEX nv_assurance_standings_newer_idx ON nv_assurance_standings(replaced_by) WHERE replaced_by IS NOT NULL;
 
 -- 6. Each change of that, numbered for its claim, with the reasons it had then.
 -- It is added to and never changed: the last of a claim's is its standing.
@@ -138,11 +145,13 @@ CREATE TABLE nv_assurance_changes (
   FOREIGN KEY (claim_id, asset_id, workspace_id) REFERENCES nv_assurance_claims(claim_id, asset_id, workspace_id) ON DELETE CASCADE
 );
 CREATE INDEX nv_assurance_changes_asset_idx ON nv_assurance_changes(workspace_id, asset_id, at DESC);
+CREATE INDEX nv_assurance_changes_newer_idx ON nv_assurance_changes(replaced_by) WHERE replaced_by IS NOT NULL;
 
 -- 7. What an asset's claims were last asked about with: every fact outside them
 -- that can change the answer, as one text. Where it is the same, and no claim
--- has aged since, the answer is too, and nobody asks. `aged_at` is when the
--- first of its claims stops being fresh.
+-- has aged since, the answer is too, and nobody asks. Where it is another, the
+-- answer is of before: nobody is told that a claim stands until it was asked
+-- about again. `aged_at` is when the first of its claims stops being fresh.
 CREATE TABLE nv_assurance_reviews (
   asset_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
@@ -165,14 +174,27 @@ CREATE TABLE nv_assurance_revocations (
   PRIMARY KEY (workspace_id, policy_id, policy_version)
 );
 
+-- 9. The rules this deployment holds its own scans to, as the plane that
+-- started last says them: the engine's version, and the digest of its rules
+-- where the deployment names one. It is one row for every plane, so that two of
+-- them never answer against each other. A plane that names no digest leaves the
+-- one that is there, for as long as the version is the same.
+CREATE TABLE nv_assurance_rules (
+  rules boolean PRIMARY KEY DEFAULT true CHECK (rules),
+  engine_version text NOT NULL CHECK (length(engine_version) BETWEEN 1 AND 80),
+  ruleset_digest text CHECK (ruleset_digest ~ '^[0-9a-f]{64}$'),
+  said_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
 -- A review that changed something is recorded as every other change is, with how
--- many claims stand no longer and how many stand again.
+-- many results that stood do no more, and how many passes stand again.
 ALTER TABLE nv_asset_audit
   ADD COLUMN claims_recalled integer CHECK (claims_recalled >= 0),
   ADD COLUMN claims_restored integer CHECK (claims_restored >= 0);
 
--- Who may read them is asked once per statement, as 054 has it; who may write
--- them is asked for each row.
+-- The rules are the deployment's and nobody's in particular. Who may read the
+-- rest is asked once per statement, as 054 has it; who may write it is asked
+-- for each row.
 ALTER TABLE nv_assurance_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_assurance_components ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_assurance_claims ENABLE ROW LEVEL SECURITY;
@@ -215,9 +237,9 @@ CREATE POLICY nv_assurance_revocations_scope ON nv_assurance_revocations
   WITH CHECK (nv_asset_scope(workspace_id));
 
 -- The native writer's role holds SELECT and INSERT on the records, components,
--- claims, needs, changes and revocations, and UPDATE besides on the standings
--- and the reviews alone (role-grants.ts): what was claimed, and what became of
--- it, is added to and never rewritten. Run its statements after this file and
+-- claims, needs, changes and revocations, and UPDATE besides on the standings,
+-- the reviews and the rules alone (role-grants.ts): what was claimed, and what
+-- became of it, is added to and never rewritten. Run its statements after this file and
 -- before the plane starts, or the plane refuses to. The runtime role holds
 -- nothing on them.
 --

@@ -1,9 +1,14 @@
 //! What was claimed of a workspace's repositories, read for its owner (ADR-127):
 //! each claim as it was made, on what evidence and resting on what, beside
 //! whether it stands now, why, and what became of it.
+//!
+//! Whether a claim stands is kept as it was last decided. Where anything it
+//! was decided from is another by now, for a second or because it could not be
+//! decided again, a claim that stood is read as one that nobody asked about.
 
 use std::collections::{HashMap, HashSet};
 
+use nv_authority::assurance::State;
 use nv_manifests::advisory;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -11,13 +16,23 @@ use sqlx::postgres::PgRow;
 
 use crate::advisories::feed_now;
 use crate::assets::Refused;
-use crate::assurance::{Assurance, Assured, Change, ClaimView, Evidence, Named, Part, RecordView};
+use crate::assurance::{
+    Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, Named, Part, RecordView,
+    facts,
+};
 
-/// The most repositories, and the most claims of each, that one read tells of.
+/// The most repositories that one read tells of.
 const MOST_ASSETS: i64 = 50;
-const MOST_CLAIMS: i64 = 200;
-/// The most changes of one claim that are told, the latest first.
-const MOST_CHANGES: i64 = 50;
+/// The most claims of each: more than can stand, which are the checks its
+/// records may claim and the two of its scans, so what is left out is only
+/// ever what another took the place of.
+const MOST_CLAIMS: i64 = CHECKS_PER_ASSET + 50;
+/// The most parts of each that are told, by name.
+const MOST_PARTS: i64 = 200;
+/// The most changes of one claim that are told, the latest first, and the most
+/// bytes of reasons that all of them hold.
+const MOST_CHANGES: i64 = 20;
+const MOST_BYTES: i64 = 1 << 20;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
@@ -95,7 +110,7 @@ async fn claims(
                   o.scan_id::text AS scan_id, o.record_id::text AS record_id, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
                   to_char(p.submitted_at AT TIME ZONE 'UTC', {TIME}) AS submitted_at, p.submitted_by = $2::uuid AS by_you,
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
-                  row_number() OVER (PARTITION BY o.asset_id ORDER BY o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
+                  row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
              FROM nv_assurance_claims o
              LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
              LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
@@ -148,12 +163,17 @@ async fn changes(
     claims: &[&str],
 ) -> Result<HashMap<String, Vec<Change>>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT claim_id::text AS claim_id, seq, to_char(at AT TIME ZONE 'UTC', {TIME}) AS at, state, because::text AS because, replaced_by::text AS replaced_by
-           FROM (SELECT h.*, row_number() OVER (PARTITION BY h.claim_id ORDER BY h.seq DESC) AS place FROM nv_assurance_changes h WHERE h.claim_id = ANY($1::uuid[])) told
-          WHERE place <= $2 ORDER BY claim_id, seq DESC"
+        "SELECT claim_id::text AS claim_id, seq, to_char(at AT TIME ZONE 'UTC', {TIME}) AS at, state, because, replaced_by::text AS replaced_by
+           FROM (SELECT last.*, sum(octet_length(last.because)) OVER (ORDER BY last.at DESC, last.claim_id, last.seq DESC) AS bytes
+                   FROM (SELECT h.claim_id, h.seq, h.at, h.state, h.because::text AS because, h.replaced_by,
+                                row_number() OVER (PARTITION BY h.claim_id ORDER BY h.seq DESC) AS place
+                           FROM nv_assurance_changes h WHERE h.claim_id = ANY($1::uuid[])) last
+                  WHERE last.place <= $2) told
+          WHERE bytes <= $3 ORDER BY claim_id, seq DESC"
     )))
     .bind(claims)
     .bind(MOST_CHANGES)
+    .bind(MOST_BYTES)
     .fetch_all(&mut *c)
     .await?;
     let mut by_claim: HashMap<String, Vec<Change>> = HashMap::new();
@@ -180,14 +200,18 @@ async fn parts(
     assets: &[String],
 ) -> Result<HashMap<String, Vec<Part>>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT ON (o.asset_id, o.kind, o.name, o.layer) o.asset_id::text AS asset_id, o.layer, o.kind, o.name, o.version, o.found_in,
-                to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
-           FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id)
-          WHERE o.workspace_id = $1::uuid AND o.asset_id = ANY($2::uuid[])
-          ORDER BY o.asset_id, o.kind, o.name, o.layer, o.version IS NULL, p.observed_at DESC, p.submitted_at DESC, p.record_id"
+        "SELECT * FROM (
+           SELECT seen.*, row_number() OVER (PARTITION BY asset_id ORDER BY kind, part, layer) AS place FROM (
+             SELECT DISTINCT ON (o.asset_id, o.kind, o.part, o.layer) o.asset_id::text AS asset_id, o.layer, o.kind, o.part, o.name, o.version, o.found_in,
+                    to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
+               FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
+              WHERE o.workspace_id = $1::uuid AND o.asset_id = ANY($2::uuid[])
+              ORDER BY o.asset_id, o.kind, o.part, o.layer, o.version IS NULL, p.observed_at DESC, p.digest) seen) told
+          WHERE place <= $3 ORDER BY asset_id, place"
     )))
     .bind(workspace)
     .bind(assets)
+    .bind(MOST_PARTS.saturating_add(1))
     .fetch_all(&mut *c)
     .await?;
     let mut by_asset: HashMap<String, Vec<Part>> = HashMap::new();
@@ -233,18 +257,55 @@ async fn named(
     .collect()
 }
 
+/// Those of these repositories whose claims were not asked about with
+/// everything as it is now.
+async fn overdue(
+    c: &mut sqlx::PgConnection,
+    assets: &[String],
+) -> Result<HashSet<String>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(facts()))
+        .bind(assets)
+        .fetch_all(&mut *c)
+        .await?
+        .iter()
+        .filter_map(|row| match row.try_get("asked") {
+            Ok(true) => None,
+            Ok(false) => Some(row.try_get("asset_id")),
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
+}
+
+/// A claim that stood when it was last asked about, which was before something changed.
+fn unasked(mut claim: ClaimView) -> ClaimView {
+    if claim.state.as_deref() == Some(State::Current.code()) {
+        claim.state = None;
+        claim.since = None;
+    }
+    claim
+}
+
+/// The first `most` of `rows`, and whether there were more.
+fn first<T>(mut rows: Vec<T>, most: i64) -> (Vec<T>, bool) {
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
+    let more = rows.len() > most;
+    rows.truncate(most);
+    (rows, more)
+}
+
 pub(crate) async fn read(
     c: &mut sqlx::PgConnection,
     [workspace, principal]: [&str; 2],
     asset: Option<&str>,
 ) -> Result<Result<Assurance, Refused>, sqlx::Error> {
-    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at,
                 EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()) AS access
            FROM nv_asset_repositories r LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = COALESCE($2::uuid, r.asset_id)
             AND ($2 IS NOT NULL OR EXISTS (SELECT 1 FROM nv_assurance_claims o WHERE o.asset_id = r.asset_id)
-                 OR EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id))
+                 OR EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id)
+                 OR EXISTS (SELECT 1 FROM nv_code_scans s WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'))
           ORDER BY 4 DESC, r.full_name, r.asset_id LIMIT $3"
     )))
     .bind(workspace)
@@ -255,8 +316,7 @@ pub(crate) async fn read(
     if asset.is_some() && rows.is_empty() {
         return Ok(Err(Refused::Unknown));
     }
-    let truncated = i64::try_from(rows.len()).unwrap_or(i64::MAX) > MOST_ASSETS;
-    rows.truncate(usize::try_from(MOST_ASSETS).unwrap_or(usize::MAX));
+    let (rows, truncated) = first(rows, MOST_ASSETS);
     let assets: Vec<String> = rows
         .iter()
         .map(|row| row.try_get("asset_id"))
@@ -288,22 +348,27 @@ pub(crate) async fn read(
     }
     let advisories = named(c, ids).await?;
     let mut seen = parts(c, workspace, &assets).await?;
+    let overdue = overdue(c, &assets).await?;
 
-    let most = usize::try_from(MOST_CLAIMS).unwrap_or(usize::MAX);
     let assets = rows
         .iter()
         .map(|row| {
             let asset_id: String = row.try_get("asset_id")?;
-            let mut claims = claimed.remove(&asset_id).unwrap_or_default();
-            let truncated = claims.len() > most;
-            claims.truncate(most);
+            let asked = !overdue.contains(&asset_id);
+            let (claims, truncated) =
+                first(claimed.remove(&asset_id).unwrap_or_default(), MOST_CLAIMS);
+            let (parts, parts_truncated) =
+                first(seen.remove(&asset_id).unwrap_or_default(), MOST_PARTS);
+            let as_known = |claim| if asked { claim } else { unasked(claim) };
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
                 access: row.try_get("access")?,
+                asked,
                 reviewed_at: row.try_get("reviewed_at")?,
-                claims,
-                parts: seen.remove(&asset_id).unwrap_or_default(),
+                claims: claims.into_iter().map(as_known).collect(),
+                parts,
                 truncated,
+                parts_truncated,
                 asset_id,
             })
         })

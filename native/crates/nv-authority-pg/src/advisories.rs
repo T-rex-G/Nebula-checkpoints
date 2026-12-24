@@ -29,7 +29,7 @@ use crate::scans::digest;
 pub const MAX_KEPT: usize = 2000;
 /// How many packages are judged before other work has its turn, and the bound
 /// on a transaction is asked about.
-const JUDGED_AT_ONCE: usize = 64;
+pub(crate) const JUDGED_AT_ONCE: usize = 64;
 /// The most that is told of what no longer stands, the latest first.
 const MAX_ENDED: i64 = 100;
 /// How long after its own date a feed is said to be old.
@@ -307,8 +307,10 @@ fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
     stated.extend(remembered);
 }
 
-/// Every advisory that names a version these state, each version once and the gravest first.
-async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
+/// Those of `known` that name each package, by its ecosystem and the key of its name.
+pub(crate) fn by_package(
+    known: &[(Advisory, String)],
+) -> HashMap<(&str, &str), Vec<&(Advisory, String)>> {
     let mut named: HashMap<(&str, &str), Vec<&(Advisory, String)>> = HashMap::new();
     for one in known {
         let packages: HashSet<_> = one
@@ -321,6 +323,12 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
             named.entry(package).or_default().push(one);
         }
     }
+    named
+}
+
+/// Every advisory that names a version these state, each version once and the gravest first.
+async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
+    let named = by_package(known);
     let mut found = Vec::new();
     for (n, of) in stated.iter().enumerate() {
         if n % JUDGED_AT_ONCE == 0 {
@@ -355,7 +363,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
 
 /// The latest result of the repository `r` that published an inventory. One
 /// without says nothing of its packages, and does not take the one before it away.
-const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
+pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
               FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";

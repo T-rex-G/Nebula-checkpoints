@@ -20,8 +20,8 @@ import {
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, advisoryText, assetAssurancePath, cameText, inOrder, nextStep, partRows, partText, policiesOf,
-  readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, tally, tallyVerdict, verdictOf
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, advisoryText, assetAssurancePath, cameText, inOrder, isOpen, nextStep, overdueText, partRows,
+  partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, tallyVerdict, verdictOf
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part } from './assurance-model.ts';
 import { feedProblem } from './known-model.ts';
@@ -95,8 +95,8 @@ function BuildParts({ repository }: { readonly repository: AssuredRepository }):
   if (!rows.length) return null;
   return (
     <details className="ws-ids">
-      <summary>What the build is made of: {rows.length}</summary>
-      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here. What nobody looked at is said to be not observed.</p>
+      <summary>What the build is made of: {rows.length}{repository.partsTruncated ? ' and more' : ''}</summary>
+      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here. What nobody looked at is said to be not observed.{repository.partsTruncated ? ' It has more parts than are listed here.' : ''}</p>
       <table className="ws-table ws-only-wide" aria-label={`What the build of ${repository.fullName} is made of`}>
         <thead><tr><th scope="col">Part</th>{LAYERS.map(layer => <th key={layer} scope="col">{LAYER_LABELS[layer]}</th>)}</tr></thead>
         <tbody>
@@ -158,6 +158,7 @@ function Becoming({ repository, send, link, asOf }: { readonly repository: Assur
                   <p className="ws-row-title">{claim.title}: {verdictOf(claim).label.toLowerCase()}</p>
                   <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
                   <ul className="ws-list">
+                    {(claim.changes.at(-1)?.seq ?? 1) > 1 ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
                         <When at={change.at} />: {verdictOf({ state: change.state, outcome: claim.outcome }).label.toLowerCase()}. {changeText(claim, change, newer)}
@@ -242,7 +243,8 @@ function OwnersSay({ repository, send, onDone }: { readonly repository: AssuredR
 function RepositoryCard({ repository, assurance, send, link, onDone }: {
   readonly repository: AssuredRepository; readonly assurance: Assurance; readonly send: Send; readonly link: PageLinkOf; readonly onDone: (said: string) => void;
 }): ReactElement {
-  const counted = tallyVerdict(tally(repository.claims));
+  const counted = tallyVerdict(repository);
+  const overdue = overdueText(repository, Date.now(), formatInstant);
   const heading = useRef<HTMLHeadingElement>(null);
   const claims = inOrder(repository.claims);
   const asOf = `${repository.reviewedAt ?? ''} ${repository.claims.map(one => one.claimId).join(' ')}`;
@@ -252,13 +254,42 @@ function RepositoryCard({ repository, assurance, send, link, onDone }: {
         <h2 className="ws-card-title" ref={heading} tabIndex={-1}><RepoName name={repository.fullName} /></h2>
         <StatusChip look={counted.look}>{counted.label}</StatusChip>
       </div>
+      {overdue ? <Callout tone="warning"><p className="ws-text">{overdue}</p></Callout> : null}
       {claims.length
         ? <ul className="ws-rows ws-cards ws-claims" aria-label={`Results of ${repository.fullName}`}>{claims.map(claim => <ClaimItem key={claim.claimId} claim={claim} repository={repository} advisories={assurance.advisories} link={link} />)}</ul>
-        : <p className="ws-text ws-muted">Nothing was checked yet. A scan of it, or a record added here, is a first result.</p>}
+        : <p className="ws-text ws-muted">{repository.asked ? 'Nothing was checked yet. A scan of it, or a record added here, is a first result.' : 'It was checked, and what that came to is being written down.'}</p>}
       {repository.truncated ? <p className="ws-text ws-muted">More was claimed of it than is listed here.</p> : null}
       <BuildParts repository={repository} />
       {repository.claims.length ? <Becoming repository={repository} send={send} link={link} asOf={asOf} /> : null}
       <OwnersSay repository={repository} send={send} onDone={said => { heading.current?.focus(); onDone(said); }} />
+    </section>
+  );
+}
+
+/* A repository beyond those one answer lists: nothing is said of it until its own are read, which the owner asks for. */
+function UnlistedCard({ assetId, fullName, send, link, onDone }: {
+  readonly assetId: string; readonly fullName: string; readonly send: Send; readonly link: PageLinkOf; readonly onDone: (said: string) => void;
+}): ReactElement {
+  const [read, setRead] = useState<Loaded<Assurance> | null>(null);
+  const ask = async (): Promise<void> => {
+    setRead({ kind: 'loading' });
+    setRead(taken(await send('GET', assetAssurancePath(assetId))));
+  };
+  const repository = read?.kind === 'ready' ? read.value.assets[0] : undefined;
+  if (read?.kind === 'ready' && repository) {
+    return <RepositoryCard repository={repository} assurance={read.value} send={send} link={link} onDone={done => { onDone(done); void ask(); }} />;
+  }
+  return (
+    <section className="ws-card" aria-label={fullName}>
+      <div className="ws-card-head"><h2 className="ws-card-title"><RepoName name={fullName} /></h2></div>
+      {read?.kind === 'failed' ? <Failed said={read.said} retry={() => { void ask(); }} /> : null}
+      {read?.kind === 'loading' ? <Reading what="Reading its results…" /> : null}
+      {read ? null : (
+        <>
+          <p className="ws-text">There are more repositories than one answer lists. What was checked of this one is not shown.</p>
+          <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" aria-label={`Read its results: ${fullName}`} onClick={() => { void ask(); }}>Read its results</button></div>
+        </>
+      )}
     </section>
   );
 }
@@ -270,7 +301,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   const send = useSend(deps);
   const visible = useVisible();
   const { again, ...held } = useHeld(send, ASSURANCE_PATH, taken);
-  const { standing: overview } = useOverview(send, true);
+  const { standing: overview, reload } = useOverview(send, true);
   const [said, say] = useState('');
   const [only, setOnly] = useState<string>(namedRepository);
   const asked = useRef(0);
@@ -280,7 +311,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
     onOpen: again, onStale: again,
     onEvents: events => { if (events.some(changesResults)) again(); }
   });
-  const open = assurance?.assets.some(one => one.claims.some(claim => claim.state === null || claim.state === 'requalifying')) ?? false;
+  const open = assurance?.assets.some(isOpen) ?? false;
   useEffect(() => {
     if (!open) asked.current = 0;
     if (!open || !visible || held.busy || asked.current >= ASKS) return undefined;
@@ -299,9 +330,15 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   /* A repository that is selected and has no result yet is listed too: a record can be added to it. */
   const known = new Set(value.assets.map(one => one.assetId));
   const selected = overview.kind === 'ready' ? selectedRepositories(overview.value) : [];
-  const rest = selected.filter(one => !known.has(one.assetId)).map(({ assetId, fullName }): AssuredRepository =>
-    ({ assetId, fullName, access: true, reviewedAt: null, claims: [], parts: [], truncated: false }));
-  const all = [...value.assets, ...rest];
+  const missing = selected.filter(one => !known.has(one.assetId));
+  /* Where the answer was cut, one that is not in it may have results: that is not a repository of which nothing was checked. */
+  const rest = value.truncated ? [] : missing.map(({ assetId, fullName }): AssuredRepository =>
+    ({ assetId, fullName, access: true, asked: true, reviewedAt: null, claims: [], parts: [], truncated: false, partsTruncated: false }));
+  const listed = [...value.assets, ...rest];
+  const unlisted = value.truncated ? missing : [];
+  const all = [...listed, ...unlisted];
+  if (!all.length && overview.kind === 'loading') return <Reading what="Reading which repositories are selected…" />;
+  if (!all.length && overview.kind === 'failed') return <Failed said={overview.said} retry={reload} />;
   if (!all.length) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsAssuranceEmpty">
@@ -312,7 +349,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
     );
   }
   const choice = all.some(one => one.assetId === only) ? only : ALL;
-  const shown = choice === ALL ? all : all.filter(one => one.assetId === choice);
+  const chosen = ({ assetId }: { readonly assetId: string }): boolean => choice === ALL || assetId === choice;
   const problem = value.feed ? feedProblem(value.feed) : null;
   return (
     <>
@@ -328,10 +365,14 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.</p>
       </div>
       <Freshness held={held} again={again} what="which results still stand" />
-      {value.feed?.asOf ? <p className="ws-text ws-muted">Advisories are from {value.feed.name}, as of <When at={value.feed.asOf} />.</p> : null}
+      <p className="ws-text ws-muted">{value.feed?.asOf
+        ? <>Advisories are from {value.feed.name}, as of <When at={value.feed.asOf} />.</>
+        : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
-      {value.truncated ? <p className="ws-text ws-muted">Not every repository is listed here.</p> : null}
-      {shown.map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} send={send} link={link} onDone={done} />)}
+      {overview.kind === 'failed' ? <p className="ws-text ws-muted">Which repositories are selected could not be read, so one without a result may be missing here.</p> : null}
+      {value.truncated ? <p className="ws-text ws-muted">There are more repositories than are listed here.</p> : null}
+      {listed.filter(chosen).map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} send={send} link={link} onDone={done} />)}
+      {unlisted.filter(chosen).map(({ assetId, fullName }) => <UnlistedCard key={assetId} assetId={assetId} fullName={fullName} send={send} link={link} onDone={done} />)}
     </>
   );
 }

@@ -443,15 +443,22 @@ async fn main() -> ExitCode {
     tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
     // What owners approved to be read on its own, for as long as the service runs.
     let mut unasked = tokio::task::JoinSet::new();
+    let looked = Arc::new(tokio::sync::Notify::new());
     if let Some(sites) = sites.clone() {
         unasked.spawn(nv_control_plane::site_schedule::run(sites));
     }
     if let Some(assets) = repositories.clone() {
         unasked.spawn(nv_control_plane::repo_watch::run(assets.clone()));
-        unasked.spawn(nv_control_plane::assurance::run(assets));
+        let looked = core
+            .as_ref()
+            .zip(feed.as_ref())
+            .map(|_| Arc::clone(&looked));
+        unasked.spawn(nv_control_plane::assurance::run(assets, looked));
     }
     if let Some((core, feed)) = core.zip(feed) {
-        unasked.spawn(nv_control_plane::advisory_feed::run(core.store, feed));
+        unasked.spawn(nv_control_plane::advisory_feed::run(
+            core.store, feed, looked,
+        ));
     }
     Box::pin(nv_control_plane::serve(
         listener,

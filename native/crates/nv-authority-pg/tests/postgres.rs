@@ -762,13 +762,31 @@ async fn a_full_pool_refuses_rather_than_waits() -> Outcome {
         },
     )?;
 
+    // The one connection is made before the lock: connecting counts against
+    // `acquire`, and on a busy machine the first read lost it to the second.
+    let mut warm = store.decide(Some(&value)).await;
+    for _ in 0..50 {
+        if warm != Err(StoreError::Exhausted) {
+            break;
+        }
+        warm = store.decide(Some(&value)).await;
+    }
+    assert!(admitted_to(
+        &warm.map_err(|error| format!("{error:?}"))?,
+        &someone
+    ));
     let lock = lock_sessions(&scratch).await?;
     let holding = {
         let store = store.clone();
         let value = value.clone();
         tokio::spawn(async move { store.decide(Some(&value)).await })
     };
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    for _ in 0..50 {
+        if busy_backends(&scratch).await? == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(store.decide(Some(&value)).await, Err(StoreError::Exhausted));
     release(lock).await?;
     let held = holding.await?.map_err(|error| format!("{error:?}"))?;

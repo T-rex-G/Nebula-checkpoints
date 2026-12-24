@@ -44,7 +44,7 @@ One run each, of tiny repositories, and a simulator that answers at once: this i
 nothing of GitHub's own delay or of a large repository. Nor do these repositories meet a bound: a
 workspace that is pushed to all day waits for the five minutes, the 24 scans and the hour's files of ADR-123.
 
-**What only the owner can do, once a deployment runs 056 or 057:** run the native grants again, then
+**What only the owner can do, once a deployment runs 056, 057 or 058:** run the native grants again, then
 subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
 it the hourly look does the same work later.
 

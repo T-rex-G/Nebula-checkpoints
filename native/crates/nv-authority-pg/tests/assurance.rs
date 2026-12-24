@@ -1593,21 +1593,26 @@ async fn a_backlog_is_asked_about_in_parts_that_fit_the_time_there_is() -> Outco
 
     // Of all repositories their newest claims alone, without what they rest on: that is asked of one.
     let all = world.read(&alice, None).await?;
-    let told: Vec<(usize, usize, usize, bool)> = all
+    let told: Vec<([usize; 4], [bool; 2])> = all
         .assets
         .iter()
         .map(|one| {
+            let rests = one.claims.iter().map(|claim| claim.rests_on.len()).sum();
             (
-                stand(one),
-                one.parts.len(),
-                one.claims.iter().map(|claim| claim.rests_on.len()).sum(),
-                one.recorded,
+                [stand(one), one.claims.len(), one.parts.len(), rests],
+                [one.recorded, one.truncated],
             )
         })
         .collect();
     assert_eq!(
         (told, all.truncated),
-        (vec![(50, 0, 0, true), (1, 0, 0, true)], false)
+        (
+            vec![
+                ([50, 50, 0, 0], [true, false]),
+                ([1, 1, 0, 0], [true, false])
+            ],
+            false
+        )
     );
     world.end().await
 }

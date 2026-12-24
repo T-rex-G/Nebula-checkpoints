@@ -76,10 +76,10 @@ stays the same through all of it. Measured on the same machine on 24 December 20
 
 | | |
 |---|---|
-| From a file in place to a repository judged, over three changes | 6 to 12 s: the file is looked at every 15 s, and what is due is asked for every 5 |
-| From there to the open page | about 3 s, the stream's own step |
-| The largest file, 10,000 advisories in 7.5 MB, for 12 repositories of 400 packages each | taken at the first look, 14 s after it was in place; all judged 0.4 s later, 29 ms each at the middle |
-| Processor time and memory of the control plane for it | 0.3 s; from 20 to 44 MB |
+| From a file in place to a repository judged, over three changes | 8 to 13 s: the file is looked at every 15 s, and what is due is asked for every 5 |
+| From there to the open page | under 2 s here, and at most the stream's own step of 3 |
+| The largest file, 10,000 advisories in 7.5 MB, for 12 repositories of 400 packages each | taken at the first look, 12 s after it was in place; all judged 0.4 s later, 31 ms each at the middle |
+| Processor time and memory of the control plane for it | 0.3 s; from 20 to 39 MB |
 | Kept in the database for it | 13 MB |
 
 Every advisory here is made up. This says nothing of how good or complete a real feed is.

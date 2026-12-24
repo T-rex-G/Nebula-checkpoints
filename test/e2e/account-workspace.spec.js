@@ -1521,8 +1521,11 @@ test('a judgement that is due is asked for a few times, and what goes from the p
     at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
     scanId: fixtures.SCANS[payments.assetId][0].scanId, eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null
   };
+  /* As the filters of the findings below change the address. */
+  await page.evaluate(() => window.history.replaceState(window.history.state, '', window.location.pathname));
   await tell(page, 'activity', { data: { events: [recorded] } });
   await expect.poll(() => reads, 'told of a result, it begins again').toBe(6);
+  await expect(packages.getByRole('region').first(), 'and stays there').toHaveAccessibleName(last.fullName);
   await section.getByRole('button', { name: 'Show all 21' }).click();
   await expect(section.getByRole('button', { name: 'Show the first 20 only' })).toBeFocused();
   answer = saying(true, 20);

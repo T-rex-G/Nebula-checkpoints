@@ -198,10 +198,11 @@ async function openShell(page, shell, state) {
 async function accessible(page, label) {
   /*
    * From the top, where nothing lies under the bar along it: a button scrolled almost wholly behind the bar's own is counted
-   * as too small. Contrast is read once nothing is half faded in: every animation in the workspace ends, so this wait does too.
+   * as too small. Contrast is read once nothing is half faded in: every animation in the workspace ends, and is put at its end
+   * rather than waited for, since a page that has drawn its last frame may leave one unfinished for good.
    */
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-  await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+  await page.evaluate(() => { for (const one of document.getAnimations()) one.finish(); });
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   const grave = result.violations.filter(violation => ['critical', 'serious'].includes(violation.impact));
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => `${node.target.join(' ')} (${node.failureSummary})`).join(', ')}`), [], `${label}: no critical or serious axe violation`);
@@ -346,6 +347,12 @@ async function main() {
       if (body !== undefined && !sent['content-type']) sent['content-type'] = 'application/json';
       const response = await fetch(`${ORIGIN}${route}`, { method, headers: sent, body: typeof body === 'string' || body === undefined ? body : JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(20000) });
       const text = await response.text();
+      /* Refused for asking too often, as a fast run may be: it asks again when it is told to, like any caller. */
+      if (response.status === 429) {
+        console.log(`slice asked too often: ${method} ${route}, again in ${response.headers.get('retry-after')} s`);
+        await new Promise(resolve => setTimeout(resolve, Number(response.headers.get('retry-after')) * 1000));
+        return ask(route, { cookie, method, body, headers });
+      }
       let parsed = text;
       try { parsed = JSON.parse(text); } catch { /* not JSON */ }
       return { status: response.status, body: parsed, setCookie: response.headers.get('set-cookie') || '' };
@@ -774,7 +781,8 @@ async function main() {
         const found = await look();
         if (found) return found;
         if (Date.now() >= deadline) throw new Error(`${what} never came: ${JSON.stringify([await watchNow(), await scansNow()])}`);
-        await new Promise(resolve => setTimeout(resolve, 250));
+        /* Twice a second: the pages count against the same 300 a minute. */
+        await new Promise(resolve => setTimeout(resolve, 500));
       }
     };
     /* The run's own database, as its own superuser. */

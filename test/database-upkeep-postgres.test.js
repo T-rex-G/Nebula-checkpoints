@@ -20,6 +20,7 @@ const { runMigrations, verifyMigrations } = require('../apps/api/src/platform/pe
 const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
 const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
 const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
+const { RateLimitStore } = require('../apps/api/src/platform/rate-limit/rate-limit-store.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const roleSettingsTool = require('../scripts/db-role-settings.js');
 
@@ -106,9 +107,30 @@ async function removesWhatIsPastItsKeepingAndNothingElse() {
       { table: 'nv_sessions', removed: 302, statements: 1 },
       { table: 'nv_governance_idempotency', removed: 120, statements: 1 },
       { table: 'nv_account_sessions', removed: 0, statements: 1 },
-      { table: 'nv_single_use_guards', removed: 40, statements: 1 }
+      { table: 'nv_single_use_guards', removed: 40, statements: 1 },
+      { table: 'nv_rate_limit_buckets', removed: 0, statements: 1 }
     ]);
     assert.strictEqual(await count(pool, 'nv_single_use_guards'), 6, 'a guard still guarding was removed, or one past its end kept');
+
+    /*
+     * The limiter's counters. A webhook's sender is counted before its
+     * signature is checked, by the hook number it says: whoever invents a
+     * number for each delivery leaves a row for each. A window closes after a
+     * minute, so one opened ten minutes ago counts nothing, and goes; one
+     * that may still count stays, or its caller would start again.
+     */
+    const limiter = new RateLimitStore({ pool });
+    const deliver = hook => limiter.countAdmission({ namespace: 'webhook', key: `198.51.100.7|${hook}`, aggregateKey: '198.51.100.7', limit: 120, aggregateLimit: 1200, windowMs: 60_000 });
+    for (let hook = 1; hook <= 60; hook += 1) await deliver(hook);
+    assert.strictEqual(await count(pool, 'nv_rate_limit_buckets'), 61, 'a row for each number said, and one for the network');
+    await pool.query(`UPDATE nv_rate_limit_buckets SET window_started_at = now() - interval '9 minutes 50 seconds'`);
+    const counters = rules.find(rule => rule.table === 'nv_rate_limit_buckets');
+    assert.deepStrictEqual(await sweep(pool, counters, 25), { table: 'nv_rate_limit_buckets', removed: 0, statements: 1 }, 'nothing inside the margin goes');
+    await pool.query(`UPDATE nv_rate_limit_buckets SET window_started_at = now() - interval '10 minutes 1 second'`);
+    for (const hook of [901, 902]) await deliver(hook);
+    assert.deepStrictEqual(await sweep(pool, counters, 25), { table: 'nv_rate_limit_buckets', removed: 60, statements: 3 }, 'every closed window goes');
+    assert.strictEqual(await count(pool, 'nv_rate_limit_buckets'), 3, 'the two that count and their network stay');
+    assert.strictEqual((await deliver(901)).count, 2, 'and go on counting from where they were');
     assert.strictEqual(await count(pool, 'nv_intelligence_events'), 50, 'an event inside its retention was removed, or one past it kept');
     assert.strictEqual(await count(pool, 'nv_intelligence_events', `event_id LIKE 'edge-in-%' OR event_id LIKE 'new-%'`), 50);
     assert.strictEqual(await count(pool, 'nv_sessions'), 8, 'the sessions kept are the five inside, the two undated and the one held');

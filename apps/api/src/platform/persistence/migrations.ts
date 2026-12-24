@@ -24,6 +24,8 @@ export interface Migration {
 export interface MigrationOptions {
   readonly directory: string;
   readonly logger?: { readonly info?: (message: string) => void } | null;
+  /* Apply even while the native plane is at work (NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS). */
+  readonly allowActiveWriters?: boolean;
 }
 
 export interface MigrationVerification {
@@ -58,6 +60,109 @@ function appliedChecksums(rows: readonly Record<string, unknown>[] | undefined):
   return new Map((rows || []).map(row => [row.migration_id, row.checksum]));
 }
 
+/* How the database's record differs from the migrations this build carries. */
+function differences(migrations: readonly Migration[], applied: ReadonlyMap<unknown, unknown>) {
+  const expected = new Set<unknown>(migrations.map(item => item.id));
+  return {
+    missing: migrations.filter(item => !applied.has(item.id)).map(item => item.id),
+    changed: migrations.filter(item => applied.has(item.id) && applied.get(item.id) !== item.checksum).map(item => item.id),
+    unknown: [...applied.keys()].filter(id => !expected.has(id))
+  };
+}
+
+/* The database's record is not one this build may go on from. Nothing was applied to it. */
+export class MigrationMismatchError extends Error {
+  override readonly name = 'MigrationMismatchError';
+}
+
+/*
+ * What is applied is a prefix of this build's migrations, each as this build
+ * has it, or nothing is applied to it at all: a run that finds the difference
+ * half way has already changed a database that is another build's.
+ */
+function refuseMismatch({ missing, changed, unknown }: ReturnType<typeof differences>, applied: ReadonlyMap<unknown, unknown>): void {
+  if (changed.length) {
+    throw new MigrationMismatchError(`Migration checksum mismatch for ${changed.join(', ')}; applied migrations are immutable`);
+  }
+  if (unknown.length) {
+    throw new MigrationMismatchError(`The database holds migrations this build does not have (${unknown.join(', ')}): another build migrated it, and this one applies nothing to it`);
+  }
+  const passed = missing.filter(id => [...applied.keys()].some(later => String(later) > id));
+  if (passed.length) {
+    throw new MigrationMismatchError(`Migrations after ${passed.join(', ')} are applied and ${passed.length === 1 ? 'it is' : 'they are'} not: the record has a gap, and nothing is applied out of order`);
+  }
+}
+
+/*
+ * A plane built before the schema gate never takes the runner's lock, and a
+ * count of its sessions says only what is connected now: one that connects a
+ * moment later writes against the schema this run is changing. It does check
+ * its role on every new connection, and refuses one that may read a table it
+ * does not name. It does not name the migration record, which a plane with
+ * the gate must read. So the grant of that read is the fence: given before
+ * the run, no plane built before the gate can connect again, and the count
+ * after it is enough for those already connected. While a role that may
+ * write scans lacks it, nothing is applied, whatever the override says.
+ */
+async function refuseUnfencedWriters(client: Queryable): Promise<void> {
+  const result = await client.query(`SELECT quote_ident(rolname) AS writer FROM pg_roles
+     WHERE rolcanlogin AND has_any_column_privilege(oid, 'nv_code_scans', 'UPDATE')
+       AND NOT has_table_privilege(oid, 'nv_schema_migrations', 'SELECT')
+     ORDER BY rolname`);
+  const writers = (result.rows || []).map(row => String(row.writer));
+  if (!writers.length) return;
+  throw new Error(`${writers.join(', ')} may write scans and may not read the migration record, so a plane built before the schema gate could still connect while this runs: `
+    + `GRANT SELECT ON nv_schema_migrations TO ${writers.join(', ')}, then run this again`);
+}
+
+/*
+ * A table is made with the default privileges of the role that makes it, so
+ * a default that gives another role writes gives it every table a migration
+ * defines, from the moment it is there and before its named grants and its
+ * row security are looked at. It is taken back first; nothing here is.
+ */
+async function refuseWritingDefaults(client: Queryable): Promise<void> {
+  const result = await client.query(`SELECT DISTINCT
+      CASE WHEN d.defaclnamespace = 0 THEN '' ELSE ' IN SCHEMA ' || d.defaclnamespace::regnamespace END AS place,
+      CASE d.defaclobjtype WHEN 'S' THEN 'SEQUENCES' ELSE 'TABLES' END AS kind,
+      CASE WHEN given.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(given.grantee)) END AS grantee
+     FROM pg_default_acl d
+     JOIN pg_roles maker ON maker.oid = d.defaclrole AND maker.rolname = current_user
+     CROSS JOIN LATERAL aclexplode(d.defaclacl) given
+    WHERE d.defaclobjtype IN ('r', 'S') AND given.grantee <> d.defaclrole AND given.privilege_type <> 'SELECT'
+      AND (d.defaclnamespace = 0 OR d.defaclnamespace = to_regnamespace(quote_ident(current_schema())))
+    ORDER BY 1, 2, 3`);
+  if (!result.rows?.length) return;
+  const remedies = result.rows.map(row => `ALTER DEFAULT PRIVILEGES${String(row.place)} REVOKE ALL ON ${String(row.kind)} FROM ${String(row.grantee)}`);
+  throw new Error(`The migrating role's default privileges let another role write every table a migration makes. As that role, run: ${remedies.join('; ')}. Then run this again, and grant by table`);
+}
+
+/*
+ * A migration changes what the native plane reads and writes, and a plane
+ * built before it may write rows it refuses: under 043, a plane built before
+ * it fails every scan end it records, and its claim sweeps fail with them, so
+ * the queue stalls. A plane built with the schema gate writes nothing while
+ * this runs or once the schema moved; one built before it is kept from
+ * connecting by the fence above. So pending migrations are not applied while
+ * the plane is at work -- a scan holding a live lease, or a session of the
+ * plane -- unless the operator says so. Counts that cannot be read refuse,
+ * as counts above zero do.
+ */
+async function refuseActiveWriters(client: Queryable): Promise<void> {
+  const result = await client.query(`SELECT
+      (SELECT count(*) FROM nv_code_scans WHERE state = 'running' AND lease_expires_at > now())::int AS leased,
+      (SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = 'nv-native-authority'
+          AND pid <> pg_backend_pid())::int AS sessions`);
+  const { leased, sessions } = result.rows?.[0] || {};
+  if (leased === 0 && sessions === 0) return;
+  /* The plane's leases stand a minute (LEASE_SECONDS, scans.rs), and with no session of the plane nothing renews one. */
+  const remedy = sessions === 0 && Number.isInteger(leased)
+    ? 'no plane is connected, so the leases end within a minute: run this again then'
+    : 'stop the native plane before migrating, or set NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1';
+  throw new Error(`Native writers are active (${String(leased)} leased scans, ${String(sessions)} plane sessions): ${remedy}`);
+}
+
 function migrationsDirectory(options: unknown): string {
   const directory = options && typeof options === 'object' && !Array.isArray(options)
     ? (options as { readonly directory?: unknown }).directory
@@ -82,15 +187,20 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
     )`);
     const existingResult = await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id');
     const existing = appliedChecksums(existingResult.rows);
-
-    for (const migration of migrations) {
-      const previous = existing.get(migration.id);
-      if (previous) {
-        if (previous !== migration.checksum) {
-          throw new Error(`Migration checksum mismatch for ${migration.id}; applied migrations are immutable`);
-        }
-        continue;
+    const found = differences(migrations, existing);
+    refuseMismatch(found, existing);
+    if (found.missing.length) {
+      await refuseWritingDefaults(client);
+      const scans = await client.query(`SELECT to_regclass('nv_code_scans') IS NOT NULL AS present`);
+      const native = scans.rows?.[0]?.present !== false;
+      if (native) await refuseUnfencedWriters(client);
+      if (options.allowActiveWriters !== true) { if (native) await refuseActiveWriters(client); }
+      else if (logger && typeof logger.info === 'function') {
+        logger.info('Active-writer check overridden (NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1): migrating without asking whether the native plane is at work');
       }
+    }
+
+    for (const migration of migrations.filter(item => !existing.has(item.id))) {
       await client.query('BEGIN');
       try {
         await client.query(migration.sql);
@@ -127,13 +237,7 @@ export async function verifyMigrations(client: Queryable, options: MigrationOpti
   const result = record.rows?.[0]?.present === true
     ? await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id')
     : { rows: [] };
-  const applied = appliedChecksums(result.rows);
-  const expected = new Set<unknown>(migrations.map(item => item.id));
-  const missing = migrations.filter(item => !applied.has(item.id)).map(item => item.id);
-  const changed = migrations
-    .filter(item => applied.has(item.id) && applied.get(item.id) !== item.checksum)
-    .map(item => item.id);
-  const unknown = [...applied.keys()].filter(id => !expected.has(id));
+  const { missing, changed, unknown } = differences(migrations, appliedChecksums(result.rows));
   return Object.freeze({
     ok: missing.length === 0 && changed.length === 0 && unknown.length === 0,
     expectedLatest: migrations.at(-1)?.id || '',

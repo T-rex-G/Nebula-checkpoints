@@ -7,6 +7,17 @@ on:
 permissions:
   contents: read
 
+# A commit pushed over leaves nothing to learn from the run of the one before:
+# the newest run of a branch or a pull request ends the older ones. The event
+# is in the key, so a push's run and its pull request's never end each other.
+# Only a first attempt ends another: an older commit's run started again by
+# hand waits for the newest one instead. Every run on main finishes. The run's own id is in main's key because a
+# group keeps only one run waiting: sharing one, a third push to main would
+# drop the second's run even with nothing cancelled in progress.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.run_attempt == 1 }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -14,9 +25,10 @@ jobs:
     # and its growth set this limit: 20, then 30, then 45 minutes, each raised
     # after the job was cancelled mid-suite with every test passing. At 45 the
     # suite alone took 40 minutes and the job was cancelled again, on main and
-    # on a pull request. The suite now runs in the `browser` job below, split
-    # four ways, and the gates left here finish in about five minutes.
-    timeout-minutes: 15
+    # on a pull request. The suite now runs in the `browser` job below, split.
+    # What is left here took 11 to 13 minutes on most runners in December 2026
+    # and over 15 on two slow ones, each cancelled at 15 with every step passed.
+    timeout-minutes: 20
     # Every other gate reads the migrations as text, so PostgreSQL never got a
     # say in whether this release's schema can exist. 015_alpha_privacy shipped
     # in a green candidate while being impossible to apply. Version 17 matches
@@ -38,13 +50,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       - run: npm run docs:check
@@ -147,12 +159,12 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       # apt's downloads for the browsers come back from the Actions cache, so
@@ -165,7 +177,7 @@ jobs:
         id: browser-packages
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: browser-packages-ubuntu-24.04-chromium.
@@ -184,7 +196,7 @@ jobs:
         if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
@@ -199,7 +211,7 @@ jobs:
       - name: Retain browser failure evidence
         if: failure()
         timeout-minutes: 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-browser-failure-${{ github.event_name }}-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
@@ -216,17 +228,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       - run: npm run package:release -- "${RUNNER_TEMP}/release"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Nebulavisory-release
           path: |
@@ -254,19 +266,19 @@ jobs:
     env:
       NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       - name: Restore the browsers' system packages
         id: browser-packages
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: browser-packages-ubuntu-24.04-chromium-webkit.
@@ -285,7 +297,7 @@ jobs:
         if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
@@ -295,7 +307,7 @@ jobs:
       - run: npm run test:integration
       - name: Retain real browser integration evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: real-browser-integration-${{ github.event_name }}-${{ github.run_attempt }}
           path: test-results/integration/
@@ -329,13 +341,13 @@ jobs:
     env:
       NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       - run: npm run build:web
@@ -373,17 +385,17 @@ jobs:
     env:
       NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Restore the crates.io downloads
         id: cargo-downloads
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -397,6 +409,15 @@ jobs:
       - run: cargo deny --locked check
       - run: node ci/native-dependency-policy.js
       - run: cargo build --release --locked -p nv-control-plane --bin nv-control-plane
+      # The public site prober, which no deployment has, as it would be built,
+      # under its kernel rules in a network namespace with no way out. Naming
+      # the program asks for the run: what it needs and lacks is a failure.
+      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe
+      - run: bash ci/install-nftables.sh
+        timeout-minutes: 5
+      - run: node test/site-probe-namespace.test.js
+        env:
+          NV_SITE_PROBE_BINARY: target/release/nv-site-probe
       - run: cargo build --release --locked -p nv-contracts --examples
       - run: cargo build --release --locked -p nv-codeowners --examples
       - run: node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl
@@ -404,12 +425,12 @@ jobs:
       # No package's install script runs in the job that saves the crate cache.
       - run: npm ci --ignore-scripts
       - run: node native/differential/authority.cjs
-      - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
+      - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
       - name: Keep the crates.io downloads for the next run
         if: always() && steps.cargo-downloads.outputs.cache-hit != 'true'
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -441,17 +462,17 @@ jobs:
     env:
       NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - name: Restore the crates.io downloads
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -466,7 +487,7 @@ jobs:
         id: browser-packages
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: browser-packages-ubuntu-24.04-chromium.
@@ -485,7 +506,7 @@ jobs:
         if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
@@ -510,7 +531,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: ci/aggregate-gate.js

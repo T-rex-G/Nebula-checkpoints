@@ -38,6 +38,10 @@ const { freePort } = require(path.join(ROOT, 'test/helpers/free-port'));
 
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
 assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+// Databases and roles are created on this service: only one on this machine
+// (as scripts/qualify-candidate-archive.js holds it), never a real database.
+const LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
+assert(LOOPBACK_HOSTS.includes(new URL(ADMIN).hostname), 'NV_TEST_DATABASE_URL must name a loopback test server, never a real database');
 const binaryAt = process.argv.indexOf('--binary');
 const BINARY = path.resolve(ROOT, binaryAt > 0 ? process.argv[binaryAt + 1] : 'target/release/nv-control-plane');
 
@@ -179,9 +183,9 @@ async function main() {
     migrator.release();
     await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimeSecret}'`);
     for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
-    /* The native reader: the four tables, read, and nothing else. */
+    /* The native reader: its four tables and the migration record, read, and nothing else. */
     await owner.query(`CREATE ROLE ${READER} LOGIN PASSWORD '${readerSecret}'`);
-    await owner.query(`GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ${READER}`);
+    await owner.query(`GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ${READER}`);
 
     /* The control plane refuses a role that may write what it reads. */
     for (const [who, address] of [['the server runtime role', urlAs(RUNTIME, runtimeSecret)], ['the owner', urlAs(OWNER, ownerSecret)]]) {

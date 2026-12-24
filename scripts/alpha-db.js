@@ -12,7 +12,7 @@ const {
   decryptBackupFile,
   validateBackupManifest
 } = require('../apps/api/src/platform/persistence/backup-format.ts');
-const { ADVISORY_LOCK_ID, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { ADVISORY_LOCK_ID, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const COMMANDS = Object.freeze({
   backup: Object.freeze({ '--output-dir': 'outputDir' }),
@@ -156,6 +156,22 @@ function databaseIdentity(raw) {
   const { url, database } = parseDatabaseUrl(raw);
   return `${url.hostname.toLowerCase()}:${url.port || '5432'}/${database}`;
 }
+
+/*
+ * The same Neon endpoint by its own name, where the address names its pooler. The migration lock is a session's, and the
+ * pooler keeps no session: through it a backup would hold a lock that is nobody's, and could leave it held.
+ */
+function directDatabaseUrl(raw) {
+  const { url } = parseDatabaseUrl(raw);
+  if (!url.hostname.toLowerCase().endsWith('.neon.tech')) return raw;
+  const [endpoint, ...rest] = url.hostname.split('.');
+  if (!endpoint.endsWith('-pooler')) return raw;
+  url.hostname = [endpoint.slice(0, -'-pooler'.length), ...rest].join('.');
+  return url.href;
+}
+
+/* Which database a backup is of, by a digest of its address: a restore tells its own source by it, whatever the variables call it. */
+const backupSourceSha256 = raw => crypto.createHash('sha256').update(databaseIdentity(directDatabaseUrl(raw)), 'utf8').digest('hex');
 
 function assertRestoreTargetDifferent(source, target) {
   if (databaseIdentity(source) === databaseIdentity(target)) {
@@ -436,7 +452,8 @@ function redactErrorMessage(raw, secrets = []) {
     const value = String(secret || '');
     if (value) message = message.split(value).join('[redacted]');
   }
-  return message.slice(0, 240);
+  /* Bounded, and long enough for a refusal that names several statements to run: one cut off in a role's name is a statement for another role. */
+  return message.slice(0, 2000);
 }
 
 function requireEnvironment(env, key) {
@@ -460,9 +477,11 @@ async function spawnChecked(command, args, env) {
   });
 }
 
+/* It holds the dump in the open while a command runs, so it goes when the process does: at its end, or by any signal answered below. SIGKILL and a power cut leave it. */
 function createTemporaryRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-alpha-db-'));
   fs.chmodSync(root, 0o700);
+  process.once('exit', () => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
 
@@ -522,7 +541,7 @@ async function withVerifiedPlaintext({ backupPath, manifest, key }, operation) {
 }
 
 async function backupCommand(args, env, now = new Date()) {
-  const databaseUrl = requireEnvironment(env, 'DATABASE_URL');
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
   const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const outputDir = assertSafeOutputDirectory(args.outputDir);
   await fsp.mkdir(outputDir, { recursive: true, mode: 0o700 });
@@ -557,7 +576,8 @@ async function backupCommand(args, env, now = new Date()) {
     });
     await writeJsonExclusive(manifestPath, {
       ...manifest,
-      backupFile: path.basename(backupPath)
+      backupFile: path.basename(backupPath),
+      sourceSha256: backupSourceSha256(databaseUrl)
     });
     printResult({
       command: 'backup',
@@ -597,33 +617,63 @@ async function verifyCommand(args, env) {
 async function connectDatabase(databaseUrl, options = {}, env = process.env) {
   const { Client } = require('pg');
   const client = new Client({ ...options, connectionString: databaseConnectionString(databaseUrl, env) });
+  /* A connection lost between queries is an event, and one nobody hears ends the process before it removes the plaintext dump it made. The next query says it was lost. */
+  client.on('error', () => {});
   await client.connect();
   return client;
 }
 
-// Hold the same lock as the migration runner until the dump is complete. The
+// Hold the migration runner's lock, shared, until the dump is complete: no
+// migration runs under it, and the native plane, which refuses its writes
+// while the lock is held alone, goes on working through a backup. The
 // manifest describes the source DB (including a pre-upgrade 015 backup), not
-// whichever migration happens to be bundled with this CLI.
+// whichever migration happens to be bundled with this CLI. A first install's
+// database holds nothing, or the record of migrations with nothing in it: the
+// gate asks for its backup all the same, and it is named 000_empty. Relations
+// with no migration recorded are somebody's, and are refused.
 async function withBackupSchema(databaseUrl, env, operation, dependencies = {}) {
   const client = await (dependencies.connectDatabaseImpl || connectDatabase)(databaseUrl, DATABASE_VERIFICATION_OPTIONS, env);
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_ID]);
-    const result = await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1');
-    const version = result.rows[0]?.migration_id;
-    if (!/^\d{3}_[a-z0-9_-]+$/.test(String(version || ''))) throw new Error('Backup requires a versioned database');
-    return await operation(version);
+    await client.query('SELECT pg_advisory_lock_shared($1)', [ADVISORY_LOCK_ID]);
+    const { versioned, others } = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned,
+      (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','v','m','S','f')
+          AND c.relname <> 'nv_schema_migrations') AS others`)).rows[0] || {};
+    const version = versioned === false ? undefined
+      : (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id;
+    const at = version === undefined && others === 0 ? '000_empty' : String(version || '');
+    if (!/^\d{3}_[a-z0-9_-]+$/.test(at)) throw new Error('Backup requires a versioned database, or an empty one');
+    const result = await operation(at);
+    /* The lock goes with its connection: one lost meanwhile let a migration run under the dump, which is then no backup of the version it names. */
+    await client.query('SELECT 1').catch(() => { throw new Error('The connection holding the migration lock was lost during the backup: take it again'); });
+    return result;
   } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_ID]).catch(() => {});
+    await client.query('SELECT pg_advisory_unlock_shared($1)', [ADVISORY_LOCK_ID]).catch(() => {});
     await client.end().catch(() => {});
   }
 }
 
+/*
+ * Whether a database's record is the one its backup was taken at: every
+ * migration this release has up to that version, each as this release has
+ * it, and none after. A backup taken before an upgrade is restored to go
+ * back to, so it is behind this release and is not refused for that.
+ */
+function recordIsAt(verification, version, directory) {
+  const ids = loadMigrations(directory).map(migration => migration.id);
+  const at = ids.indexOf(version);
+  return at >= 0 && !verification.changed.length && !verification.unknown.length
+    && verification.missing.join() === ids.slice(at + 1).join();
+}
+
 async function migrateCommand(args, env, dependencies = {}) {
-  const databaseUrl = requireEnvironment(env, 'DATABASE_URL');
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
   databaseEnvironment(databaseUrl, env);
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const { record, manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.backupManifest);
   assertFreshBackup(manifest);
+  /* The way back is a backup of this database: a fresh one of another, a restored copy's say, holds nothing of what is migrated here. Known by address, so two machines behind one tunnel's port look alike. */
+  if (record?.sourceSha256 !== backupSourceSha256(databaseUrl)) throw new Error('Migration refused: this backup was not taken through the address DATABASE_URL names (host, port and database), or does not say. Take one through it, then migrate');
   const backupPath = backupPathFromRecord(args.backupManifest, record);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath, manifest, key },
@@ -634,9 +684,12 @@ async function migrateCommand(args, env, dependencies = {}) {
     DATABASE_VERIFICATION_OPTIONS,
     env
   );
+  /* Pending migrations are refused while the native plane is at work, unless the operator says so (migrations.ts): then the result says it. */
+  const allowActiveWriters = env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS === '1';
   try {
     const migration = await (dependencies.runMigrationsImpl || runMigrations)(client, {
       directory: path.join(__dirname, '..', 'db', 'migrations'),
+      allowActiveWriters,
       logger: { info() {} }
     });
     const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, {
@@ -646,8 +699,28 @@ async function migrateCommand(args, env, dependencies = {}) {
     (dependencies.printResultImpl || printResult)({
       command: 'migrate',
       applied: migration.applied,
-      migration: verification.expectedLatest
+      migration: verification.expectedLatest,
+      ...(allowActiveWriters ? { activeWriterCheck: 'overridden' } : {})
     });
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/*
+ * A restore replaces the tables its backup holds and leaves any other, so over
+ * a database that has gone further it leaves two releases' tables under the
+ * earlier one's record. Read before anything is replaced: such a target is
+ * refused, and an empty database is what going back needs. So is one that holds
+ * anything when the backup does not say which database it is of.
+ */
+async function assertTargetNotAhead(targetUrl, schemaVersion, sourceSha256, env, connect) {
+  const client = await connect(targetUrl, DATABASE_VERIFICATION_OPTIONS, env);
+  try {
+    const versioned = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned`)).rows[0]?.versioned;
+    const at = versioned ? (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id : undefined;
+    if (at && at > schemaVersion) throw new Error(`Restore refused: the target is at ${at} and the backup is of ${schemaVersion}. Restore into an empty database`);
+    if (versioned && !/^[0-9a-f]{64}$/.test(sourceSha256)) throw new Error('Restore refused: this backup does not say which database it is of, so the target may be that one. Restore into an empty database');
   } finally {
     await client.end().catch(() => {});
   }
@@ -666,12 +739,25 @@ async function restoreCommand(args, env, dependencies = {}) {
     }
   );
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
-  const { manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
+  const { record, manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
+  /* With source and target exchanged, every identity Neon confirms is still right. The backup knows which one it is of. */
+  if (record?.sourceSha256 === backupSourceSha256(targetUrl)) {
+    throw new Error('Restore refused: the target is the database this backup was taken from. Check which address is DATABASE_URL and which is NV_RESTORE_DATABASE_URL');
+  }
   const target = parseDatabaseUrl(targetUrl, 'NV_RESTORE_DATABASE_URL');
+  const directory = path.join(__dirname, '..', 'db', 'migrations');
+  const { schemaVersion } = manifest.metadata;
+  /* What is restored is checked against this release's migrations, after it has replaced the target: a backup this release could not check is refused before. */
+  if (!loadMigrations(directory).some(migration => migration.id === schemaVersion)) {
+    throw new Error(`Restore refused: this release has no migration ${schemaVersion}, so it could not check what it restored. Use the release the backup was taken with, or a later one`);
+  }
+  await assertTargetNotAhead(targetUrl, schemaVersion, String(record?.sourceSha256), env,dependencies.connectDatabaseImpl || connectDatabase);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath: args.backup, manifest, key },
     async plaintextPath => {
+      /* In one transaction: a restore that fails leaves the target as it was. */
       await (dependencies.spawnCheckedImpl || spawnChecked)('pg_restore', [
+        '--single-transaction',
         '--clean',
         '--if-exists',
         '--no-owner',
@@ -687,10 +773,10 @@ async function restoreCommand(args, env, dependencies = {}) {
     env
   );
   try {
-    const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, {
-      directory: path.join(__dirname, '..', 'db', 'migrations')
-    });
-    if (!verification.ok) throw new Error('Restored database migration verification failed');
+    const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, { directory });
+    if (!recordIsAt(verification, schemaVersion, directory)) {
+      throw new Error(`Restored database migration verification failed: its record is not the backup's (${schemaVersion})`);
+    }
     const counts = await client.query(`SELECT
       (SELECT count(*)::bigint FROM nv_alpha_testers) AS testers,
       (SELECT count(*)::bigint FROM nv_alpha_invites) AS invites,
@@ -699,7 +785,7 @@ async function restoreCommand(args, env, dependencies = {}) {
       (SELECT count(*)::bigint FROM nv_alpha_deletion_requests) AS deletion_requests`);
     (dependencies.printResultImpl || printResult)({
       command: 'restore',
-      migration: verification.expectedLatest,
+      migration: schemaVersion,
       counts: counts.rows[0]
     });
   } finally {
@@ -744,6 +830,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
 }
 
 if (require.main === module) {
+  /* Node ends on these at once, and runs nothing: through an exit the plaintext goes too (createTemporaryRoot). */
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) process.once(signal, () => process.exit(1));
   main().catch(error => {
     const secrets = [
       process.env.DATABASE_URL,
@@ -773,6 +861,8 @@ module.exports = {
   redactErrorMessage,
   restoreTargetFingerprint,
   withBackupSchema,
+  backupSourceSha256,
+  directDatabaseUrl,
   migrateCommand,
   restoreCommand,
   main

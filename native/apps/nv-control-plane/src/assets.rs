@@ -24,8 +24,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nv_authority::connection::{
-    self, ConnectionState, Expected, Installation, LISTING_PERMISSIONS, MintedScope, ProviderEvent,
-    Refusal as ProviderRefusal,
+    self, ConnectionState, DeliveryRefusal, Expected, LISTING_PERMISSIONS, MintedScope,
+    ProviderEvent, ProviderFailure, Refusal as ProviderRefusal, RepositoryIdentity,
 };
 use nv_authority::session::{Instant, SessionValue};
 use nv_authority::workspace::WorkspaceDecision;
@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 
 use crate::authority::read_cookie;
 use crate::mint_correlation_id;
+use crate::provider::{RepositoryProvider, failure_of};
 
 pub const PREFIX: &str = "/api/assets/v1";
 /// Where the browser lands after a flow, with its outcome.
@@ -47,49 +48,151 @@ const FLOW_SECONDS: u32 = 600;
 /// The query parameter that marks a setup or callback request resumed on this origin.
 const RESUMED: &str = "resumed";
 
-/// A repository token's place: workspace, installation, repository, epoch.
-type TokenKey = (String, u64, u64, u64);
+/// A repository token's place: workspace, repository identity, epoch.
+type TokenKey = (String, RepositoryIdentity, u64);
 
-/// What the asset routes need.
+/// The master key of the credential fingerprints a scan publishes (ADR-120).
+/// It stays here: no answer or log line carries it, its `Debug` says nothing
+/// of it, and a worker is lent only the key derived from it for the asset it
+/// scans, so one asset's fingerprints say nothing of another's.
+#[derive(Clone)]
+pub(crate) struct ScanSecretKey(Arc<str>);
+
+impl std::fmt::Debug for ScanSecretKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ScanSecretKey([redacted])")
+    }
+}
+
+impl ScanSecretKey {
+    /// Which master this is, in eight hexadecimal characters: another one
+    /// makes other fingerprints, and what is published says whose they are.
+    pub(crate) fn id(&self) -> String {
+        let mut id = codec::keyed_hex(self.0.as_bytes(), b"nv.scan-secret.id.v1");
+        id.truncate(8);
+        id
+    }
+
+    /// The key lent for one asset of one workspace.
+    pub(crate) fn for_asset(&self, workspace: &str, asset: &str) -> String {
+        codec::keyed_hex(
+            self.0.as_bytes(),
+            format!("nv.scan-secret.v1\0{workspace}\0{asset}").as_bytes(),
+        )
+    }
+}
+
+/// The halves of the connected-asset routes a deployment serves: neither where
+/// no asset database is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Serves {
+    pub repositories: bool,
+    pub sites: bool,
+}
+
+impl Serves {
+    /// What `NV_NATIVE_ASSETS_SERVES` names, in one of its three spellings; both
+    /// halves where an asset database is `connected` and nothing is named. An
+    /// absent GitHub App never turns repositories off: only this setting does.
+    ///
+    /// # Errors
+    ///
+    /// Any other value, or one where no asset database is connected.
+    pub fn configured(connected: bool, named: Option<&str>) -> Result<Self, String> {
+        let (repositories, sites) = match (connected, named) {
+            (false, None) => (false, false),
+            (true, None | Some("repositories,sites")) => (true, true),
+            (true, Some("repositories")) => (true, false),
+            (true, Some("sites")) => (false, true),
+            (false, Some(_)) => {
+                return Err(
+                    "NV_NATIVE_ASSETS_SERVES needs NV_NATIVE_ASSETS_DATABASE_URL".to_owned(),
+                );
+            }
+            (true, Some(_)) => {
+                return Err(
+                    "NV_NATIVE_ASSETS_SERVES must be sites, repositories or repositories,sites"
+                        .to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            repositories,
+            sites,
+        })
+    }
+}
+
+/// What every asset route needs, whichever half it is of: who is asking, and
+/// the store that decides. It names no provider.
 #[derive(Debug, Clone)]
-pub struct Assets {
+pub struct Core {
     pub sessions: AuthorityStore,
     pub cookie: &'static str,
     pub store: AssetStore,
+}
+
+impl Core {
+    /// Whether a write found the schema moved from this build's: the plane
+    /// serving these routes is to stop, and not start again on it.
+    #[must_use]
+    pub fn schema_moved(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.store.schema_moved()
+    }
+}
+
+/// What the repository half's routes need.
+#[derive(Debug, Clone)]
+pub struct Assets {
+    pub core: Core,
     pub github: Github,
     /// The origin GitHub sends the browser back to, as the app is registered.
     pub public_origin: String,
     pub(crate) issuer: Arc<str>,
-    /// Repository tokens by workspace, installation, repository and epoch:
-    /// a moved epoch or another workspace never meets an earlier token.
+    /// Repository tokens by workspace, repository identity (provider, issuer,
+    /// installation, repository) and epoch: a moved epoch or another
+    /// workspace never meets an earlier token.
     tokens: Arc<Mutex<HashMap<TokenKey, nv_github::InstallationToken>>>,
     /// The digest of the secret a scan worker presents; no worker routes without it.
     pub(crate) worker_digest: Option<Arc<str>>,
+    /// The key of the scans' credential fingerprints; no credential pass without it.
+    pub(crate) scan_secrets: Option<ScanSecretKey>,
     /// The Uranus ruleset digest a worker must declare, when the deployment pins one.
     pub(crate) ruleset_pin: Option<Arc<str>>,
+    /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
+    pub(crate) lookups: Option<crate::lookups::Lookups>,
+}
+
+impl std::ops::Deref for Assets {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
+    }
 }
 
 impl Assets {
     #[must_use]
-    pub fn new(
-        sessions: AuthorityStore,
-        cookie: &'static str,
-        store: AssetStore,
-        github: Github,
-        public_origin: String,
-    ) -> Self {
-        let issuer = connection::issuer_id(github.config().app_id).into();
+    pub fn new(core: Core, github: Github, public_origin: String) -> Self {
+        let issuer = github.issuer().into();
         Self {
-            sessions,
-            cookie,
-            store,
+            core,
             github,
             public_origin,
             issuer,
             tokens: Arc::default(),
             worker_digest: None,
+            scan_secrets: None,
             ruleset_pin: None,
+            lookups: None,
         }
+    }
+
+    /// Lets the plane ask the dependency sources the owner consents to (ADR-114).
+    #[must_use]
+    pub fn with_lookups(mut self, lookups: crate::lookups::Lookups) -> Self {
+        self.lookups = Some(lookups);
+        self
     }
 
     /// Admits only workers that declare this Uranus ruleset digest (ADR-113).
@@ -106,17 +209,38 @@ impl Assets {
         self
     }
 
-    /// A token for one repository with exactly `contents: read` and
-    /// `metadata: read`, held to what was asked, reused while it has more than
-    /// two minutes left. It never leaves this process.
+    /// Lets a scan publish credential findings under fingerprints keyed by
+    /// `key`, which must outlive every deploy: another key makes every
+    /// fingerprint another one (ADR-120).
+    #[must_use]
+    pub fn with_scan_secret_key(mut self, key: &str) -> Self {
+        self.scan_secrets = Some(ScanSecretKey(key.into()));
+        self
+    }
+
+    /// The identity of a repository the store holds by GitHub's ids, under
+    /// this deployment's provider and issuer.
+    pub(crate) fn identity(
+        &self,
+        installation: u64,
+        repository: u64,
+    ) -> Result<RepositoryIdentity, ProviderFailure> {
+        self.github
+            .identity(&installation.to_string(), &repository.to_string())
+            .ok_or(ProviderFailure::Configuration)
+    }
+
+    /// The adapter's credential for one repository (for GitHub, a token with
+    /// exactly `contents: read` and `metadata: read`, held to what was asked),
+    /// reused while it has more than two minutes left. It never leaves this
+    /// process.
     pub(crate) async fn repository_token(
         &self,
         workspace: &str,
-        installation: u64,
-        repository: u64,
+        identity: &RepositoryIdentity,
         epoch: u64,
-    ) -> Result<nv_github::InstallationToken, GithubError> {
-        let key = (workspace.to_owned(), installation, repository, epoch);
+    ) -> Result<nv_github::InstallationToken, ProviderFailure> {
+        let key = (workspace.to_owned(), identity.clone(), epoch);
         let now = now_micros();
         if let Ok(mut held) = self.tokens.lock() {
             held.retain(|_, token| token.scope.expires_at_micros > now.saturating_add(120_000_000));
@@ -126,25 +250,8 @@ impl Assets {
         }
         let token = self
             .github
-            .installation_token(
-                installation,
-                &connection::REQUIRED_PERMISSIONS,
-                Some(&[repository]),
-            )
+            .credential(identity, Instant::from_micros(now))
             .await?;
-        let minted = MintedScope {
-            permissions: token.scope.permissions.clone(),
-            repositories: token.scope.repositories.clone(),
-            expires_at: Instant::from_micros(token.scope.expires_at_micros),
-        };
-        if !connection::token_holds(
-            &connection::REQUIRED_PERMISSIONS,
-            Some(&[repository]),
-            &minted,
-            Instant::from_micros(now),
-        ) {
-            return Err(GithubError::Malformed);
-        }
         if let Ok(mut held) = self.tokens.lock() {
             held.insert(key, token.clone());
         }
@@ -230,10 +337,20 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "SCAN_KEY_REUSED",
             "That request's key already names a scan of another repository.",
         ),
+        Refused::OutOfRange => (
+            StatusCode::BAD_REQUEST,
+            "FINDING_DECISION_INVALID",
+            "An accepted risk lapses on a day after today and within a year.",
+        ),
         Refused::AuthorityChanged => (
             StatusCode::CONFLICT,
             "SCAN_REFUSED",
             "The repository's authority changed while the scan was requested. Ask again.",
+        ),
+        Refused::QueueFull => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SCAN_QUEUE_FULL",
+            "This workspace has as many scans queued or running as it may. Ask again once one finishes or is cancelled.",
         ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,
@@ -245,6 +362,7 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "ASSET_NOT_LISTED",
             "GitHub no longer lists that repository for the installation.",
         ),
+        Refused::Site(refusal) => crate::sites::refusal_of(refusal),
     };
     refuse(status, code, message, correlation)
 }
@@ -337,14 +455,14 @@ pub(crate) struct Caller {
 }
 
 pub(crate) async fn caller(
-    assets: &Assets,
+    core: &Core,
     headers: &HeaderMap,
     correlation: &str,
 ) -> Result<Caller, Response> {
-    let value = read_cookie(headers, assets.cookie)
+    let value = read_cookie(headers, core.cookie)
         .filter(|value| !value.is_empty())
         .and_then(|bytes| String::from_utf8(bytes).ok());
-    let decision = assets.sessions.decide(value.as_deref()).await;
+    let decision = core.sessions.decide(value.as_deref()).await;
     let signed_out = || {
         refuse(
             StatusCode::UNAUTHORIZED,
@@ -387,39 +505,20 @@ pub(crate) fn now_micros() -> i64 {
         })
 }
 
-/// The installation as `nv_authority` reads it, from the adapter's facts.
-fn installation_of(facts: &nv_github::InstallationFacts) -> Option<Installation> {
-    Some(Installation {
-        installation_id: facts.installation_id,
-        app_id: facts.app_id,
-        account_id: facts.account_id,
-        account_login: facts.account_login.clone(),
-        account_kind: match facts.account_kind.as_str() {
-            "User" => connection::AccountKind::User,
-            "Organization" => connection::AccountKind::Organization,
-            _ => return None,
-        },
-        selection: match facts.repository_selection.as_str() {
-            "selected" => connection::Selection::Selected,
-            "all" => connection::Selection::All,
-            _ => return None,
-        },
-        permissions: facts.permissions.clone(),
-        suspended: facts.suspended,
-    })
-}
-
-/// Asks GitHub what the installation is and which repositories it lists, and
-/// judges the answer: the observation the store records.
+/// Asks GitHub what the installation is (the adapter's authority proof) and
+/// which repositories it lists, and judges the answer against the
+/// permissions GitHub names: the observation the store records.
 pub(crate) async fn look(
     assets: &Assets,
     installation_id: u64,
     account: Option<u64>,
     user: Option<u64>,
     source: &'static str,
-) -> Result<Observation, GithubError> {
-    let facts = assets.github.installation(installation_id).await?;
-    let installation = installation_of(&facts).ok_or(GithubError::Malformed)?;
+) -> Result<Observation, ProviderFailure> {
+    let installation = assets
+        .github
+        .authority(&installation_id.to_string())
+        .await?;
     let expected = Expected {
         app_id: assets.github.config().app_id,
         installation_id,
@@ -427,7 +526,11 @@ pub(crate) async fn look(
         // Only a connect names its user: that user must administer the account.
         administrator: user,
     };
-    let judged = connection::judge(&installation, &expected);
+    let judged = connection::judge_against(
+        &installation,
+        &expected,
+        assets.github.required_permissions(),
+    );
     let mut seen = Observation {
         installation_id,
         account_id: installation.account_id,
@@ -435,7 +538,7 @@ pub(crate) async fn look(
         account_kind: installation.account_kind.as_str(),
         repository_selection: installation.selection.as_str(),
         permissions: serde_json::to_string(&installation.permissions)
-            .map_err(|_| GithubError::Malformed)?,
+            .map_err(|_| ProviderFailure::Malformed)?,
         state: ConnectionState::Verified,
         reason: "verified",
         provider_user: user,
@@ -450,7 +553,8 @@ pub(crate) async fn look(
     let token = assets
         .github
         .installation_token(installation_id, &LISTING_PERMISSIONS, None)
-        .await?;
+        .await
+        .map_err(failure_of)?;
     let minted = MintedScope {
         permissions: token.scope.permissions.clone(),
         repositories: token.scope.repositories.clone(),
@@ -466,7 +570,11 @@ pub(crate) async fn look(
         seen.reason = "token_scope_mismatch";
         return Ok(seen);
     }
-    let listed = assets.github.repositories(&token).await?;
+    let listed = assets
+        .github
+        .repositories(&token)
+        .await
+        .map_err(failure_of)?;
     seen.repositories = Some(
         listed
             .into_iter()
@@ -497,6 +605,84 @@ async fn overview(State(assets): State<Assets>, headers: HeaderMap) -> Response 
             .into_response(),
             &correlation,
         ),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// A page of activity as the query asks for it: `before` (a cursor the plane
+/// gave), `limit` (1 to 200), and filters `stage` (a stage code), `decision`
+/// (`allow`, `deny` or `record`), `assetId` and `scanId` (lowercase UUIDs).
+/// Each at most once; anything else, or a value out of shape, refuses.
+fn activity_page(raw: Option<&str>) -> Option<nv_authority_pg::activity::Page> {
+    use nv_authority_pg::activity::{Cursor, MAX_EVENTS, Page};
+    let code = |text: &str| {
+        (1..=64).contains(&text.len())
+            && text.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    let mut page = Page::default();
+    for (key, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        let value = value.into_owned();
+        let slot_taken = match key.as_ref() {
+            "before" => page.before.replace(Cursor::parse(&value)?).is_some(),
+            "limit" => page
+                .limit
+                .replace(
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|n| (1..=MAX_EVENTS).contains(n) && !value.starts_with('+'))?,
+                )
+                .is_some(),
+            "stage" if code(&value) => page.stage.replace(value).is_some(),
+            "decision" if matches!(value.as_str(), "allow" | "deny" | "record") => {
+                page.decision.replace(value).is_some()
+            }
+            "assetId" if nv_authority::session::is_lower_uuid(&value) => {
+                page.asset_id.replace(value).is_some()
+            }
+            "scanId" if nv_authority::session::is_lower_uuid(&value) => {
+                page.scan_id.replace(value).is_some()
+            }
+            _ => return None,
+        };
+        if slot_taken {
+            return None;
+        }
+    }
+    Some(page)
+}
+
+/// The workspace's recorded decisions, newest first, a page at a time, for
+/// its owner: no principal, correlation, authority or connection id leaves
+/// the plane.
+async fn activity(
+    State(core): State<Core>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&core, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    let Some(page) = activity_page(raw.as_deref()) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "ACTIVITY_REQUEST_INVALID",
+            "Ask for activity before a cursor the service gave, at most 200 at a time, by stage, decision, repository or scan.",
+            &correlation,
+        );
+    };
+    match core
+        .store
+        .activity_page(&who.principal, &who.workspace, page)
+        .await
+    {
+        Ok(Ok(activity)) => finish(Json(activity).into_response(), &correlation),
         Ok(Err(refusal)) => refused(refusal, &correlation),
         Err(_) => unavailable(&correlation),
     }
@@ -713,7 +899,13 @@ async fn callback(
                     None,
                 )
                 .await;
-            land("refused", &correlation)
+            // An account that is not the user's own is the one refusal trying again cannot change.
+            let outcome = if reason == ProviderRefusal::AccountNotAdministered.reason() {
+                "account"
+            } else {
+                "refused"
+            };
+            land(outcome, &correlation)
         }
     };
     let (installation_id, verifier) = match assets
@@ -839,7 +1031,9 @@ async fn verify(
     {
         Ok(seen) => seen,
         // The installation is gone, or the app may no longer read it: the connection cannot stand.
-        Err(GithubError::NotFound | GithubError::Unauthorized | GithubError::Forbidden) => {
+        Err(
+            ProviderFailure::NotFound | ProviderFailure::Unauthorized | ProviderFailure::Forbidden,
+        ) => {
             return match assets
                 .store
                 .fence(
@@ -986,7 +1180,6 @@ async fn deselect(
     }
 }
 
-/// The event a delivery is, from its header and payload.
 /// Whether a delivery's body has the shape its event header names. The
 /// signature covers the body, not the headers: a signed body sent again under
 /// another event name must not take that event's effect.
@@ -1001,7 +1194,8 @@ fn shaped(event: &str, payload: &Value) -> bool {
     }
 }
 
-fn event_of(event: &str, payload: &Value) -> ProviderEvent {
+/// The event a delivery is, from its header and payload.
+pub(crate) fn event_of(event: &str, payload: &Value) -> ProviderEvent {
     if !shaped(event, payload) {
         return ProviderEvent::Other;
     }
@@ -1041,76 +1235,46 @@ fn event_of(event: &str, payload: &Value) -> ProviderEvent {
     }
 }
 
-fn header_text<'a>(headers: &'a HeaderMap, name: &str, max: usize) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .filter(|text| (1..=max).contains(&text.len()))
-}
-
-/// A GitHub delivery: its signature is checked on the raw bytes before
-/// anything reads them; each delivery id applies once.
+/// A GitHub delivery, verified and normalised by the adapter (its signature
+/// checked on the raw bytes before anything reads them); each delivery id
+/// applies once, and only to a live connection of its issuer and installation.
 async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) -> Response {
     let correlation = mint_correlation_id();
-    let signed = header_text(&headers, "x-hub-signature-256", 128)
-        .is_some_and(|signature| assets.github.config().webhook_holds(&body, signature));
-    if !signed {
-        return refuse(
-            StatusCode::UNAUTHORIZED,
-            "WEBHOOK_SIGNATURE",
-            "The delivery is not signed.",
-            &correlation,
-        );
-    }
-    let (Some(event), Some(delivery)) = (
-        header_text(&headers, "x-github-event", 64),
-        header_text(&headers, "x-github-delivery", 64),
-    ) else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "WEBHOOK_MALFORMED",
-            "The delivery is malformed.",
-            &correlation,
-        );
+    let delivery = match assets.github.delivery(&headers, &body) {
+        Ok(delivery) => delivery,
+        Err(DeliveryRefusal::Unsigned) => {
+            return refuse(
+                StatusCode::UNAUTHORIZED,
+                "WEBHOOK_SIGNATURE",
+                "The delivery is not signed.",
+                &correlation,
+            );
+        }
+        Err(DeliveryRefusal::Malformed) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "WEBHOOK_MALFORMED",
+                "The delivery is malformed.",
+                &correlation,
+            );
+        }
     };
-    let well_formed = event.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-        && delivery
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    let Some(payload) = well_formed
-        .then(|| serde_json::from_slice::<Value>(&body).ok())
-        .flatten()
-    else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "WEBHOOK_MALFORMED",
-            "The delivery is malformed.",
-            &correlation,
-        );
-    };
-    let installation = payload
-        .get("installation")
-        .and_then(|item| item.get("id"))
-        .and_then(Value::as_u64);
-    let action: String = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || *c == '_')
-        .take(64)
-        .collect();
-    let provider_event = event_of(event, &payload);
-    let effect = connection::effect(ConnectionState::Verified, &provider_event);
+    // The store holds GitHub's installation ids as integers; an id that is
+    // not one names no connection there, so the delivery is recorded unmatched.
+    let installation = delivery
+        .installation
+        .as_deref()
+        .and_then(|id| id.parse::<u64>().ok());
+    let effect = connection::effect(ConnectionState::Verified, &delivery.event);
     let applied = assets
         .store
         .apply_event(
-            delivery,
-            &assets.issuer,
-            event,
-            &action,
+            &delivery.key,
+            &delivery.issuer,
+            &delivery.kind,
+            &delivery.action,
             installation,
-            &codec::sha256_hex(&body),
+            &delivery.digest,
             effect,
             &correlation,
         )
@@ -1118,10 +1282,10 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     match applied {
         Ok(nv_authority_pg::assets::EventOutcome::Applied {
             connection_id,
+            workspace_id,
             reverify: true,
-            ..
         }) => {
-            reverify(&assets, &connection_id, &correlation).await;
+            reverify(&assets, &workspace_id, &connection_id, &correlation).await;
             finish(StatusCode::ACCEPTED.into_response(), &correlation)
         }
         Ok(_) => finish(StatusCode::ACCEPTED.into_response(), &correlation),
@@ -1137,22 +1301,43 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     }
 }
 
-/// A system verification after an event that asks for one. A failure leaves
-/// the connection as the event left it: a proof older than a day refuses work.
-async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
-    let Ok(Ok(facts)) = assets.store.connection_by_system(connection_id).await else {
-        return;
-    };
-    if let Ok(seen) = look(
-        assets,
-        facts.installation_id,
-        Some(facts.account_id),
-        None,
-        "verify",
-    )
-    .await
-    {
-        let _ = assets
+/// A system verification after an event that asks for one, asked once more
+/// when another event moved the connection meanwhile. A failure leaves the
+/// connection as the event left it (a proof older than a day refuses work) and
+/// is recorded: GitHub does not send the event again.
+async fn reverify(assets: &Assets, workspace: &str, connection_id: &str, correlation: &str) {
+    for _ in 0..2 {
+        let Ok(Ok(facts)) = assets.store.connection_by_system(connection_id).await else {
+            return;
+        };
+        let seen = match look(
+            assets,
+            facts.installation_id,
+            Some(facts.account_id),
+            None,
+            "verify",
+        )
+        .await
+        {
+            Ok(seen) => seen,
+            Err(error) => {
+                let _ = assets
+                    .store
+                    .record(
+                        Some(workspace),
+                        "verify",
+                        "deny",
+                        error.code(),
+                        correlation,
+                        None,
+                        Some(connection_id),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+        };
+        let recorded = assets
             .store
             .record_verification(
                 None,
@@ -1163,7 +1348,18 @@ async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
                 correlation,
             )
             .await;
+        if !matches!(recorded, Ok(Err(Refused::Changed))) {
+            return;
+        }
     }
+}
+
+/// The route both halves share: what the workspace decided, whichever half of
+/// its assets it was about.
+pub fn shared_routes(core: Core) -> Router {
+    Router::new()
+        .route(&format!("{PREFIX}/activity"), get(activity))
+        .with_state(core)
 }
 
 pub fn routes(assets: Assets) -> Router {

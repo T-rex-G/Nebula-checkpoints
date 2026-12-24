@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 nv-contracts.workspace = true
 nv-codeowners.workspace = true
+nv-manifests.workspace = true
 nv-authority.workspace = true
 nv-authority-pg.workspace = true
 nv-github.workspace = true
@@ -16,6 +17,9 @@ form_urlencoded.workspace = true
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+hyper-rustls.workspace = true
+rustls.workspace = true
+http-body-util.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true
@@ -27,7 +31,6 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 nv-github-sim.workspace = true
 sqlx.workspace = true
-http-body-util.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 
 [lints]

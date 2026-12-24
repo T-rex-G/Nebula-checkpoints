@@ -33,7 +33,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Pool } = require('pg');
 const { disposableDatabase } = require('./helpers/disposable-database');
-const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const { main: operator } = require('../scripts/identity-directory.js');
@@ -126,7 +126,7 @@ async function main() {
     assert.deepEqual(await column(`SELECT migration_id FROM nv_schema_migrations WHERE migration_id LIKE '034%'`), [], 'and is not recorded as applied');
 
     /* 3. The migration itself. */
-    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, ['034_identity_directory', '035_owner_only_decisions', '036_account_workspaces', '037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation']);
+    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, loadMigrations(DIRECTORY).map(({ id }) => id).filter(id => id >= '034'));
     assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, [], 'applied once');
     setup.release();
     migrating = null;

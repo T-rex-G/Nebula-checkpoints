@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { AUTHORIZATION_SCHEMA_VERSION } = require('../ci/verify-alpha17-authorization');
+const { END_SESSIONS } = require('./helpers/populated-042');
 
 const root = path.join(__dirname, '..', 'docs', 'operations', 'runbooks');
 const required = [
@@ -310,12 +311,53 @@ const degradedProbe = rollback.indexOf('curl --proto');
 assert(deployIdentityCheck >= 0 && degradedProbe >= 0 && deployIdentityCheck < degradedProbe,
   'failed deploy identity must be captured before degraded probes run');
 
+/*
+ * Going back across a migration (E1): a new database and never the migrated one, then the counts, which ending sessions
+ * would change, then grants, then every session ended by the statements the rehearsal runs, then the release before; and
+ * the rehearsal of it that is named is there. No operations document says which migration is the newest: a backup and the
+ * record say it.
+ */
+const wayBack = rollback.slice(rollback.indexOf('### Back across a migration'), rollback.indexOf('## Evidence'));
+const inOrder = ['Make a new, empty database', '**Restore** the backup', '**Compare** each table', 'db-role-grants.js check', ...END_SESSIONS, 'Start exactly that release', 'Move the traffic, and the backups'].map(step => wayBack.indexOf(step));
+assert(inOrder.every((at, step) => at > 0 && (step === 0 || at > inOrder[step - 1])), `the way back is in order: ${inOrder}`);
+assert.match(wayBack, /never beside the dump, and never in the application's environment/);
+assert(fs.existsSync(path.join(root, '../../../', (/node (test\/integration\/[\w-]+\.js) --fallback/.exec(wayBack) || [])[1])), 'the rehearsal it names is there');
+/*
+ * What the way back needs besides the database: a release that is one commit, patched where it has to be, and rehearsed as
+ * that; its own engine's digest, without which its worker ends the service; a credential where the site is closed, or its
+ * health cannot be read; and the secrets the restored rows were written under, which no backup holds.
+ */
+for (const needed of [/a commit of its own/, /NV_SCAN_RULESET_DIGEST/, /x-nv-staging-token/, /`DATABASE_URL`, `NV_NATIVE_AUTHORITY_DATABASE_URL` and `NV_NATIVE_ASSETS_DATABASE_URL`/,
+  ...['SESSION_SECRET', 'NV_GOVERNANCE_AUDIT_SECRET', 'NV_SNAPSHOT_SIGNING_SECRET', 'NV_SNAPSHOT_SIGNING_KEY_ID', 'NV_SCAN_SECRET_KEY_FILE'].map(name => new RegExp(`\`${name}\``))]) {
+  assert.match(wayBack, needed, `the way back names ${needed}`);
+}
+for (const file of ['06-failed-deploy-rollback.md', '07-database-backup-restore.md', '../SECURITY_DEPLOYMENT.md']) {
+  assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /015_alpha_privacy/, `${file} names an old migration as the newest`);
+}
+
 const databaseRestore = fs.readFileSync(path.join(root, '07-database-backup-restore.md'), 'utf8');
 assert.match(databaseRestore, /NV_BACKUP_RESULT="\$\(node scripts\/alpha-db\.js backup/);
 assert.match(databaseRestore, /readonly NV_BACKUP_FILE NV_BACKUP_MANIFEST/);
 assert.match(databaseRestore, /continue every remaining phase in this same trusted shell/i);
 assert.match(databaseRestore, /NV_ALPHA_BASE_URL="\$NV_RESTORE_APP_BASE_URL"/);
 assert.match(databaseRestore, /NV_RESTORE_APP_DEPLOY_ID/);
+/*
+ * Recovery evidence never changes its source: the block that migrates stands apart from those that restore. The restored
+ * copy is compared, granted and checked by its own address, its sessions ended and its webhooks silenced before anything
+ * is started on it.
+ */
+const restoreBlocks = [...databaseRestore.matchAll(/```bash\n([\s\S]*?)```/g)].map(([, block]) => block);
+assert.equal(restoreBlocks.filter(block => /alpha-db\.js migrate/.test(block)).length, 1);
+assert(!restoreBlocks.some(block => /alpha-db\.js migrate/.test(block) && /alpha-db\.js restore/.test(block)), 'no block both migrates and restores');
+assert(!restoreBlocks.some(block => /psql "\$DATABASE_URL"/.test(block)), 'and none writes to the source');
+const restoreOrder = ['alpha-db.js restore-target', 'alpha-db.js restore --backup', 'Compare each table', 'psql "$NV_RESTORE_DATABASE_URL" --single-transaction', 'db-role-grants.js check', ...END_SESSIONS,
+  'UPDATE nv_governance_webhooks SET enabled = false', 'alpha-smoke.js'].map(step => databaseRestore.indexOf(step));
+assert(restoreOrder.every((at, step) => at > 0 && (step === 0 || at > restoreOrder[step - 1])), `the restore is in order: ${restoreOrder}`);
+assert.match(databaseRestore, /find "\$\(node -p 'os\.tmpdir\(\)'\)\/" -maxdepth 1 -name 'nvx-alpha-db-\*'/, 'and looks for a dump left in the open where the tool puts it');
+/* The proof takes longer than the hour a migration's backup may be old: the upgrade takes one of its own, in a shell of its own, for the paths of the first are readonly. */
+const upgrade = databaseRestore.slice(databaseRestore.indexOf('### Only for an approved upgrade'));
+assert(/new shell/.test(upgrade) && /60 minutes/.test(upgrade), 'the upgrade takes a fresh backup');
+assert.match(wayBack, /`NV_NATIVE_ASSETS_SERVES`/, 'accounts alone start only with neither of the two set');
 
 const securityDeployment = fs.readFileSync(path.join(root, '..', 'SECURITY_DEPLOYMENT.md'), 'utf8');
 const compatibilityStep = securityDeployment.indexOf('NV_SNAPSHOT_LEGACY_KEYS_JSON` compatibility keyring');

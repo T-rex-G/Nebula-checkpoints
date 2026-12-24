@@ -8,9 +8,10 @@
 use std::error::Error;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nv_authority::session::SessionValue;
+use nv_authority_pg::Limits;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, Connection, Row};
 
@@ -32,7 +33,7 @@ pub(crate) fn unique() -> String {
     )
 }
 
-pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ";
+pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ";
 
 /// A database of the test's own, and the roles made for it.
 pub(crate) struct Scratch {
@@ -53,12 +54,29 @@ fn transport() -> Result<String, Failure> {
     ))
 }
 
+/// The hosts a test service may be on: this machine only (a loopback address,
+/// or a socket directory), as `scripts/qualify-candidate-archive.js` holds it.
+const LOOPBACK: [&str; 4] = ["localhost", "127.0.0.1", "::1", "[::1]"];
+
+/// The harness creates databases and roles on the service it is given, so it
+/// refuses any service not on this machine: a mis-set variable must never
+/// reach a real database.
+pub(crate) fn on_this_machine(service: &PgConnectOptions) -> Outcome {
+    let host = service.get_host();
+    if host.starts_with('/') || LOOPBACK.contains(&host) {
+        Ok(())
+    } else {
+        Err(format!("NV_TEST_DATABASE_URL must name a loopback test server, never a real database (host {host})").into())
+    }
+}
+
 impl Scratch {
     pub(crate) async fn new() -> Result<Self, Failure> {
         let address = std::env::var("NV_TEST_DATABASE_URL").map_err(
             |_| "NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service",
         )?;
         let service = PgConnectOptions::from_str(&address)?;
+        on_this_machine(&service)?;
         let database = format!("nv_native_authority_{}", unique());
         let mut connection = PgConnection::connect_with(&service).await?;
         sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))
@@ -90,18 +108,20 @@ impl Scratch {
         .execute(&mut connection)
         .await?;
         for file in files {
-            let migration = std::fs::read_to_string(&file)?;
+            // The checksum is of the file with Unix line ends, as the runner's.
+            let migration = std::fs::read_to_string(&file)?.replace("\r\n", "\n");
             let id = file
                 .file_stem()
                 .map_or_default(|stem| stem.to_string_lossy().into_owned());
             let mut transaction = connection.begin().await?;
-            sqlx::raw_sql(AssertSqlSafe(migration))
+            sqlx::raw_sql(AssertSqlSafe(migration.clone()))
                 .execute(&mut *transaction)
                 .await?;
             sqlx::query(
-                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, 'fixture')",
+                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, encode(sha256(convert_to($2, 'UTF8')), 'hex'))",
             )
             .bind(id)
+            .bind(migration)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
@@ -258,10 +278,47 @@ pub(crate) async fn session(
     Ok(())
 }
 
+/// Bounds long enough that a test's own pause never ends a transaction; the
+/// production bounds are held to in `scan_races.rs`
+/// (`a_wait_past_the_bound_fails_closed_and_is_retried`).
+pub(crate) const PATIENT: Limits = Limits {
+    max_connections: 8,
+    acquire: Duration::from_secs(5),
+    statement: Duration::from_secs(15),
+    read: Duration::from_secs(30),
+};
+
+/// Whether some session of the scratch database waits on a lock now (a row
+/// or an advisory lock), asked of the database for up to five seconds.
+pub(crate) async fn someone_waits(scratch: &Scratch) -> Result<bool, Failure> {
+    at_least_waiting(scratch, 1).await
+}
+
+/// Whether `count` sessions of the scratch database wait on a lock at once,
+/// asked of the database for up to five seconds.
+pub(crate) async fn at_least_waiting(scratch: &Scratch, count: i64) -> Result<bool, Failure> {
+    let mut owner = scratch.owner().await?;
+    for _ in 0..50 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut owner)
+        .await?;
+        if waiting >= count {
+            owner.close().await?;
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    owner.close().await?;
+    Ok(false)
+}
+
 /// The least the asset store's role holds (`ASSET_WRITER`).
-pub(crate) const ASSET_WRITES: [&str; 4] = [
-    "GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ",
-    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO ",
-    "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO ",
-    "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO ",
+pub(crate) const ASSET_WRITES: [&str; 5] = [
+    "GRANT SELECT, INSERT, DELETE ON nv_code_scan_manifests TO ",
+    "GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_asset_site_suspensions, nv_schema_migrations TO ",
+    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files, nv_code_scan_lookups, nv_asset_site_policies TO ",
+    "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions, nv_code_scan_inventories, nv_code_scan_components, nv_asset_dependency_consents, nv_code_scan_finding_advisories TO ",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states, nv_dependency_lookup_cache, nv_asset_sites, nv_asset_site_challenges, nv_asset_site_observations TO ",
 ];

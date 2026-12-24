@@ -818,6 +818,8 @@ dependencies = [
 name = "nv-authority"
 version = "0.1.0"
 dependencies = [
+ "hmac",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
@@ -862,6 +864,7 @@ dependencies = [
  "form_urlencoded",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "nv-authority",
  "nv-authority-pg",
@@ -869,6 +872,8 @@ dependencies = [
  "nv-contracts",
  "nv-github",
  "nv-github-sim",
+ "nv-manifests",
+ "rustls",
  "serde",
  "serde_json",
  "sqlx",
@@ -907,6 +912,35 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "nv-manifests"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "nv-site-probe"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nv-authority",
+ "proptest",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-webpki",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

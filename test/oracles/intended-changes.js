@@ -86,15 +86,26 @@ const INTENDED_CHANGES = Object.freeze({
     })])),
     /* The routes the native control plane serves, bridged by apps/api/src/http/routes/native-assets.ts. */
     ...Object.fromEntries([
-      'GET /api/assets/v1/overview', 'POST /api/assets/v1/connections/github/start', 'GET /api/assets/v1/connections/github/setup',
+      'GET /api/assets/v1/overview', 'GET /api/assets/v1/activity', 'POST /api/assets/v1/connections/github/start', 'GET /api/assets/v1/connections/github/setup',
       'GET /api/assets/v1/connections/github/callback', 'POST /api/assets/v1/connections/:connectionId/verify',
       'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/repositories/:assetId/select',
       'POST /api/assets/v1/repositories/:assetId/deselect', 'GET /api/code-security/v1/scans', 'POST /api/code-security/v1/scans',
-      'GET /api/code-security/v1/scans/:scanId', 'POST /api/code-security/v1/scans/:scanId/cancel', 'POST /integrations/github/webhook'
+      'GET /api/code-security/v1/scans/:scanId', 'POST /api/code-security/v1/scans/:scanId/cancel', 'GET /api/code-security/v1/findings',
+      'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions',
+      'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
+      'POST /api/code-security/v1/assets/:assetId/dependencies/consent', 'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent',
+      'POST /api/code-security/v1/assets/:assetId/head', 'GET /api/code-security/v1/assets/:assetId/changes',
+      'GET /api/code-security/v1/assets/:assetId/relationships',
+      'GET /api/assets/v1/sites', 'POST /api/assets/v1/sites', 'GET /api/assets/v1/sites/:assetId', 'DELETE /api/assets/v1/sites/:assetId',
+      'POST /api/assets/v1/sites/:assetId/challenge', 'POST /api/assets/v1/sites/:assetId/verify',
+      'POST /api/assets/v1/sites/:assetId/policy', 'DELETE /api/assets/v1/sites/:assetId/policy',
+      'POST /api/assets/v1/sites/:assetId/observe', 'GET /api/assets/v1/sites/:assetId/observations',
+      'POST /integrations/github/webhook'
     ].map(route => [route, Object.freeze({
       guards: Object.freeze([]), publicByPosition: route.endsWith('/webhook'), heldBy: 'test/native-assets-bridge.test.js',
       reason: 'A workspace owner connects GitHub, selects repositories and scans them; GitHub\'s signed deliveries narrow a connection ' +
-        '(NX-4, NX-5, ADR-112). The native control plane serves these and decides each one: it authenticates the account\'s session ' +
+        '(NX-4, NX-5, ADR-112); an owner registers a domain, proves control of it and scopes what may be observed (NX-6). ' +
+        'The native control plane serves these and decides each one: it authenticates the account\'s session ' +
         'from the database and checks every delivery\'s signature. This server forwards the request, bounded, with only the cookie ' +
         'and a fixed allow-list of headers, behind its own same-origin, rate and route-policy steps; the delivery stands outside /api ' +
         'and /hooks and before the JSON parser, read raw. Registered only with NV_IDENTITY_PROVIDER=clerk and NV_NATIVE_ASSETS_URL.'

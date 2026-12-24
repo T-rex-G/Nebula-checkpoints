@@ -19,6 +19,7 @@
  */
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const express = require('express');
 const { NATIVE_ASSET_WEBHOOK_PATH, nativeDeliveryBucket, registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
 const { loadNativeAssetsUrl } = require('../apps/api/src/platform/config/config.ts');
@@ -72,7 +73,7 @@ async function bridgeTo(target, deps = {}) {
   const app = express();
   registerNativeAssetWebhook(app, { target: new URL(target), ...deps });
   app.use(express.json({ limit: '1mb' }));
-  registerNativeAssetRoutes(app, { target: new URL(target), ...deps });
+  registerNativeAssetRoutes(app, { target: new URL(target), serves: { repositories: true, sites: true }, ...deps });
   const served = await listen(app);
   const ask = async (route, { method = 'GET', headers = {}, body } = {}) => {
     const response = await fetch(`${served.origin}${route}`, { method, headers, body, redirect: 'manual' });
@@ -86,6 +87,7 @@ async function bridgeTo(target, deps = {}) {
 
 const ROUTES = [
   ['GET', '/api/assets/v1/overview'],
+  ['GET', '/api/assets/v1/activity'],
   ['POST', '/api/assets/v1/connections/github/start'],
   ['GET', '/api/assets/v1/connections/github/callback?state=abc_-1&code=xyz'],
   ['POST', `/api/assets/v1/connections/${ID}/verify`],
@@ -95,6 +97,17 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/scans?assetId=${ID}&assetId=twice`],
   ['GET', `/api/code-security/v1/scans/${ID}`],
   ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
+  ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
+  ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
+  ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
+  ['GET', `/api/code-security/v1/assets/${ID}/changes`],
+  ['GET', `/api/code-security/v1/assets/${ID}/relationships`],
+  ['GET', '/api/assets/v1/sites'],
+  ['GET', `/api/assets/v1/sites/${ID}`],
+  ['DELETE', `/api/assets/v1/sites/${ID}`],
+  ['POST', `/api/assets/v1/sites/${ID}/verify`],
+  ['DELETE', `/api/assets/v1/sites/${ID}/policy`],
+  ['GET', `/api/assets/v1/sites/${ID}/observations?class=tls_certificate&limit=20`],
   /* Spelt otherwise, it still goes on as received: the plane, not the bridge, decides what a path names. */
   ['GET', '/API/assets/v1/OVERVIEW?x=%2F']
 ];
@@ -117,8 +130,33 @@ const BROWSER = {
     /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
   assert.equal(loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssets.origin,
     'http://127.0.0.1:7410');
+  /* Which halves are served is the server's to know too: both unless named, and any other word stops it at start. */
+  const halvesOf = env => loadServerSettings(env, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssetHalves;
+  const connected = { NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' };
+  assert.deepEqual([halvesOf({}), halvesOf(connected), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'sites' }), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'repositories' })],
+    [{ repositories: false, sites: false }, { repositories: true, sites: true }, { repositories: false, sites: true }, { repositories: true, sites: false }]);
+  assert.throws(() => halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'everything' }), /NV_NATIVE_ASSETS_SERVES must be/);
+  assert.throws(() => halvesOf({ NV_NATIVE_ASSETS_SERVES: 'sites' }), /none are connected/);
 
   const native = await plane();
+  /* A half that is not served has no route here: the plane is asked nothing of it, whatever the path or its spelling. */
+  for (const [serves, absent, present] of [
+    [{ repositories: false, sites: true }, /connections|repositories|overview|code-security/i, /sites|activity/],
+    [{ repositories: true, sites: false }, /sites/, /connections|repositories|overview|code-security|activity/i]
+  ]) {
+    const half = await bridgeTo(native.origin, { serves });
+    try {
+      for (const [method, route] of ROUTES) {
+        const asked = native.seen.length;
+        const { status } = await half.ask(route, { method, headers: BROWSER });
+        const reached = native.seen.length - asked;
+        assert.deepEqual([status, reached], absent.test(route) ? [404, 0] : [200, 1], `${method} ${route} under ${JSON.stringify(serves)}`);
+        assert(absent.test(route) !== present.test(route), `${route} is of one half or the other`);
+      }
+    } finally {
+      await half.close();
+    }
+  }
   const optionsSeen = [];
   const bridge = await bridgeTo(native.origin, { fetch: (url, options) => { optionsSeen.push(options); return fetch(url, options); } });
   try {
@@ -150,6 +188,24 @@ const BROWSER = {
     assert.deepEqual(chosen(scan.headers), ['content-type', 'cookie', CORRELATION_HEADER], 'a JSON body adds its type and nothing else');
     assert.equal(scan.headers['content-type'], 'application/json');
     assert.deepEqual(JSON.parse(scan.body.toString('utf8')), { assetId: ID });
+    /* An owner's consent goes on as JSON too; the plane, not the bridge, decides which sources it may name. */
+    const consent = { sources: ['osv'], registry: false };
+    await bridge.ask(`/api/code-security/v1/assets/${ID}/dependencies/consent`, { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify(consent) });
+    const consented = native.seen.at(-1);
+    assert.deepEqual([consented.method, consented.url, chosen(consented.headers)], ['POST', `/api/code-security/v1/assets/${ID}/dependencies/consent`, ['content-type', 'cookie', CORRELATION_HEADER]]);
+    assert.deepEqual(JSON.parse(consented.body.toString('utf8')), consent);
+    /* A site's registration, challenge, scope and observation go on as JSON; the plane decides what a domain or a scope may be. */
+    for (const [route, body] of [
+      ['/api/assets/v1/sites', { domain: 'example.test' }],
+      [`/api/assets/v1/sites/${ID}/challenge`, { method: 'dns_txt' }],
+      [`/api/assets/v1/sites/${ID}/policy`, { paths: ['/'] }],
+      [`/api/assets/v1/sites/${ID}/observe`, {}]
+    ]) {
+      await bridge.ask(route, { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const relayed = native.seen.at(-1);
+      assert.deepEqual([relayed.method, relayed.url, chosen(relayed.headers)], ['POST', route, ['content-type', 'cookie', CORRELATION_HEADER]], route);
+      assert.deepEqual(JSON.parse(relayed.body.toString('utf8')), body, route);
+    }
     /* A client's retry key goes on with it, as it came: the plane decides whether it is well formed. */
     await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json', 'idempotency-key': 'retry-key-0001' }, body: JSON.stringify({ assetId: ID }) });
     const keyed = native.seen.at(-1);
@@ -225,6 +281,72 @@ const BROWSER = {
     await counted.close();
   }
 
+  /*
+   * ---- What unsigned senders may hold ----
+   * A delivery is in memory before anyone knows who sent it. A network has thirty-two under way at most: one more is
+   * answered at once, neither counted nor read. One whose body does not come is dropped, and its place is free again. One
+   * whose sender hangs up keeps its place until the work on it ends. All together hold 64 MiB of what was sent, so those
+   * that only wait keep nobody else out. Each address of 127/8 is a network of its own here.
+   */
+  let waiting = null;
+  const answering = await listen((req, res) => { req.resume(); req.on('end', () => { const answer = () => { res.writeHead(202); res.end(); }; if (waiting) waiting.push(answer); else answer(); }); });
+  try {
+    let admitted = 0;
+    const held = await bridgeTo(answering.origin, { allow: async () => { admitted += 1; return true; }, deliveryMs: 2500 });
+    const port = Number(new URL(held.origin).port);
+    const deliver = (from, { sent, said = sent, leaves }) => new Promise(resolve => {
+      const began = Date.now();
+      const socket = net.connect({ port, host: '127.0.0.1', localAddress: from });
+      let answer = '';
+      const done = () => { socket.destroy(); resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(answer)?.[1] ?? 0), ms: Date.now() - began }); };
+      socket.on('data', chunk => { answer += chunk; done(); }).on('close', done).on('error', () => {}).setTimeout(8000, done);
+      socket.write(`POST /integrations/github/webhook HTTP/1.1\r\nHost: bridge\r\nContent-Type: application/json\r\nContent-Length: ${said}\r\n\r\n${'x'.repeat(sent)}`);
+      if (leaves) leaves.then(done);
+    });
+    const many = (from, n, delivery) => Array.from({ length: n }, () => deliver(from, delivery));
+    const until = async (reached, what) => { for (let i = 0; !reached() && i < 200; i += 1) await new Promise(resolve => setTimeout(resolve, 10)); assert(reached(), what); };
+    const idle = { sent: 100, said: MIB };
+    try {
+      const stalled = many('127.0.0.2', 32, idle);
+      await until(() => admitted === 32, 'thirty-two are waited for');
+      const past = await deliver('127.0.0.2', idle);
+      assert.equal(past.status, 429, 'the thirty-third is refused');
+      assert(past.ms < 1000, `and at once, not after ${past.ms} ms`);
+      assert.equal(admitted, 32, 'without asking the counter');
+      stalled.push(...['127.0.0.3', '127.0.0.4', '127.0.0.5', '127.0.0.6'].flatMap(from => many(from, 32, idle)));
+      await until(() => admitted === 160, 'as are thirty-two each from four more');
+      assert.equal((await deliver('127.0.0.7', { sent: 20 })).status, 202, 'and none of them keeps another network\'s out');
+      const dropped = await Promise.all(stalled);
+      assert(dropped.every(({ status, ms }) => status === 0 && ms >= 2000 && ms < 6000), `each is dropped unanswered: ${JSON.stringify(dropped.slice(0, 3))}`);
+      assert.equal((await deliver('127.0.0.2', { sent: 20 })).status, 202, 'and its place is free');
+
+      /* Whole deliveries whose senders leave while the plane has not answered. */
+      waiting = [];
+      const [leaves, leave] = (() => { let go; return [new Promise(resolve => { go = resolve; }), go]; })();
+      const left = many('127.0.0.8', 32, { sent: 2000, leaves });
+      await until(() => waiting.length === 32, 'thirty-two are with the plane');
+      leave();
+      await Promise.all(left);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal((await deliver('127.0.0.8', { sent: 20 })).status, 429, 'a sender that has left holds what it left behind');
+      const answers = waiting;
+      waiting = null;
+      for (const answer of answers) answer();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal((await deliver('127.0.0.8', { sent: 20 })).status, 202, 'until the plane has answered');
+
+      /* Seventy that send all but a byte: what would pass 64 MiB is dropped at once, the rest when their time is up. */
+      const heavy = await Promise.all(['127.0.0.9', '127.0.0.10', '127.0.0.11'].flatMap((from, n) => many(from, n < 2 ? 32 : 6, { sent: MIB - 1, said: MIB })));
+      const early = heavy.filter(({ ms }) => ms < 2000).length;
+      assert(early >= 5 && early < 40 && heavy.every(({ status }) => status === 0), `${early} of 70 were dropped before their time`);
+      assert.equal((await deliver('127.0.0.9', { sent: MIB })).status, 202, 'and all that memory is free again');
+    } finally {
+      await held.close();
+    }
+  } finally {
+    await answering.close();
+  }
+
   /* ---- A plane that is down ---- */
   const gone = await listen(() => {});
   await gone.close();
@@ -259,5 +381,5 @@ const BROWSER = {
     await stalled.close();
   }
 
-  console.log(`native assets bridge tests passed (${ROUTES.length + 2} browser requests and 2 deliveries forwarded; 9 refusals)`);
+  console.log(`native assets bridge tests passed (${ROUTES.length + 3} browser requests and 2 deliveries forwarded; 9 refusals)`);
 })().catch(error => { console.error(error); process.exit(1); });

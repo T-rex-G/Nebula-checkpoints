@@ -11,19 +11,24 @@
  *     answer within its bound -- settles it once as unknown and closes what it
  *     opened, a late open included (NX-3 C3).
  *   - The notice says what is there, that it is kept unread and unsent, that
- *     its fate is undecided and what removes it; an uncounted queue is said as
- *     uncounted, never as none; with nothing there, nothing.
- *   - The module reads no value and deletes nothing: the stand-ins below have
+ *     keeping it is the person's decision and what removes it; an uncounted
+ *     queue is said as uncounted, never as none; with nothing there, nothing.
+ *   - Counting reads no value and deletes nothing: the stand-ins below have
  *     only what counting needs, and every reading, writing or deleting call
- *     fails. No other part of the account page or the workspace imports the
- *     earlier offline work or names its stores: lint holds that
+ *     fails.
+ *   - Clearing, on the person's request, removes the earlier application's
+ *     keys by name and nothing else, still reading no value, and deletes the
+ *     queue's database only where the browser lists it; a deletion that is
+ *     blocked, refused or unanswered is unknown, never said to be done.
+ *   - No other part of the account page or the workspace imports the earlier
+ *     offline work or names its stores: lint holds that
  *     (nebulavisory/account-isolation), shown here on code written for it.
  */
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Linter } = require('eslint');
 const config = require('../eslint.config.js');
-const { LEGACY_QUEUE_DATABASE, legacyNotice, queuedCommits, storedHoldings } = require('../apps/web/src/account/legacy-browser-data.ts');
+const { LEGACY_QUEUE_DATABASE, clearLegacyHoldings, legacyNotice, queuedCommits, storedHoldings } = require('../apps/web/src/account/legacy-browser-data.ts');
 
 const root = path.join(__dirname, '..');
 const refuse = what => () => assert.fail(what);
@@ -178,8 +183,48 @@ function factory({ listed = [], listing = 'now', storeNames = ['queue'], count =
   const said = legacyNotice({ queued: 2, drafts: 1, offline: 1, other: 3 });
   assert.match(said, /^This browser still keeps what the earlier application saved here: 2 unsent commits, 1 draft, 1 offline repository list, 3 other saved items\. /);
   assert.match(said, /unread and unsent: this workspace does not use it and sends it nowhere\./, 'it says the work is kept, unused and unsent');
-  assert.match(said, /Whether it is kept or removed has not been decided; clearing this site's data in your browser removes it, and signs you out here\.$/,
-    'and that its fate is undecided, and what removes it');
+  assert.match(said, /Whether it is kept is your decision: Privacy, in your account menu, removes it from this browser once you are signed in\.$/,
+    'and that keeping it is the person\'s decision, and what removes it');
+
+  /* ---- Clearing, on the person's request ----------------------------------------------------- */
+  const clearable = keys => {
+    const kept = [...keys];
+    return { kept, length: 0, key: index => kept[index] ?? null, getItem: refuse('no value is read while clearing'),
+      setItem: refuse('nothing is written while clearing'), removeItem: key => { kept.splice(kept.indexOf(key), 1); } };
+  };
+  const live = area => Object.defineProperty(area, 'length', { get: () => area.kept.length });
+  const local = live(clearable(['nv_draft:o/r@main:a.txt', 'nv_offline_repos:scope', 'nv_audit:x', 'nv_theme', 'nv_settings', 'nv_rail_collapsed']));
+  const session = live(clearable(['nv_view:repo', 'nv-account-signing-out']));
+  const deleting = (outcome, listed = [LEGACY_QUEUE_DATABASE]) => {
+    const asked = [];
+    return { asked, databases: () => Promise.resolve(listed.map(name => ({ name, version: 1 }))), open: refuse('nothing is opened to be deleted'),
+      deleteDatabase: name => { asked.push(name); const request = {}; queueMicrotask(() => request[outcome]()); return request; } };
+  };
+  const gone = deleting('onsuccess');
+  assert.deepEqual(await clearLegacyHoldings([local, session, null], gone, clock().bound), { keys: 4, queue: 'removed' }, 'the earlier keys and the queue are removed');
+  assert.deepEqual(local.kept, ['nv_theme', 'nv_settings', 'nv_rail_collapsed'], 'and the workspace\'s own preferences are kept');
+  assert.deepEqual(session.kept, ['nv-account-signing-out'], 'as is the account page\'s own state');
+  assert.deepEqual(gone.asked, [LEGACY_QUEUE_DATABASE], 'only the queue\'s database is deleted');
+  const none = deleting('onsuccess', ['something-else']);
+  assert.deepEqual(await clearLegacyHoldings([], none, clock().bound), { keys: 0, queue: 'absent' }, 'a queue that is not listed is absent');
+  assert.deepEqual(none.asked, [], 'and is not deleted, so nothing is created to be deleted');
+  for (const outcome of ['onblocked', 'onerror']) {
+    assert.equal((await clearLegacyHoldings([], deleting(outcome), clock().bound)).queue, 'unknown', `a deletion ${outcome.slice(2)} is unknown, never done`);
+  }
+  assert.equal((await clearLegacyHoldings([], undefined, clock().bound)).queue, 'unknown', 'no IndexedDB: unknown');
+  /* A browser that cannot list its databases deletes the queue's directly: deleting creates nothing. */
+  for (const [outcome, said] of [['onsuccess', 'removed'], ['onblocked', 'unknown']]) {
+    const unlisted = deleting(outcome);
+    delete unlisted.databases;
+    assert.equal((await clearLegacyHoldings([], unlisted, clock().bound)).queue, said, `unlisted, a deletion ${outcome.slice(2)} is ${said}`);
+    assert.deepEqual(unlisted.asked, [LEGACY_QUEUE_DATABASE]);
+  }
+  const stuck = clock();
+  const holding = { databases: () => new Promise(() => {}), deleteDatabase: refuse('a late listing deletes nothing') };
+  const waited = clearLegacyHoldings([], holding, stuck.bound);
+  await new Promise(resolve => setImmediate(resolve));
+  stuck.timers[0].run();
+  assert.equal((await waited).queue, 'unknown', 'a listing that never answers is unknown at the bound');
   assert.match(legacyNotice({ queued: 1, drafts: 2, offline: 0, other: 1 }), /1 unsent commit, 2 drafts, 1 other saved item\./);
 
   /* ---- Isolated: lint refuses the earlier stores anywhere else in the account page ------------ */

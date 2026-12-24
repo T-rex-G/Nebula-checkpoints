@@ -326,6 +326,22 @@ async fn log_names_kinds_not_tokens(harness: &Harness, code: &str) -> Outcome {
             "{expected:?}"
         );
     }
+    // Only reads, and the two token exchanges: the adapter writes nothing to GitHub.
+    for entry in &log {
+        let installation_token = entry
+            .path
+            .strip_prefix("/app/installations/")
+            .and_then(|rest| rest.strip_suffix("/access_tokens"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        assert!(
+            entry.method == "GET"
+                || (entry.method == "POST"
+                    && (entry.path == "/login/oauth/access_token" || installation_token)),
+            "a provider write: {} {}",
+            entry.method,
+            entry.path
+        );
+    }
     let (status, _, body) = harness.raw("GET", "/_sim/requests", "").await?;
     assert_eq!(status, 200);
     let logged: Value = serde_json::from_str(&body).or_fail("the log is JSON")?;

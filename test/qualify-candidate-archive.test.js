@@ -34,14 +34,14 @@ const { qualificationCatalog } = require('../src/public-alpha-qualification');
 const { validateEvidenceEnvelope } = require('../src/qualification-evidence');
 const repositoryRoot = path.join(__dirname, '..');
 
-assert.doesNotThrow(() => assertPinnedNodeVersion('v26.15.0'));
+assert.doesNotThrow(() => assertPinnedNodeVersion('v26.15.1'));
 assert.strictEqual(MINIMUM_MATRIX_TESTS, 141);
-assert.throws(() => assertPinnedNodeVersion('v22.23.0'), /requires Node v26\.15\.0/);
-assert.throws(() => assertPinnedNodeVersion('v22.23.1'), /requires Node v26\.15\.0/, 'the pin before the October security release is refused');
-assert.throws(() => assertPinnedNodeVersion('v22.23.4'), /requires Node v26\.15\.0/, 'the pin before the November security release is refused');
-assert.throws(() => assertPinnedNodeVersion('v22.23.5'), /requires Node v26\.15\.0/, 'the pin before the December security release is refused');
-assert.throws(() => assertPinnedNodeVersion('v22.24.0'), /requires Node v26\.15\.0/, 'the Node 22 security fallback is not the qualified runtime');
-assert.throws(() => assertPinnedNodeVersion('v26.14.0'), /requires Node v26\.15\.0/, 'the Node 26 release before the December security release is refused');
+assert.throws(() => assertPinnedNodeVersion('v22.23.0'), /requires Node v26\.15\.1/);
+assert.throws(() => assertPinnedNodeVersion('v22.23.1'), /requires Node v26\.15\.1/, 'the pin before the October security release is refused');
+assert.throws(() => assertPinnedNodeVersion('v22.23.4'), /requires Node v26\.15\.1/, 'the pin before the November security release is refused');
+assert.throws(() => assertPinnedNodeVersion('v22.23.5'), /requires Node v26\.15\.1/, 'the pin before the December security release is refused');
+assert.throws(() => assertPinnedNodeVersion('v22.24.0'), /requires Node v26\.15\.1/, 'the Node 22 security fallback is not the qualified runtime');
+assert.throws(() => assertPinnedNodeVersion('v26.14.0'), /requires Node v26\.15\.1/, 'the Node 26 release before the December security release is refused');
 assert.throws(
   () => runCommand(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     label: 'synthetic stalled qualifier command',
@@ -139,7 +139,7 @@ try {
   Object.defineProperty(process, 'version', { ...processVersionDescriptor, value: 'v22.23.0' });
   assert.throws(
     () => qualifyCandidateArchive(undefined),
-    /requires Node v26\.15\.0/,
+    /requires Node v26\.15\.1/,
     'the runtime pin must fail before qualifier arguments or archive paths are read'
   );
 } finally {

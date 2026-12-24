@@ -26,14 +26,19 @@ const GATE_STEPS = [
   'cargo deny --locked check',
   'node ci/native-dependency-policy.js',
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
+  'cargo build --release --locked -p nv-site-probe --bin nv-site-probe',
+  'bash ci/install-nftables.sh',
+  'node test/site-probe-namespace.test.js',
   'cargo build --release --locked -p nv-contracts --examples',
   'cargo build --release --locked -p nv-codeowners --examples',
   'node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl',
   'node native/differential/contracts.cjs',
   'npm ci --ignore-scripts',
   'node native/differential/authority.cjs',
-  'sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
+  'sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
+/* The prober's run under the kernel's rules is skipped where nobody asked for it; naming the program built above is what asks. */
+const PROBER_ASKED = '      - run: node test/site-probe-namespace.test.js\n        env:\n          NV_SITE_PROBE_BINARY: target/release/nv-site-probe\n';
 /* What the native slice must run, whatever else it does. */
 const SLICE_STEPS = [
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
@@ -119,6 +124,7 @@ function problems(workflow, install, gates = GATES) {
     }
   }
   if (JSON.stringify(runs) !== JSON.stringify(GATE_STEPS)) found.push(`the native gates are not the required ones in order: ${JSON.stringify(runs)}`);
+  if (!job.includes(PROBER_ASKED)) found.push('the prober\'s run under the kernel\'s rules may be skipped');
 
   if (!/^set -euo pipefail$/m.test(install)) found.push('the install script does not stop at the first failure');
   if (!/^readonly RUSTUP_VERSION=\d+\.\d+\.\d+$/m.test(install)) found.push('rustup is not pinned to a version');
@@ -136,7 +142,7 @@ assert.deepStrictEqual(problems(WORKFLOW, INSTALL), [], 'the native job and its 
 
 /* Each weakening is caught. */
 /* The native job's checkout, told apart from every other job's by the step after it. */
-const NATIVE_CHECKOUT = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4\n        with:\n          node-version: '26.15.0'\n      - name: Restore the crates.io downloads";
+const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.1'\n      - name: Restore the crates.io downloads";
 const replace = (text, from, to) => {
   assert(text.includes(from), `mutation anchor missing: ${from}`);
   return text.replace(from, to);
@@ -153,6 +159,8 @@ const workflowMutations = {
   'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
   'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
   'install scripts run before the crate cache is saved': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
+  'prober not built': text => replace(text, '      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe\n', ''),
+  'prober\'s run free to skip': text => replace(text, PROBER_ASKED, '      - run: node test/site-probe-namespace.test.js\n'),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
   'differential excused': text => replace(text, 'run: node native/differential/contracts.cjs', 'run: node native/differential/contracts.cjs || true'),
   'golden check dropped': text => replace(text, 'codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl', 'codeowners.cjs'),
@@ -160,7 +168,7 @@ const workflowMutations = {
   'step made conditional': text => replace(text, '      - run: cargo fmt --all --check\n', '      - run: cargo fmt --all --check\n        if: false\n'),
   'lock not enforced': text => replace(text, 'cargo build --release --locked -p nv-control-plane', 'cargo build --release -p nv-control-plane'),
   'binary built with the examples': text => replace(text, '-p nv-control-plane --bin nv-control-plane', '-p nv-control-plane'),
-  'action unpinned': text => replace(text, 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: |\n            ~/.cargo', 'actions/cache/restore@v4\n        with:\n          path: |\n            ~/.cargo'),
+  'action unpinned': text => replace(text, 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/.cargo', 'actions/cache/restore@v4\n        with:\n          path: |\n            ~/.cargo'),
   'cache falls back': text => replace(text, "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n      - run: bash", "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n          restore-keys: native-cargo-downloads-\n      - run: bash"),
   'build output cached': text => replace(text, '            ~/.cargo/registry/cache\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash', '            ~/.cargo/registry/cache\n            target\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash'),
   'job given write access': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n'),

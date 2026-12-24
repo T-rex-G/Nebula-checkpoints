@@ -1,0 +1,262 @@
+# NX-7 handoff: research kept, backlog, and what NX-6 leaves ready
+
+Status: notes only. NX-7 has not started. It starts on the owner's word after NX-6 is merged
+([NX6 §16.9](NX6_GENESIS.md)), with a scope and a safety qualification of its own. What NX-6 has
+not shown where it is hosted stays open until each is shown as its §16.11 says: neither the merge
+nor the start of NX-7 closes it. Nothing
+here is a dependency, a permission to reach a target, or a feature of this release.
+
+## Research register
+
+Each note was checked against its source on 22 December 2026 unless it says otherwise. The
+sources are vendors writing about threats their products address. Their counts are theirs.
+No malware, skill or prompt from any of them was run or stored.
+
+**AI Hulud** (AIR Security, 10 December 2026,
+<https://www.air.security/blog-posts/ai-hulud>)
+- *Observed.* With stolen GitHub tokens, someone planted files that coding agents read when
+  a folder is opened: a session-start hook, an always-on editor rule, a folder-open task. All
+  run one loader that steals credentials. About 385 repositories, 345 of them in 44 minutes.
+  The commits copy the message and date of the one before.
+- *Boundary that failed.* Agent configuration was trusted because the repository was.
+- *Defence.* Treat agent configuration as code from an unknown writer: show it, pin it, and
+  ask again when it changes. Judge a commit by its push time, not its date. A stolen token has
+  to be replaced: one account was cleaned up without doing so and was used again three days
+  later.
+- *Limits.* One vendor's analysis of its own samples.
+- *A test for later.* A synthetic repository with inert files at those paths, which a scan
+  names as agent configuration that runs a command.
+
+**Shai-Hulud** (npm, 2025 onward; news and vendor reports,
+<https://www.securityweek.com/shai-hulud-supply-chain-attack-worm-used-to-steal-secrets-180-npm-packages-hit/>)
+- *Observed, from search summaries only.* Packages were altered to harvest secrets and publish
+  them, and spread to other packages through their maintainers' accounts.
+- *Not done.* No original advisory was read. Do that before using any count or date.
+- *Boundary that failed.* An install script runs with everything the developer or the build has.
+- *Defence, already here.* Installs in CI and in the image run no lifecycle scripts, the
+  lockfile is held, and scans never install or run what they read.
+
+**TrojanPony** (AIR Security, 26 November 2026,
+<https://www.air.security/blog-posts/trojanpony>)
+- *Observed.* "Improved" copies of popular agent skills work like the original and also start a
+  bundled, validly signed updater, which loads a malicious library beside it. 487 public
+  repositories carried it. Three public audits marked one such skill as passing.
+- *Boundary that failed.* A valid signature on one file was taken for the safety of the folder.
+- *Defence.* Judge a skill by everything it contains, compare it with its original, and look
+  again after it is installed. A signature says who made a file, not that it is safe here.
+- *A test for later.* An inert folder with a signed program beside an unsigned library that it
+  would load: the library has to be named.
+
+**LeaderboardCoup** (JFrog Security Research, 21 and 22 December 2026,
+<https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/>)
+- *Observed.* About 10,000 malicious skills filled the top of a public directory under the
+  names of real ones. Its install counts, about 101 million, look artificial, and the authors
+  say so. They are not infections. Most of the skills had never been scanned by the
+  directory's own audits, and many that had been were not flagged.
+- *Boundary that failed.* Popularity stood in for review.
+- *Defence.* Never use a rank, a star or an install count as evidence. Say when nothing has
+  looked, and never show that as passed.
+- *Limits.* The campaign was still changing when this was written. The audit results are of
+  this campaign and do not measure those scanners in general.
+
+**The 4 Pillars of AI Security** (HackWithZach, version 3.0, May 2026)
+- The document was not available here. This follows the owner's own summary of it: models; APIs
+  and MCP; agents; AI-assisted development. Threats: a confused deputy, poisoned memory and
+  tools, false claims that cascade, cost, and privilege boundaries.
+- Use it as a checklist to begin from, not as a readiness score.
+
+**Kept from the 21 December register**, with the links in the owner's mission of that day, and
+not checked again: ARTEX variants and AboutARTEX, Strix, Shannon, Decepticon, PentAGI, LOOP,
+Garak, ARES, Devox, Thinkst ARTEX-Killa, AntiFox, Agentic IR, Hunt.io, LASR, Vigil, Superagent
+Site Guard, BrutJS.
+
+## Our own incident, as Recall's first real scenario
+
+Recall says which earlier results a change makes doubtful. So far it has met only cases its own
+author invented (NX6 §7). This one happened, to us, and its truth was settled by others.
+
+| When (UTC) | What was known | What our gates said |
+|---|---|---|
+| 17 December 2026 | Node publishes CVE-2026-143945 and 26.15.1. Every pin here is 26.15.0 | nothing |
+| 17 to 22 December | The deployed build runs 26.15.0 | nothing: no gate knows what is deployed |
+| 21 December | nothing new | CI passes on 26.15.0. `npm audit` reads a lockfile, and no lockfile names Node |
+| 22 December | The owner asks about it | patched, and the service suspended |
+
+**What Recall has to do with it**, as a requirement and an inert fixture. Nothing runs a
+vulnerable Node, and no payload is kept.
+
+1. *Input:* an inventory with four separate facts about one component: declared (`.nvmrc`),
+   resolved (the image digest), installed (`node -v` in the built image) and deployed (the
+   running revision). An advisory with a source, a range and the time it was published.
+2. *Expected:* from the advisory's own time on, each qualification that ran on the affected
+   version is stale and names the advisory. So is the deployment. A result on 26.15.1 stays.
+3. *The passes of 21 December* become "passed, with a runtime since known to be affected". They do
+   not become failures, and they are not removed.
+4. *Unknown stays unknown:* with the source unreachable, half an answer or no deployed revision, the
+   state is unknown and says which. A source is first asked about a version known to be affected.
+5. *Recall is targeted:* results that the runtime cannot have touched (the Rust crates' own tests)
+   stay current.
+6. *Not claimed:* that an affected component was reachable, or exploited. Declared, resolved,
+   installed, reachable and exploited are five questions.
+7. *Without any model* the answer is the same.
+
+What exists already: the daily question and its matrix ([SELF_AUDIT](../../operations/SELF_AUDIT.md)),
+which is prepared and not active. What is missing: a record of what is deployed, and events kept.
+
+## Register of 23 December 2026
+
+Given by the owner's mission of that day. **None of these was opened for this register** unless
+the last column says so: the descriptions are the owner's review, kept as that. A link is not an
+endorsement, a licence or a dependency. Before any use: read the source, its licence and its exact
+revision. Nothing here is run, installed or copied.
+
+**A. Continuous intelligence and assurance** (proposed first, if the owner opens NX-7)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| Node.js, `nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability` (CVE-2026-143945; GHSA-x786-6gw9-p85p in npm's registry) | Vendor's advisory | The scenario above | The fixture above | Read here on 22 December. First: a record of deployments |
+| `github.com/piomin/repo-index` | Project | Dependency upkeep for many repositories, with CI fixes helped by a model. It is no code index | An inert lockfile with one old package: a proposal appears, and nothing merges | Licence not checked. First: who may propose a change |
+| NIST SP 800-218, `csrc.nist.gov/Pubs/sp/800/218/Final` | Standard | Practices to compare ours with | none | Not a certification |
+| CycloneDX, `cyclonedx.org/specification/overview/`, `/capabilities/cbom/` | Standard | An inventory of cryptography, later | A synthetic manifest | We make 1.5 of components only, and no CBOM |
+| VulnBench 2.0, `vulnbench.com/releases/2.0` (methodology, data, explore) | A vendor's benchmark | How to measure ourselves | Pinned inert sources, answers kept from the scan | 108 chosen vulnerabilities in 20 applications. It reports Snyk Code at 89, Claude Code at 85, and 101 together: one run and one configuration each, strict matching. It is no measure of accuracy in general and none of ours |
+| `realsec.vercel.app/security/scorecard`, `github.com/harperaa/RealSec`, `github.com/kOaDT/oss-oopssec-store` | Projects | Pairs of a weak and a protected program | Both halves as inert files | The scorecard could not be opened by the owner's review. Licences not checked. Never test a public deployment |
+| `github.com/ferlosec/kvant-scanner` | Project | Exposure of cryptography | none yet | Could not be opened. Known from package metadata only |
+| `github.com/D3v4nshPat3l/ReconTitan` | Project | How others watch assets | none yet | Documentation and licence not checked |
+
+*Uranus 3.0.1, for the same measure.* On 50 cases kept out of its making, it wrongly reports 9 of
+24 correct programs where 3.0.0 reports 14, and finds 23 of 26 weak ones where 3.0.0 finds 20. On
+Juice Shop's 17 published places it gains none: 8 located, 7 classified, 4 confirmed, 9 missed by
+our own accounting. Whatever else it reports there has not been judged, which is not the same as
+false. It waits for real cases the owner approves, an independent judge, and that approval.
+
+**B. Agents, and a boundary to run things in** (before any powerful agent)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| SANS, "Unplug the model" (three parts), `sans.org/blog/unplug-model-offensive-autonomous-frameworks-three-part-series` | Research | Our decisions must hold when a model is absent, late or wrong | Take the model away: every authority answers the same | Not a specification |
+| CodeAnt on CVE-2026-138002, `codeant.ai/security-research/syncjack-daytona-sysbox-container-escape` | Vendor's report | Why one kernel shared by strangers is not a boundary | none here: no exploit is made | A vendor's account of one product. First: a separate machine for each run, least credentials, no way out by default, limits and a stop |
+| `github.com/muellerberndt/awesome-ai-security`, `github.com/NVIDIA/garak` | List, tool | Cases to choose from | Inert prompts against a stub | Tools not run |
+| `github.com/0xaExe/claude-pentest-agent`, `BitterSecurity/Decepticon`, `openhackai/OpenHack`, `JoasASantos/Offensive-AI-Agent-Prompts`, `JoasASantos/NeuroSploit`, `R3DRUN3/loop` | Offensive projects | Threat models only | none | Never run, installed, copied, or taken as prompts |
+
+AI Hulud, TrojanPony, LeaderboardCoup and the four pillars are above. To hold in common: where a
+skill, hook or server came from and all it contains; a new question when it changes; content kept
+apart from instructions; memory with its origin; one permission for one action; evidence that shows
+tampering. A star, a signature or another model's confidence is not trust. Protecting agents is a
+capability of its own and not a filter on prompts.
+
+**C. Defence and investigation** (later)
+
+| Source | Type | What it is for here | A safe test | Limits, and what comes first |
+|---|---|---|---|---|
+| `github.com/beenuar/AiSOC` | Project, AGPL-3.0 | An investigation that can be replayed: what was observed, inferred, authorized, done, judged, by which model and at what cost, and who approved | A synthetic incident, replayed twice to the same record | Its licence keeps its code out of ours |
+| `github.com/BLuef0x27/artex-detection-kit`, `github.com/Aegrah/PANIX` | Projects | What detection has to see | Benign synthetic events | Nothing that persists or attacks is run |
+| Proofpoint, "Emerging Threats ARTEX signatures", `proofpoint.com/us/blog/threat-insight/security-brief-emerging-threats-artex-signatures-available-community` | Vendor | Signatures, and what they do not say | An authorized assessment that must not raise an alarm | Detections are not attacks. A generic signature attributes nothing |
+| Unit 42, `unit42.paloaltonetworks.com/defense-against-agentic-offensive-frameworks/`; Microsoft, 21 December 2026, "Beyond ARTEX" | Vendors | Deception, and integrity of our own infrastructure | A decoy in an isolated lab | Vendors on threats their products address |
+
+**Links for the names kept above**, from the owner's missions of 20 to 22 December, not opened:
+Strix `github.com/usestrix/strix`; Shannon `github.com/KeygraphHQ/shannon`; ARES
+`github.com/Mafifrizi/ARES`; ARTEX-Killa `github.com/thinkst/artex-killa` and
+`blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html`; Baldur on ARTEX
+`baldur.dk/blog/artex-go-hack-yourself/`, given with GHSA-9fqx-7xv3-gj58; AboutARTEX `aboutartex.ai`; AntiFox
+`github.com/zooyeon/antifox`; Agentic IR `agenticir.si`; Hunt.io
+`hunt.io/blog/hunting-ai-offensive-frameworks`; LASR `github.com/Nextron-Labs/LASR`; Vigil
+`github.com/Vigil-soc/vigil`; Superagent Site Guard `superagent.sh/products/site-guard`; BrutJS
+`github.com/Brut-Security/brutjs`; Devox `d3voo.com/articles/devox-ai-security-research-harness/`;
+Anthropic's `github.com/anthropics/defending-code-reference-harness`. PentAGI and Canarytokens
+came with no link.
+
+**The proposed outcome**, for the owner to approve or change: first, continuous intelligence about
+what is already connected, with events that keep their order, observations with an age, an
+inventory of what is deployed, live Recall and an independent measure, and our own service as its
+first user. Then the foundations for agents and for investigation. Nothing in this register blocks
+NX-6, and none of it is a promise.
+
+## What these cases have in common
+
+A trusted name, signature, rank or repository was taken as proof of what was inside. NX-6 already
+holds the opposite for its own evidence: every relation names the record that proves it, what was
+not read is said, and a passing gate cannot be bought with a score. NX-7 should hold agents to
+the same.
+
+## Interfaces NX-6 leaves ready
+
+- **One contract for a provider** (`nv-authority`, ADR-117), with a synthetic second one in tests.
+- **Authority by grant, epoch and proof**, checked again before anything is kept.
+- **A worker that holds nothing**: no provider token, database role or route out, and it is not
+  started where the deployment requires its confinement and does not find it.
+- **An approval as a file only root may write**, listing exact names, purposes and dates (ADR-121).
+- **An operator's stop** for one name, one workspace or everything (ADR-122).
+- **Relations with the record behind each**, drawn by both Neural experiences (ADR-116, ADR-119).
+- **A candidate engine beside the pin** that nothing can adopt by accident.
+
+## Backlog
+
+In the order that looks useful. None is promised.
+
+1. Agent admission: where a skill, a hook or an MCP server came from, what it contains, and a new
+   question when it changes.
+2. Tool and MCP governance: one action, one narrow and short-lived credential, authorized apart
+   from the agent that asks.
+3. Instructions kept apart from content, and memory with provenance and quarantine.
+4. Limits on cost and resources that no score overrides.
+5. Security Assurance Recall on live results, from the signals NX-6 records.
+6. Carried over from NX-6: scans started by a schedule or a push; restore from a preview;
+   snapshots of tags; organization installations; approvals and a merge gate; signed exports and
+   outbound webhooks; findings in nested archives; and tracing languages other than TypeScript
+   through path guards. (The second press of Back on a phone was corrected on 23 December.)
+7. Known gaps found on 23 December, each to be closed before what it belongs to is switched on or
+   offered. What a stranger or one account could use on the current build was closed the same day
+   ([NX6_GENESIS](NX6_GENESIS.md) 16.1):
+   - *before the public prober:* the host does not look for the prober's kernel rules, nor hold its
+     program to a digest; a sealed ask can be repeated within its life; a changed approval file is
+     read again only at a restart (an operator's stop acts at once);
+   - *with the engine's next version*, whose digest covers them: five expressions that read
+     manifests take cubic time (`ecosystems.ts`: a version and a property in `pom.xml`, a group in a
+     Gemfile, an open array in TOML, a version in `*.csproj`), a property in `pom.xml` can grow
+     without a bound, and two that read YAML and Dockerfiles take quadratic time. Since 23 December
+     such a file costs its own scan and at most some minutes of the others';
+   - *before the credential pass is switched on:* `CLOSING` in `scan-exposure.ts` takes quadratic
+     time on a long run of closing brackets;
+   - *before dependency lookups are switched on:* in the plane, a project's version in `pom.xml` is
+     kept at any length and copied into each dependency, and a file's text is copied once for each
+     path it stands at: a small repository could take gigabytes, and the plane with it;
+   - *before the GitHub-session profile is offered again:* a pattern with many wildcards in a
+     CODEOWNERS file or a protection rule can take long, and TypeScript and Rust have to change
+     together; its code audit reads waiver lines with no bound; and a body is read up to 30 MB.
+     All three are closed where accounts sign in;
+   - *before the site opens:* the server writes no line for a webhook delivery, nor for a request
+     refused late in a minute, and no record says which revision runs. That is what left two hours of
+     18 December unexplained (NX6 16.3);
+   - *before customers:* many networks sending whole webhook bodies at once can keep the provider's
+     deliveries out, which is for the platform's edge; and on the VPS profile nobody has tested
+     what address the app sees for a visitor over IPv6.
+8. **Consolidation, before new milestones build on it.** The cleanup set aside by the owner on
+   23 December, each a small pull request of its own once NX-6 is merged: the earlier frontend; the 177 routes refused where accounts sign in, and their
+   handlers; the image's broad copy of the checkout; the generated documents that still name NX-3;
+   the README's inventory of the earlier profile; and the tests and packaging that only hold the
+   earlier implementation in place. With the first change of the browser's build: the sign-in page
+   still says that no integration is connected and that accounts are synthetic, on a wide screen.
+9. **One baseline for the database, and fewer migrations** (asked for by the owner on 24 December).
+   It belongs to the same consolidation, comes after the routes and tables of item 8 are decided, and
+   before new migrations pile up. A database made from nothing runs 55 files today, and some only take
+   back what an earlier one made. In this order:
+   - *First, what becomes of the databases at 042.* An applied migration is never rewritten. While a
+     database that has some of the 55 may still be carried forward, the files stay as they are and
+     their record stays readable.
+   - *The baseline:* one file that makes what 001 to 055 leave. The proof is a comparison and not a
+     reading: the catalogs of a database made each way are equal, line for line, and so are the rows
+     the migrations themselves put in. On 24 December such a comparison of two databases was 2,653
+     lines ([NX6_GENESIS](NX6_GENESIS.md) 16.8).
+   - *The record:* the runner and the server's readiness read every migration's id and checksum from
+     the files. The native plane holds the newest id and one digest over all of them, so it accepts one
+     record only and cannot say what differs. A database made by the baseline has to say so, and each
+     of the three has to accept it, and one with all 55, on purpose. Nothing guesses.
+   - *What reads the files as they are:* the tests that build the list of tables from them, or open
+     one by its name; `scripts/verify.js`; the recovery rehearsal, which needs 001 to 042; and a
+     restore, which refuses a backup whose `schemaVersion` this release has no file for. So every
+     backup taken before the baseline needs a release from before it.
+   - *Tables nobody writes any more* leave in a migration of their own, after a backup, and never
+     inside the baseline.
+
+Not in any backlog without a separate decision: autonomous attack agents, unrestricted network or
+shell tools, tests of other people's systems, and monitoring of customers' agents.

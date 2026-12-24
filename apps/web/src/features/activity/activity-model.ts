@@ -1,0 +1,437 @@
+/*
+ * Activity: what the native control plane recorded in this workspace, newest first.
+ *
+ * Every connection, selection, admission, scan step and finding decision the plane takes is written to its asset
+ * audit in the same transaction as the change; GET /api/assets/v1/activity reads the newest of them back for the
+ * workspace's owner. An event names no person: it is the reader's own, another member's, or the service's (a
+ * provider delivery or a scan's own step). The words here say what each stage and decision means; a reason the
+ * page has no words for is shown as its code, spelt out, never hidden.
+ */
+
+import type { Look } from '../assets/assets-model.ts';
+import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
+import { filtersSearch } from '../code-security/findings-address.ts';
+import { NO_FILTERS } from '../code-security/standing-model.ts';
+import { SITES_PAGE } from '../sites/sites-model.ts';
+
+export const ACTIVITY_PATH = '/api/assets/v1/activity';
+
+export type Decision = 'allow' | 'deny' | 'record';
+export type Actor = 'you' | 'member' | 'service';
+
+export interface ActivityEvent {
+  readonly at: string;
+  readonly stage: string;
+  readonly decision: Decision;
+  readonly reason: string;
+  readonly actor: Actor;
+  readonly assetId: string | null;
+  readonly fullName: string | null;
+  readonly scanId: string | null;
+  /* The record's own id: the same event from one read to the next. */
+  readonly eventId: string;
+  /* For a scan's own steps: the stage the scan had reached (migration 043). */
+  readonly scanStage: string | null;
+  /* For a triage decision recorded since migration 045: the finding it was about. Null on other stages and earlier rows. */
+  readonly findingId: string | null;
+}
+
+export interface Activity {
+  readonly events: readonly ActivityEvent[];
+  /* Older records remain than were read; nextCursor asks for them. */
+  readonly truncated: boolean;
+  readonly nextCursor: string | null;
+}
+
+const DECISIONS: ReadonlySet<string> = new Set(['allow', 'deny', 'record']);
+const ACTORS: ReadonlySet<string> = new Set(['you', 'member', 'service']);
+/* A stage or reason code as migration 038 checks it: "not_owner" matches; "Not-Owner" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%5Ba-z0-9_%5D%7B0%2C63%7D%24&testString=not_owner%0ANot-Owner */
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/* The plane's UTC instant: "2026-12-17T09:30:00Z" matches; "2026-12-17 09:30" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-17T09%3A30%3A00Z%0A2026-12-17%2009%3A30 */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+/* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=0a1b2c3d-0000-4000-8000-000000000001%0Aabc */
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* A finding id as migration 045 checks it: "f-sql-orders" matches; "f sql" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B1%2C128%7D%24&testString=f-sql-orders%0Af%20sql */
+const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
+const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* A repository's name or a site's: a DNS name is at most 253 characters. */
+const NAME_MAX = 253;
+/* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
+export const MAX_EVENTS = 200;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+/* null stays null; a string that passes stays; anything else is undefined, which refuses the whole answer. */
+function optional(value: unknown, valid: (text: string) => boolean): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' && valid(value) ? value : undefined;
+}
+
+function readEvent(value: unknown): ActivityEvent | null {
+  if (!isRecord(value)) return null;
+  const { at, stage, decision, reason, actor } = value;
+  if (typeof at !== 'string' || !INSTANT.test(at)) return null;
+  if (typeof stage !== 'string' || !CODE.test(stage) || typeof reason !== 'string' || !CODE.test(reason)) return null;
+  if (typeof decision !== 'string' || !DECISIONS.has(decision) || typeof actor !== 'string' || !ACTORS.has(actor)) return null;
+  const assetId = optional(value.assetId, text => ID.test(text));
+  const scanId = optional(value.scanId, text => ID.test(text));
+  const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
+  const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
+  const findingId = optional(value.findingId, text => FINDING_ID.test(text));
+  const { eventId } = value;
+  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;
+  if (typeof eventId !== 'string' || !ID.test(eventId)) return null;
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId });
+}
+
+/* The plane's answer, or null when any part of it is not what the plane sends. */
+export function readActivity(body: unknown): Activity | null {
+  if (!isRecord(body) || !Array.isArray(body.events) || typeof body.truncated !== 'boolean') return null;
+  if (body.events.length > MAX_EVENTS) return null;
+  const nextCursor = optional(body.nextCursor ?? null, text => CURSOR.test(text));
+  if (nextCursor === undefined) return null;
+  const events = body.events.map(readEvent);
+  if (events.some(event => event === null)) return null;
+  return Object.freeze({ events: Object.freeze(events as ActivityEvent[]), truncated: body.truncated, nextCursor });
+}
+
+/* What a page asks for: older than a cursor the plane gave, and only events of a stage, a decision, a repository or a scan. */
+export interface ActivityQuery {
+  readonly before?: string | null;
+  readonly stage?: string | null;
+  readonly decision?: Decision | null;
+  readonly assetId?: string | null;
+  readonly scanId?: string | null;
+}
+const QUERY_KEYS = Object.freeze(['before', 'stage', 'decision', 'assetId', 'scanId'] as const);
+export function activityPath(query: ActivityQuery = {}): string {
+  const params = new URLSearchParams();
+  QUERY_KEYS.forEach(key => {
+    const value = query[key];
+    if (value) params.set(key, value);
+  });
+  const said = params.toString();
+  return said ? `${ACTIVITY_PATH}?${said}` : ACTIVITY_PATH;
+}
+
+/* An older page below what is shown: each event once, by its id, and the older page's word on what remains. */
+/* The list an older page was asked for: the filter's path and which read of it is shown. */
+export interface ShownRead { readonly path: string; readonly generation: number }
+/* An older page continues only the list it was asked under: another filter or a newer read drops it. */
+export const olderStillApplies = (asked: ShownRead, now: ShownRead): boolean => asked.path === now.path && asked.generation === now.generation;
+
+export function withOlder(shown: Activity, older: Activity): Activity {
+  const held = new Set(shown.events.map(event => event.eventId));
+  const added = older.events.filter(event => !held.has(event.eventId));
+  return Object.freeze({ events: Object.freeze([...shown.events, ...added]), truncated: older.truncated, nextCursor: older.nextCursor });
+}
+
+const STAGES: Readonly<Record<string, string>> = Object.freeze({
+  connect: 'Connection to GitHub',
+  verify: 'Connection checked',
+  disconnect: 'Connection removed',
+  webhook: 'GitHub delivery',
+  select: 'Repository added',
+  deselect: 'Repository removed',
+  admission: 'Scan requested',
+  scan: 'Scan',
+  cancel: 'Scan cancellation',
+  triage: 'Finding decision',
+  site: 'Domain or site'
+});
+/* The stages a filter offers, in the order a repository meets them. */
+export const ACTIVITY_STAGES = Object.freeze(Object.keys(STAGES));
+const REASONS: Readonly<Record<string, string>> = Object.freeze({
+  verified: 'verified',
+  granted: 'granted',
+  deselected: 'removed by its owner',
+  disconnected: 'removed by its owner',
+  admitted: 'admitted',
+  not_owner: 'not the workspace owner',
+  unmatched: 'no connection matched',
+  recorded: 'nothing here depended on it',
+  reverify: 'GitHub is asked again',
+  provider_removed: 'GitHub no longer gives access to it',
+  installation_deleted: 'the app was removed in GitHub',
+  installation_suspended: 'the installation is suspended in GitHub',
+  permissions_changed: 'the installation\'s permissions changed',
+  permissions_exceed: 'GitHub granted more than read access',
+  permissions_missing: 'GitHub did not grant read access',
+  all_repositories: 'the installation covers every repository',
+  token_scope_mismatch: 'GitHub issued a token wider than asked for',
+  not_users_installation: 'an installation its user cannot reach',
+  account_not_administered: 'an account that is not the user\'s own',
+  account_changed: 'the installation belongs to another account now',
+  app_mismatch: 'an installation of another app',
+  installation_mismatch: 'GitHub answered for another installation',
+  claimed_elsewhere: 'connected to another workspace',
+  flow_invalid: 'the connection flow had ended or was not this one',
+  out_of_range: 'an id GitHub does not give',
+  unknown: 'not something this workspace holds',
+  connection_not_verified: 'the connection is not verified',
+  connection_changed: 'the connection changed while GitHub was asked',
+  repository_not_listed: 'GitHub does not list the repository',
+  idempotency_key_reused: 'the request\'s key names another scan',
+  scan_queue_full: 'too many scans under way',
+  no_authority: 'the repository is not selected',
+  revoked: 'the repository\'s access was ended',
+  fenced: 'the repository\'s access changed',
+  expired: 'the repository\'s access had run out',
+  authority_changed: 'the repository\'s access changed',
+  requester_not_member: 'whoever asked is no longer the owner',
+  proof_stale: 'verified more than a day ago',
+  provider_configuration: 'GitHub is not configured here',
+  provider_unauthorized: 'GitHub refused the app\'s credential',
+  provider_forbidden: 'GitHub refused access',
+  provider_not_found: 'GitHub does not know it',
+  provider_rejected: 'GitHub refused the request',
+  provider_rate_limited: 'GitHub\'s request limit was reached',
+  provider_timeout: 'GitHub did not answer in time',
+  provider_too_large: 'GitHub\'s answer was too large',
+  provider_malformed: 'GitHub\'s answer could not be read',
+  worker_failed: 'the scanner could not publish its result',
+  lookup_undeclared: 'a package no file declares was not looked up',
+  lookup_unnamed: 'an advisory no answer named was not looked up',
+  lookup_consent_withdrawn: 'a lookup answered after consent was withdrawn',
+  lookup_late: 'a lookup answered after its attempt ended',
+  lookup_stranded: 'a lookup never finished',
+  open: 'reopened',
+  accepted_risk: 'accepted as a risk',
+  false_positive: 'marked a false positive',
+  attempt_started: 'an attempt started',
+  lease_lapsed: 'an attempt stopped answering',
+  attempts_spent: 'no attempts left',
+  tree_listed: 'files listed',
+  published: 'result published',
+  cancel_requested: 'cancelling asked for',
+  cancelled: 'cancelled',
+  provider_unavailable: 'GitHub could not be asked',
+  publication_invalid: 'result refused as inconsistent',
+  time_budget: 'out of time',
+  budget_exceeded: 'over its budget',
+  engine_error: 'the scanner stopped on an error',
+  source_unavailable: 'files unavailable from GitHub',
+  site_registered: 'registered',
+  site_removed: 'removed by its owner',
+  site_history_deleted: 'history past 90 days deleted',
+  site_challenge_issued: 'challenge issued',
+  site_verification_reserved: 'challenge being read',
+  site_verified: 'control proven',
+  site_verification_absent: 'nothing found where the challenge asks',
+  site_verification_mismatch: 'another value found where the challenge asks',
+  site_verification_expired: 'challenge expired',
+  site_verification_consumed: 'challenge used already',
+  site_verification_wrong_target: 'challenge issued for another name',
+  site_verification_unavailable: 'the name could not be read',
+  site_verification_limit: 'read as often as a day allows',
+  site_verification_not_owner: 'no longer the workspace owner',
+  site_policy_approved: 'monitoring policy approved',
+  site_policy_revoked: 'monitoring policy revoked',
+  site_observation_admitted: 'a check started',
+  site_observation_recorded: 'a check was read',
+  site_observation_unavailable: 'a check could not be read',
+  site_observation_abandoned: 'a check never finished',
+  site_observation_stale: 'the site or its policy changed during the check',
+  site_observation_not_owner: 'no longer the workspace owner',
+  site_observation_site_removed: 'the site was removed',
+  site_observation_not_verified: 'control not proven',
+  site_observation_proof_expired: 'the proof of control had expired',
+  site_observation_no_policy: 'no monitoring policy',
+  site_observation_policy_expired: 'the monitoring policy had ended',
+  site_observation_scope_expansion: 'reached beyond the site',
+  site_observation_class_not_allowed: 'not a check the policy allows',
+  site_observation_too_soon: 'sooner than the policy allows',
+  site_observation_budget_spent: 'the day\'s observations were used up',
+  site_schedule_approved: 'reading on its own approved',
+  site_schedule_ended: 'no longer read on its own',
+  site_renewal_reserved: 'the published proof being looked for',
+  site_proof_renewed: 'the proof goes on: it is still published',
+  site_proof_not_renewed: 'the published proof was not found',
+  site_read_limit: 'read as often as it may be for now',
+  site_suspended: 'reads suspended by the operator'
+});
+const DECISION_LABELS: Readonly<Record<Decision, string>> = Object.freeze({ allow: 'Allowed', deny: 'Refused', record: 'Recorded' });
+const ACTOR_LABELS: Readonly<Record<Actor, string>> = Object.freeze({ you: 'You', member: 'Another member', service: 'The service' });
+
+const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => Object.hasOwn(table, key) ? table[key] : undefined;
+export const stageLabel = (stage: string): string => own(STAGES, stage) ?? stage.replaceAll('_', ' ');
+export const reasonLabel = (reason: string): string => own(REASONS, reason) ?? reason.replaceAll('_', ' ');
+export const decisionLabel = (decision: Decision): string => DECISION_LABELS[decision];
+/* Where a scan stood, for a record that says where it stopped or was refused: "at reading files"; null for the rest. */
+const STOPS: ReadonlySet<string> = new Set(['lease_lapsed', 'attempts_spent', 'cancelled', 'cancel_requested']);
+export function stageNote(event: ActivityEvent): string | null {
+  const stage = SCAN_STAGES.find(one => one === event.scanStage);
+  if (!stage || !(event.decision === 'deny' || STOPS.has(event.reason))) return null;
+  return `at ${scanStageWords(stage)}`;
+}
+export const actorLabel = (actor: Actor): string => ACTOR_LABELS[actor];
+
+/* A decision as it is drawn beside its word: a shape for each, so the three differ without their tone. */
+const DECISION_LOOKS: Readonly<Record<Decision, Look>> = Object.freeze({
+  allow: { tone: 'good', glyph: 'check' },
+  deny: { tone: 'critical', glyph: 'cross' },
+  record: { tone: 'info', glyph: 'dash' }
+});
+export const decisionLook = (decision: Decision): Look => DECISION_LOOKS[decision];
+
+/* How many of the events read are each decision, and how many there are in all: never a figure for more than was read. */
+export function decisionCounts(events: readonly ActivityEvent[]): Readonly<Record<Decision | 'all', number>> {
+  const count = (decision: Decision): number => events.filter(event => event.decision === decision).length;
+  return Object.freeze({ all: events.length, deny: count('deny'), allow: count('allow'), record: count('record') });
+}
+
+export interface KeyedEvent extends ActivityEvent {
+  readonly key: string;
+}
+
+/* Each event with a key that stays the same from one read to the next: the plane's own id for the record. */
+export function withKeys(events: readonly ActivityEvent[]): readonly KeyedEvent[] {
+  return Object.freeze(events.map(event => Object.freeze({ ...event, key: event.eventId })));
+}
+
+/* The keys of this read that the read before did not hold. None on the first read, which has nothing to be new against. */
+export function arrivals(before: ReadonlySet<string> | null, keys: readonly string[]): ReadonlySet<string> {
+  return new Set(before === null ? [] : keys.filter(key => !before.has(key)));
+}
+
+/*
+ * What a read again found. Arrivals come in at the top, so only when every record read is new and the plane held more
+ * than it returned can more have arrived than were read; then that is said, not a figure that claims to be all of them.
+ */
+export function arrivalsText(arrived: number, read: number, truncated: boolean): string {
+  if (arrived === 0) return 'Nothing new since the last read.';
+  return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last read.`;
+}
+
+/* How much of what was read a filter shows. Every record read is every record only when the plane did not cut its answer short. */
+export function shownText(shown: number, read: number, truncated: boolean): string {
+  if (shown < read) return `${shown} of ${read} shown.`;
+  return truncated ? `All ${read} records read are shown.` : 'Every record shown.';
+}
+
+/* ---- Narrowing what was read, by facet, with how many each holds ------------------------------------------ */
+
+/* What the reader narrows the records read to: a stage, a decision, a repository, or none of each. */
+export interface Facets {
+  readonly stage: string | null;
+  readonly decision: Decision | null;
+  readonly assetId: string | null;
+}
+export const NO_FACETS: Facets = Object.freeze({ stage: null, decision: null, assetId: null });
+const FACET_KEYS = Object.freeze(['stage', 'decision', 'assetId'] as const);
+type FacetKey = (typeof FACET_KEYS)[number];
+
+const holds = (event: ActivityEvent, facets: Facets, except: FacetKey | null): boolean =>
+  FACET_KEYS.every(key => key === except || facets[key] === null || event[key] === facets[key]);
+
+/* The events every facet lets through, in the order read. */
+export const narrowed = <T extends ActivityEvent>(events: readonly T[], facets: Facets): readonly T[] => events.filter(event => holds(event, facets, null));
+
+/*
+ * How many of the events read each value of one facet would show, the other facets kept: what choosing it would leave.
+ * Never a figure for more than was read.
+ */
+export function facetCounts(events: readonly ActivityEvent[], facets: Facets, key: 'stage' | 'assetId'): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  events.forEach(event => {
+    const value = event[key];
+    if (value !== null && holds(event, facets, key)) out.set(value, (out.get(value) ?? 0) + 1);
+  });
+  return out;
+}
+
+/* ---- By day ------------------------------------------------------------------------------------------------- */
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+/* The day an instant falls on where the reader is, as YYYY-MM-DD. */
+export const localDay = (at: string): string => {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+export interface Day<T> { readonly day: string; readonly events: readonly T[] }
+/* The events, newest first, in a run of days; each day once, in the order its first event was read. */
+export function byDay<T extends { readonly at: string }>(events: readonly T[], dayOf: (at: string) => string = localDay): readonly Day<T>[] {
+  const days = new Map<string, T[]>();
+  events.forEach(event => {
+    const day = dayOf(event.at);
+    days.set(day, [...(days.get(day) ?? []), event]);
+  });
+  return [...days].map(([day, held]) => ({ day, events: held }));
+}
+/* A day as its heading says it: today, yesterday, or the date in the reader's own words. */
+export function dayHeading(day: string, today: string, yesterday: string): string {
+  if (day === today) return 'Today';
+  if (day === yesterday) return 'Yesterday';
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year ?? 0, (month ?? 1) - 1, date ?? 1).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+/* ---- What a record means, and where to look ------------------------------------------------------------------ */
+
+/* What followed from a record, where its reason alone does not say; a refusal with no words here changed nothing it asked for. */
+const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
+  attempt_started: 'A worker took the scan up.',
+  lease_lapsed: 'An earlier attempt stopped answering before it finished; the scan was taken up again.',
+  attempts_spent: 'No attempt was left, so the scan failed with no result. An earlier result of the repository, if there is one, still stands, marked not current.',
+  tree_listed: 'The repository\'s files at the scanned commit were listed.',
+  published: 'The scan finished and its result was published.',
+  cancel_requested: 'Cancelling was asked for; the scan stops at its next step.',
+  cancelled: 'The scan stopped with no result.',
+  source_unavailable: 'GitHub did not serve the files, so the scan has no result.',
+  provider_unavailable: 'GitHub could not be asked, so no scan was started.',
+  publication_invalid: 'The result contradicted itself and was refused; nothing was published.',
+  engine_error: 'The scan has no result.',
+  budget_exceeded: 'The scan has no result.',
+  time_budget: 'The scan has no result.',
+  not_owner: 'Only the workspace\'s owner may do this; nothing was changed.',
+  unmatched: 'A delivery from GitHub matched no connection here, so it changed nothing.',
+  recorded: 'A delivery from GitHub was noted. It changed no access.',
+  reverify: 'Something changed in GitHub, so what the installation allows is read again.',
+  provider_removed: 'The repository can no longer be scanned here. What earlier scans found is kept.',
+  connection_changed: 'GitHub reported another change at the same time, so its answer was not used. Ask again.',
+  proof_stale: 'The connection has to be verified again before new work.',
+  lookup_undeclared: 'The scanner asked about a package that no file it was given declares, so nothing was sent.',
+  lookup_unnamed: 'The scanner asked about an advisory that no earlier answer named, so nothing was sent.',
+  lookup_consent_withdrawn: 'The answer was not kept. Only the fact that it was asked is.',
+  lookup_late: 'The answer was not used. Only the fact that it was asked is kept.',
+  lookup_stranded: 'It counts as not answered, so the packages it asked about read as not checked.',
+  site_verification_reserved: 'It counts as one of the challenge\'s twenty reads, whatever comes back.',
+  site_verification_not_owner: 'Whoever asked no longer owned the workspace, so nothing was proven.',
+  site_observation_unavailable: 'Nothing was concluded from it. It counts toward the policy\'s limits.',
+  site_observation_abandoned: 'No answer was recorded, so nothing was concluded from it.',
+  site_observation_stale: 'The result was not kept.',
+  site_observation_not_owner: 'Whoever asked no longer owned the workspace, so nothing was read for them or kept.',
+  site_schedule_ended: 'Whoever approved it no longer owns the workspace. The policy stays, and an owner can approve reading on its own again.',
+  site_proof_not_renewed: 'The proof ends on its own date, and the checks with it, unless it is found before then or control is proven again.',
+  site_read_limit: 'Nothing was read or counted. Try again later.',
+  site_suspended: 'Nothing was read. The operator of this deployment stopped reads of this site and can lift that.'
+});
+export function meaningOf(event: ActivityEvent): string | null {
+  const said = own(MEANINGS, event.reason);
+  if (said) return said;
+  return event.decision === 'deny' ? 'Refused, so nothing it asked for was done.' : null;
+}
+
+const FINDINGS_PAGE = '/workspace/findings';
+const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
+/*
+ * Where a record leads: its scan, the finding a triage decision named (opened whatever its status while it is listed;
+ * the findings page says so when it is not), its repository's finding decisions when it named none, its repository, its
+ * site while the workspace keeps it, or its connection. Ids go only into the address.
+ */
+export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
+  const asset = event.assetId ? encodeURIComponent(event.assetId) : null;
+  if (event.stage === 'site') return asset && event.fullName ? { to: `${SITES_PAGE}?site=${asset}`, text: 'Open the site' } : null;
+  if (event.assetId && event.stage === 'triage' && event.findingId) {
+    return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
+  }
+  if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
+  if (asset && event.stage === 'triage') return { to: `${FINDINGS_PAGE}?repo=${asset}&status=all`, text: 'Open its findings' };
+  if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };
+  return CONNECTION_STAGES.has(event.stage) ? { to: '/workspace/management/integrations', text: 'Open Integrations' } : null;
+}

@@ -11,7 +11,7 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  accountRoutePolicy, retiredHookIntake, sendRouteRetired, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
+  ACCOUNT_JSON_BODY_LIMIT, accountRoutePolicy, retiredHookIntake, sendRouteRetired, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
   maintenanceMode, retireLegacyCookies, securityHeaders, stagingAccess, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
 import { sendFailure } from '../http/errors.ts';
@@ -38,7 +38,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
    * and page: off unless configured, required where accounts run hosted.
    */
   /* GitHub's deliveries for the native plane's connections, signed and checked there: past the boundary only where that route is registered. */
-  const signedDeliveries = accountsSignIn && settings.settings.nativeAssets ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
+  const signedDeliveries = accountsSignIn && settings.settings.nativeAssetHalves.repositories ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
   if (settings.stagingAccess.config.mode !== 'off') {
     console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config), signedDeliveries }));
   }
@@ -118,10 +118,10 @@ export function registerPipeline(app: Application, release: Release, settings: S
     evidenceKey: scopedEvidenceKey, appendEvidence: core.evidenceChain.appendEvidence, liveHub: core.liveHub
   });
   registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
-  /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge is configured (NX-4). */
-  const nativeAssets = settings.settings.nativeAssets;
-  if (accountsSignIn && nativeAssets) registerNativeAssetWebhook(app, { target: nativeAssets, allow: req => allowWebhookRequest(req, nativeDeliveryBucket(req.headers)) });
-  app.use(jsonBody());
+  /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge serves repositories (NX-4). */
+  const { nativeAssets, nativeAssetHalves } = settings.settings;
+  if (accountsSignIn && nativeAssets && nativeAssetHalves.repositories) registerNativeAssetWebhook(app, { target: nativeAssets, allow: req => allowWebhookRequest(req, nativeDeliveryBucket(req.headers)) });
+  app.use(jsonBody(accountsSignIn ? ACCOUNT_JSON_BODY_LIMIT : undefined));
   registerWebShellRoutes(app, { webBuild: release.webBuild, accountEntry: accountsSignIn });
   app.use('/api', apiMaintenance(maintenance));
   /* The API answers only while the database it was verified against is ready (ADR-103). */

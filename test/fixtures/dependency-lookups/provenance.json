@@ -1,0 +1,76 @@
+{
+  "purpose": "Recorded answers of the four dependency-intelligence sources (ADR-114) for two well-known public npm packages, lodash 4.17.20 and minimist 1.2.5, replayed by the plane lookup tests. No repository package name was ever sent.",
+  "entries": [
+    {
+      "file": "osv-querybatch.json",
+      "method": "POST",
+      "url": "https://api.osv.dev/v1/querybatch",
+      "requestBody": "{\"queries\":[{\"package\":{\"name\":\"lodash\",\"ecosystem\":\"npm\"},\"version\":\"4.17.20\"},{\"package\":{\"name\":\"minimist\",\"ecosystem\":\"npm\"},\"version\":\"1.2.5\"}]}",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "045f006dc7f3fb12e440351b8f03055a391255084028bdd03ecc993737b70fda"
+    },
+    {
+      "file": "osv-vuln-GHSA-35jh-r3h4-6jhm.json",
+      "method": "GET",
+      "url": "https://api.osv.dev/v1/vulns/GHSA-35jh-r3h4-6jhm",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "1cee82c254d58a08d607beb6930b1d2713d7d2206f2e355dd432f0db74f8b915"
+    },
+    {
+      "file": "osv-vuln-GHSA-xvch-5gv4-984h.json",
+      "method": "GET",
+      "url": "https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "e23a5d50b0deb42eba0280b0dddb08124181455a8dd536065a7b8765dc23942c"
+    },
+    {
+      "file": "deps-dev-lodash-4.17.20.json",
+      "method": "GET",
+      "url": "https://api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "001f004803a612114b61bb4e11b5f3e69c0f48afcd04b6599b1938afd22c9667"
+    },
+    {
+      "file": "deps-dev-minimist-1.2.5.json",
+      "method": "GET",
+      "url": "https://api.deps.dev/v3/systems/npm/packages/minimist/versions/1.2.5",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "497b99a1a69bb5ee323406bf879227614cc203e2d87acbcf0ab1ce6b000dff2d"
+    },
+    {
+      "file": "epss.json",
+      "method": "GET",
+      "url": "https://api.first.org/data/v1/epss?cve=CVE-2021-44906,CVE-2021-23337&limit=2",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "5c2914e70e6a59ab266954178dbea3174987149295c447f3514b1649529baa08"
+    },
+    {
+      "file": "kev-subset.json",
+      "method": "GET",
+      "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "sha256": "219e0e78dab1a12fe76bc01c9ffd4d3746db02dac6d134240642f25d21c45dfb",
+      "subsetOf": {
+        "bytes": 2001245,
+        "sha256": "995789d1d2691cf7b98643f2a1bf927ad3aeb4bc507d8ffbdd6b7907c1268bd1",
+        "count": 1861,
+        "kept": "the catalogue header and its first two entries, count set to 2"
+      }
+    },
+    {
+      "file": null,
+      "method": "HEAD",
+      "url": "https://registry.npmjs.org/lodash",
+      "status": 200,
+      "recorded": "2026-12-21",
+      "note": "HEAD: status only, no body"
+    }
+  ]
+}

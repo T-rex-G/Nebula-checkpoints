@@ -17,6 +17,9 @@
  *     sign-out, no record written as an operator, no change to the record of
  *     migrations, no rewriting of the evidence chain. Each is refused by the
  *     schema's own rule, also when the privilege is granted on purpose.
+ *   - What the owner defines later gives it nothing, and a default an earlier
+ *     release's statements left it is taken back when they run again. The
+ *     asset store's tables give it nothing, whatever scope its session names.
  *   - It cannot take the rules away: not by disabling a trigger, replacing a
  *     function, switching triggers off for its session, or putting a
  *     temporary table in front of the one a rule reads.
@@ -34,7 +37,8 @@ const { Client, Pool } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
-const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_RESTRICTED_TABLES } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { RUNTIME_ROLE_SETTINGS } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
@@ -90,7 +94,8 @@ async function main() {
     await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
     const statements = (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements;
     for (const statement of statements) await owner.query(statement);
-    for (const statement of statements) await owner.query(statement);
+    /* Again, whole and in one transaction, as psql --single-transaction runs the file the tool writes. */
+    await owner.query((await grantsTool.main(['sql', RUNTIME, OWNER, DATABASE])).sql);
     runtime = new Pool({ connectionString: urlAs(RUNTIME, runtimePassword), max: 3 });
     runtime.on('error', () => {});
     assert.equal((await runtime.query('SELECT current_user AS role')).rows[0].role, RUNTIME);
@@ -98,6 +103,12 @@ async function main() {
     /* 2. The tool's check: nothing in excess and nothing missing for the runtime role; the owner's credential is told what it may do. */
     const checked = await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) });
     assert.deepEqual({ ok: checked.ok, role: checked.role, excess: checked.excess, missing: checked.missing }, { ok: true, role: RUNTIME, excess: [], missing: [] });
+    /* A role made anew, as a restore into another project needs, has every grant again and none of its settings: that does not pass, and the tool's own statements put it right. */
+    await owner.query(`ALTER ROLE ${RUNTIME} RESET ALL`);
+    const unset = await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) });
+    assert.deepEqual([unset.ok, unset.excess, unset.missing, unset.differing.map(one => one.name)], [false, [], [], Object.keys(RUNTIME_ROLE_SETTINGS)]);
+    await owner.query((await grantsTool.main(['sql', RUNTIME, OWNER, DATABASE])).sql);
+    assert.equal((await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) })).ok, true);
     const asOwner = await grantsTool.main(['check'], { DATABASE_URL: urlAs(OWNER, ownerPassword) });
     assert.equal(asOwner.ok, false);
     for (const expected of ['the role is CREATEROLE', 'it may create temporary tables', 'it may define a table or a function in the schema',
@@ -118,6 +129,24 @@ async function main() {
     await owner.query(`REVOKE UPDATE ON nv_sessions FROM ${RUNTIME}`);
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).missing, ['UPDATE on nv_sessions']);
     await owner.query(`GRANT UPDATE ON nv_sessions TO ${RUNTIME}`);
+    /* So is what reaches it another way: the owner's defaults to everybody, the setting that stops triggers, and PostgreSQL 17's MAINTAIN. */
+    const excess = async () => runtimeDifferences(await readRuntimeStanding(runtime)).excess;
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO PUBLIC`);
+    assert.deepEqual(await excess(), ['the owners\' defaults give it 2 privileges on what is made later']);
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public REVOKE SELECT, INSERT ON TABLES FROM PUBLIC`);
+    await onAdmin(admin => admin.query(`GRANT SET ON PARAMETER session_replication_role TO ${RUNTIME}`));
+    try {
+      assert.deepEqual(await excess(), [TRIGGERS_OFF]);
+      assert.deepEqual((await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) })).excess, [TRIGGERS_OFF]);
+    } finally {
+      await onAdmin(admin => admin.query(`REVOKE SET ON PARAMETER session_replication_role FROM ${RUNTIME}`));
+    }
+    if (Number((await owner.query('SHOW server_version_num')).rows[0].server_version_num) >= 170000) {
+      await owner.query(`GRANT MAINTAIN ON nv_sessions TO ${RUNTIME}`);
+      assert.deepEqual(await excess(), ['MAINTAIN on nv_sessions']);
+      await owner.query(`REVOKE MAINTAIN ON nv_sessions FROM ${RUNTIME}`);
+    }
+    assert.deepEqual(await excess(), []);
 
     /* 3. The key a provider's ids derive, worked out by the database, is the one the service works out. */
     const derived = async account => {
@@ -218,6 +247,36 @@ async function main() {
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)), { excess: [], missing: [] }, 'the statements, run again, take back what was given by hand');
     await runtime.query(`INSERT INTO nv_evidence_chain(repo_key,kind,record_id,previous_hash,record_hash,payload_hash) VALUES ('safety:' || $1,'safety-change','r1','0','h1','p1')`, [admitted.scopeKey]);
 
+    /*
+     * What the owner defines later gives the runtime role nothing: a table defined after the statements ran, and one defined
+     * after an earlier release's statements left the role a default on what is made later, once the statements have run again.
+     */
+    const definedLater = async () => {
+      await owner.query('CREATE TABLE nv_future_probe (id int PRIMARY KEY)');
+      try {
+        await assert.rejects(runtime.query('SELECT id FROM nv_future_probe'), DENIED, 'a table the owner defines later gives the runtime role nothing');
+      } finally {
+        await owner.query('DROP TABLE nv_future_probe');
+      }
+    };
+    const defaultsNaming = async role => (await owner.query(
+      'SELECT count(*)::int AS n FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE a.grantee = $1::regrole::oid', [role])).rows[0].n;
+    await definedLater();
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`);
+    assert.equal(await defaultsNaming(RUNTIME), 4);
+    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).excess, ['the owners\' defaults give it 4 privileges on what is made later'],
+      'the check names the default an earlier release left');
+    for (const statement of statements) await owner.query(statement);
+    assert.equal(await defaultsNaming(RUNTIME), 0, 'the statements, run again, take back the default an earlier release left');
+    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)), { excess: [], missing: [] });
+    await definedLater();
+    /* The asset store's tables give it nothing either, whatever its session says of the scope their row policies read. */
+    const scoped = await runtime.connect();
+    try {
+      await scoped.query(`SET nv.asset_scope = 'system'`);
+      await assert.rejects(scoped.query('DELETE FROM nv_dependency_lookup_cache'), DENIED, 'the runtime role removes no kept lookup answer, whatever scope it names (044)');
+    } finally { scoped.release(true); }
+
     /* 7. The rules cannot be taken away by the role they bind. */
     for (const [what, statement] of [
       ['disabling the session rule', 'ALTER TABLE nv_sessions DISABLE TRIGGER nv_sessions_scope_guard'],
@@ -304,8 +363,13 @@ async function main() {
     const third = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject='4303'`)).rows[0].principal_id;
     await asOperator.revokeSessions({ principalId: third, ...decided });
     assert.equal((await ask('/api/me', { cookie })).status, 401, 'the owner\'s decision signs the person out of the service that could not have made it');
-    assert.equal(Object.keys(RUNTIME_RESTRICTED_TABLES).length, 20);
+    assert.deepEqual(Object.keys(RUNTIME_TABLES).filter(table => /^nv_(asset_|code_scan|code_finding|dependency_)/.test(table)), [],
+      'the list names no table of the native asset store');
     await assert.rejects(runtime.query('SELECT 1 FROM nv_asset_connections LIMIT 1'), /permission denied/, 'the runtime role reads no connected asset');
+    for (const table of ['nv_asset_sites', 'nv_asset_site_challenges', 'nv_asset_site_policies', 'nv_asset_site_observations', 'nv_asset_site_suspensions']) {
+      await assert.rejects(runtime.query(`SELECT 1 FROM ${table} LIMIT 1`), /permission denied/, `the runtime role reads nothing of a site (048): ${table}`);
+    }
+    await assert.rejects(runtime.query('SELECT 1 FROM nv_code_scan_components LIMIT 1'), /permission denied/, 'nor a scan\'s component inventory (044)');
 
     console.log('runtime role PostgreSQL regressions passed');
   } finally {

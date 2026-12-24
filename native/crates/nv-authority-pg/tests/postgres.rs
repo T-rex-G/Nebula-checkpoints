@@ -411,9 +411,10 @@ async fn the_role_is_held_to_reading() -> Outcome {
         .await?;
     assert_eq!(
         store(&partial, Limits::DEFAULT)?.verify_role().await,
-        Err(StoreError::Role(vec![RoleProblem::CannotRead(
-            "nv_account_workspace_members"
-        )]))
+        Err(StoreError::Role(vec![
+            RoleProblem::CannotRead("nv_account_workspace_members"),
+            RoleProblem::CannotRead("nv_schema_migrations")
+        ]))
     );
     let creator = scratch
         .role(&[READS, "GRANT CREATE ON SCHEMA public TO "])
@@ -498,7 +499,7 @@ async fn the_role_reaches_nothing_beyond_its_tables() -> Outcome {
     let create_on_database = format!("GRANT CREATE ON DATABASE {} TO ", scratch.database);
     let cases: [(Vec<&str>, Vec<RoleProblem>); 6] = [
         (
-            vec!["GRANT SELECT ON nv_schema_migrations TO "],
+            vec!["GRANT SELECT ON nv_code_scans TO "],
             vec![RoleProblem::ReachesOtherRelations(1)],
         ),
         (
@@ -761,13 +762,31 @@ async fn a_full_pool_refuses_rather_than_waits() -> Outcome {
         },
     )?;
 
+    // The one connection is made before the lock: connecting counts against
+    // `acquire`, and on a busy machine the first read lost it to the second.
+    let mut warm = store.decide(Some(&value)).await;
+    for _ in 0..50 {
+        if warm != Err(StoreError::Exhausted) {
+            break;
+        }
+        warm = store.decide(Some(&value)).await;
+    }
+    assert!(admitted_to(
+        &warm.map_err(|error| format!("{error:?}"))?,
+        &someone
+    ));
     let lock = lock_sessions(&scratch).await?;
     let holding = {
         let store = store.clone();
         let value = value.clone();
         tokio::spawn(async move { store.decide(Some(&value)).await })
     };
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    for _ in 0..50 {
+        if busy_backends(&scratch).await? == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(store.decide(Some(&value)).await, Err(StoreError::Exhausted));
     release(lock).await?;
     let held = holding.await?.map_err(|error| format!("{error:?}"))?;

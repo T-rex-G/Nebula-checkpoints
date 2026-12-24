@@ -1,0 +1,167 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "component-0",
+      "name": "lodash",
+      "properties": [
+        {
+          "name": "nebulavisory:ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "nebulavisory:source",
+          "value": "lock"
+        },
+        {
+          "name": "nebulavisory:direct",
+          "value": "true"
+        },
+        {
+          "name": "nebulavisory:declared_in",
+          "value": "package-lock.json"
+        },
+        {
+          "name": "nebulavisory:advisory_status",
+          "value": "checked"
+        },
+        {
+          "name": "nebulavisory:advisory_complete",
+          "value": "true"
+        },
+        {
+          "name": "nebulavisory:licence_status",
+          "value": "not_asked"
+        },
+        {
+          "name": "nebulavisory:registry_status",
+          "value": "not_asked"
+        }
+      ],
+      "purl": "pkg:npm/lodash@4.17.20",
+      "scope": "required",
+      "type": "library",
+      "version": "4.17.20"
+    },
+    {
+      "bom-ref": "component-1",
+      "name": "minimist",
+      "properties": [
+        {
+          "name": "nebulavisory:ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "nebulavisory:source",
+          "value": "lock"
+        },
+        {
+          "name": "nebulavisory:direct",
+          "value": "false"
+        },
+        {
+          "name": "nebulavisory:declared_in",
+          "value": "package-lock.json"
+        },
+        {
+          "name": "nebulavisory:advisory_status",
+          "value": "checked"
+        },
+        {
+          "name": "nebulavisory:advisory_complete",
+          "value": "false"
+        },
+        {
+          "name": "nebulavisory:licence_status",
+          "value": "not_asked"
+        },
+        {
+          "name": "nebulavisory:registry_status",
+          "value": "not_asked"
+        }
+      ],
+      "scope": "optional",
+      "type": "library",
+      "version": "1.2.5"
+    }
+  ],
+  "compositions": [
+    {
+      "aggregate": "incomplete",
+      "assemblies": [
+        "asset"
+      ]
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "asset",
+      "name": "octo/alpha",
+      "type": "application",
+      "version": "1111111111111111111111111111111111111111"
+    },
+    "properties": [
+      {
+        "name": "nebulavisory:scan_id",
+        "value": "0b8f5e2a-7c1d-4e3f-9a6b-5c4d3e2f1a0b"
+      },
+      {
+        "name": "nebulavisory:commit_sha",
+        "value": "1111111111111111111111111111111111111111"
+      },
+      {
+        "name": "nebulavisory:scan_finished_at",
+        "value": "2026-12-21T04:00:00Z"
+      },
+      {
+        "name": "nebulavisory:coverage_complete",
+        "value": "true"
+      },
+      {
+        "name": "nebulavisory:components_listed",
+        "value": "3"
+      },
+      {
+        "name": "nebulavisory:components_kept",
+        "value": "2"
+      },
+      {
+        "name": "nebulavisory:advisory_checked",
+        "value": "2"
+      },
+      {
+        "name": "nebulavisory:advisory_incomplete",
+        "value": "1"
+      }
+    ],
+    "timestamp": "2026-12-21T03:59:58Z",
+    "tools": {
+      "components": [
+        {
+          "name": "Nebulavisory control plane",
+          "type": "application",
+          "version": "0.1.0"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:0b8f5e2a-7c1d-4e3f-9a6b-5c4d3e2f1a0b",
+  "specVersion": "1.5",
+  "version": 1,
+  "vulnerabilities": [
+    {
+      "affects": [
+        {
+          "ref": "component-0"
+        }
+      ],
+      "bom-ref": "advisory-GHSA-35jh-r3h4-6jhm",
+      "id": "GHSA-35jh-r3h4-6jhm",
+      "source": {
+        "name": "OSV",
+        "url": "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm"
+      }
+    }
+  ]
+}

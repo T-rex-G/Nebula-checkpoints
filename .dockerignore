@@ -1,0 +1,37 @@
+# What deploy/genesis/Dockerfile's build context leaves out: history, local
+# dependencies and builds (the image makes its own), tool state, test output
+# and anything that could hold a local secret.
+.git
+node_modules
+target
+# Where the host looks for its programs: the image's own are made in it.
+bin
+dist
+test-results
+playwright-report
+**/.env
+**/.env.*
+**/*.pem
+# The VPS profile's secrets and settings: its compose file builds the app from
+# the repository root, so they are inside the context (deploy/vps/compose.yaml).
+deploy/vps/secrets
+deploy/vps/app.env
+deploy/vps/.env
+.cto-toolkit
+.harnesskit
+.serena
+.graph-indexer
+receipts
+review-receipts
+**/receipts
+**/review-receipts
+.impeccable
+.ruff_cache
+coverage
+backups
+staging/evidence
+*.nvxenc
+*.nvxbackup.json
+*.dump
+*.zip
+*.tar.gz

@@ -1,0 +1,258 @@
+'use strict';
+
+/*
+ * The Uranus candidate beside the pinned engine: a patch and its record, never applied to this tree.
+ *
+ *   node scripts/uranus-candidate.js check                            stage it, and hold it to its record
+ *   node scripts/uranus-candidate.js record                           write the record of the patch as it stands
+ *   node scripts/uranus-candidate.js compare <juice-shop> [--write]   read the same inputs with both engines
+ *
+ * `stage` unpacks the commit into a new directory outside this repository, applies the patch there and computes the
+ * ruleset digest of what results. The release stays on 3.0.0 whatever this says: adopting the candidate is the owner's
+ * decision about one digest (URANUS_3.0.1_CANDIDATE.md). Nothing read here is run, and nothing is asked of a network.
+ */
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { rulesetDigest } = require('./uranus-ruleset');
+const { runBenchmark, report } = require('./uranus-benchmark');
+const { scoreCases } = require('./uranus-framework-benchmark');
+const { applicationCases, git } = require('./uranus-framework-inputs');
+const { auditCorpus, corpus } = require('./uranus-repository-benchmark');
+const { adjudicate, cweOfEngine, setFor } = require('./uranus-expected-set');
+
+const ROOT = path.resolve(__dirname, '..');
+const PATCH = path.join(ROOT, 'docs/architecture/mission/uranus-3.0.1.patch');
+const RECORD = path.join(ROOT, 'docs/qualification/uranus-3.0.1-candidate.json');
+const RESULTS = path.join(ROOT, 'docs/qualification/uranus-3.0.1-candidate-results.json');
+const HELD_OUT = path.join(ROOT, 'docs/qualification/uranus-3.0.1-heldout-cases.json');
+const ENGINE = 'apps/api/src/modules/uranus';
+
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const engineAt = root => require(path.join(root, ENGINE, 'index.ts'));
+const identityOf = root => {
+  const { ENGINE: { version, ruleset } } = require(path.join(root, ENGINE, 'domain/audit-catalog.ts'));
+  return { version, ruleset };
+};
+
+/*
+ * The candidate's own tree. The directory's real path is used: the digest leaves out what lies outside its root, and a
+ * temporary directory reached through a link would look as if everything did.
+ */
+function stage({ patch = PATCH } = {}) {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-candidate-')));
+  const dispose = () => fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    const root = path.join(directory, 'tree');
+    if (fs.existsSync(path.join(ROOT, '.git'))) {
+      const archive = path.join(directory, 'tree.tar');
+      execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', archive, 'HEAD']);
+      fs.mkdirSync(root);
+      execFileSync('tar', ['-xf', archive, '-C', root]);
+    } else {
+      /* A release that was unpacked has no commit to ask: it is the commit's files, and what was installed beside them. */
+      fs.cpSync(ROOT, root, { recursive: true, filter: from => path.relative(ROOT, from) !== 'node_modules' });
+    }
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'));
+    /* Applied to plain files: no repository is looked for above the directory, and none is made. */
+    execFileSync('git', ['apply', '--whitespace=nowarn', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
+    return { root, digest: rulesetDigest({ root }), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+/* A staged candidate that is the one recorded, or a refusal that says what differs. */
+function staged({ patch = PATCH } = {}) {
+  const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
+  const found = sha256(fs.readFileSync(patch));
+  if (found !== record.patchSha256) throw new Error(`The patch is not the one recorded: sha256 ${found}`);
+  const tree = stage({ patch });
+  const { version, ruleset } = identityOf(tree.root);
+  if (tree.digest !== record.ruleset || ruleset !== record.ruleset || version !== record.version) {
+    tree.dispose();
+    throw new Error(`The staged engine is ${version} ${tree.digest}, and the record names ${record.version} ${record.ruleset}`);
+  }
+  return { ...tree, record };
+}
+
+/* ---- Comparing ---------------------------------------------------------------------------- */
+
+const FAMILIES = [['HYG-', 'hygiene'], ['DEP-', 'dependency'], ['SUP-', 'dependency'], ['LIC-', 'dependency'], ['SCR-', 'secret']];
+const familyOf = rule => FAMILIES.find(([prefix]) => rule.startsWith(prefix))?.[1] ?? 'static evidence';
+/* What the candidate changed, by the rule it can change. A difference on any other rule has no explanation. */
+const CHANGES = Object.freeze({
+  'SEC-022': 'a guard on a directory known at run time is read',
+  'SEC-002': 'a created frame\'s sandbox is read',
+  'HYG-003': 'every manifest is judged by the lock that installs it',
+  'HYG-009': 'more test layouts are known, and markup is not source',
+  'SCR-001': 'a store of keys is named by its extension, not opened'
+});
+/* Why each published weakness neither engine locates is missed. */
+const MISSES = Object.freeze({
+  'open-redirect': 'the allow-list is there and wrong: whether a check compares a substring or a host is not judged',
+  'directory-listing': 'no rule says that serving a directory index without signing in is a weakness',
+  'log-disclosure': 'no rule knows a served directory holds logs',
+  'rate-limit-key': 'a rate limit is found; what it is keyed on is not read',
+  'change-product': 'the check is commented out: only the intended authorization would show it is missing',
+  'register-admin': 'the route is made from a model by a library, so no code shows which fields it takes',
+  'exposed-metrics': 'no rule knows the route is meant for operators',
+  'weak-password-hash': 'the digest is reached through a helper, and what is hashed is not known to be a password there',
+  'vulnerable-image': 'it needs an advisory lookup for a container image, which no engine here makes'
+});
+
+const placeOf = ({ rule, path: file, line }) => `${rule}\n${file ?? ''}\n${line ?? ''}`;
+const place = ({ rule, path: file, line }) => ({ rule, path: file ?? null, line: line ?? null });
+const saidOf = ({ severity, verdict }) => ({ severity, verdict });
+const byPlace = (a, b) => (placeOf(a) < placeOf(b) ? -1 : 1);
+/* Two audits of one input: findings only one has, and those both have that say something else. A moved line is both. */
+function compareFindings(before, after) {
+  const group = findings => findings.reduce((places, finding) => places.set(placeOf(finding), [...(places.get(placeOf(finding)) ?? []), finding]), new Map());
+  const [old, now] = [group(before), group(after)];
+  const removed = [], added = [], changed = [];
+  for (const key of new Set([...old.keys(), ...now.keys()])) {
+    const [was, is] = [old.get(key) ?? [], now.get(key) ?? []];
+    for (let at = 0; at < Math.max(was.length, is.length); at += 1) {
+      if (!is[at]) removed.push({ ...place(was[at]), was: saidOf(was[at]) });
+      else if (!was[at]) added.push({ ...place(is[at]), is: saidOf(is[at]) });
+      else if (was[at].severity !== is[at].severity || was[at].verdict !== is[at].verdict) changed.push({ ...place(was[at]), was: saidOf(was[at]), is: saidOf(is[at]) });
+    }
+  }
+  const explained = list => list.sort(byPlace).map(one => ({ ...one, family: familyOf(one.rule), because: CHANGES[one.rule] ?? null }));
+  return { removed: explained(removed), added: explained(added), changed: explained(changed) };
+}
+
+/* What the candidate must not do: lose anything labelled that was found, or change what no change of its own explains. */
+function regressionsOf({ cases = [], heldOut = { rows: [] }, internal, paired, expected = [], trees = {} }) {
+  const lost = cases.filter(row => !row.ok).map(row => `case ${row.id}: ${JSON.stringify(row.was)} became ${JSON.stringify(row.is)}`);
+  lost.push(...heldOut.rows.filter(row => (row.weak ? row.was.reported && !row.is.reported : !row.was.reported && row.is.reported))
+    .map(row => `held-out ${row.id}: ${row.weak ? 'no longer reported' : 'reported now'}`));
+  if (internal) {
+    for (const field of ['fn', 'fp']) if (internal.candidate[field] > internal.pinned[field]) lost.push(`internal corpus: ${field} ${internal.pinned[field]} became ${internal.candidate[field]}`);
+    lost.push(...internal.problems.map(problem => `internal corpus: ${problem}`));
+  }
+  for (const scope of paired ? ['all', 'confirmed'] : []) {
+    const [was, is] = [paired.pinned[scope], paired.candidate[scope]];
+    if (is.tp < was.tp || is.fp > was.fp) lost.push(`paired cases, ${scope}: ${was.tp} true and ${was.fp} false became ${is.tp} and ${is.fp}`);
+  }
+  for (const row of expected) for (const field of ['located', 'classified', 'confirmed']) if (row.pinned[field] && !row.candidate[field]) lost.push(`${row.id}: no longer ${field}`);
+  for (const [name, { findings: { removed, added, changed } }] of Object.entries(trees)) {
+    for (const one of [...removed, ...added, ...changed]) if (!one.because) lost.push(`${name}: ${one.rule} at ${one.path}:${one.line} changed and nothing explains it`);
+  }
+  return lost;
+}
+
+/* The cases written for the candidate: each serious under the release, and what each must be now. */
+function judgeCases(pinned, candidate) {
+  const read = ({ analyse }, { files, rule }) => analyse({ files, paths: files.map(file => file.path) }).findings.filter(finding => finding.rule === rule).map(saidOf);
+  const severities = findings => JSON.stringify(findings.map(finding => finding.severity));
+  return require('../test/helpers/uranus-candidate-cases').map(one => {
+    const [was, is] = [read(pinned, one), read(candidate, one)];
+    const right = one.kind === 'false-positive' ? severities(is) === JSON.stringify(one.now) : JSON.stringify(is) === JSON.stringify(was);
+    return { id: one.id, group: one.group, kind: one.kind, rule: one.rule, was, is, ok: right && was.some(finding => finding.severity === 'serious') };
+  });
+}
+
+/*
+ * The held-out programs: whether each engine reports the rule in question, a path or markup finding when it is more than a
+ * warning. A program is one answer, however many findings it draws.
+ */
+function judgeHeldOut(pinned, candidate) {
+  const { cases } = JSON.parse(fs.readFileSync(HELD_OUT, 'utf8'));
+  const read = ({ analyse }, { files, rule }) => {
+    const found = analyse({ files, paths: files.map(file => file.path) }).findings.filter(finding => finding.rule === rule).map(saidOf);
+    return { reported: found.some(finding => finding.severity !== 'warning' || familyOf(rule) === 'hygiene'), findings: found };
+  };
+  const rows = cases.map(one => ({ id: one.id, rule: one.rule, weak: one.weak, was: read(pinned, one), is: read(candidate, one) }));
+  const totals = Object.fromEntries([...new Set(rows.map(row => row.rule))].map(rule => {
+    const reported = (weak, side) => rows.filter(row => row.rule === rule && row.weak === weak && row[side].reported).length;
+    const of = weak => rows.filter(row => row.rule === rule && row.weak === weak).length;
+    return [rule, { weak: { programs: of(true), pinned: reported(true, 'was'), candidate: reported(true, 'is') }, right: { programs: of(false), pinned: reported(false, 'was'), candidate: reported(false, 'is') } }];
+  }));
+  return { reportedOf: totals, rows };
+}
+
+const count = (findings, field) => findings.reduce((all, finding) => ({ ...all, [finding[field]]: (all[finding[field]] ?? 0) + 1 }), {});
+const summaryOf = ({ findings, analysisComplete, coverage: { filesInTree, eligible, read, rulesOnly, skipped } }) => ({
+  findings: findings.length, byVerdict: count(findings, 'verdict'), bySeverity: count(findings, 'severity'), coverage: { filesInTree, eligible, read, rulesOnly, skipped, analysisComplete }
+});
+async function compareTree(checkout, revision, root) {
+  const [was, is] = [await auditCorpus(checkout, ROOT, revision), await auditCorpus(checkout, root, revision)];
+  return {
+    was, is,
+    report: { revision, tree: git(checkout, 'rev-parse', `${revision}^{tree}`).trim(), pinned: summaryOf(was), candidate: summaryOf(is), findings: compareFindings(was.findings, is.findings) }
+  };
+}
+
+async function compare(checkout) {
+  const { root, record, dispose } = staged();
+  try {
+    const [pinned, candidate] = [engineAt(ROOT), engineAt(root)];
+    const cases = judgeCases(pinned, candidate), heldOut = judgeHeldOut(pinned, candidate);
+
+    const [was, is] = [runBenchmark({ analyse: pinned.analyse }), runBenchmark({ analyse: candidate.analyse })];
+    const figures = ({ totals: { cases: total, safeCases, tp, fn, fp, precision, recall } }) => ({ cases: total, safeCases, tp, fn, fp, precision, recall });
+    const known = new Set(report(was).problems);
+    const internal = { pinned: figures(was), candidate: figures(is), problems: report(is).problems.filter(problem => !known.has(problem)) };
+
+    const { cases: twelve } = applicationCases(checkout);
+    const overall = engine => scoreCases(twelve, engine.analyse).overall;
+    const paired = { cases: twelve.length, positives: twelve.filter(one => one.positive).length, pinned: overall(pinned), candidate: overall(candidate) };
+
+    const juice = await compareTree(checkout, corpus.revision, root);
+    const self = await compareTree(ROOT, record.base.commit, root);
+    const { set } = setFor(checkout);
+    const [old, now] = [adjudicate(set, juice.was.findings, cweOfEngine(ROOT)), adjudicate(set, juice.is.findings, cweOfEngine(root))];
+    const said = ({ located, classified, confirmed }) => ({ located, classified, confirmed });
+    const expected = old.rows.map((row, at) => ({ id: row.id, inScope: row.inScope, cwe: row.cwe, sameAs: set.entries[at].sameAs, pinned: said(row), candidate: said(now.rows[at]), ...(!now.rows[at].located && { missed: MISSES[row.id] }) }))
+      .filter(row => row.inScope);
+    const totals = ({ distinctWeaknesses, inScope, located, locatedDistinct, classified, confirmed, accounted }) => ({ places: inScope, distinctWeaknesses, located, locatedDistinct, classified, confirmed, findings: accounted });
+    const trees = { 'juice-shop': juice.report, 'this repository': self.report };
+    return {
+      engines: { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } },
+      node: process.version,
+      cohorts: {
+        cases: 'written for the candidate from recorded verdicts and by attacking it: not held out',
+        heldOut: 'written by an author who had read neither the engine nor its tests, labelled before it ran',
+        internal: 'this repository\'s own labelled corpus, open to whoever writes a rule',
+        paired: 'six published weaknesses and their upstream fixes, open since 3.0',
+        'juice-shop': 'adjudicated before the engine ran, open since. A finding on no entry is not judged, so no precision is given',
+        'this repository': 'unlabelled: only what differs is listed'
+      },
+      cases, heldOut, internal, paired, expected: { pinned: totals(old), candidate: totals(now), entries: expected }, trees,
+      regressions: regressionsOf({ cases, heldOut, internal, paired, expected, trees })
+    };
+  } finally {
+    dispose();
+  }
+}
+
+async function main([command, checkout, flag, ...extra]) {
+  if (command === 'check' && !checkout) {
+    const { record, dispose } = staged();
+    dispose();
+    const release = identityOf(ROOT);
+    console.log(`Uranus candidate ${record.version} ${record.ruleset}: the patch applies and is the one recorded. The release runs ${release.version} ${release.ruleset}.`);
+  } else if (command === 'record' && !checkout) {
+    const tree = stage();
+    try {
+      const candidate = identityOf(tree.root);
+      if (candidate.ruleset !== tree.digest) throw new Error(`The patch names the ruleset ${candidate.ruleset}, and what it makes is ${tree.digest}`);
+      const record = { ...candidate, patchSha256: sha256(fs.readFileSync(PATCH)), base: { commit: git(ROOT, 'rev-parse', 'HEAD').trim(), ...identityOf(ROOT) } };
+      fs.writeFileSync(RECORD, `${JSON.stringify(record, null, 2)}\n`);
+    } finally { tree.dispose(); }
+  } else if (command === 'compare' && checkout && !extra.length && (flag === undefined || flag === '--write')) {
+    const result = await compare(checkout);
+    const text = `${JSON.stringify(result, null, 2)}\n`;
+    if (flag) fs.writeFileSync(RESULTS, text);
+    else process.stdout.write(text);
+    result.regressions.forEach(regression => console.error(`REGRESSION ${regression}`));
+    if (result.regressions.length) process.exitCode = 1;
+  } else throw new Error('Usage: node scripts/uranus-candidate.js check | record | compare <juice-shop-checkout> [--write]');
+}
+
+if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { stage, staged, compareFindings, regressionsOf, judgeCases, PATCH, RECORD, RESULTS };

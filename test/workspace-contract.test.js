@@ -64,6 +64,15 @@ function schemaValid(contract) {
     assert(odd.capabilities.filter(capability => capability.id !== 'account.session').every(capability => capability.reason === 'unrecognised_workspace'));
   }
 
+  /* The four deployments: neither half of the connected assets, either, or both, and neither stands for the other. */
+  const repositories = ['assets', 'integrations', 'code-security', 'findings', 'reports'];
+  for (const [offered, available] of [
+    [['sites', 'activity', 'neural'], ['workspace.sites', 'workspace.activity', 'workspace.neural']],
+    [[...repositories, 'activity', 'neural'], ['workspace.assets', 'workspace.findings', 'workspace.activity', 'workspace.reports', 'workspace.neural', 'security.code', 'management.integrations']],
+    [[...repositories, 'sites', 'activity', 'neural'],
+      ['workspace.assets', 'workspace.sites', 'workspace.findings', 'workspace.activity', 'workspace.reports', 'workspace.neural', 'security.code', 'management.integrations']]
+  ]) assert.deepEqual(ids(workspaceContract(facts({ offered })), 'available'), ['workspace.overview', ...available, 'account.session'], offered.join());
+
   /* Features the contract does not know are no capability at all. */
   assert.deepEqual(ids(workspaceContract(facts({ offered: ['other', 'x-1'] })), 'available'), ['workspace.overview', 'account.session']);
 }

@@ -187,7 +187,7 @@ function envelopeCase(id) {
 const workspaceRandom = generator((SEED ^ 0x57534b50) >>> 0);
 const wpick = list => list[Math.floor(workspaceRandom() * list.length)];
 const wtimes = (n, alphabet) => Array.from({ length: n }, () => wpick(alphabet)).join('');
-const FEATURES = ['assets', 'findings', 'activity', 'reports', 'neural', 'code-security', 'assessments', 'cyber-defense',
+const FEATURES = ['assets', 'sites', 'findings', 'activity', 'reports', 'neural', 'code-security', 'assessments', 'cyber-defense',
   'agent-center', 'integrations', 'ai-providers', 'tools-and-skills', 'policies', 'audit', 'account-settings'];
 
 function uuidLike() {

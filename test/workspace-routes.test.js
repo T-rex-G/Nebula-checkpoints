@@ -3,9 +3,15 @@
 /*
  * The signed-in workspace's pages (apps/web/src/account/workspace-routes.ts):
  *
- *   - one page for each capability the workspace contract speaks of, in the
- *     contract's order, at an address the server serves the page at, and the
- *     navigation lists every page once, by family;
+ *   - every capability the workspace contract speaks of has a page, but the
+ *     server's own account settings, which no deployment serves; Code
+ *     Security's four areas are pages of its one capability; every page is at
+ *     an address the server serves the page at, named, with the line the rail
+ *     shows under it, what it is for and what it needs;
+ *   - the navigation is the customer's groups: what is open in its group,
+ *     what is not open listed once in its own fold with its state, a part of
+ *     a closed capability never listed apart from it, and the person's own
+ *     pages never in it; before a contract is read nothing is said open or not;
  *   - an address is a page only as the table spells it (one trailing slash
  *     aside), and a page to return to after signing in is kept only when it
  *     is one: never another origin, a protocol-relative address or a guess;
@@ -14,32 +20,45 @@
  *   - a contract is read only as the server writes it: another version is
  *     'incompatible', anything malformed is not a contract;
  *   - every state but available is said in words, none of which promises a
- *     release, counts anything or reads as a clean result.
+ *     release, counts anything, calls a page retired or reads as a clean result.
  */
 const assert = require('node:assert/strict');
 const routes = require('../apps/web/src/account/workspace-routes.ts');
-const { WORKSPACE_CAPABILITIES, CAPABILITY_FAMILIES, workspaceContract } = require('../packages/contracts/src/workspace-contract.ts');
+const { WORKSPACE_CAPABILITIES, workspaceContract } = require('../packages/contracts/src/workspace-contract.ts');
 const { PRODUCT_NAME } = require('../packages/contracts/src/product.ts');
 const { WORKSPACE_ADDRESS } = require('../apps/api/src/modules/identity-access/http/account-page-route.ts');
 
-const { WORKSPACE_PAGES, NAVIGATION, resolvePage, safeNext, addressWhenOpen, addressWhenClosed, readContract, capabilityOf, stateLabel, explanation, coverage, documentTitle, NOT_ASSESSED } = routes;
+const {
+  WORKSPACE_PAGES, NAV_GROUPS, GROUP_LABELS, PAGE_ICONS, UNDRAWN_CAPABILITIES, resolvePage, safeNext, addressWhenOpen, addressWhenClosed, readContract, capabilityOf,
+  stateLabel, explanation, coverage, documentTitle, NOT_ASSESSED, navigationView, pagesOf, isOpen
+} = routes;
 
-/* One page per capability, in the contract's order, each at an address the server serves the page at. */
-assert.deepEqual(WORKSPACE_PAGES.map(page => page.capability), WORKSPACE_CAPABILITIES.map(entry => entry.id));
+/* Every capability has a page but the one no deployment serves; each page at an address the server serves, named and placed. */
+const drawn = new Set(WORKSPACE_PAGES.map(page => page.capability));
+assert.deepEqual(WORKSPACE_CAPABILITIES.map(entry => entry.id).filter(id => !drawn.has(id)), [...UNDRAWN_CAPABILITIES]);
+assert.ok(WORKSPACE_PAGES.every(page => WORKSPACE_CAPABILITIES.some(entry => entry.id === page.capability)), 'no page stands for a capability the contract does not name');
 assert.equal(new Set(WORKSPACE_PAGES.map(page => page.path)).size, WORKSPACE_PAGES.length, 'no two pages share an address');
 for (const page of WORKSPACE_PAGES) {
   assert.match(page.path, WORKSPACE_ADDRESS, `the server serves ${page.path}`);
   assert.equal(resolvePage(page.path), page);
-  assert(page.label && page.purpose, `${page.path} is named and says what it is for`);
+  assert(page.label && page.descriptor && page.purpose && page.needs, `${page.path} is named, placed and says what it is for and what it needs`);
+  assert(NAV_GROUPS.includes(page.group) && PAGE_ICONS.includes(page.icon), `${page.path} has a group and a mark`);
 }
-assert.deepEqual(NAVIGATION.map(group => group.family), [...CAPABILITY_FAMILIES]);
-assert.deepEqual(NAVIGATION.flatMap(group => group.pages), [...WORKSPACE_PAGES], 'the navigation lists every page once, in order');
-for (const group of NAVIGATION) {
-  for (const page of group.pages) assert.equal(WORKSPACE_CAPABILITIES.find(entry => entry.id === page.capability).family, group.family);
-}
-for (const label of ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural', 'Code Security', 'Security Assessments', 'Cyber Defense', 'Agent Center', 'Integrations', 'AI Providers', 'Tools & Skills']) {
-  assert(WORKSPACE_PAGES.some(page => page.label === label), `the blueprint's ${label} is a page`);
-}
+/* The objectives, in their groups. */
+const labels = group => WORKSPACE_PAGES.filter(page => page.group === group).map(page => page.label);
+assert.deepEqual(labels('workspace'), ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.deepEqual(labels('code'), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
+assert.deepEqual(labels('operations'), ['Security Assessments', 'Cyber Defense']);
+assert.deepEqual(labels('management'), ['Integrations', 'Policies & approvals', 'Audit', 'Workspace administration']);
+assert.deepEqual(labels('personal'), ['Profile & security', 'Sessions', 'Appearance', 'Privacy']);
+assert.deepEqual(pagesOf('personal').map(page => page.path), ['/workspace/account', '/workspace/account/sessions', '/workspace/account/appearance', '/workspace/account/privacy']);
+assert.ok(WORKSPACE_PAGES.filter(page => page.group === 'code').every(page => page.capability === 'security.code'), 'Code Security\'s areas are its one capability\'s');
+assert.deepEqual(WORKSPACE_PAGES.filter(page => page.part).map(page => page.path),
+  ['/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
+/* Domains & sites is a capability of its own: a deployment may serve it without repositories, and the reverse. */
+assert.equal(resolvePage('/workspace/assets/sites').capability, 'workspace.sites');
+assert.equal(resolvePage('/workspace/assets/sites').icon, 'sites');
+assert.equal(GROUP_LABELS.code, 'Code Security');
 
 /* An address is a page only as the table spells it. */
 assert.equal(resolvePage('/workspace/').path, '/workspace');
@@ -72,7 +91,8 @@ const release = JSON.parse(JSON.stringify(workspaceContract(facts)));
 assert.deepEqual(readContract(release), release, 'the contract this release serves is read as it is');
 const everything = JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: WORKSPACE_CAPABILITIES.map(entry => entry.feature).filter(Boolean) })));
 assert.deepEqual(readContract(everything), everything);
-assert.equal(readContract({ ...release, version: 2 }), 'incompatible', 'another version: the page is out of date, not guessed at');
+assert.equal(readContract({ ...release, version: 1, capabilities: release.capabilities.filter(one => one.id !== 'workspace.sites') }), 'incompatible', 'the contract before sites had a capability');
+assert.equal(readContract({ ...release, version: release.version + 1 }), 'incompatible', 'another version: the page is out of date, not guessed at');
 const malformed = [
   null, [], 'contract', { ...release, version: '1' }, { ...release, workspace: null }, { ...release, session: {} },
   { ...release, capabilities: release.capabilities.slice(1) },
@@ -113,4 +133,48 @@ assert.deepEqual(release.capabilities.filter(one => one.state === 'available').m
 assert.equal(documentTitle(findings), `Findings — ${PRODUCT_NAME}`);
 assert.equal(documentTitle(null), `Page not found — ${PRODUCT_NAME}`);
 
-console.log(`workspace routes tests passed (${WORKSPACE_PAGES.length} pages, ${malformed.length} malformed contracts refused)`);
+/* ---- The navigation ------------------------------------------------------------ */
+const listed = view => view.sections.flatMap(section => section.entries.map(entry => entry.page.path));
+/* Before a contract is read: every group as the table has it, nothing said to be closed, nothing personal. */
+const unread = navigationView(null);
+assert.deepEqual(unread.closed, []);
+assert.deepEqual(listed(unread), WORKSPACE_PAGES.filter(page => page.group !== 'personal').map(page => page.path));
+/* The release with nothing served: the overview and the workspace's administration open; the rest once each, Code Security as one. */
+const bare = navigationView(release);
+assert.deepEqual(bare.sections.map(section => [section.group, section.entries.map(entry => entry.page.label)]),
+  [['workspace', ['Overview']], ['management', ['Workspace administration']]]);
+assert.deepEqual(bare.closed.map(one => one.label), ['Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural', 'Code Security', 'Security Assessments', 'Cyber Defense',
+  'Agent Center', 'AI Providers', 'Tools & Skills', 'Integrations', 'Policies & approvals', 'Audit']);
+assert.ok(bare.closed.every(one => one.said === 'Not available'), 'each closed page says its state');
+assert.ok(!bare.closed.some(one => one.page.part), 'a part of a closed capability is not listed apart from it');
+/* As the hosted deployment serves it: the workspace's results, Code Security's four areas, and Integrations are open. */
+const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'reports', 'sites', 'activity', 'neural'] }))));
+assert.deepEqual(hosted.sections.map(section => section.group), ['workspace', 'code', 'management']);
+assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
+assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label),
+  ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
+/* Either half of the connected assets alone: the other's pages are closed, each with what it needs, and say so on their own. */
+const half = offered => navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered }))));
+const inWorkspace = view => view.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label);
+const sitesAlone = half(['sites', 'activity', 'neural']);
+assert.deepEqual([inWorkspace(sitesAlone), sitesAlone.sections.map(section => section.group)], [['Overview', 'Domains & sites', 'Activity', 'Neural'], ['workspace', 'management']]);
+assert.deepEqual(sitesAlone.closed.map(one => one.label).filter(label => ['Assets', 'Findings', 'Reports', 'Code Security', 'Integrations'].includes(label)),
+  ['Assets', 'Findings', 'Reports', 'Code Security', 'Integrations']);
+const repositoriesAlone = half(['assets', 'integrations', 'code-security', 'findings', 'reports', 'activity', 'neural']);
+assert.deepEqual(inWorkspace(repositoriesAlone), ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.ok(repositoriesAlone.closed.some(one => one.label === 'Domains & sites'));
+assert.match(resolvePage('/workspace/assets/sites').needs, /no connection to GitHub/);
+assert.deepEqual(hosted.closed.map(one => one.label), ['Security Assessments', 'Cyber Defense', 'Agent Center', 'AI Providers', 'Tools & Skills', 'Policies & approvals', 'Audit']);
+/* Agents only when qualified: offered, Agent Center takes its own group. */
+const agents = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['agent-center'] }))));
+assert.deepEqual(agents.sections.find(section => section.group === 'agents').entries.map(entry => entry.page.label), ['Agent Center']);
+/* A role the management pages are not open to: each says so, once. */
+const ownerOnly = { ...everything, capabilities: everything.capabilities.map(one => (one.family === 'management' ? { ...one, state: 'denied', reason: 'owner_only' } : one)) };
+assert.deepEqual(navigationView(ownerOnly).closed.filter(one => one.said === 'Owner only').map(one => one.label), ['AI Providers', 'Tools & Skills', 'Integrations', 'Policies & approvals', 'Audit']);
+assert.equal(isOpen(everything, resolvePage('/workspace/security/code/scans')), true);
+assert.equal(isOpen(release, resolvePage('/workspace/security/code/scans')), false);
+/* Nothing the navigation says retires a page or promises one. */
+const navWords = [...WORKSPACE_PAGES.flatMap(page => [page.label, page.descriptor, page.needs]), ...Object.values(GROUP_LABELS)].join(' ');
+assert.doesNotMatch(navWords, /retired|deprecated|coming soon|soon|next release/i);
+
+console.log(`workspace routes tests passed (${WORKSPACE_PAGES.length} pages, ${malformed.length} malformed contracts refused, the navigation in four contracts)`);

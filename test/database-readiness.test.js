@@ -44,6 +44,7 @@ process.exitCode = 1;
     ['no database configured', { configured: false, ready: never, state: () => 'unavailable' }, 200, null],
     ['ready', { configured: true, ready: async () => true, state: () => 'connected' }, 200, null],
     ['schema mismatch', { configured: true, ready: async () => false, state: () => 'migration-mismatch' }, 503, ['DATABASE_SCHEMA_MISMATCH', '60']],
+    ['a role that may do too much', { configured: true, ready: async () => false, state: () => 'role-excess' }, 503, ['DATABASE_ROLE_EXCESS', '60']],
     ['waking', { configured: true, ready: async () => false, state: () => 'waking' }, 503, ['DATABASE_NOT_READY', '15']],
     ['unavailable', { configured: true, ready: async () => false, state: () => 'unavailable' }, 503, ['DATABASE_NOT_READY', '15']],
     ['a check that never settles', { configured: true, ready: never, state: () => 'waking', waitMs: 50 }, 503, ['DATABASE_NOT_READY', '15']],

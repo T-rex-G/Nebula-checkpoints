@@ -15,22 +15,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import {
-  INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionPath, failureText, groupByConnection,
-  noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel, stateSentence,
-  toggleOf, togglePath
+  ACCOUNT_LIMIT, INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionLook, connectionPath, failureText,
+  groupByConnection, noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel,
+  stateSentence, toggleOf, togglePath
 } from './assets-model.ts';
-import type { Answer, Connection, Overview, Repository } from './assets-model.ts';
+import type { Answer, Connection, Glyph, Look, Overview, Repository, Tone } from './assets-model.ts';
 
 /* What a page needs of the shell: the server, and the account flow when the server refuses the session. */
 export interface PageDeps {
-  readonly api: (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<Answer>;
+  readonly api: (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<Answer>;
   readonly reauthenticate: () => void;
 }
 
-/* A link to another page of the workspace, drawn by the shell. */
-export type PageLinkOf = (to: string, text: string) => ReactElement;
+/* A link to another page of the workspace, drawn by the shell; `name` when the text alone does not say all of it, starting with the text. */
+export type PageLinkOf = (to: string, text: string, name?: string) => ReactElement;
 
-export type Send = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<Answer | null>;
+export type Send = (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<Answer | null>;
 
 const OK_FROM = 200;
 const OK_BELOW = 300;
@@ -63,6 +63,104 @@ export function loaded<T>(answer: Answer | null, read: (body: unknown) => T | nu
   if (!succeeded(answer)) return { kind: 'failed', said: failureText(answer) };
   const value = read(answer.body);
   return value === null ? { kind: 'failed', said: unreadable } : { kind: 'ready', value };
+}
+
+/* A page seen again this long after its read is read again on its own; until then, only when asked. */
+const REVISIT_MS = 300_000;
+/* A read kept with when it was made. One made again that fails takes nothing from what is shown: it is said beside it. */
+export interface Held<T> {
+  readonly read: Loaded<T>;
+  /* When the value shown was read; null until one was. */
+  readonly at: string | null;
+  /* Why the last read again failed, while an earlier value is still shown. */
+  readonly failed: string | null;
+  readonly busy: boolean;
+}
+const UNREAD: Held<never> = Object.freeze({ read: Object.freeze({ kind: 'loading' as const }), at: null, failed: null, busy: true });
+/* What a read's answer makes of what is held. */
+export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.kind === 'failed' && now.read.kind === 'ready'
+  ? { ...now, failed: next.said, busy: false } : { read: next, at: next.kind === 'ready' ? new Date().toISOString() : null, failed: null, busy: false });
+/* What is held while it is read again: what is shown stays, if anything is. */
+export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now?.read.kind === 'ready' ? { ...now, busy: true } : UNREAD);
+
+/* Asks again when the reader comes back to the page long after what it shows was read; and, when that fails, not at each return since. */
+export function useReturn({ at, busy }: Pick<Held<unknown>, 'at' | 'busy'>, again: () => void): void {
+  const tried = useRef(0);
+  useEffect(() => {
+    const seen = (): void => {
+      if (document.visibilityState !== 'visible' || busy || !at || Date.now() - Math.max(Date.parse(at), tried.current) <= REVISIT_MS) return;
+      tried.current = Date.now();
+      again();
+    };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  }, [at, busy, again]);
+}
+
+/*
+ * A list and the record opened from it, kept in the address without adding to history. On a narrow screen the record
+ * takes the list's place, so opening it there is a step of its own, marked as ours: the system's Back returns to the
+ * list, and closing the record goes back over the same step, or the next Back would show the list twice. A record the
+ * address named has no such step, and closing it rewrites the address. `recordIn` and `beside` are constant.
+ */
+let landing: (() => void) | null = null;
+/* Whether a Back the shell hears of is a record's own way back, which is not a move to another page: the page stays as it is drawn. Told once. */
+export function ownWayBack(): boolean {
+  const land = landing;
+  landing = null;
+  land?.();
+  return land !== null;
+}
+export function useRecordAddress(search: string, record: string | null, recordIn: (search: string) => string | null, beside: () => boolean): void {
+  const [landed, setLanded] = useState(0);
+  useEffect(() => () => { landing = null; }, []);
+  /* Read again on landing: what was chosen on the way is written over the list's address, not the record's. */
+  useEffect(() => {
+    if (landing || search === window.location.search) return;
+    const before = recordIn(window.location.search);
+    const state = window.history.state as { readonly opened?: boolean } | null;
+    if (before && !record && state?.opened) {
+      landing = () => { setLanded(count => count + 1); };
+      window.history.back();
+      return;
+    }
+    const address = `${window.location.pathname}${search}${window.location.hash}`;
+    /* Safari refuses an address changed a hundred times in a short while, as a held key can. The address then waits for the next change; the page goes on. */
+    try {
+      if (!before && record && !beside()) window.history.pushState({ opened: true }, '', address);
+      else window.history.replaceState(state, '', address);
+    } catch { /* As said above. */ }
+  }, [search, record, landed, recordIn, beside]);
+}
+
+/* One address read when the page opens and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
+export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
+  const [held, setHeld] = useState<Held<T>>(UNREAD);
+  const [asked, setAsked] = useState(0);
+  const again = useCallback(() => { setHeld(heldBusy); setAsked(n => n + 1); }, []);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const next = take(await send('GET', path));
+      if (live) setHeld(now => heldNext(now, next));
+    })();
+    return () => { live = false; };
+  }, [send, path, take, asked]);
+  return { ...held, again };
+}
+
+/* When what is shown was read, the way to read it again, and why a read again failed: the button keeps focus throughout. */
+export function Freshness({ held, again, what }: { readonly held: Pick<Held<unknown>, 'at' | 'failed' | 'busy'>; readonly again: () => void; readonly what: string }): ReactElement {
+  return (
+    <>
+      <div className="ws-fresh">
+        <p className="ws-row-meta" role="status">{held.busy ? 'Reading again…' : <>{held.failed ? 'Shown as read' : 'Read'} {held.at ? <When at={held.at} /> : null}</>}</p>
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Read ${what} again`} aria-disabled={held.busy || undefined}
+          onClick={() => { if (!held.busy) again(); }}>Read again</button>
+      </div>
+      {held.failed ? <Callout tone="serious" alert><p className="ws-text">{held.failed} What is shown is from the read before, and may no longer be so.</p></Callout> : null}
+    </>
+  );
 }
 
 /* The overview, read when the page opens and again on reload; what is shown stays until the next answer replaces it. */
@@ -99,25 +197,90 @@ export function Fact({ label, children }: { readonly label: string; readonly chi
   );
 }
 
-/* An outcome, said once to a screen reader and kept in view until the next. The region is there before anything is said in it. */
+/* A fact in a grid of facts, and what it is out of or since when, if that is not already in its label. */
+export function Stat({ label, detail, children }: { readonly label: string; readonly detail?: ReactNode; readonly children: ReactNode }): ReactElement {
+  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd>{detail ? <dd className="ws-stat-detail">{detail}</dd> : null}</div>;
+}
+
+/*
+ * An outcome, said once to a screen reader and kept in view until the next. The region is there before anything is said
+ * in it. What is shown is keyed by what it says, so a new outcome is drawn anew and seen to replace the last.
+ */
 export function Outcome({ said }: { readonly said: string }): ReactElement {
   return (
     <>
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
-      {said ? <p className="ws-notice">{said}</p> : null}
+      {said ? <p className="ws-notice" key={said}>{said}</p> : null}
     </>
   );
 }
 
-/* A state in one word: quiet when all is well, stronger when it needs a look, ink when it is grave. */
-export function Badge({ tone = 'quiet', children }: { readonly tone?: 'quiet' | 'strong' | 'ink'; readonly children: ReactNode }): ReactElement {
-  return <span className={tone === 'quiet' ? 'ws-badge' : `ws-badge ws-badge-${tone}`}>{children}</span>;
+/*
+ * Whether the reader allows motion: neither the product's own switch nor the system asks for less. Asked each time it
+ * is used, so a change of either is followed at once.
+ */
+export function motionAllowed(): boolean {
+  return document.documentElement.dataset.motion !== 'off' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/* A connection's state as a badge: only a verified one is quiet. */
-export function ConnectionBadge({ connection }: { readonly connection: Connection }): ReactElement {
-  return <Badge tone={connection.state === 'verified' && connection.proofFresh ? 'quiet' : 'strong'}>{stateLabel(connection.state)}</Badge>;
+/* ---- The status language: a word in ink, a glyph in its tone ----------------- */
+
+/* Each glyph on a 16-unit square, stroked, so two states differ by shape as well as by tone. */
+const GLYPHS: Readonly<Record<Glyph, string>> = Object.freeze({
+  check: 'M3 8.5 6.5 12 13 4.5',
+  cross: 'M4 4l8 8M12 4l-8 8',
+  dash: 'M4 8h8',
+  ring: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z',
+  alert: 'M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5h.01',
+  stop: 'M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5z',
+  dot: 'M8 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z'
+});
+
+/* A glyph in its tone; never read, because the word beside it says the same. */
+export function ToneIcon({ glyph }: { readonly glyph: Glyph }): ReactElement {
+  return <svg className="ws-tone-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={GLYPHS[glyph]} /></svg>;
 }
+
+/* A state in a chip: its glyph, its word, an edge and a wash in its tone. `live` marks a state that is still changing. */
+export function StatusChip({ look, live = false, children }: { readonly look: Look; readonly live?: boolean; readonly children: ReactNode }): ReactElement {
+  return <span className="ws-chip" data-tone={look.tone} data-live={live ? 'true' : undefined}><ToneIcon glyph={look.glyph} />{children}</span>;
+}
+
+/* A state inline, without a chip: its glyph in its tone, its word in ink. */
+export function StatusMark({ look, children }: { readonly look: Look; readonly children: ReactNode }): ReactElement {
+  return <span className="ws-sev" data-tone={look.tone}><ToneIcon glyph={look.glyph} />{children}</span>;
+}
+
+/*
+ * How much of a whole a part is, drawn under its numbers and hidden from a screen reader: the numbers beside it say the
+ * same. Not drawn when there is no whole (ratio null).
+ */
+export function Meter({ ratio }: { readonly ratio: number | null }): ReactElement | null {
+  if (ratio === null) return null;
+  return <span className="ws-meter" aria-hidden="true"><span className="ws-meter-fill" style={{ transform: `scaleX(${ratio})` }} /></span>;
+}
+
+const CALLOUT_GLYPHS: Readonly<Record<Tone, Glyph>> = Object.freeze({
+  critical: 'cross', serious: 'alert', warning: 'alert', good: 'check', info: 'dot', pending: 'ring', neutral: 'dash'
+});
+
+/* Something to act on, edged in its tone, with its glyph; an alert only where the page interrupts the reader today. */
+export function Callout({ tone, alert = false, children }: { readonly tone: Tone; readonly alert?: boolean; readonly children: ReactNode }): ReactElement {
+  return (
+    <div className="ws-notice" data-tone={tone} role={alert ? 'alert' : undefined}>
+      <ToneIcon glyph={CALLOUT_GLYPHS[tone]} />
+      <div className="ws-notice-body">{children}</div>
+    </div>
+  );
+}
+
+/* A connection's state: good only while verified with a proof that still stands. */
+function ConnectionChip({ connection }: { readonly connection: Connection }): ReactElement {
+  return <StatusChip look={connectionLook(connection)}>{stateLabel(connection.state)}</StatusChip>;
+}
+
+/* Selected is a fact, not a verdict on the repository. */
+const SELECTED_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'check' });
 
 /* Why a connection is where it is, unless the reason only repeats its state. */
 const reasonOf = (connection: Connection): string | null => (connection.reason === connection.state ? null : reasonText(connection.reason));
@@ -126,17 +289,20 @@ export function Reading({ what }: { readonly what: string }): ReactElement {
   return <p className="ws-text ws-status" role="status">{what}</p>;
 }
 
-export function Failed({ said, retry }: { readonly said: string; readonly retry: () => void }): ReactElement {
+/* `busy` while it is tried again where it stands, so the button pressed keeps its focus. */
+export function Failed({ said, retry, busy = false }: { readonly said: string; readonly retry: () => void; readonly busy?: boolean }): ReactElement {
   return (
-    <div className="ws-card ws-card-quiet" role="alert">
+    <Callout tone="critical" alert>
       <p className="ws-text">{said}</p>
-      <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={retry}>Try again</button></div>
-    </div>
+      <div className="ws-actions">
+        <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) retry(); }}>{busy ? 'Trying again…' : 'Try again'}</button>
+      </div>
+    </Callout>
   );
 }
 
 /* A question before something that cannot be undone here: the browser's own modal dialog, focus on the safe answer, and back where it came from. */
-function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
   readonly open: boolean; readonly title: string; readonly children: ReactNode; readonly confirm: string; readonly busy: boolean;
   readonly onConfirm: () => void; readonly onCancel: () => void;
 }): ReactElement {
@@ -184,7 +350,7 @@ function ConnectionItem({ connection, working, error, onVerify, onDisconnect }: 
       <div className="ws-row-main">
         <div className="ws-block-head">
           <h3 className="ws-subtitle" id={titleId}>{connection.accountLogin}</h3>
-          <ConnectionBadge connection={connection} />
+          <ConnectionChip connection={connection} />
         </div>
         <p className="ws-row-meta">
           {accountKindLabel(connection.accountKind)}<span aria-hidden="true"> · </span>{selectionLabel(connection.repositorySelection)}
@@ -192,8 +358,8 @@ function ConnectionItem({ connection, working, error, onVerify, onDisconnect }: 
           <span aria-hidden="true"> · </span>{connection.verifiedAt ? <>verified <When at={connection.verifiedAt} /></> : 'never verified'}
         </p>
         <p className="ws-row-meta">{stateSentence(connection.state)}{reason ? ` ${reason}` : ''}</p>
-        {stale ? <p className="ws-text">{stale}</p> : null}
-        {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
+        {stale ? <Callout tone="serious">{stale}</Callout> : null}
+        {error ? <Callout tone="critical" alert>{error}</Callout> : null}
       </div>
       {canAct(connection) ? (
         <div className="ws-cell-action">
@@ -291,13 +457,14 @@ export function IntegrationsPage({ deps }: { readonly deps: PageDeps }): ReactEl
               <Fact label="Access">Contents and metadata, read only</Fact>
               <Fact label="Repositories">Only those chosen for the installation</Fact>
             </dl>
+            <p className="ws-text">{ACCOUNT_LIMIT}</p>
             <p className="ws-text ws-muted">An installation granted more than that, or every repository of the account, is held until it is narrowed in GitHub and verified again.</p>
             <div className="ws-actions">
               <button type="button" className="ws-btn ws-btn-primary" onClick={() => { void connect(); }} disabled={starting}>
                 {starting ? 'Opening GitHub…' : connectLabel}
               </button>
             </div>
-            {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
+            {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
           </div>
         </section>
         <section className="ws-section" aria-labelledby="wsConnectionsTitle">
@@ -355,12 +522,12 @@ function RepositoryRow({ repository, connection, working, error, onToggle }: {
             <span aria-hidden="true"> · </span>{presenceLabel(repository.presence)}
           </p>
           {why ? <p className="ws-row-meta">{why}</p> : null}
-          {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
+          {error ? <Callout tone="critical" alert>{error}</Callout> : null}
         </div>
       </td>
       <td className="ws-cell-end">
         <div className="ws-cell-action">
-          {repository.selected ? <Badge tone="strong">Selected</Badge> : <span className="ws-state">Not selected</span>}
+          {repository.selected ? <StatusChip look={SELECTED_LOOK}>Selected</StatusChip> : <span className="ws-state">Not selected</span>}
           {toggle ? (
             <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={working} aria-label={`${verb} ${repository.fullName}`}
               onClick={() => onToggle(toggle)}>
@@ -427,7 +594,7 @@ export function AssetsPage({ deps, link }: { readonly deps: PageDeps; readonly l
           <section className="ws-block" key={id} aria-labelledby={`wsGroup-${id}`}>
             <div className="ws-block-head">
               <h2 className="ws-section-title" id={`wsGroup-${id}`}>{connection ? connection.accountLogin : 'Connection not listed'}</h2>
-              {connection ? <ConnectionBadge connection={connection} /> : null}
+              {connection ? <ConnectionChip connection={connection} /> : null}
               {connection ? (
                 <p className="ws-row-meta">
                   {accountKindLabel(connection.accountKind)}<span aria-hidden="true"> · </span>installation <span className="ws-mono">{connection.installationId}</span>
@@ -435,7 +602,7 @@ export function AssetsPage({ deps, link }: { readonly deps: PageDeps; readonly l
               ) : null}
             </div>
             {connection && connection.state !== 'verified' ? <p className="ws-text ws-muted">{stateSentence(connection.state)}</p> : null}
-            {stale ? <p className="ws-text">{stale}</p> : null}
+            {stale ? <Callout tone="serious">{stale}</Callout> : null}
             {repositories.length === 0
               ? <p className="ws-text ws-muted">GitHub lists no repositories for this installation.</p>
               : (

@@ -169,16 +169,53 @@ The order is:
 1. Take an encrypted backup and a database branch
    ([runbook 07](runbooks/07-database-backup-restore.md)).
 2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
-   host.
-3. Deploy the release at once, if it is not deployed already.
-4. Read `/readyz`: 200, `connected`, and the new migration's name.
+   host. It applies nothing while something could write meanwhile, and says
+   what to do: with a native plane, its order is
+   [NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md) item 4's.
+3. Run the runtime role's statements again and its check
+   ([below](#the-role-the-service-runs-as)). A new table gives a role nothing
+   until they run.
+4. Deploy the release at once, if it is not deployed already.
+5. Read `/readyz`: 200, `connected`, and the new migration's name.
 
 A release with ADR-103 that was running before step 2 refuses its API in the
-same way once it next verifies (a reconnect, or a restart); an earlier release
-does not, and is suspended or replaced before step 2. An application therefore
+same way once it next verifies: this release looks once a minute, an earlier
+one on a reconnect or a restart. A release before ADR-103 does not, and is
+suspended or replaced before step 2. An application therefore
 cannot be rolled back across a migration
 ([runbook 06](runbooks/06-failed-deploy-rollback.md)).
 `test/migrations-postgres.test.js` holds all of this on a real server.
+
+### A database made from nothing, instead of a migrated one
+
+Where nothing in the old database is needed, a release may start on a new one.
+The old database is not migrated, granted or written, and stays as it is with
+its backup. Nothing in it is carried over: everybody signs in again and connects
+GitHub again. It is the owner's decision, like a migration.
+
+1. Make a new Neon project, PostgreSQL 17. Not a branch: a branch is a copy.
+2. From a trusted machine, on the direct host, follow
+   [DEPLOY_VPS](DEPLOY_VPS.md) §8, "First install": the roles, a backup of the
+   empty database, `alpha-db.js migrate` behind it, the three roles' statements,
+   and the check. The project's own role is the owner. Make the other three in
+   SQL and not in Neon's console, which makes every role a member of
+   `neon_superuser`: the check and the native plane refuse one. Neon refuses
+   `\password` too. Give each a generated password in its `CREATE ROLE`, then
+   reset it in the console, so that the one in use was in no statement.
+   `PGSSLROOTCERT` is the machine's own list of authorities here, such as
+   `/etc/ssl/certs/ca-certificates.crt`, and not the VPS's `pg-ca.crt`: without
+   it `pg_dump` cannot check Neon's certificate, and the tool says only that it
+   failed.
+3. Give the release a service of its own, and leave the one that ran before
+   suspended. Render applies saved settings only with a deploy, so a service
+   that is resumed first starts its last build on the addresses it had. The old
+   database is still that build's, and would serve it. The service is made from
+   `deploy/genesis/Dockerfile` and not from the Blueprint of section 2, which
+   makes the earlier profile. The order and the settings are in
+   [NX6 16.6](../architecture/mission/NX6_GENESIS.md).
+4. All three of its database addresses name the direct host. The native plane
+   asks for its search path as it connects, a pooler drops that, and the plane
+   then refuses to start.
 
 ### Migration 034 and the identity directory
 
@@ -324,22 +361,27 @@ schema, so it does not rest on the grants alone.
    CREATE ROLE <runtime role> LOGIN PASSWORD '<generated, 32 or more random characters>';
    ```
 
-2. `node scripts/db-role-grants.js statements <runtime role> <owner role> <database>`
-   writes out the statements. Read them, and run them as the owner. Run
-   again, they leave the same privileges.
+2. `node scripts/db-role-grants.js sql <runtime role> <owner role> <database> > grants.sql`
+   writes the statements out as a file. Read it, and run it whole as the owner:
+   `psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f grants.sql`.
+   Run again, it leaves the same privileges. Its last statements set the runtime
+   role's own settings: the owner may, having created the role in step 1.
+   (`statements` prints the same as JSON, for a program to read.)
 3. Give the service the runtime role's address as `DATABASE_URL`, and deploy.
-4. `DATABASE_URL=<the service's own> node scripts/db-role-grants.js check`
-   exits 0 when the credential may do nothing the runtime role must not and
-   lacks nothing the service needs. It names each difference otherwise.
+4. `DATABASE_URL=<the service's own, on the direct host> node scripts/db-role-grants.js check`
+   (a session that a pooler kept from before still has the settings it had then)
+   exits 0 when the credential may do nothing the runtime role must not, lacks
+   nothing the service needs, and has the role's settings. It names each
+   difference otherwise.
 
 Migrations, backups and `scripts/identity-directory.js` keep the owner's
 credential, on the operator's machine. With the service's credential a
 decision is refused, and the tool says whose it is. Going back is the
 service's `DATABASE_URL` pointed at the owner again.
 
-A backup carries no privileges. A restore recreates the tables and the
-functions, and the runtime role then holds on each of them what it holds on a
-new table. The rules of migration 035 are restored with the schema and hold
+A backup carries no privileges, and none of the role's own settings. A restore
+recreates the tables and the functions, and the runtime role then holds on each
+of them what it holds on a new table. The rules of migration 035 are restored with the schema and hold
 meanwhile. After a restore, run the statements of step 2 again, and the check
 of step 4.
 

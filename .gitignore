@@ -1,9 +1,13 @@
-node_modules/
+# A directory or a link to one (a worktree may link the checkout's own).
+node_modules
 # Build output: produced by npm run build, attested by digest, never committed.
 dist/
 .env
 .env.*
 !.env.example
+# The VPS profile's secrets and settings (docs/operations/DEPLOY_VPS.md): made on the machine, never committed.
+deploy/vps/secrets/
+deploy/vps/app.env
 *.log
 .DS_Store
 __MACOSX/

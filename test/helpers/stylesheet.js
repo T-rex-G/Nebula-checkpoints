@@ -129,4 +129,17 @@ function varCalls(value) {
   }
 }
 
-module.exports = { sheet, rules, declarations, keyframes, atRules, varCalls, within, PAGE_SHEETS };
+/* Every colour written out in a text: #rgb, #rrggbb(aa), rgb() and rgba(). */
+function literals(text) {
+  const found = [];
+  /* An image written into a rule as a data URI spells its # as %23. */
+  for (const match of String(text).replace(/%23/g, '#').matchAll(/#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![0-9a-z_-])|rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi)) {
+    if (match[1]) {
+      const hex = match[1].length <= 4 ? match[1].slice(0, 3).split('').map(c => c + c).join('') : match[1].slice(0, 6);
+      found.push({ text: match[0], colour: [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16)) });
+    } else found.push({ text: `${match[0]})`, colour: [Number(match[2]), Number(match[3]), Number(match[4])] });
+  }
+  return found;
+}
+
+module.exports = { sheet, rules, declarations, keyframes, atRules, varCalls, literals, within, PAGE_SHEETS };

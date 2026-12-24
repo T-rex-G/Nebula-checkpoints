@@ -1,0 +1,122 @@
+{
+  "sites": [
+    {
+      "assetId": "7d1b2c3d-0000-4000-8000-000000000101",
+      "kind": "domain",
+      "target": "example-fixture.com",
+      "state": "verified",
+      "verifiedMethod": "dns_txt",
+      "verifiedAt": "2026-12-20T08:10:00Z",
+      "verifiedUntil": "2026-12-27T08:10:00Z",
+      "epoch": 2,
+      "registeredAt": "2026-12-20T08:00:00Z",
+      "suspended": false,
+      "provenAt": "2026-12-20T08:10:00Z",
+      "reads": ["control_proof", "tls_certificate", "dns_email_policy", "security_headers"],
+      "policy": {
+        "policyId": "8e1b2c3d-0000-4000-8000-000000000201",
+        "classes": ["tls_certificate", "dns_email_policy", "security_headers"],
+        "intervalSeconds": 86400,
+        "dailyBudget": 3,
+        "approvedAt": "2026-12-20T08:20:00Z",
+        "expiresAt": "2027-01-19T08:20:00Z",
+        "expired": false,
+        "scheduled": false
+      },
+      "observations": [
+        {
+          "observationId": "9a1b2c3d-0000-4000-8000-000000000402",
+          "class": "dns_email_policy",
+          "policyId": "8e1b2c3d-0000-4000-8000-000000000201",
+          "epoch": 2,
+          "observedAt": "2026-12-20T09:01:00Z",
+          "result": { "spf": [], "dmarc": ["v=DMARC1; p=none"] }
+        },
+        {
+          "observationId": "9a1b2c3d-0000-4000-8000-000000000403",
+          "class": "security_headers",
+          "policyId": "8e1b2c3d-0000-4000-8000-000000000201",
+          "epoch": 2,
+          "observedAt": "2026-12-20T09:02:00Z",
+          "result": { "status": 200, "headers": { "strict-transport-security": "max-age=300", "x-content-type-options": "nosniff" } }
+        },
+        {
+          "observationId": "9a1b2c3d-0000-4000-8000-000000000401",
+          "class": "tls_certificate",
+          "policyId": "8e1b2c3d-0000-4000-8000-000000000201",
+          "epoch": 2,
+          "observedAt": "2026-12-20T09:00:00Z",
+          "result": {
+            "subject": "CN=example-fixture.com",
+            "issuer": "CN=Fixture CA",
+            "notBefore": "2026-10-01T00:00:00Z",
+            "notAfter": "2026-12-29T00:00:00Z",
+            "names": ["example-fixture.com", "www.example-fixture.com"]
+          }
+        }
+      ],
+      "findings": [
+        {
+          "findingId": "tls_certificate/certificate_end/2026-12-29T00:00:00Z", "observationId": "9a1b2c3d-0000-4000-8000-000000000401", "rulesVersion": 2,
+          "rule": "certificate_expiring", "class": "tls_certificate", "severity": "medium", "evidence": "notAfter 2026-12-29T00:00:00Z", "observedAt": "2026-12-20T09:00:00Z"
+        },
+        {
+          "findingId": "dns_email_policy/spf_missing", "observationId": "9a1b2c3d-0000-4000-8000-000000000402", "rulesVersion": 2,
+          "rule": "spf_missing", "class": "dns_email_policy", "severity": "medium", "evidence": "no SPF record", "observedAt": "2026-12-20T09:01:00Z"
+        },
+        {
+          "findingId": "security_headers/csp_missing", "observationId": "9a1b2c3d-0000-4000-8000-000000000403", "rulesVersion": 2,
+          "rule": "csp_missing", "class": "security_headers", "severity": "low", "evidence": "no content-security-policy header", "observedAt": "2026-12-20T09:02:00Z"
+        },
+        {
+          "findingId": "dns_email_policy/dmarc_monitor_only", "observationId": "9a1b2c3d-0000-4000-8000-000000000402", "rulesVersion": 2,
+          "rule": "dmarc_monitor_only", "class": "dns_email_policy", "severity": "low", "evidence": "v=DMARC1; p=none", "observedAt": "2026-12-20T09:01:00Z"
+        },
+        {
+          "findingId": "security_headers/framing_unrestricted", "observationId": "9a1b2c3d-0000-4000-8000-000000000403", "rulesVersion": 2,
+          "rule": "framing_unrestricted", "class": "security_headers", "severity": "low", "evidence": "no x-frame-options header and no frame-ancestors directive", "observedAt": "2026-12-20T09:02:00Z"
+        },
+        {
+          "findingId": "security_headers/hsts_short", "observationId": "9a1b2c3d-0000-4000-8000-000000000403", "rulesVersion": 2,
+          "rule": "hsts_short", "class": "security_headers", "severity": "low", "evidence": "strict-transport-security: max-age=300", "observedAt": "2026-12-20T09:02:00Z"
+        }
+      ],
+      "unjudged": [],
+      "checks": [
+        {
+          "class": "tls_certificate", "current": true, "reason": null, "due": true, "nextDue": null,
+          "lastAttempt": { "observationId": "9a1b2c3d-0000-4000-8000-000000000401", "state": "recorded", "admittedAt": "2026-12-20T09:00:00Z", "endedAt": "2026-12-20T09:00:00Z", "scheduled": false }
+        },
+        {
+          "class": "dns_email_policy", "current": true, "reason": null, "due": true, "nextDue": null,
+          "lastAttempt": { "observationId": "9a1b2c3d-0000-4000-8000-000000000402", "state": "recorded", "admittedAt": "2026-12-20T09:01:00Z", "endedAt": "2026-12-20T09:01:00Z", "scheduled": false }
+        },
+        {
+          "class": "security_headers", "current": true, "reason": null, "due": true, "nextDue": null,
+          "lastAttempt": { "observationId": "9a1b2c3d-0000-4000-8000-000000000403", "state": "recorded", "admittedAt": "2026-12-20T09:02:00Z", "endedAt": "2026-12-20T09:02:00Z", "scheduled": false }
+        }
+      ],
+      "challenge": null
+    },
+    {
+      "assetId": "7d1b2c3d-0000-4000-8000-000000000102",
+      "kind": "host",
+      "target": "shop.example-fixture.com",
+      "state": "pending",
+      "verifiedMethod": null,
+      "verifiedAt": null,
+      "verifiedUntil": null,
+      "epoch": 1,
+      "registeredAt": "2026-12-20T08:05:00Z",
+      "suspended": false,
+      "provenAt": null,
+      "reads": ["control_proof", "tls_certificate", "dns_email_policy", "security_headers"],
+      "policy": null,
+      "observations": [],
+      "findings": [],
+      "unjudged": [],
+      "checks": [],
+      "challenge": null
+    }
+  ]
+}

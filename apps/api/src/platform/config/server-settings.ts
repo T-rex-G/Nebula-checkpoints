@@ -25,6 +25,7 @@ import {
   normalizeGovernanceRuntimeFailureMode
 } from './config.ts';
 import type { HostedAlphaLimits } from '../persistence/hosted-readiness.ts';
+import { assetHalves, type AssetHalves } from '../../../../../packages/contracts/src/asset-halves.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -35,6 +36,8 @@ export interface ServerSecrets {
   readonly secret: string;
   readonly hostingProfile: 'local' | 'hosted-alpha';
   readonly databaseMigrationMode: 'apply' | 'verify';
+  /* Applying migrations while the native plane is at work, which the runner otherwise refuses. */
+  readonly databaseMigrationAllowActiveWriters: boolean;
   readonly keys: {
     readonly sessionContent: Buffer;
     readonly offlineCacheScope: Buffer;
@@ -95,6 +98,14 @@ export function loadServerSecrets(env: Environment): ServerSecrets {
   if (hostingProfile === 'hosted-alpha' && production && databaseMigrationMode !== 'verify') {
     throw new Error('hosted-alpha production requires NV_DATABASE_MIGRATION_MODE=verify');
   }
+  const allowActiveWriters = String(env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS || '').trim();
+  if (allowActiveWriters !== '' && allowActiveWriters !== '1') {
+    throw new Error('NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS must be 1 when set');
+  }
+  const databaseMigrationAllowActiveWriters = allowActiveWriters === '1';
+  if (databaseMigrationAllowActiveWriters && hostingProfile === 'hosted-alpha' && production) {
+    throw new Error('hosted-alpha production refuses NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: stop the native plane before migrating');
+  }
   if (production && secret === DEVELOPMENT_SECRET) {
     throw new Error(
       'SESSION_SECRET must be configured in production. Set it in the Render dashboard under Environment, ' +
@@ -109,7 +120,7 @@ export function loadServerSecrets(env: Environment): ServerSecrets {
     );
   }
   return Object.freeze({
-    port, secret, hostingProfile, databaseMigrationMode,
+    port, secret, hostingProfile, databaseMigrationMode, databaseMigrationAllowActiveWriters,
     keys: Object.freeze({
       sessionContent: deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT),
       offlineCacheScope: deriveKey(secret, KEY_PURPOSES.OFFLINE_CACHE_SCOPE),
@@ -146,6 +157,8 @@ export interface ServerSettings {
   readonly accountIdentity: ReturnType<typeof loadAccountIdentityConfig>;
   /* The native control plane's loopback origin, for the connected-asset bridge (NX-4); none unless configured. */
   readonly nativeAssets: URL | null;
+  /* Which halves of the connected assets that plane serves: neither without one. */
+  readonly nativeAssetHalves: AssetHalves;
   readonly eventRetentionDays: number;
   readonly sessionRetentionDays: number;
   /* The governance audit's own key, from its own secret when one is configured. */
@@ -189,10 +202,11 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   }
   const governanceAuditSecret = deriveKey(auditSecret || secrets.secret, KEY_PURPOSES.GOVERNANCE_AUDIT).toString('hex');
   const nativeAssets = loadNativeAssetsUrl(env);
+  const nativeAssetHalves = assetHalves(nativeAssets !== null, env.NV_NATIVE_ASSETS_SERVES);
   return Object.freeze({
     githubApp, governanceRuntimeFailureMode, hostedLimits, publicAlphaLimits,
     gitDataMaxMb, nativePushMaxMb, uploadMaxMb, uploadConcurrency, uploadTimeoutMinutes, staleUploadHours,
-    databaseUrl, alphaAccess, accountIdentity, nativeAssets, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
+    databaseUrl, alphaAccess, accountIdentity, nativeAssets, nativeAssetHalves, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
     liveClientsPerRepo: hostedLimits?.liveClientsPerRepo ?? clamped(env.NV_LIVE_CLIENTS_PER_REPO, 5, 1, 20),
     liveClientsTotal: hostedLimits?.liveClientsTotal ?? clamped(env.NV_LIVE_CLIENTS_TOTAL, 100, 10, 500),
     oauth,

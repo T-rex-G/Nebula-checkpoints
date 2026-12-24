@@ -11,8 +11,9 @@
  *                     OAuth callback (it returns to the page saying sign-in is
  *                     unavailable and exchanges nothing) and alpha end (it only
  *                     clears a cookie). An allowed route still runs its guards.
- *                     Also the connected-asset and code-security routes
- *                     bridged to the native control plane (NX-4, NX-5),
+ *                     Also the connected-asset, site and code-security
+ *                     routes bridged to the native control plane (NX-4,
+ *                     NX-5, mission section 6),
  *                     registered only where one is configured: the plane
  *                     authenticates the session and makes its own refusals.
  *   provider-session  every route behind a GitHub session: 401 AUTH_REQUIRED,
@@ -55,6 +56,17 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/workspaces/current', 'allow'],
   ['GET', '/api/workspaces/current/contract', 'allow'],
   ['GET', '/api/workspaces/:workspaceId', 'allow'],
+  ['GET', '/api/assets/v1/activity', 'allow'],
+  ['GET', '/api/assets/v1/sites', 'allow'],
+  ['POST', '/api/assets/v1/sites', 'allow'],
+  ['GET', '/api/assets/v1/sites/:assetId', 'allow'],
+  ['DELETE', '/api/assets/v1/sites/:assetId', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/challenge', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/verify', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/policy', 'allow'],
+  ['DELETE', '/api/assets/v1/sites/:assetId/policy', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/observe', 'allow'],
+  ['GET', '/api/assets/v1/sites/:assetId/observations', 'allow'],
   ['GET', '/api/assets/v1/overview', 'allow'],
   ['POST', '/api/assets/v1/connections/github/start', 'allow'],
   ['GET', '/api/assets/v1/connections/github/setup', 'allow'],
@@ -67,6 +79,16 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['POST', '/api/code-security/v1/scans', 'allow'],
   ['GET', '/api/code-security/v1/scans/:scanId', 'allow'],
   ['POST', '/api/code-security/v1/scans/:scanId/cancel', 'allow'],
+  ['GET', '/api/code-security/v1/findings', 'allow'],
+  ['GET', '/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'allow'],
+  ['POST', '/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'allow'],
+  ['GET', '/api/code-security/v1/assets/:assetId/dependencies', 'allow'],
+  ['GET', '/api/code-security/v1/assets/:assetId/dependencies/sbom', 'allow'],
+  ['POST', '/api/code-security/v1/assets/:assetId/dependencies/consent', 'allow'],
+  ['DELETE', '/api/code-security/v1/assets/:assetId/dependencies/consent', 'allow'],
+  ['POST', '/api/code-security/v1/assets/:assetId/head', 'allow'],
+  ['GET', '/api/code-security/v1/assets/:assetId/changes', 'allow'],
+  ['GET', '/api/code-security/v1/assets/:assetId/relationships', 'allow'],
   ['GET', '/api/config', 'allow'],
   ['GET', '/api/capabilities', 'allow'],
   ['GET', '/api/account/capabilities', 'provider-session'],

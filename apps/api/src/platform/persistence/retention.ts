@@ -76,14 +76,33 @@ const SINGLE_USE_GUARDS = `WITH doomed AS (
   )
   SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
 
-/* Events and sessions past their retention, idempotency keys past their day, and account sessions and single-use guards past their end. */
+/*
+ * The rate limiter's counters. A caller is counted before it is known, and a
+ * webhook's sender by the hook number it says, so a stranger can leave a row
+ * for each number they invent. Every window is a minute (API_RATE_WINDOW_MS,
+ * and the webhook limiter's): one opened ten minutes ago is closed, by a
+ * margin no clock or slow request spans, and its caller's next request opens
+ * another as it would have. That request may wait for the batch its old row
+ * is in: a fraction of a second, for ten thousand.
+ */
+const RATE_COUNTERS = `WITH doomed AS (
+    SELECT ctid FROM nv_rate_limit_buckets WHERE window_started_at < now() - interval '10 minutes' LIMIT $1 FOR UPDATE SKIP LOCKED
+  ), gone AS (
+    DELETE FROM nv_rate_limit_buckets AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
+  )
+  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
+/* Swept with the rest, and on a shorter round of its own (database-lifecycle.ts). */
+export const RATE_COUNTER_TABLE = 'nv_rate_limit_buckets';
+
+/* Events and sessions past their retention, idempotency keys past their day, account sessions and single-use guards past their end, and closed counters. */
 export function retentionRules(keep: { readonly eventDays: number; readonly sessionDays: number }): readonly RetentionRule[] {
   return Object.freeze([
     Object.freeze({ table: 'nv_intelligence_events', statement: EVENTS, values: Object.freeze([keep.eventDays]) }),
     Object.freeze({ table: 'nv_sessions', statement: SESSIONS, values: Object.freeze([keep.sessionDays]) }),
     Object.freeze({ table: 'nv_governance_idempotency', statement: IDEMPOTENCY, values: Object.freeze([]) }),
     Object.freeze({ table: 'nv_account_sessions', statement: ACCOUNT_SESSIONS, values: Object.freeze([]) }),
-    Object.freeze({ table: 'nv_single_use_guards', statement: SINGLE_USE_GUARDS, values: Object.freeze([]) })
+    Object.freeze({ table: 'nv_single_use_guards', statement: SINGLE_USE_GUARDS, values: Object.freeze([]) }),
+    Object.freeze({ table: RATE_COUNTER_TABLE, statement: RATE_COUNTERS, values: Object.freeze([]) })
   ]);
 }
 

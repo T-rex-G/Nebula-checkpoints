@@ -48,6 +48,9 @@ const { serverEntry } = require('../../test/helpers/server-entry');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
+// Databases and roles are created on this service: only one on this machine
+// (as scripts/qualify-candidate-archive.js holds it), never a real database.
+const LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
 const PROFILE = process.env.NV_SLICE_PROFILE || 'release';
 const SHOTS = process.env.NV_SLICE_SCREENSHOTS;
 const TAG = crypto.randomBytes(5).toString('hex');
@@ -55,14 +58,6 @@ const DATABASE = `nv_slice_${TAG}`;
 const ROLES = { owner: `nv_slice_owner_${TAG}`, runtime: `nv_slice_runtime_${TAG}`, reader: `nv_slice_reader_${TAG}`, writer: `nv_slice_writer_${TAG}` };
 const ISSUER = 'https://fixture-slice.clerk.accounts.dev';
 const PUBLISHABLE = `pk_test_${Buffer.from('fixture-slice.clerk.accounts.dev$').toString('base64')}`;
-/* The native store's profiles (native/crates/nv-authority-pg: READER, ASSET_WRITER); the plane refuses to start on anything else. */
-const READER_GRANTS = ['GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO'];
-const WRITER_GRANTS = [
-  'GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO',
-  'GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO',
-  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO',
-  'GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO'
-];
 /* A synthetic repository Uranus finds a command injection in; no customer source. */
 const VULNERABLE = [
   "const { exec } = require('child_process');",
@@ -122,11 +117,9 @@ async function provision() {
     await runMigrations(owner, { directory: path.join(ROOT, 'db/migrations'), logger: null });
     await owner.query(`CREATE ROLE ${ROLES.runtime} LOGIN PASSWORD '${passwords.runtime}'`);
     for (const statement of (await grantsTool.main(['statements', ROLES.runtime, ROLES.owner, DATABASE])).statements) await owner.query(statement);
-    for (const [role, grants] of [[ROLES.reader, READER_GRANTS], [ROLES.writer, WRITER_GRANTS]]) {
-      const key = role === ROLES.reader ? 'reader' : 'writer';
-      await owner.query(`CREATE ROLE ${role} LOGIN PASSWORD '${passwords[key]}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-      for (const grant of grants) await owner.query(`${grant} ${role}`);
-    }
+    for (const key of ['reader', 'writer']) await owner.query(`CREATE ROLE ${ROLES[key]} LOGIN PASSWORD '${passwords[key]}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
+    /* What the plane holds each of its connections to: it refuses to start on anything else. */
+    for (const statement of (await grantsTool.main(['native', ROLES.reader, ROLES.writer])).statements) await owner.query(statement);
   });
   return passwords;
 }
@@ -188,23 +181,71 @@ async function openShell(page, shell, state) {
 }
 
 async function accessible(page, label) {
+  /* Contrast is read once nothing is half faded in: every animation in the workspace ends, so this wait does too. */
+  await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   const grave = result.violations.filter(violation => ['critical', 'serious'].includes(violation.impact));
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
 }
 
-/* The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds. */
+/* The facts of a band whose value does not stand level with the values of the others in its row, by caption. */
+async function unevenFacts(page) {
+  return page.evaluate(() => [...document.querySelectorAll('.ws-stats')].flatMap(band => {
+    const facts = [...band.querySelectorAll(':scope > .ws-stat')].map(fact => ({
+      caption: fact.querySelector('dt').textContent, top: fact.getBoundingClientRect().top, value: fact.querySelector('dd').getBoundingClientRect().top
+    }));
+    return facts.filter(one => facts.some(other => other.top === one.top && other.value !== one.value)).map(one => one.caption);
+  }));
+}
+
+/* The fields shown whose placeholder is cut off: what it says is wider than the room inside the field's padding. */
+async function clippedPlaceholders(page) {
+  return page.evaluate(() => {
+    const pen = document.createElement('canvas').getContext('2d');
+    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null).filter(field => {
+      const style = getComputedStyle(field);
+      pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return pen.measureText(field.placeholder).width > field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }).map(field => field.placeholder);
+  });
+}
+
+/*
+ * The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds, every band's values
+ * level in their rows and no placeholder cut off. A whole page is captured from its top, so the bar along the top is
+ * drawn there and not over whatever was scrolled to; a page already at a phone's width is captured once.
+ */
 async function shoot(page, name) {
   const wide = page.viewportSize();
+  const whole = async file => {
+    /* To the end and back first, two frames each way: what lies below the fold at a phone's width is painted before it is captured. */
+    await page.evaluate(async () => {
+      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+      await painted();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      await painted();
+    });
+    await page.screenshot({ path: path.join(SHOTS, file), fullPage: true });
+  };
+  const laidOut = async width => {
+    assert.deepEqual(await unevenFacts(page), [], `${name}: at ${width} px a fact's value does not stand level with the others in its row`);
+    assert.deepEqual(await clippedPlaceholders(page), [], `${name}: at ${width} px a field's placeholder is cut off`);
+  };
+  await laidOut(wide?.width);
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
-    await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
+    await whole(`slice-${name}.png`);
   }
-  await page.setViewportSize({ width: 390, height: 844 });
   try {
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert(overflow <= 0, `${name}: at 390 px the page is ${overflow} px wider than the screen`);
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+    /* A phone, then the narrowest screen the design holds: nothing wider than either. */
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      await laidOut(width);
+      if (SHOTS && wide?.width !== width) await whole(`slice-${name}-${width === 390 ? 'narrow' : width}.png`);
+    }
   } finally {
     if (wide) await page.setViewportSize(wide);
   }
@@ -212,11 +253,18 @@ async function shoot(page, name) {
 
 async function main() {
   assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+  assert(LOOPBACK_HOSTS.includes(new URL(ADMIN).hostname), 'NV_TEST_DATABASE_URL must name a loopback test server, never a real database');
   const [planeBinary, simBinary] = [binary('nv-control-plane'), binary('nv-github-sim')];
   const shell = fs.readdirSync(path.join(ROOT, 'dist', 'web', 'build')).find(name => /^WorkspaceShell-[\w-]+\.js$/.test(name));
   assert(shell, 'No built WorkspaceShell chunk in dist/web/build: run node scripts/build-web.js');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-'));
   const secret = (name, value) => { const file = path.join(work, name); fs.writeFileSync(file, value, { mode: 0o600 }); return file; };
+  /* What each site publishes, read by the plane at each probe in place of any host (NV_SITE_PROBE=fixture, refused in production): in a directory its own user may read. */
+  const lab = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-sites-'));
+  fs.chmodSync(lab, 0o755);
+  const published = path.join(lab, 'sites.json');
+  const publish = sites => fs.writeFileSync(published, JSON.stringify(sites), { mode: 0o644 });
+  publish({});
   let browser = null;
   try {
     const passwords = await provision();
@@ -235,25 +283,24 @@ async function main() {
 
     const sim = start('sim', simBinary, [], { NV_SIM_LISTEN: `127.0.0.1:${simPort}`, NV_SIM_SCENARIO_FILE: secret('scenario.json', JSON.stringify(world)), NV_SIM_APP_KEY_FILE: keyFile });
     await listening(simPort, sim, 'the simulator');
-    const workerSecretFile = secret('worker-secret', secretOf());
-    const plane = start('plane', planeBinary, [], {
-      NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`,
+    /*
+     * The plane, the server and the worker as a deployment runs them: one host (scripts/genesis-host.js), which gives each
+     * process only its own variables, makes the worker's secret, starts them in order and measures their memory.
+     */
+    const host = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], {
+      NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_SERVER_ENTRY: serverEntry(), NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
       NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
       NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
-      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile
-    });
-    await listening(planePort, plane, 'the control plane');
-    const server = start('server', process.execPath, [serverEntry()], {
+      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN,
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
-      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_NATIVE_ASSETS_URL: PLANE
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published
     });
-    await listening(serverPort, server, 'the server');
-    start('worker', process.execPath, [path.join(ROOT, 'apps/api/src/modules/uranus/application/scan-worker.ts')], {
-      NV_SCAN_BROKER_URL: PLANE, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile, NV_SCAN_WORKER_NAME: 'slice-worker'
-    });
+    await listening(planePort, host, 'the control plane');
+    await listening(serverPort, host, 'the server');
+    assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
 
     /* The server, as the page and GitHub reach it. */
     const ask = async (route, { cookie, method = 'GET', body, headers = {} } = {}) => {
@@ -355,12 +402,41 @@ async function main() {
     await first.page.goto('/workspace/security/code');
     await first.page.getByRole('button', { name: 'Start a scan' }).click();
     await first.page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/alpha' }).waitFor();
+    /*
+     * While the scan is still going its chip is live and pulses three times, never forever; the scan may already have
+     * finished when its heading appears, and a finished scan's chip is not live and does not pulse.
+     */
+    const chip = await first.page.evaluate(() => ({
+      live: document.querySelector('section[aria-labelledby="wsScanTitle"] .ws-chip[data-live]') !== null,
+      pulses: document.getAnimations().filter(one => one.animationName === 'ws-live').map(one => one.effect.getComputedTiming().iterations)
+    }));
+    assert(chip.live ? chip.pulses.length >= 1 && chip.pulses.every(count => count === 3) : chip.pulses.length === 0,
+      `a live chip pulses three times and stops, and a chip that is not live does not pulse: ${JSON.stringify(chip)}`);
     await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
     await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
     const shown = await first.page.locator('#wsMain').innerText();
     assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
     assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
     assert(/The broker released the text of \d+ of the \d+ files? listed at this commit/.test(shown), `the broker's own record is shown apart from the scanner's:\n${shown}`);
+    /* A state is a word in ink beside a glyph in its tone: finished is neutral, not a verdict; coverage says complete or not. */
+    const scanChip = first.page.locator('section[aria-labelledby="wsScanTitle"] .ws-chip[data-tone]');
+    assert.equal((await scanChip.innerText()).trim(), 'Finished', 'the scan\'s chip says it finished');
+    assert.equal(await scanChip.getAttribute('data-tone'), 'neutral', 'a finished scan is not drawn as a clean result');
+    assert.equal(await scanChip.locator('svg').count(), 1, 'the scan\'s chip has its glyph');
+    const coverageChip = first.page.locator('section[aria-labelledby="wsCoverageTitle"] .ws-chip[data-tone]');
+    assert(/^(Complete|Incomplete)$/.test((await coverageChip.innerText()).trim()), `the coverage chip says whether coverage is complete: ${await coverageChip.innerText()}`);
+    assert.equal(await coverageChip.locator('svg').count(), 1, 'the coverage chip has its glyph');
+    /* Where the scan stands, in steps: at its result, said as Finished; how long from request to finish; how much was read, its numbers beside a meter. */
+    const steps = await first.page.evaluate(() => ({
+      current: [...document.querySelectorAll('.ws-steps [aria-current="step"]')].map(one => one.textContent.trim()),
+      states: [...document.querySelectorAll('.ws-steps .ws-step')].map(one => one.dataset.state),
+      meters: document.querySelectorAll('.ws-meter').length,
+      hidden: [...document.querySelectorAll('.ws-meter')].every(one => one.getAttribute('aria-hidden') === 'true')
+    }));
+    assert.deepEqual(steps.current, ['Finished'], `the scan is at its result, said as Finished: ${JSON.stringify(steps)}`);
+    assert.deepEqual(steps.states, ['done', 'done', 'current'], `a finished scan was queued and ran: ${JSON.stringify(steps)}`);
+    assert(steps.meters >= 1 && steps.hidden, `coverage has a meter, hidden beside its numbers: ${JSON.stringify(steps)}`);
+    assert(/Request to finish/i.test(shown) && /Eligible files read\s*\d+ of \d+/i.test(shown), `the scan's time and what it read are said in numbers:\n${shown}`);
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
     const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
@@ -378,6 +454,259 @@ async function main() {
     assert(read >= 1 && read <= filesReleased && filesReleased <= filesReserved && bytesReleased <= bytesReserved,
       `the broker's record bounds the claim: ${JSON.stringify(scan.body.coverage)}`);
     assert(!JSON.stringify(scan.body).includes('exec(req.query.cmd'), 'no source text is stored or served');
+    /* Evidence (041): kept through the broker, the plane's checks and the store, and read back; every step in released text. */
+    const evidenced = (scan.body.findings || []).filter(finding => finding.evidence && finding.evidence.v === 1);
+    assert(evidenced.length >= 1, `the findings carry their evidence: ${JSON.stringify(scan.body.findings)}`);
+    assert(evidenced.flatMap(finding => finding.evidence.trace).every(step => step.path === 'src/run.js' && step.line >= 1),
+      `every trace step names the released file: ${JSON.stringify(evidenced.map(finding => finding.evidence))}`);
+    assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
+    const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
+    assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
+    /* The Findings page: where things stand, each count out of what it counts; a finding opened shows how it was found. */
+    await first.page.goto('/workspace/findings');
+    await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
+    const listed = await first.page.locator('#wsMain').innerText();
+    assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
+    const posture = await first.page.evaluate(() => ({
+      tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
+      open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
+      parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
+      fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
+      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Past due')) || null,
+      /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
+      rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
+    }));
+    assert.equal(posture.tiles, 6, `the posture is six tiles: ${JSON.stringify(posture)}`);
+    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Not known". */
+    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Not known'), `what is past due is counted on known days: ${JSON.stringify(posture.due)}`);
+    assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
+    assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
+    assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
+    /* A first scan is compared with nothing, so the tile for what is new gives no figure rather than a 0 that claims a comparison. */
+    assert(posture.fresh.includes('No scan before could have seen them') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
+    const uneven = posture.rows.filter(([top, figure]) => posture.rows.some(([other, theirs]) => other === top && theirs !== figure));
+    assert.deepEqual(uneven, [], `the figures of tiles in one row stand level: ${JSON.stringify(posture.rows)}`);
+    assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const opened = await first.page.locator('#wsMain').innerText();
+    assert(/A traced flow|A pattern|A fact the file states|An endpoint/.test(opened), `the evidence is said:\n${opened}`);
+    /* Opened, the finding's heading has focus, so it is said; it rose into place once, and nothing moves forever. */
+    const entered = await first.page.evaluate(() => ({
+      focused: document.activeElement && document.activeElement.id,
+      moving: document.getAnimations().map(one => ({ name: one.animationName || one.transitionProperty, iterations: one.effect.getComputedTiming().iterations }))
+    }));
+    assert.equal(entered.focused, 'wsFindingTitle', 'focus lands on the opened finding\'s heading');
+    assert(entered.moving.some(one => one.name === 'ws-rise') && entered.moving.every(one => Number.isFinite(one.iterations)), `the detail rises once, nothing repeats: ${JSON.stringify(entered)}`);
+    await accessible(first.page, 'Findings');
+    await shoot(first.page, 'findings');
+    /* Asked for reduced motion: closed and opened again, the finding still takes focus and nothing moves. */
+    await first.page.emulateMedia({ reducedMotion: 'reduce' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.locator('#wsFindingDetail').waitFor({ state: 'detached' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const still = await first.page.evaluate(() => ({ focused: document.activeElement && document.activeElement.id, moving: document.getAnimations().length }));
+    assert.deepEqual(still, { focused: 'wsFindingTitle', moving: 0 }, 'with reduced motion focus still moves, and nothing else does');
+    await first.page.emulateMedia({ reducedMotion: 'no-preference' });
+    /* The dark appearance, chosen at load from the colour scheme: the same page holds contrast there too. */
+    await first.page.emulateMedia({ colorScheme: 'dark' });
+    await first.page.goto('/workspace/findings');
+    assert.equal(await first.page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'the page loaded in its dark appearance');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    await accessible(first.page, 'Findings, dark');
+    await shoot(first.page, 'findings-dark');
+    await first.page.emulateMedia({ colorScheme: 'light' });
+    await first.page.goto('/workspace/reports');
+    await first.page.getByRole('heading', { level: 2, name: 'Assessment report' }).waitFor();
+    await accessible(first.page, 'Reports');
+    await shoot(first.page, 'reports');
+    await first.page.goto('/workspace');
+    await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
+    await first.page.getByText('in 1 repository scanned').waitFor();
+    /* The page's heading took focus from the page, so a screen reader says it, and draws no ring; the next control, reached by a key, does. */
+    const heading = await first.page.evaluate(() => ({ heading: document.activeElement.matches('h1.ws-title:focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
+    assert.deepEqual(heading, { heading: true, ring: 'none' }, 'the page\'s heading has focus and draws no ring');
+    await first.page.keyboard.press('Tab');
+    const next = await first.page.evaluate(() => ({ control: document.activeElement.matches('.ws :focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
+    assert.deepEqual(next, { control: true, ring: 'solid' }, 'the control after the heading is ringed');
+    await shoot(first.page, 'overview');
+    /* The menu on a phone: it slides in once and stops, holds contrast while open, and Escape closes it with focus back on its button. */
+    const desk = first.page.viewportSize();
+    await first.page.setViewportSize({ width: 390, height: 844 });
+    await first.page.getByRole('button', { name: 'Menu' }).click();
+    await first.page.locator('#wsNav').waitFor();
+    const drawer = await first.page.evaluate(() => document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations })));
+    assert(drawer.some(one => one.name === 'ws-drawer') && drawer.every(one => Number.isFinite(one.iterations)), `the menu slides in once, and nothing repeats: ${JSON.stringify(drawer)}`);
+    await accessible(first.page, 'Menu');
+    await shoot(first.page, 'menu');
+    await first.page.keyboard.press('Escape');
+    await first.page.locator('#wsNav').waitFor({ state: 'hidden' });
+    assert(await first.page.evaluate(() => document.activeElement.matches('.ws-menu')), 'closed with Escape, the menu gives focus back to its button');
+    await first.page.setViewportSize(desk);
+
+    /* Findings as they stand (042): the first scan's, each one a first sighting; an owner's decision, kept and read back. */
+    const standing = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(standing.status, 200, JSON.stringify(standing.body));
+    assert(standing.body.tracked.length >= 1 && standing.body.tracked.every(one => one.trend === 'first_scan' && one.occurrences === 1),
+      `a first scan's findings are first sightings: ${JSON.stringify(standing.body.tracked.map(one => [one.trend, one.occurrences]))}`);
+    assert.equal(standing.body.assetsScanned, 1);
+    /* A scan that ended waits for no other attempt: the bridge carries the plane's retryAt as it is, null. */
+    assert(standing.body.assets.every(one => one.latestScan && one.latestScan.retryAt === null), JSON.stringify(standing.body.assets));
+    const target = standing.body.tracked[0];
+    const until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const decisionPath = `/api/code-security/v1/assets/${alpha[1]}/findings/${target.findingId}/decisions`;
+    const decided = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(decided.status, 201, JSON.stringify(decided.body));
+    assert.equal(decided.body.decision.byYou, true);
+    const retried = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(retried.body.decision.decisionId, decided.body.decision.decisionId, 'a retry is the same decision');
+    const refusedDecision = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, body: { disposition: 'accepted_risk', reason: 'no day' } });
+    assert.equal(refusedDecision.status, 400, 'an accepted risk needs the day it lapses');
+    const history = await ask(decisionPath, { cookie: owner.cookie });
+    assert.deepEqual(history.body.decisions.map(one => one.disposition), ['accepted_risk']);
+    const after = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(after.body.tracked.find(one => one.findingId === target.findingId).disposition.state, 'accepted_risk');
+    assert.notEqual((await ask(decisionPath, { method: 'POST', cookie: other.cookie, body: { disposition: 'false_positive', reason: 'not mine' } })).status, 201,
+      'another workspace cannot decide');
+
+    /* Activity: the plane's own record, newest first; the decision is the owner's, the scan's steps the service's, and no principal is named. */
+    const activity = await ask('/api/assets/v1/activity', { cookie: owner.cookie });
+    assert.equal(activity.status, 200, JSON.stringify(activity.body));
+    const triaged = activity.body.events.filter(one => one.stage === 'triage');
+    assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha' && one.findingId === target.findingId),
+      `the decision is the owner's own and names its repository and its finding (045): ${JSON.stringify(triaged)}`);
+    assert(activity.body.events.every(one => (one.stage === 'triage') === (one.findingId !== null)), 'only a decision names a finding');
+    assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
+    /* The record's own id, for a scan's steps the stage it had reached (043), for a decision its finding (045): none names a principal or a connection. */
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
+    assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
+      'an event carries exactly its eleven fields: no principal, correlation or connection id leaves the plane');
+    const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
+    assert.equal(theirActivity.status, 200);
+    assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');
+    assert.equal((await ask('/api/assets/v1/activity')).status, 401, 'signed out, there is no activity to read');
+    await first.page.goto('/workspace/activity');
+    await first.page.getByRole('heading', { level: 2, name: 'Recorded activity' }).waitFor();
+    const recorded = await first.page.locator('#wsMain').innerText();
+    assert(recorded.includes('Finding decision: accepted as a risk') && recorded.includes('The service'), `the page says what happened and who:\n${recorded}`);
+    /* The filters are buttons, pressed while shown, each with how many of the records read it holds; a first read marks nothing new. */
+    const refusedOnly = first.page.getByRole('button', { name: /^Refused \d+$/ });
+    await refusedOnly.click();
+    assert.equal(await refusedOnly.getAttribute('aria-pressed'), 'true', 'the filter shown is pressed');
+    const refusedCount = Number((await refusedOnly.innerText()).match(/\d+$/)[0]);
+    assert.equal(await first.page.locator('.ws-activity-item').count(), refusedCount, 'a filter shows as many records as its figure says');
+    assert.equal(await first.page.locator('[data-new]').count(), 0, 'a first read marks nothing new');
+    await accessible(first.page, 'Activity');
+    const everything = first.page.getByRole('button', { name: /^Everything \d+$/ });
+    await everything.click();
+    assert.equal(await everything.getAttribute('aria-pressed'), 'true');
+    const rowsBefore = await first.page.locator('.ws-activity-item').count();
+    /* A decision recorded since: a read again finds it, keeps every row it had, and marks only the new one. */
+    const reopened = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0002' },
+      body: { disposition: 'open', reason: 'Synthetic fixture: reopened in the slice.' } });
+    assert.equal(reopened.status, 201, JSON.stringify(reopened.body));
+    await first.page.getByRole('button', { name: 'Read again' }).click();
+    await first.page.getByText('1 new since the last read.').waitFor();
+    const found = await first.page.evaluate(() => ({
+      rows: document.querySelectorAll('.ws-activity-item').length,
+      marked: [...document.querySelectorAll('.ws-activity-item[data-new]')].map(one => one.innerText),
+      moving: document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations }))
+    }));
+    assert.equal(found.rows, rowsBefore + 1, 'the read again adds the one record made since');
+    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last read'),
+      `only the record made since is marked new: ${JSON.stringify(found.marked)}`);
+    assert(found.moving.every(one => Number.isFinite(one.iterations)), `nothing repeats: ${JSON.stringify(found.moving)}`);
+    await accessible(first.page, 'Activity, read again');
+    await shoot(first.page, 'activity');
+
+    /*
+     * Neural over what was really scanned: every record drawn is one the service holds, the finding is joined to its scan
+     * by the record that holds it, and the two accounts' graphs are apart.
+     */
+    const graphPath = `/api/code-security/v1/assets/${alpha[1]}/relationships`;
+    const related = await ask(graphPath, { cookie: owner.cookie });
+    assert.equal(related.status, 200, JSON.stringify(related.body));
+    assert.equal((await ask(graphPath, { cookie: other.cookie })).status, 404, 'another workspace reads none of its relations');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map`);
+    await first.page.locator(`.ws-neural-node[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
+    const drawn = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => one.getAttribute('data-node')));
+    const hub = (await ask('/api/assets/v1/overview', { cookie: owner.cookie })).body;
+    const kept = new Set([...related.body.nodes.map(one => one.id), ...hub.connections.map(one => `connection:${one.connectionId}`), ...hub.repositories.map(one => `repository:${one.assetId}`)]);
+    assert(drawn.length > 5 && drawn.every(id => kept.has(id)), `the map draws only records the service returned: ${JSON.stringify(drawn.filter(id => !kept.has(id)))}`);
+    await accessible(first.page, 'Neural, map');
+    await shoot(first.page, 'neural-map');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&node=finding:${alpha[1]}/${target.findingId}`);
+    const inNeural = first.page.getByRole('complementary');
+    await inNeural.getByRole('listitem').filter({ hasText: 'Found by:' }).filter({ hasText: 'Held by the scan\'s findings' }).waitFor();
+    await inNeural.getByRole('listitem').filter({ hasText: 'Decided as:' }).first().waitFor();
+    await accessible(first.page, 'Neural, a finding');
+    await shoot(first.page, 'neural-finding');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=timeline`);
+    await first.page.getByRole('region', { name: /^Today, \d+ records?$/ }).waitFor();
+    await shoot(first.page, 'neural-timeline');
+
+    /*
+     * A site, from a name to what it shows and back to nothing read. What it publishes is written to the lab's file; no
+     * host is asked. A record not there yet proves nothing; the value is published as it was issued; no check is chosen
+     * for the owner; one that cannot be read says so and never reads as clean; and a policy revoked ends what may be read.
+     */
+    const SITE = 'example-fixture.com';
+    const day = days => new Date(Date.now() + days * 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    await first.page.goto('/workspace/assets/sites');
+    await first.page.getByRole('textbox', { name: 'Name' }).fill(SITE);
+    await first.page.getByRole('button', { name: 'Register', exact: true }).click();
+    const site = first.page.getByRole('region', { name: SITE, exact: true });
+    await site.getByRole('button', { name: 'Issue a challenge' }).click();
+    await site.getByRole('heading', { name: 'Publish this DNS TXT record' }).waitFor();
+    const [record, , value] = await site.locator('.ws-facts .ws-id-full').allInnerTexts();
+    assert(record.endsWith(`.${SITE}`) && value.length > 20, `the challenge names where and what to publish: ${record}`);
+    await site.getByRole('button', { name: 'Verify' }).click();
+    await site.getByRole('alert').getByText('Nothing was found where the challenge asks', { exact: false }).waitFor();
+    const shows = { txt: { [record]: [value], [`_dmarc.${SITE}`]: ['v=DMARC1; p=none'] }, certificate: { subject: `CN=${SITE}`, issuer: 'CN=Fixture CA', notBefore: day(-60), notAfter: day(7), names: [SITE] } };
+    publish({ [SITE]: shows });
+    await site.getByRole('button', { name: 'Verify' }).click();
+    await site.getByText('Proof stands until').waitFor();
+    const checks = site.getByRole('group', { name: 'Checks it allows' }).getByRole('checkbox');
+    assert.deepEqual(await checks.evaluateAll(boxes => boxes.map(box => box.checked)), [false, false, false], 'no check is chosen for the owner');
+    for (const check of await checks.all()) await check.check();
+    await accessible(first.page, 'Domains & sites, proven');
+    await shoot(first.page, 'site-proven');
+    await site.getByRole('button', { name: 'Approve policy' }).click();
+    await site.getByRole('button', { name: 'Revoke policy' }).waitFor();
+    await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
+    await site.getByText('The certificate last read ends within 14 days').first().waitFor();
+    await site.getByRole('button', { name: 'Observe now: DNS email policy' }).click();
+    await site.getByText('No SPF record is published').first().waitFor();
+    publish({ [SITE]: { ...shows, unavailable: true } });
+    await site.getByRole('button', { name: 'Observe now: Security headers' }).click();
+    await site.getByText('Could not be read this time', { exact: false }).first().waitFor();
+    await accessible(first.page, 'Domains & sites, observed');
+    await shoot(first.page, 'site-observed');
+    const kin = (await ask('/api/assets/v1/sites', { cookie: owner.cookie })).body.sites;
+    assert.deepEqual(kin.map(one => [one.target, one.state, one.policy.classes.length, one.observations.length]), [[SITE, 'verified', 3, 2]], JSON.stringify(kin));
+    assert.deepEqual((await ask('/api/assets/v1/sites', { cookie: other.cookie })).body.sites, [], 'another workspace sees none of its sites');
+    await first.page.goto('/workspace/neural?experience=assessments&view=map');
+    await first.page.locator('.ws-neural-node[data-node^="proof:"]').waitFor();
+    const assessed = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => [one.getAttribute('data-node').split(':')[0], one.querySelector('title').textContent]));
+    assert.deepEqual(['site', 'proof', 'policy', 'check'].map(kind => assessed.filter(([one]) => one === kind).length), [1, 1, 1, 3], JSON.stringify(assessed));
+    assert.equal(assessed.filter(([one]) => one === 'finding').length, kin[0].findings.length, 'each finding once');
+    const unread = assessed.find(([, said]) => said.startsWith('Security headers'))[1];
+    assert(unread.includes('not read successfully') && !unread.includes('nothing found'), `a check that could not be read is not clean: ${unread}`);
+    await accessible(first.page, 'Neural, assessments');
+    await shoot(first.page, 'neural-assessments');
+    await first.page.goto(`/workspace/assets/sites?site=${kin[0].assetId}`);
+    await site.getByRole('button', { name: 'Revoke policy' }).click();
+    await site.getByText('No policy is approved, so nothing about this site is read.').waitFor();
+    const late = await ask(`/api/assets/v1/sites/${kin[0].assetId}/observe`, { method: 'POST', cookie: owner.cookie, body: { class: 'tls_certificate' } });
+    assert.deepEqual([late.status, late.body.code], [409, 'SITE_OBSERVATION_NO_POLICY'], 'revoked, nothing more is read');
+    await shoot(first.page, 'site-revoked');
 
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);
@@ -400,16 +729,28 @@ async function main() {
     /* 7. Disconnecting fences the repository: a scan is then refused. */
     await first.page.goto('/workspace/management/integrations');
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).click();
+    /* The question rises once and settles, and holds contrast in front of the dimmed page. */
+    await first.page.getByRole('dialog').waitFor();
+    const question = await first.page.evaluate(() => document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations })));
+    assert(question.some(one => one.name === 'ws-dialog') && question.every(one => Number.isFinite(one.iterations)), `the question rises once, and nothing repeats: ${JSON.stringify(question)}`);
+    await accessible(first.page, 'Disconnect question');
+    if (SHOTS) await first.page.screenshot({ path: path.join(SHOTS, 'slice-question.png') });
     await first.page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).waitFor({ state: 'detached', timeout: 20000 });
     const fenced = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: owner.cookie, body: { assetId: alpha[1] } });
     assert.equal(fenced.status, 409, JSON.stringify(fenced.body));
     assert(['SCAN_NOT_SELECTED', 'SCAN_REFUSED'].includes(fenced.body.code), JSON.stringify(fenced.body));
     await shoot(first.page, 'disconnected');
+    /* Its records are kept, and Neural says they are history: what it holds today is not known. */
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
+    await first.page.locator('.ws-neural-part summary').click();
+    await first.page.getByText('No verified access covers this repository now', { exact: false }).waitFor();
+    await accessible(first.page, 'Neural, disconnected');
+    await shoot(first.page, 'neural-disconnected');
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');
@@ -419,10 +760,17 @@ async function main() {
     throw error;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const child of children) child.kill('SIGTERM');
-    await new Promise(resolve => setTimeout(resolve, 300));
+    /* Each process asked to stop, and waited for: the host stops its own in turn before the database is removed. */
+    await Promise.all(children.map(child => (child.exitCode !== null || child.signalCode !== null ? null : new Promise(resolve => {
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+      setTimeout(resolve, 15000).unref();
+    }))));
+    const measured = logs.split('\n').filter(line => line.includes('"host-memory-peak"'));
+    if (measured.length) console.log(`slice memory: ${measured.at(-1).replace(/^\[host\] /, '')}`);
     await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
     fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(lab, { recursive: true, force: true });
   }
 }
 

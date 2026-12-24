@@ -33,11 +33,10 @@ import { applyTriage } from '../domain/audit-triage.ts';
 import type { Decision } from '../domain/audit-triage.ts';
 import { exploitedInProduction } from '../domain/uranus-reach.ts';
 import { auditRepository } from './audit-repository.ts';
-import type { analyse } from './audit-engine.ts';
-import type { Scan } from '../domain/code-audit.ts';
 import type { Sla } from '../../kepler/index.ts';
 import type { AuditReader } from './audit-repository.ts';
 import { analyseOffThread, scanOffThread } from './audit-worker.ts';
+import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { createAuditWatch, watchComponents } from './audit-watch.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { evaluateMergeGate, previewMergePolicies, unavailableGate } from './merge-gate.ts';
@@ -55,8 +54,9 @@ export interface AuditRunPorts {
 }
 
 /* The real ones: one pool of eight provider-read sockets per audit, and every other request through the guarded transport. */
+const PROVIDER_READ_SOCKETS = 8;
 export const AUDIT_RUN_PORTS: AuditRunPorts = Object.freeze({
-  openSession: () => createGuardedSession({ profile: PROFILES.PROVIDER_READ, maxSockets: 8 }),
+  openSession: () => createGuardedSession({ profile: PROFILES.PROVIDER_READ, maxSockets: PROVIDER_READ_SOCKETS }),
   fetch: (input: GuardedFetchInput) => guardedFetch(input),
   auditRepository, analyseOffThread, scanOffThread
 });
@@ -156,33 +156,15 @@ function lowerCase(value: unknown): unknown {
   return Reflect.apply(method, value, []);
 }
 
-/*
- * What a worker posted, read as what it ran. It crosses the thread boundary by
- * structured clone from this module's own engine, so what is checked is the
- * protocol, not the engine: the parts the audit reads before it passes the
- * rest through. Anything else fails the audit, as reading those parts of it
- * would have.
- */
-type Analysis = ReturnType<typeof analyse>;
-function isAnalysis(value: unknown): value is Analysis {
-  return isFields(value) && Array.isArray(value.components) && isFields(value.dependencyStatus) && isFields(value.advisoryStatus);
-}
-function isScan(value: unknown): value is Scan {
-  return isFields(value) && Array.isArray(value.raw) && Array.isArray(value.packages);
-}
-function posted<T>(value: unknown, accept: (candidate: unknown) => candidate is T): T {
-  if (!accept(value)) throw new TypeError('The audit worker answered something that is not what it was asked for');
-  return value;
-}
-
 /* A branch's clocks as the audit's policy states them: days by severity. A severity it does not name draws no clock, as clockOf reads it. */
 function isSla(value: unknown): value is Sla {
   return isFields(value);
 }
 
 /* A failure's code, bounded, for a warning that names what failed and nothing it carried. */
+const CODE_CHARACTERS = 60;
 function codeOf(error: unknown): string {
-  return cleanText(String((error && member(error, 'code')) || 'error'), 60);
+  return cleanText(String((error && member(error, 'code')) || 'error'), CODE_CHARACTERS);
 }
 
 /*

@@ -1,5 +1,5 @@
 {
-  "$comment": "The server: Node 26.15.0 (package.json engines), run natively by type stripping (ADR-088).",
+  "$comment": "The server: Node 26.15.1 (package.json engines), run natively by type stripping (ADR-088).",
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023"],

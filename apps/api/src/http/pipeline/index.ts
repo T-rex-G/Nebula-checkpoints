@@ -15,7 +15,7 @@ export {
   API_RATE_LIMIT, API_RATE_WINDOW_MS, LOCAL_ADMISSION_CEILING, NETWORK_LOCAL_CEILING, NETWORK_RATE_LIMIT, admitDeferred, apiRateAdmission,
   type AdmissionBound, type AdmissionClaim, type RateAdmissionOptions, type RateCounter
 } from './rate-admission.ts';
-export { JSON_BODY_LIMIT, jsonBody, staticFiles } from './static-files.ts';
+export { ACCOUNT_JSON_BODY_LIMIT, JSON_BODY_LIMIT, jsonBody, staticFiles } from './static-files.ts';
 export { apiMaintenance, closedDuringMaintenance, maintenanceMode } from './maintenance.ts';
 export { STAGING_LOCK_PATH, STAGING_UNLOCK_PATH, stagingAccess, type StagingAccessOptions } from './staging-access.ts';
 export { DATABASE_READY_WAIT_MS, apiDatabaseReadiness, type DatabaseReadinessOptions } from './database-readiness.ts';

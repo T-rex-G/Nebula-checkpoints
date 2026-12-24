@@ -10,6 +10,7 @@
 
 const assert = require('assert');
 const { checkSite, declaredSite, siteOrigin, emailDomain, libraryFromAddress, librariesInText, robotsDisallowed, displayPath, LIMITS, STAGES } = require('../apps/api/src/modules/parallax/index.ts').siteCheck;
+const { markupFindings } = require('../apps/api/src/modules/parallax/domain/site-markup.ts');
 
 const NOW = Date.UTC(2026, 8, 29, 12, 0, 0);
 const DAY = 86_400_000;
@@ -537,6 +538,9 @@ const withContact = files => ({ '/.well-known/security.txt': SECURITY_TXT, ...fi
   assert.strictEqual(displayPath('/x/averyveryveryverylongwordwithoutbreaks-and-more'), '/x/…', 'a slug is made of words');
   assert.strictEqual(displayPath('/caf%C3%A9'), '/caf%C3%A9');
   assert.strictEqual(displayPath('/assets/index-4f3a2b.js'), '/assets/index-4f3a2b.js');
+
+  /* Two low surrogates in a row stopped the parser before parse5 8.1.1 (GHSA-wp8c-jm64-5g84). */
+  assert.deepStrictEqual(markupFindings('\ude00\ude00<p title="\ude00\ude00">', 'https://site.example'), []);
 
   console.log('site check tests passed');
 })().catch(error => {

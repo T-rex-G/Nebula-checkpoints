@@ -93,6 +93,11 @@ pub const fn max_proof_age_micros(method: ProofMethod) -> i64 {
 
 /// Whether a proof method can establish this basis over this kind of asset. A
 /// delegation is held to its delegator's own authority instead.
+///
+/// A DNS record proves control of the name it is published under, a domain or
+/// a host. A file served over HTTPS proves control of one host's web server
+/// only: on a shared or CDN host it says nothing about the domain, so it
+/// never proves one.
 #[must_use]
 pub const fn method_fits(method: ProofMethod, basis: BasisKind, asset: AssetKind) -> bool {
     let provider = matches!(
@@ -107,13 +112,12 @@ pub const fn method_fits(method: ProofMethod, basis: BasisKind, asset: AssetKind
             provider
                 || matches!(
                     (method, asset),
-                    (
-                        ProofMethod::DnsTxt | ProofMethod::HttpsWellKnown,
-                        AssetKind::Domain | AssetKind::Host
-                    ) | (
-                        ProofMethod::CollectorEnrollment,
-                        AssetKind::Collector | AssetKind::Host
-                    )
+                    (ProofMethod::DnsTxt, AssetKind::Domain | AssetKind::Host)
+                        | (ProofMethod::HttpsWellKnown, AssetKind::Host)
+                        | (
+                            ProofMethod::CollectorEnrollment,
+                            AssetKind::Collector | AssetKind::Host
+                        )
                 )
         }
     }

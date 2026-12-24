@@ -1,0 +1,24 @@
+#!/usr/sbin/nft -f
+# The scan worker's egress (compose.yaml, service app-net, which loads this
+# into the network namespace the app runs in). The worker reads untrusted code,
+# so it may reach one thing: the control plane's broker on loopback port 7810
+# (NV_HOST_PLANE_PORT in compose.yaml). Every other packet its user sends, to
+# any address, port or protocol, IPv4 or IPv6, is refused. The plane and the
+# server are other users and are not matched here.
+#
+# 10003 is the worker's uid (USERS.worker in scripts/genesis-host.js, nv-worker
+# in deploy/genesis/Dockerfile); test/vps-deployment.test.js holds the uid and
+# the port to theirs, and shows the rules at work in a namespace of its own.
+#
+# Loading it again replaces the table (declare, then drop, then define), so it
+# never doubles up.
+table inet nv_worker_egress
+delete table inet nv_worker_egress
+
+table inet nv_worker_egress {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid 10003 oifname "lo" ip daddr 127.0.0.1 tcp dport 7810 accept
+    meta skuid 10003 counter reject
+  }
+}

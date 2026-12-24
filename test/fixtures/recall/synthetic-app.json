@@ -1,0 +1,126 @@
+{
+  "about": "Synthetic application for the Security Assurance Recall experiment (NX-6). No real repository, customer or finding. The truth of every case was written with the case, before the method or the baseline was run; the held-out cases were written in the same sitting by the same author, so they are not independent adjudication.",
+  "asset": "ledger-app",
+  "terms": {
+    "code-review": { "version": 1, "engines": ["uranus"], "rulesets": ["D1"] },
+    "admin-auth": { "version": 1, "engines": ["uranus"], "rulesets": ["D1"] },
+    "secrets": { "version": 3, "engines": ["quasar", "uranus"], "rulesets": ["Q1", "D1"] },
+    "dependencies": { "version": 2, "engines": ["advisory-feed"], "rulesets": ["A-2026-12-01"] }
+  },
+  "claims": [
+    {
+      "id": "c-sqli", "statement": "No SQL injection in routes/payments.ts", "asset": "ledger-app", "revision": "r1", "artifact": "routes/payments.ts",
+      "evidence": { "id": "uranus:f-001", "engine": "uranus", "ruleset": "D1" }, "policy": { "id": "code-review", "version": 1 },
+      "dependsOn": [{ "kind": "path", "ref": "routes/payments.ts" }, { "kind": "path", "ref": "lib/db.ts" }, { "kind": "package", "ref": "pg" }],
+      "assumptions": [{ "kind": "path", "ref": "middleware/validate.ts" }],
+      "observedDay": 10, "observedSeq": 4, "freshForDays": null, "authorityUntil": 100,
+      "refutedBy": { "category": "injection", "under": "routes/payments.ts" }, "mandatory": true
+    },
+    {
+      "id": "c-secrets", "statement": "No credential is written into config/", "asset": "ledger-app", "revision": "r1", "artifact": "config/",
+      "evidence": { "id": "quasar:scan-7", "engine": "quasar", "ruleset": "Q1" }, "policy": { "id": "secrets", "version": 3 },
+      "dependsOn": [{ "kind": "path", "ref": "config/" }], "assumptions": [],
+      "observedDay": 10, "observedSeq": 4, "freshForDays": null, "authorityUntil": 100,
+      "refutedBy": { "category": "secret", "under": "config/" }, "mandatory": false
+    },
+    {
+      "id": "c-admin", "statement": "Every admin route requires a signed-in administrator", "asset": "ledger-app", "revision": "r1", "artifact": "routes/admin.ts",
+      "evidence": { "id": "uranus:f-014", "engine": "uranus", "ruleset": "D1" }, "policy": { "id": "admin-auth", "version": 1 },
+      "dependsOn": [{ "kind": "path", "ref": "routes/admin.ts" }, { "kind": "path", "ref": "middleware/auth.ts" }],
+      "assumptions": [{ "kind": "path", "ref": "middleware/session.ts" }],
+      "observedDay": 10, "observedSeq": 4, "freshForDays": null, "authorityUntil": 100,
+      "refutedBy": { "category": "broken-access", "under": "routes/admin.ts" }, "mandatory": true
+    },
+    {
+      "id": "c-lodash", "statement": "lodash as locked has no known advisory", "asset": "ledger-app", "revision": "r1", "artifact": "package:lodash",
+      "evidence": { "id": "advisory:lodash", "engine": "advisory-feed", "ruleset": "A-2026-12-01" }, "policy": { "id": "dependencies", "version": 2 },
+      "dependsOn": [{ "kind": "package", "ref": "lodash" }], "assumptions": [],
+      "observedDay": 10, "observedSeq": 4, "freshForDays": 7, "authorityUntil": 100,
+      "refutedBy": { "category": "vulnerable-dependency", "under": "package:lodash" }, "mandatory": false
+    },
+    {
+      "id": "c-headers", "statement": "Responses carry the security headers", "asset": "ledger-app", "revision": "r1", "artifact": "server.ts",
+      "evidence": { "id": "uranus:f-020", "engine": "uranus", "ruleset": "D1" }, "policy": { "id": "code-review", "version": 1 },
+      "dependsOn": null, "assumptions": [],
+      "observedDay": 10, "observedSeq": 4, "freshForDays": null, "authorityUntil": 100,
+      "refutedBy": null, "mandatory": false
+    }
+  ],
+  "cases": [
+    { "id": "d1-readme", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["README.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d2-db-helper", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["lib/db.ts"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "requalify", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d3-unknown-scope", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": null, "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } },
+    { "id": "d4-policy", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "policy", "policy": "admin-auth", "version": 2 }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "requalify", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d5-engine", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "engine", "engine": "uranus", "ruleset": "D2" }], "facts": [],
+      "truth": { "c-sqli": "requalify", "c-secrets": "current", "c-admin": "requalify", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d6-secret-found", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["config/app.env"], "packages": [] }],
+      "facts": [{ "asset": "ledger-app", "revision": "r2", "day": 11, "engine": "quasar", "category": "secret", "path": "config/app.env" }],
+      "truth": { "c-sqli": "current", "c-secrets": "contradicted", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d7-out-of-order", "set": "development", "now": 12,
+      "events": [
+        { "seq": 6, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r2", "to": "r3", "paths": ["docs/guide.md"], "packages": [] },
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["middleware/auth.ts"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "requalify", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d8-missing-event", "set": "development", "now": 12,
+      "events": [
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["README.md"], "packages": [] },
+        { "seq": 7, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r3", "to": "r4", "paths": ["README.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } },
+    { "id": "d9-aged", "set": "development", "now": 20, "events": [], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "current", "c-lodash": "requalify", "c-headers": "uncertain" } },
+    { "id": "d10-authority-lapsed", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "authority", "until": 11 }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } },
+    { "id": "d11-package-bump", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["package-lock.json"], "packages": ["pg"] }], "facts": [],
+      "truth": { "c-sqli": "requalify", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "d12-history-rewritten", "set": "development", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r9", "to": "r10", "paths": ["README.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } },
+
+    { "id": "h1-route-and-docs", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["routes/payments.ts", "docs/api.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "requalify", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h2-auth-renamed", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["middleware/auth.ts", "middleware/authn.ts"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "requalify", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h3-config-readme", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["config/README.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "requalify", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h4-replayed-delivery", "set": "held-out", "now": 12,
+      "events": [
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["lib/db.ts"], "packages": [] },
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["lib/db.ts"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "requalify", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h5-unrelated-policy", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "policy", "policy": "branch-protection", "version": 4 }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h6-other-asset", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "other-app", "day": 11, "kind": "push", "from": "x1", "to": "x2", "paths": null, "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h7-assumption", "set": "held-out", "now": 12,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["middleware/session.ts"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "requalify", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h8-older-fact", "set": "held-out", "now": 12, "events": [],
+      "facts": [{ "asset": "ledger-app", "revision": "r0", "day": 9, "engine": "quasar", "category": "secret", "path": "config/app.env" }],
+      "truth": { "c-sqli": "current", "c-secrets": "current", "c-admin": "current", "c-lodash": "current", "c-headers": "uncertain" } },
+    { "id": "h9-conflicting-delivery", "set": "held-out", "now": 12,
+      "events": [
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["README.md"], "packages": [] },
+        { "seq": 5, "asset": "ledger-app", "day": 11, "kind": "push", "from": "r1", "to": "r2", "paths": ["docs/guide.md"], "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } },
+    { "id": "h10-unknown-and-aged", "set": "held-out", "now": 20,
+      "events": [{ "seq": 5, "asset": "ledger-app", "day": 19, "kind": "push", "from": "r1", "to": "r2", "paths": null, "packages": [] }], "facts": [],
+      "truth": { "c-sqli": "uncertain", "c-secrets": "uncertain", "c-admin": "uncertain", "c-lodash": "uncertain", "c-headers": "uncertain" } }
+  ]
+}

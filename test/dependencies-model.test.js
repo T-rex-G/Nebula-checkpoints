@@ -1,0 +1,172 @@
+'use strict';
+
+/*
+ * An asset's dependencies as the workspace shows them (apps/web/src/features/code-security/dependencies-model.ts):
+ *
+ *   - the answer is read only as the plane writes it (ADR-114); anything else refuses the whole answer, except a check
+ *     or lookup whose status the page does not know, which is kept as null rather than guessed;
+ *   - coverage is said from the plane's own counts, out of every package it counted;
+ *   - nothing is called clean unless every package kept was checked with a complete answer, from a scan that read the
+ *     whole repository and kept every package it listed;
+ *   - a grant names the chosen sources in the plane's order, each once, and nothing chosen is no grant.
+ */
+const assert = require('node:assert/strict');
+const model = require('../apps/web/src/features/code-security/dependencies-model.ts');
+
+const {
+  readDependencies, coverageLines, scopeLines, advisoryVerdict, lookupsLine, consentBody, checkLabel, checkLook, advisoryLook, kindLabel, isGranted,
+  isCycloneDx, sbomName, dependenciesPath, sbomPath, consentPath
+} = model;
+
+const ASSET = '6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+const check = (status, complete = status === 'checked', lookupId = status === 'not_asked' ? null : '9d0c') => ({ status, lookupId, complete });
+const component = (over = {}) => ({
+  ordinal: 0, ecosystem: 'npm', name: 'lodash', version: '4.17.20', purl: 'pkg:npm/lodash@4.17.20', source: 'lock', direct: true, dev: false,
+  path: 'package-lock.json', advisory: check('checked'), advisories: ['GHSA-35jh-r3h4-6jhm'], licence: check('not_asked'), registry: check('not_asked'), ...over
+});
+const lookup = (over = {}) => ({
+  lookupId: '9d0c', kind: 'osv_query', source: 'osv', status: 'checked', fromCache: false, askedAt: '2026-12-21T03:59:00Z', fetchedAt: '2026-12-21T03:59:01Z',
+  httpStatus: 200, answerSha256: 'a'.repeat(64), expiresAt: '2026-12-22T03:59:01Z', fresh: true, subjects: 2, ...over
+});
+/* The contract's own example. */
+const body = (over = {}) => ({
+  assetId: ASSET, fullName: 'octo/alpha',
+  consent: { sources: ['osv', 'deps_dev', 'epss', 'kev'], registry: false, decidedAt: '2026-12-21T04:00:00Z', byYou: true },
+  scan: {
+    scanId: '0b8f5e2a-7c1d-4e3f-9a6b-5c4d3e2f1a0b', commitSha: '1'.repeat(40), finishedAt: '2026-12-21T04:00:00Z', coverageComplete: true,
+    coverageLimits: [], inventory: true, listed: 4, kept: 4, publishedAt: '2026-12-21T03:59:58Z'
+  },
+  components: [component()],
+  coverage: { checked: 2, incomplete: 1, quota_exhausted: 1, unavailable: 1 },
+  lookups: [lookup()], ...over
+});
+
+/* ---- Reading ---- */
+const read = readDependencies(body());
+assert.ok(read, 'the contract example reads');
+assert.equal(read.fullName, 'octo/alpha');
+assert.deepEqual(read.consent.sources, ['osv', 'deps_dev', 'epss', 'kev']);
+assert.equal(read.scan.kept, 4);
+assert.deepEqual(read.components[0].advisory, { status: 'checked', lookupId: '9d0c', complete: true });
+assert.deepEqual(read.coverage, { counts: { checked: 2, quota_exhausted: 1, unavailable: 1 }, incomplete: 1, unrecognised: 0 });
+assert.equal(read.lookups[0].fresh, true);
+
+const never = readDependencies(body({ consent: null, scan: null, components: [], coverage: {}, lookups: [] }));
+assert.ok(never, 'no consent and no succeeded scan read');
+assert.equal(never.consent, null);
+assert.equal(never.scan, null);
+
+/* A status this page does not know is kept as null, never guessed. */
+const unknownCheck = readDependencies(body({ components: [component({ advisory: check('vetted') })] }));
+assert.equal(unknownCheck.components[0].advisory, null);
+assert.equal(checkLabel(unknownCheck.components[0].advisory), 'Status not recognised');
+assert.equal(readDependencies(body({ lookups: [lookup({ status: 'pondering' })] })).lookups[0], null);
+assert.deepEqual(readDependencies(body({ coverage: { checked: 1, someday: 2 } })).coverage, { counts: { checked: 1 }, incomplete: 0, unrecognised: 2 });
+
+const malformed = [
+  null, [], 'x', body({ assetId: '' }), body({ fullName: 7 }), body({ components: {} }), body({ lookups: null }),
+  body({ consent: { sources: ['osv', 'osv'], registry: false, decidedAt: 'x', byYou: true } }),
+  body({ consent: { sources: ['github'], registry: false, decidedAt: 'x', byYou: true } }),
+  body({ consent: { sources: [], registry: 'no', decidedAt: 'x', byYou: true } }),
+  body({ consent: { sources: [], registry: false, decidedAt: 'x' } }),
+  body({ scan: { ...body().scan, commitSha: 'abc' } }), body({ scan: { ...body().scan, listed: -1 } }), body({ scan: { ...body().scan, inventory: 'yes' } }),
+  body({ scan: { ...body().scan, coverageLimits: [3] } }), body({ scan: { ...body().scan, publishedAt: 5 } }),
+  body({ scan: null }),
+  body({ components: [component({ ordinal: 1.5 })] }), body({ components: [component({ name: '' })] }), body({ components: [component({ direct: 'yes' })] }),
+  body({ components: [component({ advisories: 'GHSA-1' })] }), body({ components: [component({ advisory: null })] }),
+  body({ components: [component({ licence: { status: 'checked', lookupId: 3, complete: true } })] }),
+  body({ components: [component({ registry: { status: 'checked', lookupId: null } })] }),
+  body({ coverage: { checked: '2' } }), body({ coverage: [] }),
+  body({ lookups: [lookup({ answerSha256: 'short' })] }), body({ lookups: [lookup({ fresh: null })] }), body({ lookups: [lookup({ httpStatus: -1 })] }),
+  body({ lookups: [lookup({ lookupId: '' })] })
+];
+malformed.forEach((one, at) => assert.equal(readDependencies(one), null, `malformed answer ${at} is refused`));
+
+/* ---- Saying it ---- */
+assert.deepEqual(coverageLines(read.coverage), [
+  '2 of 4 packages checked against OSV.', '1 of those answers was incomplete.',
+  '1 package not checked: asked, but no answer was kept (the source failed, or the consent or the scan ended first).',
+  '1 package not checked: the scan\'s lookup quota was used up.'
+]);
+assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 1 }, false),
+  ['0 of 4 packages checked against OSV.', '3 packages not asked (no consent).', '1 package with a status this page does not recognise.']);
+/*
+ * Consent given and still not asked: a deployment with lookups off answers not_asked without reading consent
+ * (lookups.rs), a scan before the consent asked no one, and a package the plane did not read in a manifest itself is
+ * asked about by no one. Said so, never "no consent".
+ */
+assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 0 }, true),
+  ['0 of 3 packages checked against OSV.',
+    '3 packages not looked up: lookups are off on this deployment, the scan predates the consent, or the service did not find the package in a manifest itself.']);
+assert.equal(checkLabel(check('not_asked'), true), 'Not looked up (lookups off, scanned before the consent, or not confirmed in a manifest)');
+assert.equal(model.allows(read.consent, 'advisory'), true, 'OSV allowed');
+assert.equal(model.allows(read.consent, 'licence'), true, 'deps.dev allowed');
+assert.equal(model.allows(read.consent, 'registry'), false, 'registries not allowed');
+assert.equal(model.allows({ ...read.consent, sources: [], registry: true }, 'registry'), true);
+assert.equal(model.allows({ ...read.consent, sources: ['deps_dev'] }, 'advisory'), false, 'OSV not ticked: no consent for advisories');
+assert.equal(model.allows(null, 'advisory'), false, 'none given');
+assert.deepEqual(scopeLines(read.scan), []);
+/* A credential set aside is no file left unread, so it is no reason for a package to be missing. */
+assert.deepEqual(scopeLines({ ...read.scan, coverageComplete: false, coverageLimits: ['skipped_budget', 'secrets_not_listed'], listed: 5, kept: 4 }), [
+  'The scan did not read the whole repository (files past the budget not read), so packages may be missing.',
+  'The scan listed 5 packages and kept 4; the rest are not shown or checked.'
+]);
+
+const clean = (over = {}) => readDependencies(body({
+  components: [component({ advisories: [] }), component({ ordinal: 1, name: 'left-pad', advisories: [] })],
+  coverage: { checked: 2 }, ...over
+}));
+assert.equal(advisoryVerdict(clean()), 'No known advisory in OSV for any of the 2 packages.', 'clean only when every package was checked');
+for (const [why, one] of [
+  ['an incomplete answer', clean({ coverage: { checked: 2, incomplete: 1 } })],
+  ['a package not asked', clean({ components: [component({ advisories: [] }), component({ ordinal: 1, advisory: check('not_asked'), advisories: [] })], coverage: { checked: 1, not_asked: 1 } })],
+  ['a check answered incompletely', clean({ components: [component({ advisories: [], advisory: check('checked', false) })], coverage: { checked: 1 } })],
+  ['a status not recognised', clean({ components: [component({ advisories: [], advisory: check('vetted') })], coverage: { checked: 1 } })],
+  ['a scan that did not read the whole repository', clean({ scan: { ...body().scan, coverageComplete: false, listed: 2, kept: 2 } })],
+  ['packages listed and not kept', clean({ scan: { ...body().scan, listed: 3, kept: 2 } })]
+]) {
+  assert.doesNotMatch(advisoryVerdict(one), /^No known advisory/, `not clean with ${why}`);
+  assert.match(advisoryVerdict(one), /not a clean result/, `${why} says so`);
+}
+assert.equal(advisoryVerdict(read), '1 package has advisories in OSV. Not every package was checked, so there may be more.');
+assert.equal(advisoryVerdict(never), 'No scan of this repository has succeeded yet, so there is no package inventory and nothing has been checked.');
+assert.match(advisoryVerdict(readDependencies(body({ scan: { ...body().scan, inventory: false }, components: [], coverage: {} }))), /published no package inventory/);
+assert.match(advisoryVerdict(readDependencies(body({ components: [], coverage: {}, scan: { ...body().scan, listed: 0, kept: 0 } }))), /found no packages/);
+
+assert.equal(checkLabel(check('not_asked')), 'Not asked (no consent)');
+assert.equal(checkLabel(check('checked', false)), 'Checked, incomplete');
+assert.equal(checkLabel(check('quota_exhausted')), 'Scan\'s lookup quota used up');
+assert.equal(checkLabel(check('unsupported')), 'Not offered for this ecosystem', 'a kind the plane never asks for that ecosystem (ADR-114)');
+assert.equal(checkLook(check('checked')).tone, 'good');
+assert.equal(checkLook(check('checked', false)).tone, 'warning');
+assert.equal(checkLook(check('not_asked')).tone, 'neutral');
+assert.equal(checkLook(null).tone, 'warning');
+assert.equal(advisoryLook(read.components[0]).tone, 'serious', 'a package with an advisory is marked as found');
+assert.equal(kindLabel(component({ direct: false, dev: true })), 'Indirect, development only');
+assert.equal(lookupsLine([]), null);
+assert.equal(lookupsLine([lookup(), lookup({ fresh: false, expiresAt: null }), null]),
+  '1 of 2 answered lookups behind these answers is still fresh in the service\'s cache, the rest expired or no longer held; '
+  + '1 lookup had a status this page does not recognise.');
+/* A lookup that got no answer (unavailable, rate limited, still asking) never had one held: not said to have expired. */
+const unanswered = lookup({ status: 'unavailable', httpStatus: 503, fetchedAt: null, answerSha256: null, expiresAt: null, fresh: false });
+assert.equal(lookupsLine([unanswered, unanswered, unanswered]), '3 lookups got no answer, so none was held.');
+assert.equal(lookupsLine([lookup(), unanswered]),
+  '1 of 1 answered lookup behind these answers is still fresh in the service\'s cache; 1 lookup got no answer, so none was held.');
+
+/* ---- Consent ---- */
+assert.deepEqual(consentBody(['kev', 'osv'], false), { sources: ['osv', 'kev'], registry: false }, 'in the plane\'s order');
+assert.deepEqual(consentBody([], true), { sources: [], registry: true });
+assert.equal(consentBody([], false), null, 'nothing chosen is no grant');
+assert.equal(isGranted(null), false);
+assert.equal(isGranted({ sources: [], registry: false, decidedAt: 'x', byYou: true }), false, 'a withdrawal grants nothing');
+assert.equal(isGranted(read.consent), true);
+
+/* ---- Paths and the BOM ---- */
+assert.equal(dependenciesPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies`);
+assert.equal(sbomPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies/sbom`);
+assert.equal(consentPath('a/b'), '/api/code-security/v1/assets/a%2Fb/dependencies/consent');
+assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: '1.5' }), true);
+assert.equal(isCycloneDx({ code: 'SBOM_UNAVAILABLE' }), false);
+assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'nothing a repository or a person named');
+
+console.log(`dependencies model tests passed (${malformed.length} malformed answers refused)`);

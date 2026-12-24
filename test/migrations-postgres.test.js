@@ -24,6 +24,7 @@ const { Client } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { serverEntry } = require('./helpers/server-entry');
 const { loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { verifyAlphaPrivacyPurge } = require('./alpha-privacy-purge-postgres');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
@@ -188,8 +189,23 @@ async function verifyHostedReleaseContract(expected) {
     const before = await applied();
     assert.strictEqual(before.length, expected.length - 1);
 
+    /*
+     * The operator gives the runtime role what it holds (scripts/db-role-grants.js),
+     * and the release runs as that role, as a hosted deployment runs it: in
+     * production a role that may do more than the runtime role is not ready.
+     */
+    const owner = await withClient(url.toString(), async client => (await client.query('SELECT current_user AS role')).rows[0].role);
+    const grant = () => withClient(url.toString(), async client => {
+      for (const statement of runtimeGrantStatements({ runtime: runtimeRole, owner, database: scratch })) await client.query(statement);
+    });
+    await withClient(url.toString(), async client => {
+      await client.query(`CREATE ROLE ${runtimeRole} LOGIN PASSWORD '${runtimePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE`);
+      await client.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+    });
+    await grant();
+
     /* This release, started as the Blueprint starts it, against that database. */
-    let probe = await start();
+    let probe = await start(runtimeUrl.toString());
     const mismatch = { ok: false, database: 'migration-mismatch', migration: last.id };
     const ahead = await probe('/readyz');
     assert.strictEqual(ahead.status, 503, 'a release ahead of its database is not ready');
@@ -206,6 +222,20 @@ async function verifyHostedReleaseContract(expected) {
      * Between the two it says mismatch or connected and nothing else -- a
      * store that has answered is never reported as waking.
      */
+    /*
+     * While a session of the native plane is open, the runner refuses the
+     * pending migration and applies nothing: a plane built before the schema
+     * would write rows the new schema refuses. The plane stopped, it runs.
+     */
+    const plane = new Client({ connectionString: url.toString(), application_name: 'nv-native-authority' });
+    await plane.connect();
+    try {
+      await assert.rejects(withClient(url.toString(), client => runMigrations(client, { directory: DIRECTORY, logger: { info() {} } })),
+        /Native writers are active \(0 leased scans, 1 plane sessions\)/);
+      assert.deepStrictEqual(await applied(), before, 'a refused migration applies nothing');
+    } finally {
+      await plane.end();
+    }
     const migrated = await withClient(url.toString(), client => runMigrations(client, { directory: DIRECTORY, logger: { info() {} } }));
     assert.deepStrictEqual(migrated.applied, [last.id]);
     assert.deepStrictEqual((await probe('/readyz')).body, mismatch, 'the mismatch stands inside the backoff');
@@ -233,13 +263,8 @@ async function verifyHostedReleaseContract(expected) {
      * anything. The server is ready as that role, which is what lets a
      * deployment give it a credential that cannot drop a table.
      */
-    await withClient(url.toString(), async client => {
-      await client.query(`CREATE ROLE ${runtimeRole} LOGIN PASSWORD '${runtimePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE`);
-      await client.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
-      await client.query(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
-      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${runtimeRole}`);
-      await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${runtimeRole}`);
-    });
+    /* After the migration the operator runs the grant statements again, as the runbook says; the role then holds exactly the list. */
+    await grant();
     await withClient(runtimeUrl.toString(), async client => {
       assert.strictEqual((await client.query('SELECT current_user AS role')).rows[0].role, runtimeRole);
       await assert.rejects(() => client.query('CREATE TABLE nv_runtime_role_probe (id int)'), error => error.code === '42501',
@@ -248,6 +273,7 @@ async function verifyHostedReleaseContract(expected) {
       await assert.rejects(() => client.query('ALTER TABLE nv_sessions DISABLE TRIGGER ALL'), error => error.code === '42501');
       const verified = await verifyMigrations(client, { directory: DIRECTORY });
       assert.deepStrictEqual(verified, { ok: true, expectedLatest: last.id, missing: [], changed: [], unknown: [] });
+      assert.deepStrictEqual(runtimeDifferences(await readRuntimeStanding(client)), { excess: [], missing: [] }, 'the grant statements give the runtime role exactly its list');
     });
     probe = await start(runtimeUrl.toString());
     const owned = await probe('/readyz');

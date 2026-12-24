@@ -24,11 +24,29 @@
  * fifteen seconds a failure does and the next caller after that looks again.
  * The probe goes on saying mismatch while it looks: it never says waking for
  * a store that has already answered.
+ *
+ * In verify mode the server runs as the runtime role (role-grants.ts), and
+ * once the migrations match, what its session's role holds is read back. A
+ * role that may do more than the runtime role is not ready either: a
+ * role-excess, said and looked at again on the mismatch's cadence, so the
+ * owner running the grant statements again recovers it without a restart.
+ * That holds in production; a development or test server, which may run as
+ * the owner, says the excess and is ready.
+ * What the role lacks is said and nothing more: a use of it fails by itself.
+ *
+ * A match is not for good either. Another release may migrate the store, or
+ * its owner may widen the role, while this one serves. So a ready store is
+ * looked at again every minute, on a connection of the background pool, and
+ * one that no longer matches is the mismatch or the role-excess it would be
+ * at a start: the server answers unready within a minute of the change and
+ * recovers as above. A look that fails decides nothing: whether the store
+ * is there is for the requests that use it to find.
  */
 import type { DatabaseTransport } from './database-pool.ts';
 import { databaseReadiness } from './hosted-readiness.ts';
+import { MigrationMismatchError } from './migrations.ts';
 import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
-import { retentionRules, sweep } from './retention.ts';
+import { RATE_COUNTER_TABLE, retentionRules, sweep } from './retention.ts';
 import type { SettingDifference } from './role-settings.ts';
 import type { PoolClient, TransactionalPool } from './queryable.ts';
 import { withConnection } from './transactions.ts';
@@ -41,6 +59,8 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   readonly databaseUrl: string;
   readonly migrationMode: 'apply' | 'verify';
   readonly migrationsDirectory: string;
+  /* Apply even while the native plane is at work (migrations.ts refuses it otherwise). */
+  readonly allowActiveWriters?: boolean;
   readonly productName: string;
   readonly eventRetentionDays: number;
   readonly sessionRetentionDays: number;
@@ -55,12 +75,16 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   readonly onReady?: () => void;
   /* Where the session's settings are not the runtime role's (role-settings.ts): read back once the store is ready, and logged. */
   readonly sessionDifferences?: (client: PoolClient) => Promise<readonly SettingDifference[]>;
+  /* What the session's role holds beyond the runtime role's, and lacks of it (role-grants.ts): read in verify mode once the migrations match. */
+  readonly privilegeDifferences?: (client: PoolClient) => Promise<{ readonly excess: readonly string[]; readonly missing: readonly string[] }>;
+  /* Whether an excess keeps the store from being ready (production), or is only said (a development or test server run as the owner). Unset, it does. */
+  readonly enforceRoleStanding?: boolean;
   /* How the connection that made the store ready reached it (database-pool.ts): TLS, its verification and the password exchange, logged. */
   readonly transport?: (client: PoolClient) => DatabaseTransport | null;
 }
 
 export type DatabaseReadiness = ReturnType<typeof databaseReadiness>;
-export type ReadinessLoss = 'unavailable' | 'waking' | 'migration-mismatch';
+export type ReadinessLoss = 'unavailable' | 'waking' | 'migration-mismatch' | 'role-excess';
 
 export interface DatabaseLifecycle<P extends LifecyclePool> {
   /* The pool requests use, opened on first use. */
@@ -81,6 +105,9 @@ export interface DatabaseLifecycle<P extends LifecyclePool> {
 
 const RETRY_AFTER_MS = 15000;
 const RETENTION_INTERVAL_MS = 12 * 60 * 60 * 1000;
+/* The limiter's counters grow with what strangers send, not with what is kept: half a day of a flood is too many. */
+const COUNTER_INTERVAL_MS = 10 * 60 * 1000;
+const RECHECK_INTERVAL_MS = 60 * 1000;
 const SQLSTATE = /^[A-Z0-9]{5}$/;
 
 export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseLifecycleDeps<P>): DatabaseLifecycle<P> {
@@ -92,6 +119,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   let generation = 0;
   let maintenanceStarted = false;
   let sweeping = false;
+  let looking = false;
   const rules = retentionRules({ eventDays: deps.eventRetentionDays, sessionDays: deps.sessionRetentionDays });
   /* The store's last answer was a mismatch, and it has not been lost since: an invalidation is what clears it. */
   let mismatched = false;
@@ -139,6 +167,33 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     }
   }
 
+  /* Whether the session's role may do more than the runtime role, said with what it lacks. A role that cannot be read is no ready store: the error is the caller's. */
+  async function roleExcess(client: PoolClient): Promise<boolean> {
+    if (!deps.privilegeDifferences) return false;
+    const { excess, missing } = await deps.privilegeDifferences(client);
+    const enforced = deps.enforceRoleStanding !== false;
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-role-privileges', ok: excess.length === 0 && missing.length === 0, enforced, excess, missing }));
+    return enforced && excess.length > 0;
+  }
+
+  /*
+   * In apply mode the server runs as the owner, so its role does more than
+   * the runtime role and is refused nothing for it. In production it is
+   * counted and said all the same: the log shows whose credential the
+   * deployment runs on. A role that cannot be read is said to be unread.
+   */
+  async function reportOwnerStanding(client: PoolClient): Promise<void> {
+    if (!deps.privilegeDifferences || deps.enforceRoleStanding === false) return;
+    const said = { t: new Date().toISOString(), event: 'database-role-privileges', mode: 'apply', enforced: false };
+    try {
+      const { excess, missing } = await deps.privilegeDifferences(client);
+      console.log(JSON.stringify({ ...said, ok: excess.length === 0 && missing.length === 0, excessCount: excess.length, missingCount: missing.length }));
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      console.log(JSON.stringify({ ...said, ok: false, unread: SQLSTATE.test(String(code || '')) ? code : 'DB_ROLE_UNREAD' }));
+    }
+  }
+
   /* How the connection reached the store, said once it is ready: never a host, a user or a secret, which the transport does not hold. */
   function reportTransport(client: PoolClient): void {
     if (!deps.transport) return;
@@ -159,13 +214,6 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
       if (migrationMode === 'verify') {
         const verification = await deps.migrations.verify(client, { directory: migrationsDirectory });
         migration = verification.expectedLatest;
-        readiness = databaseReadiness({
-          required: true,
-          connected: true,
-          waking: false,
-          migrationMatch: verification.ok,
-          quotaWarning: false
-        });
         console.log(JSON.stringify({
           t: new Date().toISOString(),
           db: `${productName} migration verification complete`,
@@ -175,10 +223,13 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
           unknownCount: verification.unknown.length
         }));
         if (verification.ok) { reportTransport(client); await reportSettings(client); }
-        return verification.ok;
+        const excess = verification.ok && await roleExcess(client);
+        readiness = there(verification.ok, excess);
+        return verification.ok && !excess;
       }
       const result = await deps.migrations.run(client, {
         directory: migrationsDirectory,
+        allowActiveWriters: deps.allowActiveWriters === true,
         logger: { info(message) { console.log(JSON.stringify({ t: new Date().toISOString(), db: message })); } }
       });
       console.log(JSON.stringify({
@@ -187,15 +238,10 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
         migrationsApplied: result.applied.length,
         migrationsTotal: result.total
       }));
-      readiness = databaseReadiness({
-        required: true,
-        connected: true,
-        waking: false,
-        migrationMatch: true,
-        quotaWarning: false
-      });
+      readiness = there(true);
       reportTransport(client);
       await reportSettings(client);
+      await reportOwnerStanding(client);
       return true;
     }, { operation: 'database-initialize', afterwards: migrationMode === 'apply' ? 'close' : 'keep' });
   }
@@ -209,11 +255,11 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
    * finish. A table that took more than one statement had a backlog, and the
    * log says how much of it went.
    */
-  async function cleanup(): Promise<void> {
+  async function cleanup(chosen = rules): Promise<void> {
     if (!opened || sweeping) return;
     sweeping = true;
     try {
-      for (const rule of rules) {
+      for (const rule of chosen) {
         try {
           const outcome = await sweep(background(), rule);
           if (outcome.statements > 1) {
@@ -227,12 +273,57 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     } finally { sweeping = false; }
   }
 
+  /*
+   * A ready store, looked at again. It says something only when the answer
+   * has changed, and a store lost or initialized anew meanwhile is not
+   * judged by what was read of the last one.
+   */
+  async function recheck(): Promise<void> {
+    if (looking || !pending || readiness.state !== 'connected') return;
+    looking = true;
+    const started = generation;
+    try {
+      const found = await withConnection(background(), async client => {
+        const verification = await deps.migrations.verify(client, { directory: migrationsDirectory });
+        const role = verification.ok && migrationMode === 'verify' && deps.enforceRoleStanding !== false && deps.privilegeDifferences
+          ? await deps.privilegeDifferences(client)
+          : null;
+        return { matches: verification.ok, excess: role?.excess ?? [] };
+      }, { operation: 'database-recheck', afterwards: 'keep' });
+      if (started !== generation || (found.matches && found.excess.length === 0)) return;
+      console.error(JSON.stringify({ t: new Date().toISOString(), event: 'database-moved', migrationMatch: found.matches, excess: found.excess }));
+      answered(there(found.matches, found.excess.length > 0));
+    } catch (error) {
+      console.error('Database recheck failed; the last answer stands:', error instanceof Error ? error.message : String(error));
+    } finally { looking = false; }
+  }
+
+  /* The store answered, and its migrations are not this release's or its role may do too much: asked again once the backoff has passed. */
+  function answered(found: DatabaseReadiness): void {
+    readiness = found;
+    mismatched = true;
+    pending = null;
+    retryAfter = Date.now() + RETRY_AFTER_MS;
+  }
+
+  /* What the probe says of a store that answered. */
+  function there(migrationMatch: boolean, excess = false): DatabaseReadiness {
+    return databaseReadiness({ required: true, connected: true, waking: false, migrationMatch, roleExcess: excess, quotaWarning: false });
+  }
+
+  function every(ms: number, work: () => Promise<void>): void {
+    const timer = setInterval(() => { void work(); }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
   function startMaintenance(): void {
     if (maintenanceStarted) return;
     maintenanceStarted = true;
     cleanup().catch(() => {});
-    const timer = setInterval(() => cleanup().catch(() => {}), RETENTION_INTERVAL_MS);
-    if (typeof timer.unref === 'function') timer.unref();
+    every(RETENTION_INTERVAL_MS, () => cleanup().catch(() => {}));
+    /* Only while the store is ready: with nobody asking, a database that sleeps is left to. */
+    every(COUNTER_INTERVAL_MS, () => (readiness.state === 'connected' ? cleanup(rules.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}) : Promise.resolve()));
+    every(RECHECK_INTERVAL_MS, recheck);
   }
 
   function invalidate(state: ReadinessLoss = 'unavailable'): void {
@@ -274,13 +365,16 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
           if (deps.onReady) deps.onReady();
           return true;
         }
-        /* The store answered, and its migrations are not this release's: asked again once the backoff has passed. */
-        mismatched = true;
-        pending = null;
-        retryAfter = Date.now() + RETRY_AFTER_MS;
+        answered(readiness);
         return false;
       })
       .catch((error: Error) => {
+        /* In apply mode the runner refused the store's record before it applied anything: the store is there, and it is another build's. */
+        if (error instanceof MigrationMismatchError && started === generation) {
+          console.error('DB migrations refused; looking again after a short backoff:', error.message);
+          answered(there(false));
+          return false;
+        }
         console.error('DB unavailable; retrying after a short backoff:', error.message);
         invalidate('unavailable');
         return false;

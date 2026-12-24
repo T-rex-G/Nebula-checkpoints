@@ -6,7 +6,7 @@
   "main": "apps/api/src/main.ts",
   "type": "commonjs",
   "engines": {
-    "node": "26.15.0"
+    "node": "26.15.1"
   },
   "scripts": {
     "start": "node apps/api/src/main.ts",
@@ -33,8 +33,9 @@
     "postcheck:syntax": "node --check ci/alpha17-json.js && node --check ci/alpha17-restore-attestation.js && node --check ci/run-alpha17-restore-validation.js",
     "package:release": "node scripts/package-release.js",
     "check:secrets": "node scripts/check-secrets.js",
+    "audit:self": "node scripts/self-audit.js",
     "test:release": "node test/package-release.test.js",
-    "test:migrations": "node test/migrations-postgres.test.js",
+    "test:migrations": "node test/migrations-postgres.test.js && node test/migrations-upgrade-postgres.test.js",
     "test:multi-instance": "node test/multi-instance-contract.test.js && node test/corona-safety-persistence-server.test.js && node test/session-account-selection-server.test.js && node test/identity-isolation-server.test.js && node test/identity-directory-postgres.test.js && node test/alpha-access-outage-server.test.js && node test/alpha-disconnect-replay-server.test.js && node test/runtime-role-postgres.test.js && node test/account-workspaces-postgres.test.js && node test/account-session-lifecycle-postgres.test.js && node test/account-session-server.test.js && node test/account-route-policy-server.test.js && node test/database-readiness-server.test.js && node test/connection-isolation-postgres.test.js && node test/transaction-safety-postgres.test.js && node test/transaction-outcome-postgres.test.js && node test/rate-admission-server.test.js && node test/rate-limit-store-postgres.test.js",
     "test:server-compiled": "node scripts/test-server-runtime.js compiled",
     "test:exposure-store": "node test/exposure-store.test.js && node test/exposure-recording-postgres.test.js",
@@ -52,7 +53,8 @@
     "test:database-resilience": "node test/integration/database-resilience.js && node test/database-upkeep-postgres.test.js && node test/event-feed-postgres.test.js",
     "test:integration": "playwright test --config=playwright.integration.config.js",
     "check:deployment": "node scripts/check-deployment-readiness.js",
-    "test:restore-integration": "node test/integration/database-restore.js"
+    "test:vps-compose": "node test/integration/vps-compose.js",
+    "test:restore-integration": "node test/integration/database-restore.js && node test/integration/recovery-rehearsal.js"
   },
   "dependencies": {
     "@fontsource-variable/fira-code": "5.3.0",
@@ -65,7 +67,7 @@
     "dompurify": "3.5.1",
     "express": "4.22.3",
     "marked": "15.0.12",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "pg": "8.22.0",
     "playwright-core": "1.61.1",
     "three": "0.185.1",

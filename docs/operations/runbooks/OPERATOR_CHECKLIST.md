@@ -112,7 +112,7 @@ node scripts/alpha-load.js
 
 ## Before any deploy or migration
 
-- Confirm the exact clean source commit and Node 22 runtime.
+- Confirm the exact clean source commit and the Node version `.nvmrc` names.
 - Verify the target environment is completely configured before deploying, not
   after. `npm run doctor` evaluates the environment against
   `src/config-registry.js`, which names every variable this project reads, and

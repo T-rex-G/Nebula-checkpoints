@@ -23,8 +23,17 @@
 
 pub mod assets;
 pub mod authority;
+pub mod changes;
 pub mod codeowners;
+pub mod dependencies;
+pub mod head;
+pub mod lookups;
+pub mod probe;
+pub mod provider;
+pub mod relationships;
 pub mod scans;
+pub mod site_schedule;
+pub mod sites;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -306,26 +315,77 @@ pub fn router() -> Router {
 /// Without it the route is no route at all: nothing answers for a database
 /// the service was not given.
 pub fn router_with(authority: Option<authority::Authority>) -> Router {
-    router_for(authority, None)
+    router_for(authority, None, None)
 }
 
-/// [`router_with`], with the connected-asset routes when `assets` is given
-/// (ADR-112): they exist only where a database role, a GitHub App and an
-/// origin were all configured.
+/// [`router_with`], with each half of the connected-asset routes that is given
+/// (ADR-112, ADR-119): the repositories' only where a GitHub App and an origin
+/// were configured, the sites' with neither, and activity with either. A half
+/// that is not given is no route at all.
 pub fn router_for(
     authority: Option<authority::Authority>,
-    assets: Option<assets::Assets>,
+    repositories: Option<assets::Assets>,
+    sites: Option<sites::SitePlane>,
 ) -> Router {
     let mut routes = routes(codeowners::Slots::default());
     if let Some(authority) = authority {
         routes = routes.merge(authority::routes(authority));
     }
-    if let Some(assets) = assets {
+    let core = repositories.as_deref().or(sites.as_deref()).cloned();
+    if let Some(core) = core {
+        routes = routes.merge(assets::shared_routes(core));
+    }
+    if let Some(sites) = sites {
+        routes = routes.merge(sites::routes(sites));
+    }
+    if let Some(assets) = repositories {
         routes = routes
             .merge(scans::routes(assets.clone()))
+            .merge(dependencies::routes(assets.clone()))
+            .merge(changes::routes(assets.clone()))
+            .merge(head::routes(assets.clone()))
+            .merge(relationships::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)
+}
+
+/// Returns once the database is found at another build's schema, so the plane
+/// stops rather than serve on it: when a write of the asset store found it
+/// (`assets`), or when the authority store, asked again `every` so often,
+/// does. A plane that writes nothing learns of a migration only by asking. A
+/// migration still running, or a database that does not answer, decides
+/// nothing here: each request is refused on its own.
+pub async fn schema_moved(
+    sessions: Option<nv_authority_pg::AuthorityStore>,
+    assets: Option<watch::Receiver<bool>>,
+    every: Duration,
+) {
+    let written = async {
+        if let Some(mut moved) = assets
+            && moved.wait_for(|moved| *moved).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    let asked = async {
+        let Some(sessions) = sessions else {
+            return std::future::pending::<()>().await;
+        };
+        loop {
+            tokio::time::sleep(every).await;
+            if let Err(error) = sessions.verify_schema().await
+                && error.schema_moved()
+            {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = written => {},
+        () = asked => {},
+    }
 }
 
 /// Binds `address` for [`serve`], with the listen backlog `limits` names, so

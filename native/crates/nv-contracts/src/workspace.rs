@@ -1,5 +1,5 @@
 //! The workspace contract, from `packages/contracts/src/workspace-contract.ts`
-//! (`WORKSPACE_CONTRACT_VERSION` 1).
+//! (`WORKSPACE_CONTRACT_VERSION` 2).
 //!
 //! What the signed-in workspace may show for the account session's own
 //! workspace: the facts the server holds, and each capability's state. A
@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::ids::is_record_id;
 
 /// The TypeScript module's version this port follows.
-pub const WORKSPACE_CONTRACT_VERSION: u32 = 1;
+pub const WORKSPACE_CONTRACT_VERSION: u32 = 2;
 
 /// A capability's state. Version 1 produces `Available`, `Unavailable` and
 /// `Denied`; the other two are part of the schema.
@@ -71,9 +71,10 @@ const fn entry(
 }
 
 /// Every capability, in the reference's order.
-const CATALOGUE: [Entry; 17] = [
+const CATALOGUE: [Entry; 18] = [
     entry("workspace.overview", Family::Workspace, None, false),
     entry("workspace.assets", Family::Workspace, Some("assets"), false),
+    entry("workspace.sites", Family::Workspace, Some("sites"), false),
     entry(
         "workspace.findings",
         Family::Workspace,
@@ -384,6 +385,23 @@ mod tests {
                     "workspace.overview",
                     "workspace.assets",
                     "management.audit",
+                    "account.session"
+                ]
+            ))
+        );
+        // Sites without repositories: neither stands for the other.
+        assert_eq!(
+            in_state(
+                &facts("personal", "owner", &["sites", "activity", "neural"]),
+                CapabilityState::Available
+            ),
+            Ok((
+                true,
+                vec![
+                    "workspace.overview",
+                    "workspace.sites",
+                    "workspace.activity",
+                    "workspace.neural",
                     "account.session"
                 ]
             ))

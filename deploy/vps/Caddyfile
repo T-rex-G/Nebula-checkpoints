@@ -1,0 +1,9 @@
+# The proxy (compose.yaml, service proxy), the only service reachable from
+# outside the VPS. NV_SITE_ADDRESS (deploy/vps/.env) names the site; Caddy
+# obtains and renews its certificate. "localhost", the default, is served from
+# Caddy's own local CA, for a dry run only. The app believes the address Caddy
+# gives it (NV_TRUSTED_PROXIES, compose.yaml), and Caddy is the only route to it.
+{$NV_SITE_ADDRESS} {
+	encode zstd gzip
+	reverse_proxy app:10000
+}

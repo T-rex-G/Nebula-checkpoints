@@ -85,14 +85,21 @@ pub fn webhook_signature_holds(secret: &[u8], body: &[u8], signature: &str) -> b
     mac.verify_slice(&digest).is_ok()
 }
 
-/// The signature GitHub would send for `body` (simulator and tests).
+/// The HMAC-SHA256 of `message` under `secret`, in lowercase hexadecimal. A
+/// key of any length is taken, so there is always one.
 #[must_use]
-pub fn webhook_signature(secret: &[u8], body: &[u8]) -> String {
+pub fn keyed_hex(secret: &[u8], message: &[u8]) -> String {
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret) else {
         return String::new();
     };
-    mac.update(body);
-    format!("sha256={}", hex(&mac.finalize().into_bytes()))
+    mac.update(message);
+    hex(&mac.finalize().into_bytes())
+}
+
+/// The signature GitHub would send for `body` (simulator and tests).
+#[must_use]
+pub fn webhook_signature(secret: &[u8], body: &[u8]) -> String {
+    format!("sha256={}", keyed_hex(secret, body))
 }
 
 /// The DER inside a PEM document labelled `RSA PRIVATE KEY` (PKCS#1, as
@@ -340,9 +347,18 @@ pub fn rfc3339_text(micros: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        git_blob_id, pkce_challenge, rfc3339_micros, rfc3339_text, sha256_hex, webhook_signature,
-        webhook_signature_holds,
+        git_blob_id, keyed_hex, pkce_challenge, rfc3339_micros, rfc3339_text, sha256_hex,
+        webhook_signature, webhook_signature_holds,
     };
+
+    #[test]
+    fn a_keyed_digest_is_hmac_sha256() {
+        // RFC 4231, test case 2.
+        assert_eq!(
+            keyed_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
 
     #[test]
     fn a_blobs_id_is_gits() {

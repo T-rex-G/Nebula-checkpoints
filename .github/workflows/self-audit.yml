@@ -1,0 +1,50 @@
+name: Self-audit
+
+# Once a day, what is publicly known of our own stack is asked again: the
+# pinned Node, the npm packages and the Rust crates (scripts/self-audit.js).
+# CI asks on a push only, so an advisory of a quiet week would be seen by
+# nobody until the next one. The run fails when something is affected,
+# and when a question got no answer that can be trusted. It lists what it does
+# not cover every time, what is deployed among it. It asks and it tells: it
+# updates, opens and deploys nothing.
+#
+# GitHub runs scheduled workflows from the default branch only: this file does
+# nothing until it is on main. It sends a failed scheduled run's notice to
+# whoever last changed the cron line or re-enabled the workflow, may delay or
+# drop a run under load, and disables the schedule of a public repository with
+# no activity for 60 days. None of the last three is a failed run, so none is
+# told to anyone: docs/operations/SELF_AUDIT.md says who looks, and when.
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    # Over the sum of its parts at their worst: 12 to install, and every
+    # question asked to the end of its retries. A job cut off says nothing.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      # cargo deny, as the native job of ci.yml has it. No npm package is
+      # installed: the audit reads the lock file alone.
+      - run: bash ci/install-rust.sh
+        timeout-minutes: 12
+      # Without it the crates are unknown, which fails the run, and the other
+      # questions are answered all the same.
+      - run: node scripts/self-audit.js
+        if: ${{ !cancelled() }}

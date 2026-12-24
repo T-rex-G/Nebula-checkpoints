@@ -25,15 +25,47 @@ if [ "$NV_FAKE_AUDIT_HANG" = "1" ]; then
   end=$((SECONDS + 3))
   while (( SECONDS < end )); do :; done
 fi
+# The runtime's own audit runs where a lock names Node and nothing else. As npm does, it exits 1 with what it found.
+if grep -qs '"name":"runtime"' package-lock.json; then
+  grep -o '"node_modules/node":{"version":"[^"]*"' package-lock.json >> "$NV_FAKE_AUDIT_ARGS_FILE"
+  answer="$NV_FAKE_RUNTIME_JSON"
+  if grep -q '"node_modules/node":{"version":"26.15.0"' package-lock.json; then answer="$NV_FAKE_CONTROL_JSON"; fi
+  cat "$answer"
+  if grep -q '"total":0' "$answer"; then exit 0; fi
+  exit 1
+fi
 cat "$NV_FAKE_AUDIT_JSON"
 exit "\${NV_FAKE_AUDIT_EXIT:-0}"
 `);
 fs.chmodSync(path.join(binDir, 'npm'), 0o755);
+fs.writeFileSync(path.join(binDir, 'curl'), `#!/usr/bin/env bash
+printf 'curl %s\\n' "\${@: -1}" >> "$NV_FAKE_AUDIT_ARGS_FILE"
+cat "$NV_FAKE_RELEASES_JSON"
+exit "\${NV_FAKE_RELEASES_EXIT:-0}"
+`);
+fs.chmodSync(path.join(binDir, 'curl'), 0o755);
+
+const { pinnedNode, laterSecurityReleases } = require('../scripts/audit-production.js');
+const PINNED = pinnedNode();
+const [MAJOR, MINOR, PATCH] = PINNED.split('.').map(Number);
+const LATER = `${MAJOR}.${MINOR}.${PATCH + 1}`;
+const NOTHING = { vulnerabilities: {}, metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } } };
+const RELEASES = [{ version: `v${PINNED}`, security: false }];
+/* What a registry that answers says of 26.15.0. */
+const CONTROL = { vulnerabilities: {}, metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 1, total: 1 } } };
+/* What the runtime's part asks, in order, once the packages are clean: about a version that is certainly vulnerable, about the pin, and the index. */
+const ASKED = 'audit --omit=dev --registry=https://registry.npmjs.org/ --json';
+const RUNTIME_LOOKS = [ASKED, '"node_modules/node":{"version":"26.15.0"', ASKED, `"node_modules/node":{"version":"${PINNED}"`, 'curl https://nodejs.org/dist/index.json'];
 
 function runGate(payload, options = {}) {
   const file = path.join(workspace, `${Math.random().toString(36).slice(2)}.json`);
   const argsFile = path.join(workspace, `${Math.random().toString(36).slice(2)}.args`);
-  fs.writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload));
+  const written = value => (typeof value === 'string' ? value : JSON.stringify(value));
+  const [runtimeFile, releasesFile, controlFile] = [`${file}.runtime`, `${file}.releases`, `${file}.control`];
+  fs.writeFileSync(file, written(payload));
+  fs.writeFileSync(controlFile, written(options.control ?? CONTROL));
+  fs.writeFileSync(runtimeFile, written(options.runtime ?? NOTHING));
+  fs.writeFileSync(releasesFile, written(options.releases ?? RELEASES));
   fs.writeFileSync(argsFile, '');
   try {
     const stdout = execFileSync(process.execPath, [script, ...(options.args || [])], {
@@ -43,6 +75,10 @@ function runGate(payload, options = {}) {
         ...process.env,
         PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
         NV_FAKE_AUDIT_JSON: file,
+        NV_FAKE_RUNTIME_JSON: runtimeFile,
+        NV_FAKE_CONTROL_JSON: controlFile,
+        NV_FAKE_RELEASES_JSON: releasesFile,
+        NV_FAKE_RELEASES_EXIT: String(options.releasesExitCode || 0),
         NV_FAKE_AUDIT_ARGS_FILE: argsFile,
         NV_FAKE_AUDIT_HANG: options.hang ? '1' : '0',
         NV_FAKE_AUDIT_EXIT: String(options.npmExitCode || 0),
@@ -77,8 +113,57 @@ function counts(extra) {
   assert.equal(result.code, 0, 'a tree with no high or critical advisories must pass');
   assert.match(result.stdout, /no high or critical advisories/);
   assert.match(result.stdout, /3 moderate/, 'the moderates it did find must still be reported');
-  assert.deepEqual(result.invocations, ['audit --omit=dev --json'],
-    'the default gate must remain production-only');
+  assert.deepEqual(result.invocations, ['audit --omit=dev --json', ...RUNTIME_LOOKS],
+    'the default gate must remain production-only, and then asks about the runtime');
+  assert.match(result.stdout, new RegExp(`runtime audit passed — Node ${PINNED.replaceAll('.', '\\.')} `));
+}
+
+/*
+ * The runtime, which no lockfile names. CVE-2026-143945 as the registry answered it on 22 December 2026, with the release
+ * index that did not mark its fix as a security release; and then the other way round, as on 7 December. Either one fails.
+ */
+{
+  const clean = { vulnerabilities: {}, metadata: { vulnerabilities: counts({}) } };
+  const advisory = severity => ({
+    vulnerabilities: { node: { name: 'node', severity, via: [{ title: 'V8\'s JSON parser has a use-after-free', url: 'https://github.com/advisories/GHSA-x786-6gw9-p85p', severity, range: '>=26.0.0 <26.15.1' }] } },
+    metadata: { vulnerabilities: counts({ [severity]: 1, total: 1 }) }
+  });
+  const named = runGate(clean, { runtime: advisory('critical'), releases: [{ version: `v${LATER}`, security: false }, ...RELEASES] });
+  assert.equal(named.code, 1, 'a critical advisory about the pinned Node must fail the build');
+  assert.match(named.stderr, new RegExp(`runtime audit FAILED — the pinned Node ${PINNED.replaceAll('.', '\\.')}`));
+  assert.match(named.stderr, /critical: V8's JSON parser has a use-after-free \(https:\/\/github\.com\/advisories\/GHSA-x786-6gw9-p85p\)/);
+
+  const released = runGate(clean, { releases: [{ version: `v${LATER}`, security: true }, ...RELEASES] });
+  assert.equal(released.code, 1, 'a later security release of the pinned line must fail the build, whatever the registry knows');
+  assert.match(released.stderr, new RegExp(`security release ${LATER.replaceAll('.', '\\.')} is newer`));
+
+  /* Counted and not named is still not clean; below high is not blocking, as for a package. */
+  assert.equal(runGate(clean, { runtime: { ...advisory('high'), vulnerabilities: {} } }).code, 1);
+  const moderate = runGate(clean, { runtime: advisory('moderate') });
+  assert.equal(moderate.code, 0);
+  assert.match(moderate.stdout, /runtime audit passed — .* no high or critical advisory \(1 moderate\)/, 'and is said');
+
+  /* Neither source may be missing: an answer that is not one is an unknown, and the build says so. */
+  for (const [what, options] of [
+    /* `npm audit --offline` on 22 December 2026: no error, exit 0, and zero for a version with a critical advisory. */
+    ['npm asks nobody and finds nothing', { control: NOTHING }],
+    ['a later release says nothing of its security', { releases: [{ version: `v${LATER}` }, ...RELEASES] }],
+    ['the registry refuses', { runtime: { message: 'socket hang up', error: { summary: '' } } }],
+    ['the registry answers with no counts', { runtime: { vulnerabilities: {} } }],
+    ['the index is a page', { releases: '<html>502 Bad Gateway</html>' }],
+    ['the index does not name the pin', { releases: [{ version: `v${LATER}`, security: false }] }],
+    ['the index no longer says what is a security release', { releases: [{ version: `v${PINNED}` }] }],
+    ['the index cannot be reached', { releasesExitCode: 22 }]
+  ]) {
+    const result = runGate(clean, options);
+    assert.equal(result.code, 2, `${what}: an unknown must not pass`);
+    assert.match(result.stderr, /runtime audit UNAVAILABLE/, what);
+  }
+
+  /* A later release counts by its number on the pinned line alone, and only when it is marked. */
+  const index = [['v26.15.1', false], ['v26.15.0', true], ['v26.14.0', false], ['v26.9.0', true], ['v27.0.0', true], ['v24.24.0', true]].map(([version, security]) => ({ version, security }));
+  assert.deepEqual(['26.15.1', '26.15.0', '26.14.0', '26.9.0', '24.24.0'].map(version => laterSecurityReleases(version, index)), [[], [], ['26.15.0'], ['26.15.0'], []]);
+  assert.equal(laterSecurityReleases('26.13.0', index), null, 'a version the index does not name is not judged');
 }
 
 /* The candidate can request the same three-state gate for all dependencies. */
@@ -90,8 +175,15 @@ function counts(extra) {
   );
   assert.equal(result.code, 0, 'a development tree with no high or critical advisories must pass');
   assert.deepEqual(JSON.parse(result.stdout), { metadata: { vulnerabilities: expected } });
-  assert.deepEqual(result.invocations, ['audit --json'],
-    'the development gate must include development dependencies');
+  assert.deepEqual(result.invocations, ['audit --include=dev --json'],
+    'the development gate must include development dependencies, and say so: npm leaves them out for some settings of the shell');
+}
+
+/* Counts of the packages alone would read as a pass beside a runtime that is not patched, so the production pass gives none. */
+{
+  const result = runGate({ vulnerabilities: {}, metadata: { vulnerabilities: counts({}) } }, { args: ['--json'], runtime: CONTROL });
+  assert.deepEqual([result.code, result.stdout, result.invocations], [2, '', []]);
+  assert.match(result.stderr, /CONFIGURATION ERROR — --json is for --include-dev only/);
 }
 
 /* High and critical fail, and are named rather than merely counted. */

@@ -143,8 +143,12 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   not_users_installation: 'The GitHub user who connected it cannot reach this installation.',
   app_mismatch: 'The installation belongs to a different GitHub app.',
   installation_mismatch: 'GitHub answered for a different installation than the one asked for.',
-  account_changed: 'The installation now belongs to a different GitHub account.'
+  account_changed: 'The installation now belongs to a different GitHub account.',
+  token_scope_mismatch: 'GitHub issued a token that reads more than was asked for, so it was not used.'
 });
+
+/* Whose repositories can be connected, said before anyone sets out to: the plane can prove a person administers their own account, not an organization. */
+export const ACCOUNT_LIMIT = 'Only repositories owned by your own GitHub account can be connected today. An organization\'s repositories cannot be, even when you administer it.';
 
 /* Why a connection is where it is, in words; a reason with no words here is shown as recorded. Null when there is none. */
 export function reasonText(reason: string): string | null {
@@ -176,6 +180,31 @@ export function proofText(connection: Connection): string | null {
     : 'Last verified more than a day ago. Verify it again before new work uses it.';
 }
 
+/* ---- Looks ------------------------------------------------------------------ */
+
+/*
+ * How a status is drawn beside its word: a tone, as the workspace's stylesheet
+ * names its tones (a severity's name is a tone's name), and a glyph, so that
+ * two states differ without their tone. The word is always said as well.
+ */
+export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
+export type Tone = (typeof TONES)[number];
+export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash'] as const);
+export type Glyph = (typeof GLYPH_NAMES)[number];
+export interface Look { readonly tone: Tone; readonly glyph: Glyph }
+
+const CONNECTION_LOOKS: Readonly<Record<ConnectionState, Look>> = Object.freeze({
+  pending: { tone: 'pending', glyph: 'ring' },
+  verified: { tone: 'good', glyph: 'check' },
+  stale: { tone: 'serious', glyph: 'alert' },
+  revoked: { tone: 'neutral', glyph: 'dash' },
+  failed: { tone: 'critical', glyph: 'cross' }
+});
+
+/* Only a verified connection whose proof still stands is good: one verified more than a day ago needs a look, as a stale one does. */
+export const connectionLook = (connection: Connection): Look =>
+  (connection.state === 'verified' && !connection.proofFresh ? CONNECTION_LOOKS.stale : CONNECTION_LOOKS[connection.state]);
+
 /* What can be done to a connection here: nothing once it is disconnected. */
 export const canAct = (connection: Connection): boolean => connection.state !== 'revoked';
 
@@ -185,7 +214,8 @@ export const OUTCOMES = Object.freeze({
   connected: 'GitHub is connected. The installation was verified.',
   held: 'GitHub granted more than read access to contents and metadata, or every repository; the connection is held until that is narrowed and verified again.',
   refused: 'The connection was refused, so nothing was connected. The installation may belong to another workspace or to an account you cannot reach.',
-  requested: 'The installation was requested. An organization owner must approve it in GitHub before it can be connected.',
+  account: `That installation belongs to an organization or to someone else's account, so nothing was connected. ${ACCOUNT_LIMIT}`,
+  requested: `GitHub asked the organization's owners to approve the installation. Their approval does not make it connectable here. ${ACCOUNT_LIMIT}`,
   unavailable: 'The connection could not be finished just now, so nothing was connected. Try again.'
 } as const);
 export type Outcome = keyof typeof OUTCOMES;

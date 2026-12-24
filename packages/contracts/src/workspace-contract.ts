@@ -14,9 +14,11 @@
  *   unavailable     the deployment does not serve it, or the workspace is
  *                   not one this contract recognises;
  *   denied          it is served, and the role may not use it.
- * Version 1 produces available, unavailable and denied. not_configured and
- * unknown are part of the schema so that a page reading version 1 handles
- * them when a later deployment sends them.
+ * This version produces available, unavailable and denied. not_configured
+ * and unknown are part of the schema so that a page reading it handles them
+ * when a later deployment sends them. Version 2 adds workspace.sites: a
+ * deployment may serve domains and sites without repositories, and the
+ * reverse (asset-halves.ts), so neither may stand for the other.
  *
  * A workspace kind or role the contract does not recognise makes every
  * capability but the session unavailable, never available. Malformed facts
@@ -28,7 +30,7 @@
 import { deepFreeze, isPlainObject, refuseWithContractError } from './guards.ts';
 import type { Refuse } from './guards.ts';
 
-export const WORKSPACE_CONTRACT_VERSION = 1;
+export const WORKSPACE_CONTRACT_VERSION = 2;
 
 export const CAPABILITY_STATES = Object.freeze(['available', 'not_configured', 'unknown', 'unavailable', 'denied'] as const);
 export type WorkspaceCapabilityState = (typeof CAPABILITY_STATES)[number];
@@ -67,6 +69,7 @@ const entry = (id: string, family: WorkspaceCapabilityFamily, feature: string | 
 export const WORKSPACE_CAPABILITIES: readonly CatalogueEntry[] = deepFreeze([
   entry('workspace.overview', 'workspace', null),
   entry('workspace.assets', 'workspace', 'assets'),
+  entry('workspace.sites', 'workspace', 'sites'),
   entry('workspace.findings', 'workspace', 'findings'),
   entry('workspace.activity', 'workspace', 'activity'),
   entry('workspace.reports', 'workspace', 'reports'),

@@ -4,7 +4,7 @@
   "recordedOn": "2026-12-14",
   "baseline": {
     "acceptedMain": "f9eebcbff5fccbbbbb898c6662f740a38a67faf1",
-    "note": "Every path:line citation is at the accepted main. The NX-1 checkpoint changes no file under apps/ or db/; in packages/contracts/src/codeowners.ts only escapeRegex changed (a five-line comment and the escaped set), so citations below its line 37 shift by five."
+    "note": "Of the obligations and surfaces (the capability, parity and current rows name their own tree): every path:line citation is at the accepted main.The NX-1 checkpoint changes no file under apps/ or db/; in packages/contracts/src/codeowners.ts only escapeRegex changed (a five-line comment and the escaped set), so citations below its line 37 shift by five."
   },
   "readme": "docs/architecture/mission/NX0_RECONCILIATION.md",
   "dispositions": {
@@ -52,7 +52,7 @@
       "originalGate": "Before customer exposure (constitution 1.1)",
       "originalDate": "not recorded",
       "status": "unverified",
-      "evidence": "No test or record measures payload or decompression resource cost. The code applies a global 30mb JSON limit. R1 counts sign-ins that are over 16 KB or undeclared at arrival, and again at subject admission.",
+      "evidence": "No test or record measures payload or decompression resource cost. The code applies a global 30mb JSON limit; since 23 December 2026 it is 32 KiB where accounts sign in, a compressed body included (test/account-route-policy-server.test.js). R1 counts sign-ins that are over 16 KB or undeclared at arrival, and again at subject admission.",
       "nx": "NX-2 (account-first route policy) with NX-3 parity; must close before customer exposure (NX-8)",
       "notes": "Open verification item, not a confirmed vulnerability (constitution 1.1)."
     },
@@ -422,7 +422,7 @@
       "originalGate": "not recorded",
       "originalDate": "deferred by the owner on 6 Dec 2026",
       "status": "pending",
-      "evidence": "The owner's deferral is recorded. No independent backup has been executed. A deferral is not a supersession.",
+      "evidence": "The owner's deferral is recorded. A deferral is not a supersession. On 23 December 2026 the owner took one encrypted backup of the development database, kept off its host, and restored it into a separate project, where 80 of 80 tables compare equal (NX6_GENESIS.md 16.4). None of the repository has been executed, and none is scheduled.",
       "nx": "NX-8 (recovery readiness); related to the mission section E private handoff",
       "notes": "The repo record speaks of a repository backup. Whether B7 means the repository, the database or both needs owner confirmation."
     },
@@ -5476,7 +5476,13 @@
         "via": "an outbound lookup outside the worker, which has no network (scan-worker.ts:4-7); where it runs is undecided"
       },
       "activation": "not active",
-      "rationale": "Needs no GitHub session, but ADR-113 §7 leaves dependency advisories out of the slice, and the worker reports them as not checked (scan-worker.ts:124-125). Where the lookup runs is to confirm."
+      "rationale": "Needs no GitHub session, but ADR-113 §7 leaves dependency advisories out of the slice, and the worker reports them as not checked (scan-worker.ts:124-125). Where the lookup runs is to confirm.",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A trusted, licensed advisory source with stated freshness, handed to the worker through the broker; ADR-113 section 7 leaves advisories out of the slice.",
+        "fallback": "The worker reports advisories as not checked (scan-worker.ts).",
+        "user_state": "Coverage on Code Security says dependency advisories were not checked; no finding claims a package is safe."
+      }
     },
     {
       "id": "uranus.audit-watch",
@@ -5502,7 +5508,13 @@
         "via": "a scheduled job over workspace-keyed findings (nv_code_scan_findings, db/migrations/039_code_scans.sql)"
       },
       "activation": "not active",
-      "rationale": "The watch needs no repository access (audit-watch.ts:18-21), but its input is the identity-keyed history. ADR-113 §7 rules out scheduled scans, and no authority grants monitoring yet (connection.rs STATIC_PURPOSES)."
+      "rationale": "The watch needs no repository access (audit-watch.ts:18-21), but its input is the identity-keyed history. ADR-113 §7 rules out scheduled scans, and no authority grants monitoring yet (connection.rs STATIC_PURPOSES).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "A per-asset grant to scan on a schedule; ADR-113 section 7 rules out scheduled scans.",
+        "fallback": "Scans run when the owner starts one.",
+        "user_state": "No schedule is offered; scan history shows when each scan ran."
+      }
     },
     {
       "id": "uranus.audit-history",
@@ -5669,7 +5681,13 @@
         "via": "not built; consent and an approval besides control"
       },
       "activation": "not active",
-      "rationale": "It sends traffic, with a found credential, to a service the workspace has not proven control of. asset.rs counts that as active assessment, which needs consent and an approval (asset.rs Purpose::ActiveAssessment); ADR-112 §7 leaves both unused. Which asset kind fits a third-party issuer is to confirm."
+      "rationale": "It sends traffic, with a found credential, to a service the workspace has not proven control of. asset.rs counts that as active assessment, which needs consent and an approval (asset.rs Purpose::ActiveAssessment); ADR-112 §7 leaves both unused. Which asset kind fits a third-party issuer is to confirm.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Consent and an approval for an active assessment of the credential's service, recorded by the plane, and isolated egress for the check.",
+        "fallback": "Static detection only, with the value masked.",
+        "user_state": "A credential finding says it was found in the source and was not tested."
+      }
     },
     {
       "id": "quasar.readability-probe",
@@ -5693,7 +5711,13 @@
         "via": "not built; an HTTPS or DNS proof of the project (to confirm), consent and an approval"
       },
       "activation": "not active",
-      "rationale": "It sends traffic to an external service, so it is a probe (asset.rs Action::Probe). A discovered or typed address grants nothing (the asset.rs module comment)."
+      "rationale": "It sends traffic to an external service, so it is a probe (asset.rs Action::Probe). A discovered or typed address grants nothing (the asset.rs module comment).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Consent and an approval for a probe of the external service (asset.rs Action::Probe), and isolated egress.",
+        "fallback": "No traffic is sent; the static finding stands alone.",
+        "user_state": "Exposure findings say the address was not contacted."
+      }
     },
     {
       "id": "quasar.finding-records",
@@ -6105,7 +6129,13 @@
         "via": "none in asset.rs v2, which names no write action; it would need a contract change, Contents: write and an approval (to confirm)"
       },
       "activation": "not active",
-      "rationale": "The ledger defers these routes; restore is refactored or deferred, never retired (§2). The App holds Contents: read only (ADR-112 §2)."
+      "rationale": "The ledger defers these routes; restore is refactored or deferred, never retired (§2). The App holds Contents: read only (ADR-112 §2).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Contents: write on the GitHub App and an owner-approved restore design; ADR-112 section 2 holds Contents: read only.",
+        "fallback": "Nothing is written to a repository.",
+        "user_state": "Restore is not offered anywhere in the workspace."
+      }
     },
     {
       "id": "corona.write-containment",
@@ -6124,7 +6154,13 @@
         "via": "decided with corona.restore-writes"
       },
       "activation": "not active",
-      "rationale": "It guards repository writes only (safety-guard.ts:3-17). With the generic writes retired, its remaining subject is the deferred restore. Records held is an operator hold to keep under the workspace (to confirm)."
+      "rationale": "It guards repository writes only (safety-guard.ts:3-17). With the generic writes retired, its remaining subject is the deferred restore. Records held is an operator hold to keep under the workspace (to confirm).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The restore writes it would guard (corona.restore-writes) must exist first.",
+        "fallback": "There are no writes to contain.",
+        "user_state": "Not shown; the workspace does not claim to protect direct GitHub operations."
+      }
     },
     {
       "id": "corona.access-surface",
@@ -6148,7 +6184,13 @@
         "via": "broker reads, only if the owner widens the App manifest"
       },
       "activation": "not active",
-      "rationale": "A useful exposure signal, but these reads need permissions beyond Contents and Metadata read (ADR-112 §2); which ones is to confirm. The risk function is pure and stays."
+      "rationale": "A useful exposure signal, but these reads need permissions beyond Contents and Metadata read (ADR-112 §2); which ones is to confirm. The risk function is pure and stays.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The GitHub App permission these reads need beyond Contents and Metadata read, named and granted by the owner.",
+        "fallback": "The risk function stays pure and unused.",
+        "user_state": "Not shown; repository access settings are not reported."
+      }
     },
     {
       "id": "parallax.site-check",
@@ -6174,7 +6216,13 @@
         "via": "not built: a DNS or HTTPS proof of the domain (asset.rs method_fits), consent and an approval"
       },
       "activation": "not active",
-      "rationale": "It sends traffic to the site, which asset.rs counts as active assessment, and a typed URL grants nothing (the asset.rs module comment). ADR-112 §7 and ADR-113 §7 leave websites and DNS or HTTPS proofs unbuilt."
+      "rationale": "It sends traffic to the site, which asset.rs counts as active assessment, and a typed URL grants nothing (the asset.rs module comment). ADR-112 §7 and ADR-113 §7 leave websites and DNS or HTTPS proofs unbuilt.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "A domain or application asset kind with a control-proof verifier, consent and an approval for active assessment, and an isolated lab egress with rate and scope enforcement.",
+        "fallback": "No traffic is sent to any site.",
+        "user_state": "Sites are not offered as assets; nothing claims a site was checked."
+      }
     },
     {
       "id": "parallax.rendered-audit",
@@ -6200,7 +6248,13 @@
         "via": "as parallax.site-check, and the deployment must enable the Chromium worker (parallax-routes.ts:86-90)"
       },
       "activation": "not active",
-      "rationale": "Same boundary as the site check."
+      "rationale": "Same boundary as the site check.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The same boundary as parallax.site-check.",
+        "fallback": "No page is rendered or fetched.",
+        "user_state": "Not offered."
+      }
     },
     {
       "id": "parallax.email-policy",
@@ -6224,7 +6278,13 @@
         "via": "public DNS only, no traffic to the host; still needs a domain asset and its proof (not built)"
       },
       "activation": "not active",
-      "rationale": "It asks a public resolver, not the site, so it fits monitoring rather than active assessment (to confirm)."
+      "rationale": "It asks a public resolver, not the site, so it fits monitoring rather than active assessment (to confirm).",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "Qualification as monitoring (a public resolver query, not traffic to the site) and a domain asset with control proof.",
+        "fallback": "No resolver is queried.",
+        "user_state": "Not offered."
+      }
     },
     {
       "id": "neural.graph",
@@ -6308,7 +6368,503 @@
         "via": "decided with Corona's snapshot and restore rows"
       },
       "activation": "not active",
-      "rationale": "It follows Corona's rows."
+      "rationale": "It follows Corona's rows.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The Corona writes it would trigger (corona.restore-writes).",
+        "fallback": "No action is taken from the graph.",
+        "user_state": "Not offered."
+      }
+    }
+  ],
+  "parityBasis": {
+    "recordedOn": "2026-12-17",
+    "note": "Interaction and information-presentation parity between the legacy screens and the Genesis workspace. legacy cites path:line and genesis path#text in this tree (a line until 23 December, by when eight pointed at other code); genesis is null when nothing is delivered. A row that is not delivered names a concrete missing authority, data, qualification or resource, a safe fallback and what the user is shown. A legacy screen is a reference, not a design to copy, and nothing here is activated.",
+    "statuses": {
+      "delivered": "The Genesis workspace carries the behaviour, with the proof named.",
+      "partial": "Part is carried; the rest waits on the prerequisite named.",
+      "deferred": "Nothing is carried yet; the prerequisite, fallback and user-facing state are named."
+    }
+  },
+  "parity": [
+    {
+      "id": "presentation.semantic-palette",
+      "kind": "presentation",
+      "area": "shared",
+      "behaviour": "Severity and state shown with a shape, a word and a tint, never colour alone.",
+      "legacy": "apps/web/src/styles/tokens.css:82",
+      "genesis": "apps/web/src/styles/workspace.css#/* -- Assets, Integrations and Code Security",
+      "status": "delivered",
+      "value": "Critical and serious findings stand out without relying on colour vision.",
+      "proof": "native/slice/vertical-slice.cjs runs axe on Findings, Reports and Overview"
+    },
+    {
+      "id": "presentation.finding-detail",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "One finding opened: kind of evidence, trace steps with roles, reach, blocker and check, CWE and OWASP, subject.",
+      "legacy": "apps/web/src/features/uranus/AuditFindings.tsx:332",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx#function Detail(",
+      "status": "delivered",
+      "value": "A reviewer sees why the engine reported the finding and what would confirm it.",
+      "proof": "test/standing-model.test.js; the slice opens a finding and reads its evidence"
+    },
+    {
+      "id": "presentation.posture",
+      "kind": "presentation",
+      "area": "shared",
+      "behaviour": "Open findings by severity across assets, with the number of assets scanned as the denominator; no score.",
+      "legacy": "apps/web/src/features/posture/SecurityPosture.tsx:322",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx#export function Posture(",
+      "status": "delivered",
+      "value": "The overview answers what needs attention and over how many assets.",
+      "proof": "test/standing-model.test.js (summarise); the slice reads the Overview posture"
+    },
+    {
+      "id": "presentation.coverage-by-class",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "Files in the tree and files released, per class, with the reason each ineligible file was left out.",
+      "legacy": "apps/web/src/features/uranus/AuditFindings.tsx:332",
+      "genesis": "apps/web/src/features/code-security/CodeSecurityPage.tsx#By class of file, as the scanner counts",
+      "status": "delivered",
+      "value": "Zero findings is never read as safe: what was not read is listed.",
+      "proof": "test/scan-model.test.js; native tests classes-0001 and classes-0002"
+    },
+    {
+      "id": "interaction.findings-filters",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "Filter findings by severity, status, asset and category, and search by text.",
+      "legacy": "apps/web/src/features/findings/FindingsInbox.tsx:214",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx#function FilterBar(",
+      "status": "delivered",
+      "value": "Large result sets stay usable.",
+      "proof": "test/standing-model.test.js (filters)"
+    },
+    {
+      "id": "interaction.triage",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "Accept a risk until a date, mark a false positive, or reopen, with a reason and history; append-only.",
+      "legacy": "apps/api/src/modules/uranus/domain/audit-triage.ts:195",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx#function Decide(",
+      "status": "delivered",
+      "value": "Decisions survive rescans and expire; they are keyed to the workspace member, not a GitHub login.",
+      "proof": "native tests decide-0001 to decide-0007; the slice records, retries and reads a decision"
+    },
+    {
+      "id": "interaction.exports",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "SARIF 2.1.0, CSV with formula cells neutralised, and evidence JSON: of the whole assessment (every scoped repository, its coverage and its findings) and of the findings shown.",
+      "legacy": "apps/web/src/features/uranus/audit-reports.ts:3",
+      "genesis": "apps/web/src/features/code-security/assessment-export.ts#function run(one: AssessedAsset",
+      "status": "partial",
+      "value": "Findings move into other tools without retyping.",
+      "proof": "test/assessment-export.test.js (toAssessmentJson, toAssessmentCsv, toAssessmentSarif); test/standing-model.test.js (toCsv); the e2e \"the assessment exports hold the same repositories, findings and counts\" in test/e2e/account-workspace.spec.js",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "The Markdown developer brief is not carried: its wording was written for the legacy audit shape and needs review against evidence v1 before reuse.",
+        "fallback": "SARIF, CSV and JSON carry every field the brief summarised.",
+        "user_state": "Reports offers the three formats it has, and no others."
+      }
+    },
+    {
+      "id": "interaction.sbom",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "Component inventory as CycloneDX 1.5 and SPDX 2.3.",
+      "legacy": "apps/web/src/features/uranus/audit-sbom.ts:3",
+      "genesis": "apps/web/src/features/code-security/DependenciesPage.tsx#function SbomDownload(",
+      "status": "partial",
+      "value": "Inventory for licence and supply-chain review.",
+      "proof": "native/apps/nv-control-plane/src/dependencies.rs unit test (the BOM equals test/fixtures/sbom/cyclonedx-1.5.json, validated against the CycloneDX 1.5 schema); native/apps/nv-control-plane/tests/assets_flow.rs (the BOM over HTTP after a succeeded scan); test/dependencies-model.test.js (isCycloneDx, sbomName)",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "SPDX 2.3 is not offered: the store parses no licence answer, so an SPDX document could not be qualified. CycloneDX 1.5 is generated by the plane from the stored inventory, its lookup statuses and the advisories the scan's own OSV answers named (ADR-114 §6).",
+        "fallback": "CycloneDX 1.5 carries the same components, versions, scopes and advisory references.",
+        "user_state": "Dependencies offers the CycloneDX bill of materials of the latest succeeded scan, and no SPDX; Reports says so and links there."
+      }
+    },
+    {
+      "id": "presentation.history",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "Each finding marked new, persisting or first scan against the previous scan, with first seen and occurrences; scans listed per asset.",
+      "legacy": "apps/web/src/features/uranus/AuditHistory.tsx:159",
+      "genesis": "apps/web/src/features/code-security/ScanHistoryPage.tsx#export function ScanHistoryPage(",
+      "status": "partial",
+      "value": "What changed since the last scan is visible.",
+      "proof": "native tests trend-0001 and trend-0002",
+      "prerequisite": {
+        "kind": "data",
+        "what": "Comparing two chosen scans needs a pair read the plane does not serve; the standing keeps the latest and previous scan only.",
+        "fallback": "Latest against previous.",
+        "user_state": "Findings show the trend against the previous scan only."
+      }
+    },
+    {
+      "id": "presentation.pulse-charts",
+      "kind": "presentation",
+      "area": "Pulsar",
+      "behaviour": "Charts of activity and findings over time.",
+      "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Trends at a glance.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A retained per-asset series of scan outcomes; migration 042 keeps the latest and previous scan only.",
+        "fallback": "The trend column per finding.",
+        "user_state": "No chart is drawn, so none can mislead."
+      }
+    },
+    {
+      "id": "interaction.exposure",
+      "kind": "interaction",
+      "area": "Quasar",
+      "behaviour": "Secrets and exposure findings with masked evidence and status.",
+      "legacy": "apps/web/src/features/exposure/exposure-view.ts:80",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx#function FilterBar(",
+      "status": "partial",
+      "value": "Leaked credentials are found in the code that was read.",
+      "proof": "Juice Shop benchmark: both embedded keys confirmed at the marked line (NX6 section 6)",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "Quasar detection in the worker needs its own pinned ruleset digest bound per finding by the plane, and deduplication with the Uranus secret rules by fingerprint.",
+        "fallback": "Uranus secret rules (SCR) run in every scan; the category filter shows them.",
+        "user_state": "Secret findings name Uranus as their engine."
+      }
+    },
+    {
+      "id": "presentation.neural-graph",
+      "kind": "presentation",
+      "area": "Neural",
+      "behaviour": "Relationship graph with filtering, selection and detail.",
+      "legacy": "apps/web/src/features/neural/NeuralPanels.tsx:22",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows how assets, findings and events relate.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A workspace-scoped relationship read model in the plane: asset, scan, finding and decision edges, each marked observed or inferred with its evidence.",
+        "fallback": "Findings grouped by asset.",
+        "user_state": "Neural is not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.governance",
+      "kind": "interaction",
+      "area": "Kepler",
+      "behaviour": "Policy simulation, baselines and approvals.",
+      "legacy": "apps/web/src/features/governance/GovernanceView.tsx:23",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows what a policy would decide before it is enforced.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Workspace membership beyond the single owner, so an approver can be independent of the requester.",
+        "fallback": "The plane's own fixed decisions, recorded in the asset audit.",
+        "user_state": "Governance is not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.safeguards",
+      "kind": "interaction",
+      "area": "Corona",
+      "behaviour": "Protected paths, signed snapshots and their comparison.",
+      "legacy": "apps/web/src/features/safeguards/safeguards-screen.ts:76",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows whether protected content changed.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "Signed snapshots keyed by asset (corona.snapshot-read is replace); none are taken on the asset path.",
+        "fallback": "Scans record the commit and tree they read.",
+        "user_state": "Not in the navigation; nothing claims protection."
+      }
+    },
+    {
+      "id": "interaction.site-assessment",
+      "kind": "interaction",
+      "area": "Parallax",
+      "behaviour": "Site and rendered-page checks.",
+      "legacy": "apps/web/src/features/parallax/RenderedAudit.tsx:59",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Configuration problems on a live site.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The parallax.site-check boundary: a domain asset with control proof, consent, an approval and isolated egress.",
+        "fallback": "No traffic is sent.",
+        "user_state": "Not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.reduced-motion",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "Motion stops when the reader asks for reduced motion.",
+      "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
+      "genesis": "apps/web/src/styles/workspace.css#@media (prefers-reduced-motion:no-preference){",
+      "status": "delivered",
+      "value": "Readers sensitive to motion can use the workspace.",
+      "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block and behind the product's own motion switch"
+    },
+    {
+      "id": "interaction.narrow-screens",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "No horizontal overflow at 390 and 320 CSS pixels.",
+      "legacy": "apps/web/src/styles/tokens.css:82",
+      "genesis": "native/slice/vertical-slice.cjs#for (const width of [390, 320])",
+      "status": "delivered",
+      "value": "Phones can read findings and decide on them.",
+      "proof": "the slice measures overflow at both widths on every page it shoots"
+    },
+    {
+      "id": "interaction.activity",
+      "kind": "interaction",
+      "area": "Pulsar",
+      "behaviour": "What happened in the workspace: connections, repositories, scans and decisions, newest first, each the reader's own, another member's or the service's, with what was refused.",
+      "legacy": "apps/api/src/modules/pulsar/http/activity-routes.ts:72",
+      "genesis": "apps/web/src/features/activity/ActivityPage.tsx#export function ActivityPage(",
+      "status": "delivered",
+      "value": "Answers what changed and who decided it.",
+      "proof": "native test activity_reads_the_newest_events_up_to_its_bound and the decisions scenario; test/activity-model.test.js; the slice reads the API and the page, and checks another workspace reads none of it"
+    }
+  ],
+  "currentBasis": {
+    "recordedOn": "2026-12-23",
+    "hostedCommit": "ca2e4f1ed98d4a3c4c935775f0b7c0b8b8a461f3",
+    "note": "The state on 23 December 2026, in the commit that holds this file. The rows above are the record of 14 to 17 December and stay as they were written: where one says that something is not built, not active or not offered, read its system's row here. implemented and tests cite this tree. ci names the jobs of ci.yml that run those tests; whether they passed on a commit is that commit's run, and is not said here. hosted is what the record shows of hostedCommit at migration 042, the last build that was live: it is suspended since 22 December, so nothing is served anywhere now. 'not shown' means no evidence that it worked there, and for whatever needs migration 043 or later that it could not have. A row is one capability, not a promise of the next milestone."
+  },
+  "current": [
+    {
+      "id": "current.uranus-scan",
+      "system": "Uranus",
+      "what": "A scan of one connected repository at a pinned commit, its history, findings, and SARIF, CSV and JSON reports.",
+      "implemented": "native/apps/nv-control-plane/src/scans.rs#async fn list_findings",
+      "tests": ["native/crates/nv-authority-pg/tests/scan_races.rs", "native/apps/nv-control-plane/tests/assets_flow.rs", "test/scan-worker.test.js", "test/assessment-export.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
+      "ci": ["verify", "browser", "native", "native-slice"],
+      "hosted": "shown at 042",
+      "state": "suspended with the service",
+      "switch": "NV_NATIVE_ASSETS_DATABASE_URL, with NV_NATIVE_ASSETS_SERVES holding repositories",
+      "record": "NX6_GENESIS.md 13.1, 13.9 and 15.2; migrations 039 to 041",
+      "missing": { "kind": "authority", "what": "This build on the real provider: the scan that failed in 13.1 has not been run again there on it", "owner": "repository owner", "gate": "G2, after a proven backup and approval of the migrations and the deployment" }
+    },
+    {
+      "id": "current.uranus-inventory",
+      "system": "Uranus",
+      "what": "Where each dependency comes from, read by the plane from the manifests, and a CycloneDX 1.5 document.",
+      "implemented": "native/apps/nv-control-plane/src/dependencies.rs#pub fn cyclonedx",
+      "tests": ["native/crates/nv-manifests/tests/golden.rs", "test/native-manifests.test.js", "test/dependencies-model.test.js", "native/crates/nv-authority-pg/tests/scan_races.rs", "test/e2e/account-workspace.spec.js"],
+      "ci": ["verify", "browser", "native"],
+      "hosted": "not shown",
+      "state": "never deployed",
+      "switch": "None of its own: it comes with repositories",
+      "record": "ADR-114; migrations 044, 047 and 051",
+      "missing": { "kind": "authority", "what": "Migrations 043 to 055 on the hosted database. SPDX is not offered", "owner": "repository owner", "gate": "G2" }
+    },
+    {
+      "id": "current.uranus-lookups",
+      "system": "Uranus",
+      "what": "Known advisories and maintenance facts for package names, from OSV, deps.dev, FIRST and CISA.",
+      "implemented": "native/apps/nv-control-plane/src/lookups.rs#NV_DEPENDENCY_LOOKUPS",
+      "tests": ["test/scan-lookups.test.js", "native/crates/nv-authority-pg/tests/scan_races.rs"],
+      "ci": ["verify", "native"],
+      "hosted": "not shown",
+      "state": "off until approved",
+      "switch": "NV_DEPENDENCY_LOOKUPS=1, and then each repository owner's consent",
+      "record": "ADR-114; migrations 044, 046, 047 and 051",
+      "missing": { "kind": "authority", "what": "Approval to send package names out. Every test answers from a recording: no real lookup was made", "owner": "repository owner", "gate": "NX6_GENESIS.md 15.10, decision 3" }
+    },
+    {
+      "id": "current.quasar-credentials",
+      "system": "Quasar",
+      "what": "Every text of a scan searched for committed credentials, each one finding under a name keyed for that repository. In a test file one is a lead to validate, held at serious.",
+      "implemented": "apps/api/src/modules/uranus/application/scan-exposure.ts#export function exposurePass",
+      "tests": ["test/scan-exposure.test.js", "native/crates/nv-authority-pg/tests/scan_races.rs", "test/genesis-host.test.js"],
+      "ci": ["verify", "native"],
+      "hosted": "not shown",
+      "state": "off until approved",
+      "switch": "NV_SCAN_SECRET_KEY_FILE, for the plane alone",
+      "record": "ADR-120; NX6_GENESIS.md 15.2 and 16.1",
+      "missing": { "kind": "authority", "what": "A key with a copy kept offline, and the owner's approval. Commit history and archives inside archives are not searched", "owner": "repository owner", "gate": "NX6_GENESIS.md 15.10, decision 2" }
+    },
+    {
+      "id": "current.pulsar-events",
+      "system": "Pulsar",
+      "what": "One signed webhook for the App, whose events only ever narrow authority, and the workspace's activity.",
+      "implemented": "native/apps/nv-control-plane/src/assets.rs#async fn webhook(",
+      "tests": ["native/apps/nv-control-plane/tests/assets_flow.rs", "native/crates/nv-authority-pg/tests/assets.rs", "test/activity-model.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
+      "ci": ["verify", "browser", "native", "native-slice"],
+      "hosted": "not known",
+      "state": "suspended with the service",
+      "switch": "None of its own: it comes with repositories",
+      "record": "NX6_GENESIS.md 16.3: the live build logged no line for a delivery, so whether one arrived is not known",
+      "missing": { "kind": "authority", "what": "A delivery seen on the deployed build. Pushes and pull requests need a wider subscription of the App", "owner": "repository owner", "gate": "G2" }
+    },
+    {
+      "id": "current.kepler-decisions",
+      "system": "Kepler",
+      "what": "Decisions on findings, kept in order and lapsing, and the day each open finding is due. No model takes part.",
+      "implemented": "native/crates/nv-authority-pg/src/findings.rs#pub async fn decide_finding(",
+      "tests": ["native/crates/nv-authority-pg/tests/assets.rs", "test/standing-model.test.js", "test/code-audit-policy.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
+      "ci": ["verify", "browser", "native", "native-slice"],
+      "hosted": "not shown",
+      "state": "suspended with the service",
+      "switch": "None of its own: it comes with repositories",
+      "record": "Migration 042 and NX6_GENESIS.md 13.4. The live build could record a decision; its log from 17 December on shows none taken",
+      "missing": { "kind": "authority", "what": "Its use on the deployed build. Policies with a life of their own, two-person approval and signed exports need a second member and rows not keyed by a GitHub session", "owner": "repository owner", "gate": "G2; the rest is NX-7" }
+    },
+    {
+      "id": "current.parallax-sites",
+      "system": "Parallax",
+      "what": "Domains and sites without GitHub: register, prove by DNS or HTTPS, approve a policy, observe, renew on a schedule, stop.",
+      "implemented": "native/apps/nv-control-plane/src/sites.rs#async fn observe(",
+      "tests": ["native/crates/nv-authority-pg/tests/sites.rs", "native/crates/nv-authority-pg/tests/site_races.rs", "native/apps/nv-control-plane/tests/sites_flow.rs", "test/sites-model.test.js", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
+      "ci": ["verify", "browser", "native", "native-slice"],
+      "hosted": "not shown",
+      "state": "off until approved",
+      "switch": "NV_SITE_PROBE. Without it a deployment registers names and reads nothing",
+      "record": "ADR-118, ADR-121, ADR-122; migrations 048, 050 and 055; NX6_GENESIS.md 16.1",
+      "missing": { "kind": "authority", "what": "One controlled name, its dates and limits. Everything shown so far was on loopback", "owner": "repository owner", "gate": "G3, NX6_GENESIS.md 15.10, decision 3" }
+    },
+    {
+      "id": "current.parallax-prober",
+      "system": "Parallax",
+      "what": "The program that would read public names, apart from the plane and under kernel rules of its own.",
+      "implemented": "native/apps/nv-site-probe/src/main.rs#fn main()",
+      "tests": ["test/site-probe-namespace.test.js", "native/apps/nv-control-plane/tests/site_probe.rs", "test/vps-deployment.test.js"],
+      "ci": ["verify", "native"],
+      "hosted": "not shown",
+      "state": "off until approved",
+      "switch": "NV_SITE_PROBE=public, with an approval file only root may write. No image holds the program",
+      "record": "ADR-121; NX6_GENESIS.md 16.1. CI builds it and runs it under its rules since 23 December",
+      "missing": { "kind": "authority", "what": "The same approval, and a host with a firewall of its own. The host does not yet check that the kernel rules are in place before it starts the program", "owner": "repository owner", "gate": "G3, after decision 5" }
+    },
+    {
+      "id": "current.corona-operations",
+      "system": "Corona",
+      "what": "Our own database: an encrypted backup, its check, and a restore into another database. Not restoration for a customer.",
+      "implemented": "scripts/alpha-db.js#async function restoreCommand(",
+      "tests": ["test/integration/database-restore.js", "test/integration/recovery-rehearsal.js", "test/alpha-db-cli.test.js", "test/runbook-contract.test.js"],
+      "ci": ["verify", "integration"],
+      "hosted": "not shown",
+      "state": "operator tool",
+      "switch": "An operator runs it: runbooks 06 and 07",
+      "record": "NX6_GENESIS.md 15.5 and 16.4. CI runs the rehearsal without the earlier release, which is run here",
+      "missing": { "kind": "authority", "what": "This tool itself against the hosted database. The owner's backup and restore of 23 December were made with other tools", "owner": "repository owner", "gate": "G5, NX6_GENESIS.md 16.11" }
+    },
+    {
+      "id": "current.corona-customer-restore",
+      "system": "Corona",
+      "what": "Resetting, reverting or restoring a customer's repository.",
+      "implemented": "apps/api/src/composition/withdrawn-capabilities.ts#'recovery.write'",
+      "tests": ["test/withdrawn-capabilities.test.js", "test/account-route-policy.test.js"],
+      "ci": ["verify"],
+      "hosted": "not shown",
+      "state": "withdrawn",
+      "switch": "None. The tests hold the refusal",
+      "record": "The defer rows of Corona above. The workspace says in words what going back would change, and offers to do nothing (apps/web/src/features/code-security/changes-model.ts, previewLines)",
+      "missing": { "kind": "authority", "what": "Write access for the App, a design with consent and approval, and a write action in asset.rs. The read-only App is deliberate", "owner": "repository owner", "gate": "A decision of its own after NX-7 begins" }
+    },
+    {
+      "id": "current.neural-views",
+      "system": "Neural",
+      "what": "Two maps of the records, for Code Security and for Security Assessments, each also a list and a timeline.",
+      "implemented": "apps/web/src/features/neural/NeuralPage.tsx#export function NeuralPage(",
+      "tests": ["test/relationships-model.test.js", "test/assessment-graph.test.js", "test/workspace-graph.test.js", "native/crates/nv-authority-pg/tests/relationships_assemble.rs", "test/e2e/account-workspace.spec.js", "native/slice/vertical-slice.cjs"],
+      "ci": ["verify", "browser", "native", "native-slice"],
+      "hosted": "not shown",
+      "state": "never deployed",
+      "switch": "None of its own: each comes with its half of the assets",
+      "record": "ADR-116, ADR-119. hostedCommit has only the page's name, not the views",
+      "missing": { "kind": "authority", "what": "The deployed build, on the owner's phone. Relations between repositories, or from a site to one, are left out by design", "owner": "repository owner", "gate": "G4" }
+    },
+    {
+      "id": "current.recall",
+      "system": "Recall",
+      "what": "Which earlier results a change makes doubtful. A pure function on synthetic cases, connected to nothing.",
+      "implemented": "apps/api/src/modules/posture/domain/assurance-recall.ts#export function recallClaim(",
+      "tests": ["test/assurance-recall.test.js"],
+      "ci": ["verify"],
+      "hosted": "not shown",
+      "state": "research only",
+      "switch": "None: no route, table or page uses it",
+      "record": "NX6_GENESIS.md section 7, and NX7_HANDOFF.md for the Node.js incident as its first real scenario",
+      "missing": { "kind": "data", "what": "Real events, kept, and a judge that does not share the function's own rules", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-triggers",
+      "system": "Uranus",
+      "what": "Scans started by a schedule or a push, and a continuous watch for new advisories.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "ADR-113, section 8. Our own stack is another matter: docs/operations/SELF_AUDIT.md",
+      "missing": { "kind": "authority", "what": "A purpose for monitoring a repository: a grant covers an inventory and a scan that was asked for", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-secret-depth",
+      "system": "Quasar",
+      "what": "Credentials in commit history and in archives inside archives.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "ADR-120, Limits. Not built for a connected repository; the GitHub-session path has a search of history (quasar.history-scan above)",
+      "missing": { "kind": "qualification", "what": "A broker read for history, and bounds on time and on what an archive unpacks to", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-correlation",
+      "system": "Pulsar",
+      "what": "Events related to one another, and an incident played back.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "NX0_RECONCILIATION.md 12.6, item 2: the App subscribes to repository events alone",
+      "missing": { "kind": "data", "what": "Events with an order and an identity, kept long enough. What was lacking for our own incident is in NX6_GENESIS.md 16.3", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-policy-lifecycle",
+      "system": "Kepler",
+      "what": "Policies approved by a second person, signed evidence exports and outbound webhooks.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "Not in the workspace. What the GitHub-session pages have is keyed by that session and stays there",
+      "missing": { "kind": "authority", "what": "A workspace with more than one member, and rows keyed by the workspace", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-snapshots",
+      "system": "Corona",
+      "what": "Signed read-only snapshots, emergency manifests, and a preview of a recovery from one.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "None is taken on the path of a connected asset",
+      "missing": { "kind": "data", "what": "Snapshots: what to keep, for how long, and under whose key", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-provider-surface",
+      "system": "Corona",
+      "what": "Who has access at the provider, installations owned by an organization, and providers other than GitHub.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "ADR-117: one contract, with a synthetic second provider in the tests. Not built for a connected repository; the GitHub-session path has the access surface (corona.access-surface above)",
+      "missing": { "kind": "authority", "what": "More read permissions, and a proof of the person's role in the organization", "owner": "repository owner", "gate": "NX-7" }
+    },
+    {
+      "id": "current.deferred-active-assessment",
+      "system": "Parallax",
+      "what": "Checks of a rendered application, an API or infrastructure, and any act that contains or restores.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "ADR-118: a site's checks are passive. Not built for a registered site; the GitHub-session path has a rendered audit (parallax.rendered-audit above)",
+      "missing": { "kind": "authority", "what": "Consent and an approval for one target, and somewhere isolated to run it", "owner": "repository owner", "gate": "After NX-7's boundary for execution" }
+    },
+    {
+      "id": "current.obligations-before-customers",
+      "system": "Kepler",
+      "what": "What has to hold before a customer's data is here: retention and erasure, a production issuer with a second factor, ending every session at once, channel binding to the database, limits on a sign-in's body, and an organization's own rules.",
+      "implemented": null, "tests": [], "ci": [], "hosted": "not shown", "state": "not built",
+      "record": "The obligations above keep their status. A1-V1 stays unverified (NX0_RECONCILIATION.md 11.7, note of 23 December). None is closed by a finding of NX-6 that resembles it",
+      "missing": { "kind": "qualification", "what": "Each obligation's own evidence", "owner": "repository owner", "gate": "Before customers, whichever milestone that is" }
     }
   ]
 }

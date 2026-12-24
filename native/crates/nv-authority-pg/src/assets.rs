@@ -14,13 +14,18 @@
 //! provider first and hands this store what it said.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use nv_authority::connection::{ConnectionState, GrantRow, Revoke, proof_fresh};
 use nv_authority::session::Instant;
+use nv_authority::site::{self, MAX_DAILY_READS_OF_ALL};
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgRow};
+use tokio::sync::watch;
 
 use crate::role::{RoleProfile, TableGrant, Write};
+use crate::scans::{QueueSeen, standing};
+use crate::schema::{self, Gate};
 use crate::{Custody, Limits, StoreError, classify, pool, verify};
 
 const READ: &[Write] = &[];
@@ -101,8 +106,104 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT_UPDATE,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_finding_decisions",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_inventories",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_components",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_dependency_consents",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_dependency_lookup_cache",
+            // DELETE: stale answers are evicted as answers are kept (044).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_lookups",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_finding_advisories",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_manifests",
+            // DELETE: what manifests stated to an attempt that is over (051).
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
+        // A workspace's sites, their challenges, monitoring policies and
+        // observations (048, sites.rs). DELETE: what is past its retention.
+        TableGrant {
+            table: "nv_asset_sites",
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_challenges",
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_policies",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_observations",
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            // Read only: an operator's stop of site reads (055) is no process's to lift.
+            table: "nv_asset_site_suspensions",
+            writes: READ,
+            row_security: true,
+        },
+        TableGrant {
+            // Read only: the record every write holds the schema to (`schema.rs`).
+            table: "nv_schema_migrations",
+            writes: READ,
+            row_security: false,
+        },
     ],
 };
+
+/// What a transaction may do, and so what it is held to first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Writes, once the schema is found to be this build's (`schema.rs`): it
+    /// holds the migration runner off until it ends.
+    Write(Gate),
+    /// Reads only, in one snapshot, whatever the schema. A plane whose schema
+    /// moved is stopped by its next write or its own watch, not by its reads.
+    Read,
+}
+
+impl Mode {
+    const fn begin(self) -> &'static str {
+        match self {
+            Self::Write(_) => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::Read => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        }
+    }
+}
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -139,6 +240,14 @@ pub enum Refused {
     KeyReused,
     /// The authority a scan was admitted under is no longer the asset's.
     AuthorityChanged,
+    /// The workspace has as many scans queued or running as it may
+    /// ([`crate::scans::LIVE_SCANS_PER_WORKSPACE`]).
+    QueueFull,
+    /// A date outside what the decision allows: an accepted risk lapses on a
+    /// day after today and within a year.
+    OutOfRange,
+    /// A site operation the site's own rules refuse (`nv_authority::site`).
+    Site(site::Refusal),
 }
 
 impl Refused {
@@ -146,6 +255,7 @@ impl Refused {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotOwner => "not_owner",
+            Self::OutOfRange => "out_of_range",
             Self::Unknown => "unknown",
             Self::ClaimedElsewhere => "claimed_elsewhere",
             Self::FlowInvalid => "flow_invalid",
@@ -155,6 +265,8 @@ impl Refused {
             Self::Changed => "connection_changed",
             Self::KeyReused => "idempotency_key_reused",
             Self::AuthorityChanged => "authority_changed",
+            Self::QueueFull => "scan_queue_full",
+            Self::Site(refusal) => refusal.reason(),
         }
     }
 }
@@ -321,6 +433,12 @@ pub struct AssetStore {
     options: PgConnectOptions,
     schema: String,
     limits: Limits,
+    /// Set once a write finds the schema is not this build's.
+    moved: Arc<watch::Sender<bool>>,
+    /// What the last claim of a scan found, in this process alone.
+    pub(crate) queue: Arc<Mutex<QueueSeen>>,
+    /// The most reads of sites in a day, for everyone.
+    pub(crate) site_reads: i64,
 }
 
 impl AssetStore {
@@ -340,7 +458,21 @@ impl AssetStore {
             options,
             schema: schema.to_owned(),
             limits,
+            moved: Arc::new(watch::Sender::new(false)),
+            queue: Arc::default(),
+            site_reads: MAX_DAILY_READS_OF_ALL,
         })
+    }
+
+    /// The same store, which admits at most `daily` reads of sites in a day:
+    /// what an operator's approval allows, asked before a read is counted and
+    /// not found out from the prober's refusal of one that was.
+    #[must_use]
+    pub fn reading_at_most(self, daily: u32) -> Self {
+        Self {
+            site_reads: self.site_reads.min(daily.into()),
+            ..self
+        }
     }
 
     /// Whether the role holds exactly [`ASSET_WRITER`].
@@ -352,8 +484,58 @@ impl AssetStore {
         verify(&self.options, &ASSET_WRITER, &self.schema).await
     }
 
-    /// Runs `work` in one transaction for `scope`, under the store's bounds.
+    /// Whether the database holds exactly the migrations this build was made
+    /// with ([`crate::schema::SCHEMA_DIGEST`]), with none running.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Migrating`], [`StoreError::Schema`] or
+    /// [`StoreError::SchemaRecord`]; any other [`StoreError`] when it could
+    /// not be read.
+    pub async fn verify_schema(&self) -> Result<(), StoreError> {
+        self.transact(Scope::System, |_| Box::pin(async { Ok(Ok(())) }))
+            .await?
+            .map_err(|_| StoreError::Unavailable)
+    }
+
+    /// Whether a write has found that the schema is not this build's: the
+    /// plane is then to stop, and not start again on it.
+    #[must_use]
+    pub fn schema_moved(&self) -> watch::Receiver<bool> {
+        self.moved.subscribe()
+    }
+
+    /// Runs `work` in one transaction for `scope`, under the store's bounds,
+    /// once the schema is found to be this build's; while a migration runs it
+    /// is refused at once. An owner's is held to the owner's standing again
+    /// before it commits.
     pub(crate) async fn transact<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
+    where
+        F: for<'c> FnOnce(
+            &'c mut sqlx::PgConnection,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
+        >,
+    {
+        self.transact_as(Mode::Write(Gate::Refuse), scope, work)
+            .await
+    }
+
+    /// [`Self::transact`], read only and in one snapshot: every statement of
+    /// `work` reads what its first read, so a write that commits meanwhile is
+    /// in all of its answer or in none of it.
+    pub(crate) async fn snapshot<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
+    where
+        F: for<'c> FnOnce(
+            &'c mut sqlx::PgConnection,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
+        >,
+    {
+        self.transact_as(Mode::Read, scope, work).await
+    }
+
+    async fn transact_as<T, F>(&self, mode: Mode, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(
             &'c mut sqlx::PgConnection,
@@ -367,15 +549,49 @@ impl AssetStore {
                 settled: false,
             };
             let connection: &mut sqlx::PgConnection = &mut custody.connection;
-            let result = async {
-                sqlx::raw_sql("BEGIN ISOLATION LEVEL READ COMMITTED")
+            let problem = async {
+                sqlx::raw_sql(mode.begin())
                     .execute(&mut *connection)
                     .await?;
+                let problem = match mode {
+                    Mode::Write(gate) => schema::problem(connection, gate).await?,
+                    Mode::Read => None,
+                };
+                if problem.is_some() {
+                    sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
+                }
+                Ok(problem)
+            }
+            .await
+            .map_err(|e: sqlx::Error| classify(&e))?;
+            if let Some(problem) = problem {
+                custody.settle();
+                if problem != StoreError::Migrating {
+                    self.moved.send_replace(true);
+                }
+                return Err(problem);
+            }
+            let result = async {
                 if let Some(refused) = Self::enter(connection, scope).await? {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));
                 }
-                let answer = work(connection).await?;
+                let mut answer = work(connection).await?;
+                // An owner's change commits only while the principal is still
+                // the owner: `enter` read that before any wait of `work`'s.
+                // Read last, after every insert that refers to the principal:
+                // a status change holds the principal's row while it waits
+                // for this lock (040), so an insert after it would deadlock.
+                if let Scope::Owner {
+                    principal,
+                    workspace,
+                } = scope
+                    && mode != Mode::Read
+                    && answer.is_ok()
+                    && standing(connection, workspace, principal).await?.as_deref() != Some("owner")
+                {
+                    answer = Err(Refused::NotOwner);
+                }
                 let end = if answer.is_ok() { "COMMIT" } else { "ROLLBACK" };
                 sqlx::raw_sql(end).execute(&mut *connection).await?;
                 Ok(answer)
@@ -630,7 +846,7 @@ impl AssetStore {
                 // connect) or made or ended since refuses it, and records nothing.
                 if existing.as_ref().map(|(_, _, revision)| *revision) != expected {
                     audit(c, Some(&w), "connect", "deny", Refused::Changed.reason(), &k, Some(&p), existing.as_ref().map(|(id, _, _)| id.as_str()), None).await?;
-                    return Ok(Err(Refused::Changed));
+                    return Ok(Ok(Err(Refused::Changed)));
                 }
                 let mut seen = seen;
                 let connection = if let Some((id, account, _)) = existing {
@@ -669,13 +885,15 @@ impl AssetStore {
                         Err(error) => return Err(error),
                     }
                 };
-                observe(c, &w, &connection, &i, &seen).await?;
+                observe(c, &w, &connection, &i, &seen, &k).await?;
                 let decision = if seen.state == ConnectionState::Verified { "allow" } else { "deny" };
                 audit(c, Some(&w), "connect", decision, seen.reason, &k, Some(&p), Some(&connection), None).await?;
-                Ok(Ok(connection))
+                Ok(Ok(Ok(connection)))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// The connection, for the control plane to verify it again.
@@ -797,9 +1015,9 @@ impl AssetStore {
                         None,
                     )
                     .await?;
-                    return Ok(Err(Refused::Changed));
+                    return Ok(Ok(Err(Refused::Changed)));
                 }
-                observe(c, &workspace, &id, &i, &seen).await?;
+                observe(c, &workspace, &id, &i, &seen, &k).await?;
                 let decision = if seen.state == ConnectionState::Verified {
                     "allow"
                 } else {
@@ -817,10 +1035,12 @@ impl AssetStore {
                     None,
                 )
                 .await?;
-                Ok(Ok(()))
+                Ok(Ok(Ok(())))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// What the workspace holds.
@@ -830,7 +1050,7 @@ impl AssetStore {
     /// Any [`StoreError`].
     pub async fn overview(&self, principal: &str, workspace: &str) -> Outcome<Overview> {
         let w = workspace.to_owned();
-        self.transact(Scope::Owner { principal, workspace }, move |c| {
+        self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let now = Instant::from_micros(sqlx::query_scalar::<_, i64>("SELECT (extract(epoch FROM now()) * 1000000)::int8").fetch_one(&mut *c).await?);
                 let mut connections = Vec::new();
@@ -928,7 +1148,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 if let Some(live) = row.try_get::<Option<String>, _>("live")? {
-                    return Ok(Ok(live));
+                    return Ok(Ok(Ok(live)));
                 }
                 let now = Instant::from_micros(row.try_get("now_micros")?);
                 let connection: String = row.try_get("connection_id")?;
@@ -943,7 +1163,7 @@ impl AssetStore {
                 };
                 if let Some(refused) = refusal {
                     audit(c, Some(&w), "select", "deny", refused.reason(), &k, Some(&p), Some(&connection), Some(&a)).await?;
-                    return Ok(Err(refused));
+                    return Ok(Ok(Err(refused)));
                 }
                 let authority: String = sqlx::query_scalar(
                     "INSERT INTO nv_asset_grants(authority_id, workspace_id, asset_id, version, canonical_target, basis, proof_method, proof_issuer,
@@ -963,10 +1183,12 @@ impl AssetStore {
                 .fetch_one(&mut *c)
                 .await?;
                 audit(c, Some(&w), "select", "allow", "granted", &k, Some(&p), Some(&connection), Some(&a)).await?;
-                Ok(Ok(authority))
+                Ok(Ok(Ok(authority)))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// Ends the owner's authority over a repository.
@@ -1127,7 +1349,10 @@ impl AssetStore {
 
     /// Applies a verified provider event once: the delivery is recorded (a
     /// second delivery of the same id changes nothing), and its effect lands
-    /// on the connection that holds the installation.
+    /// on the connection that holds the installation. It waits for a migration
+    /// to end, within the store's bound on a lock, where other writes are
+    /// refused: the provider does not deliver a refused event again by itself,
+    /// and an event only ever narrows an authority.
     ///
     /// # Errors
     ///
@@ -1156,7 +1381,7 @@ impl AssetStore {
             .map(as_i64)
             .transpose()
             .map_err(|_| StoreError::Configuration)?;
-        self.transact(Scope::System, move |c| {
+        self.transact_as(Mode::Write(Gate::Wait), Scope::System, move |c| {
             Box::pin(async move {
                 let target = match installation {
                     Some(id) => sqlx::query(
@@ -1214,7 +1439,7 @@ impl AssetStore {
                         .execute(&mut *c)
                         .await?;
                 }
-                revoke(c, &connection, &effect.revoke, "provider_removed").await?;
+                revoke_for_provider(c, &workspace, &connection, &effect.revoke, "webhook", &correlation_id).await?;
                 let reason = effect.state.map_or(if effect.reverify { "reverify" } else { "recorded" }, |(_, reason)| reason);
                 audit(c, Some(&workspace), "webhook", "record", reason, &correlation_id, None, Some(&connection), None).await?;
                 Ok(Ok(EventOutcome::Applied { connection_id: connection, workspace_id: workspace, reverify: effect.reverify }))
@@ -1348,6 +1573,7 @@ async fn observe(
     connection: &str,
     issuer: &str,
     seen: &Observation,
+    correlation: &str,
 ) -> Result<(), sqlx::Error> {
     let verified = seen.state == ConnectionState::Verified;
     let row = sqlx::query(
@@ -1433,11 +1659,13 @@ async fn observe(
             .filter_map(|id| u64::try_from(id).ok())
             .collect();
         if !gone.is_empty() {
-            revoke(
+            revoke_for_provider(
                 c,
+                workspace,
                 connection,
                 &Revoke::Repositories(gone),
-                "provider_removed",
+                "verify",
+                correlation,
             )
             .await?;
         }
@@ -1456,15 +1684,16 @@ async fn observe(
     Ok(())
 }
 
-/// Ends the live authorities `which` names under a connection.
+/// Ends the live authorities `which` names under a connection, and says whose:
+/// the repositories that had one.
 async fn revoke(
     c: &mut sqlx::PgConnection,
     connection: &str,
     which: &Revoke,
     reason: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     let ids: Option<Vec<i64>> = match which {
-        Revoke::Nothing => return Ok(()),
+        Revoke::Nothing => return Ok(Vec::new()),
         Revoke::Every => None,
         Revoke::Repositories(ids) => {
             Some(ids.iter().map(|id| as_i64(*id)).collect::<Result<_, _>>()?)
@@ -1480,20 +1709,52 @@ async fn revoke(
         .execute(&mut *c)
         .await?;
     }
-    sqlx::query(
+    sqlx::query_scalar(
         "UPDATE nv_asset_grants g SET state = 'revoked', revoked_at = now(), revoked_reason = $3
            FROM nv_asset_repositories r
           WHERE g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
-            AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))",
+            AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))
+      RETURNING g.asset_id::text",
     )
     .bind(connection)
     .bind(ids)
     .bind(reason)
-    .execute(&mut *c)
-    .await?;
+    .fetch_all(&mut *c)
+    .await
+}
+
+/// Ends what GitHub took away, as [`revoke`] does, with a decision for each
+/// repository that could be scanned until then: the connection's own record
+/// names none of them.
+async fn revoke_for_provider(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    connection: &str,
+    which: &Revoke,
+    stage: &str,
+    correlation: &str,
+) -> Result<(), sqlx::Error> {
+    const REASON: &str = "provider_removed";
+    for asset in revoke(c, connection, which, REASON).await? {
+        audit(
+            c,
+            Some(workspace),
+            stage,
+            "record",
+            REASON,
+            correlation,
+            None,
+            Some(connection),
+            Some(&asset),
+        )
+        .await?;
+    }
     Ok(())
 }
 
+/// Writes one decision. Its instant is the clock's as it is written, not the
+/// transaction's start: decisions of one transaction read back in order, and
+/// one that waited for a lock is not dated before what it waited for.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn audit(
     c: &mut sqlx::PgConnection,
@@ -1507,8 +1768,8 @@ pub(crate) async fn audit(
     asset: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, connection_id, asset_id)
-         VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, actor_principal_id, connection_id, asset_id)
+         VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid)",
     )
     .bind(workspace)
     .bind(stage)

@@ -29,6 +29,8 @@ type DecisionInput = Parameters<GovernanceStore['evaluateAndAppendPolicyDecision
 
 export interface GovernanceHostDeps {
   readonly databaseConfigured: boolean;
+  /* Whether due webhook deliveries are claimed and sent: not where accounts sign in, whose workspace can neither see nor stop one. */
+  readonly deliversWebhooks: boolean;
   readonly ready: () => Promise<boolean>;
   readonly pool: () => unknown;
   readonly auditSecret: string;
@@ -51,7 +53,7 @@ export function createGovernanceHost(deps: GovernanceHostDeps) {
     if (!store) {
       store = new GovernanceStore(deps.pool(), { secret: deps.auditSecret });
       service = createGovernanceApiService({ store });
-      worker = startWebhookWorker({
+      if (deps.deliversWebhooks) worker = startWebhookWorker({
         store,
         masterSecret: deps.auditSecret,
         onError(error) {

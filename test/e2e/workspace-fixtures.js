@@ -1,0 +1,397 @@
+// @ts-check
+'use strict';
+
+/*
+ * A populated workspace, synthetic from end to end, for the workspace shell's browser tests and its screenshots:
+ * one verified GitHub connection, five repositories of which four are selected, a finished scan with complete
+ * coverage, a finished scan that read only part of its repository followed by one that ran out of attempts, a scan
+ * GitHub could not serve after one that was cancelled, a scan waiting to retry after its worker stopped answering after
+ * one stopped before it started, findings in every severity, verdict and status, and the plane's activity. Every answer is in the form the native control plane writes it, so the
+ * page's own readers (assets-model, scan-model, standing-model, activity-model) accept it. No name, id or
+ * installation here is a real one.
+ */
+
+const OWNER = 'octo-owner';
+const CONNECTION = '0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
+const id = n => `5a1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const scan = n => `9c1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const COMMIT = {
+  payments: '3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70', website: 'b71e04d9a2c6f8e135a7c9d0e2f4b6a8c1d3e5f7', mobile: '0c4d6e8fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9',
+  infra: 'd2e4f6a8b0c1d3e5f7a9b1c3d5e7f9a0b2c4d6e8'
+};
+const RULESET = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
+
+const REPOSITORIES = [
+  { assetId: id(1), fullName: `${OWNER}/payments-api`, defaultBranch: 'main', private: true, selected: true },
+  { assetId: id(2), fullName: `${OWNER}/website`, defaultBranch: 'main', private: false, selected: true },
+  { assetId: id(3), fullName: `${OWNER}/mobile-app`, defaultBranch: 'develop', private: true, selected: true },
+  { assetId: id(4), fullName: `${OWNER}/infra`, defaultBranch: 'main', private: true, selected: true },
+  { assetId: id(5), fullName: `${OWNER}/docs`, defaultBranch: 'main', private: false, selected: false }
+].map(one => ({ ...one, connectionId: CONNECTION, presence: 'listed', authorityId: null }));
+
+const OVERVIEW = {
+  provider: { name: 'github', app: 'nebulavisory-fixture-app' },
+  connections: [{
+    connectionId: CONNECTION, provider: 'github', installationId: 4100001, accountLogin: OWNER, accountKind: 'User', repositorySelection: 'selected',
+    state: 'verified', reason: 'verified', verifiedAt: '2026-12-20T08:12:00Z', proofFresh: true
+  }],
+  repositories: REPOSITORIES
+};
+
+const EMPTY_OVERVIEW = { provider: { name: 'github', app: 'nebulavisory-fixture-app' }, connections: [], repositories: [] };
+
+/* The plane's time when it answered: what a running scan's times are measured against. */
+const OBSERVED = '2026-12-20T09:45:00Z';
+/* A scan as the plane lists it (ScanView): attempts, the stage it is at and when, and where an attempt that did not succeed stopped. */
+const view = (n, repo, commit, over) => ({
+  scanId: scan(n), assetId: repo.assetId, fullName: repo.fullName, commit, findingCount: null, finishedAt: null, startedAt: null, listedAt: null,
+  attempts: 1, maxAttempts: 3, stage: 'finished', progress: null, lastProgressAt: null, failedStage: null, retryAt: null, lapsedAt: null, observedAt: OBSERVED, ...over,
+  stageAt: over.stageAt ?? over.finishedAt ?? null
+});
+const SCANS = {
+  [id(1)]: [
+    view(11, { assetId: id(1), fullName: `${OWNER}/payments-api` }, COMMIT.payments, { state: 'succeeded', reason: 'published', requestedAt: '2026-12-20T09:40:00Z',
+      startedAt: '2026-12-20T09:40:04Z', listedAt: '2026-12-20T09:40:06Z', finishedAt: '2026-12-20T09:41:12Z', findingCount: 6 }),
+    view(10, { assetId: id(1), fullName: `${OWNER}/payments-api` }, '7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70', { state: 'succeeded', reason: 'published',
+      requestedAt: '2026-12-18T16:05:00Z', startedAt: '2026-12-18T16:05:03Z', listedAt: '2026-12-18T16:05:05Z', finishedAt: '2026-12-18T16:06:02Z', findingCount: 4 })
+  ],
+  [id(2)]: [
+    /* Out of attempts: each of three stopped answering while the code was analysed. The partial result before it still stands. */
+    view(22, { assetId: id(2), fullName: `${OWNER}/website` }, COMMIT.website, { state: 'failed', reason: 'attempts_spent', requestedAt: '2026-12-20T09:28:00Z',
+      startedAt: '2026-12-20T09:28:05Z', listedAt: '2026-12-20T09:28:09Z', finishedAt: '2026-12-20T09:44:02Z', attempts: 3, failedStage: 'analysing' }),
+    view(21, { assetId: id(2), fullName: `${OWNER}/website` }, COMMIT.website, { state: 'succeeded', reason: 'published', requestedAt: '2026-12-20T09:20:00Z',
+      startedAt: '2026-12-20T09:20:02Z', listedAt: '2026-12-20T09:20:07Z', finishedAt: '2026-12-20T09:24:31Z', findingCount: 1 })
+  ],
+  [id(3)]: [
+    view(31, { assetId: id(3), fullName: `${OWNER}/mobile-app` }, COMMIT.mobile, { state: 'failed', reason: 'source_unavailable', requestedAt: '2026-12-20T09:05:00Z',
+      startedAt: '2026-12-20T09:05:02Z', listedAt: '2026-12-20T09:05:06Z', finishedAt: '2026-12-20T09:07:40Z', failedStage: 'reading' }),
+    view(30, { assetId: id(3), fullName: `${OWNER}/mobile-app` }, COMMIT.mobile, { state: 'cancelled', reason: 'cancelled', requestedAt: '2026-12-19T15:12:00Z',
+      startedAt: '2026-12-19T15:12:03Z', listedAt: '2026-12-19T15:12:08Z', finishedAt: '2026-12-19T15:13:30Z', failedStage: 'reading' })
+  ],
+  [id(4)]: [
+    /* Its first attempt stopped answering while analysing; it may be claimed again once its backoff is over. */
+    view(41, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'running', reason: 'running', requestedAt: '2026-12-20T09:31:00Z',
+      startedAt: '2026-12-20T09:31:04Z', listedAt: '2026-12-20T09:31:09Z', stage: 'analysing', stageAt: '2026-12-20T09:33:40Z', failedStage: 'analysing',
+      retryAt: '2026-12-20T09:45:30Z', lapsedAt: '2026-12-20T09:35:10Z', lastProgressAt: '2026-12-20T09:34:10Z' }),
+    /* Stopped before it started: the repository's access changed while it waited. */
+    view(40, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'fenced', reason: 'authority_changed', requestedAt: '2026-12-19T10:00:00Z',
+      finishedAt: '2026-12-19T10:00:41Z' })
+  ]
+};
+
+const coverage = ({ inTree, eligible, read, skipped = {}, complete, limits = [], classes, ineligible }) => ({
+  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, ...(classes ? { classes, ineligible } : {}),
+  broker: {
+    filesListed: inTree, entriesNotFollowed: 0, filesReserved: read, filesReleased: read, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
+    filesUnanswered: 0, bytesReserved: read * 4096, bytesReleased: read * 4096, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: RULESET
+  }
+});
+
+const FINDINGS = [
+  {
+    findingId: 'f-sql-orders', ruleId: 'uranus.code.sql-injection', category: 'code', severity: 'critical', verdict: 'confirmed',
+    title: 'SQL query built from request input', why: 'The order id from the query string is joined into the SQL text, so a caller can change the query.',
+    fix: 'Pass the id as a bound parameter of the query instead of joining it into the text.', path: 'src/orders/query.ts', line: 42,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'new', occurrences: 1, firstSeen: '2026-12-20T09:41:12Z',
+    evidence: {
+      v: 1, kind: 'traced', origin: 'query string', traceTruncated: false,
+      trace: [
+        { path: 'src/routes/orders.ts', line: 18, role: 'entrypoint', note: 'req.query.id is read' },
+        { path: 'src/orders/service.ts', line: 7, role: 'propagation', note: 'passed on unchanged' },
+        { path: 'src/orders/query.ts', line: 42, role: 'sink', note: 'joined into the SQL text' }
+      ],
+      reach: { method: 'GET', route: '/orders/:id', auth: 'guarded', framework: 'express' },
+      standards: { cwe: 'CWE-89', cweName: 'SQL Injection', owasp: 'A03:2021', owaspName: 'Injection', top25: 3 }
+    },
+    disposition: null
+  },
+  {
+    findingId: 'f-key-website', ruleId: 'uranus.secrets.private-key', category: 'secrets', severity: 'serious', verdict: 'confirmed',
+    title: 'Private key committed to the repository', why: 'A PEM private key is in the tree at this commit. Anyone who can read the repository can read it.',
+    fix: 'Revoke the key, issue a new one, and keep it in the deployment\'s secret store rather than the repository.', path: 'deploy/tls/site.pem', line: 1,
+    assetId: id(2), fullName: `${OWNER}/website`, scanId: scan(21), commit: COMMIT.website, trend: 'first_scan', occurrences: 1, firstSeen: '2026-12-20T09:24:31Z',
+    evidence: { v: 1, kind: 'fact', trace: [], subject: { credential: 'PEM private key' }, secret: { rule: 'private-key', count: 1, lines: [1] }, standards: { cwe: 'CWE-798', cweName: 'Use of Hard-coded Credentials', owasp: 'A07:2021', owaspName: 'Identification and Authentication Failures', top25: 18 } },
+    disposition: null
+  },
+  {
+    findingId: 'f-path-download', ruleId: 'SEC-022', category: 'code', severity: 'serious', verdict: 'needs-validation',
+    title: 'A file path is taken from the request', why: 'The file name from the query string is joined into the path that is read and sent back.',
+    fix: 'Resolve the path against the download folder and refuse any result outside it.', path: 'src/files/download.ts', line: 27,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'new', occurrences: 1, firstSeen: '2026-12-20T09:41:12Z',
+    evidence: {
+      v: 1, kind: 'traced', origin: 'query string', traceTruncated: false,
+      trace: [
+        { path: 'src/routes/files.ts', line: 11, role: 'entrypoint', note: 'req.query.name is read' },
+        { path: 'src/files/download.ts', line: 21, role: 'propagation', note: 'compared with an empty string' },
+        { path: 'src/files/download.ts', line: 27, role: 'sink', note: 'used in a file path' }
+      ],
+      reach: { method: 'GET', route: '/files/:name', auth: 'guarded', framework: 'express' },
+      blocker: 'A test on the value runs first (src/files/download.ts:21); whether it rejects every unsafe value decides this.',
+      check: 'Read the test at src/files/download.ts:21. It should accept only a fixed set of values, or refuse anything outside one.',
+      standards: { cwe: 'CWE-22', cweName: 'Path Traversal', owasp: 'A01:2021', owaspName: 'Broken Access Control', top25: 5 }
+    },
+    disposition: null
+  },
+  {
+    findingId: 'f-install-script', ruleId: 'uranus.supply-chain.remote-install', category: 'supply-chain', severity: 'serious', verdict: 'needs-validation',
+    title: 'Install step runs a script fetched over the network', why: 'The CI pipeline pipes a downloaded script into a shell without checking what it is.',
+    fix: 'Pin the script by its digest, or vendor it and review changes to it.', path: '.github/workflows/release.yml', line: 31,
+    /* Seen by a scan before the earliest one listed here, so that its two days are over at this workspace's own moment, and not at a later clock's. */
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 3, firstSeen: '2026-12-18T09:06:02Z',
+    evidence: { v: 1, kind: 'pattern', trace: [], check: 'Confirm the URL is not one the project controls and versions.', standards: { cwe: 'CWE-494', cweName: 'Download of Code Without Integrity Check', owasp: 'A08:2021', owaspName: 'Software and Data Integrity Failures', top25: null } },
+    disposition: null
+  },
+  {
+    findingId: 'f-open-route', ruleId: 'uranus.access.unguarded-route', category: 'access', severity: 'warning', verdict: 'needs-validation',
+    title: 'Route with no authentication guard', why: 'The refunds export route answers without any guard the surface map could find.',
+    fix: 'Put the route behind the same guard as the other refund routes, or record why it is public.', path: 'src/routes/refunds.ts', line: 64,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 2, firstSeen: '2026-12-18T16:06:02Z',
+    evidence: { v: 1, kind: 'surface', trace: [], reach: { method: 'GET', route: '/refunds/export', auth: 'open', framework: 'express' }, blocker: 'A guard applied by the platform in front of the service would not be visible here.' },
+    disposition: null
+  },
+  {
+    findingId: 'f-debug-log', ruleId: 'uranus.hygiene.debug-body-log', category: 'hygiene', severity: 'warning', verdict: 'confirmed',
+    title: 'Request bodies written to the debug log', why: 'Every request body is logged at debug level, card numbers included.',
+    fix: 'Log the fields that are needed, with card numbers masked.', path: 'src/middleware/log.ts', line: 12,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 2, firstSeen: '2026-12-18T16:06:02Z',
+    evidence: null,
+    disposition: { state: 'accepted_risk', reason: 'Debug level is off in production; tracked in the logging rework.', expiresAt: '2027-01-31T23:59:59Z', decidedAt: '2026-12-19T11:02:00Z', lapsed: false }
+  },
+  {
+    findingId: 'f-md5-token', ruleId: 'uranus.code.weak-hash', category: 'code', severity: 'warning', verdict: 'needs-validation',
+    title: 'Weak hash used for a token', why: 'MD5 is used where a token is derived.',
+    fix: 'Use SHA-256 or an HMAC.', path: 'src/util/etag.ts', line: 9,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 2, firstSeen: '2026-12-18T16:06:02Z',
+    evidence: null,
+    /* Decided at the moment the activity's triage record says (event(2) below), so the two can be matched. */
+    disposition: { state: 'false_positive', reason: 'An HTTP cache tag, not a secret.', expiresAt: null, decidedAt: '2026-12-20T09:43:00Z', lapsed: false }
+  }
+].map(one => ({ ...one, engineVersion: '3.0.0', ruleset: RULESET }));
+
+const EMPTY_STANDING = { tracked: [], resolved: [], assetsScanned: 0, trackedTruncated: false, resolvedTruncated: false, assets: [], assetsTruncated: false };
+
+const strip = finding => ({ findingId: finding.findingId, ruleId: finding.ruleId, category: finding.category, severity: finding.severity, verdict: finding.verdict,
+  title: finding.title, why: finding.why, fix: finding.fix, path: finding.path, line: finding.line, evidence: finding.evidence ?? undefined });
+
+const DETAILS = {
+  [scan(11)]: { scan: SCANS[id(1)][0], findings: FINDINGS.filter(one => one.scanId === scan(11)).map(strip),
+    coverage: coverage({ inTree: 412, eligible: 236, read: 236, skipped: { excluded: 176 }, complete: true, limits: ['dependency_advisories_incomplete'],
+      classes: { manifests: { inTree: 6, released: 6 }, locks_and_pipelines: { inTree: 9, released: 9 }, application_source: { inTree: 168, released: 168 },
+        supporting_source: { inTree: 41, released: 41 }, scripts_and_config: { inTree: 12, released: 12 } },
+      ineligible: { excluded: 151, unsupported: 25 } }) },
+  [scan(10)]: { scan: SCANS[id(1)][1], findings: FINDINGS.filter(one => one.firstSeen.startsWith('2026-12-18')).map(strip),
+    coverage: coverage({ inTree: 405, eligible: 230, read: 230, skipped: { excluded: 175 }, complete: true, limits: ['dependency_advisories_not_checked'] }) },
+  [scan(21)]: { scan: SCANS[id(2)][0], findings: FINDINGS.filter(one => one.scanId === scan(21)).map(strip),
+    coverage: coverage({ inTree: 2840, eligible: 1904, read: 1200, skipped: { budget: 704, excluded: 936 }, complete: false, limits: ['skipped_budget', 'dependency_advisories_not_checked'],
+      classes: { manifests: { inTree: 4, released: 4 }, locks_and_pipelines: { inTree: 7, released: 7 }, application_source: { inTree: 1611, released: 907 },
+        supporting_source: { inTree: 230, released: 230 }, scripts_and_config: { inTree: 52, released: 52 } },
+      ineligible: { excluded: 880, unsupported: 56 } }) },
+  [scan(22)]: { scan: SCANS[id(2)][0], findings: [], coverage: null },
+  [scan(31)]: { scan: SCANS[id(3)][0], findings: [], coverage: null },
+  [scan(30)]: { scan: SCANS[id(3)][1], findings: [], coverage: null },
+  [scan(41)]: { scan: SCANS[id(4)][0], findings: [], coverage: null },
+  [scan(40)]: { scan: SCANS[id(4)][1], findings: [], coverage: null }
+};
+
+/* A scan as the assessment names it (findings.rs ScanRecord), and an asset's latest scan and latest that succeeded with its coverage in brief. */
+const record = one => ({
+  scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
+  rulesetDigest: RULESET, attempts: one.attempts ?? 1, maxAttempts: one.maxAttempts ?? 3, requestedAt: one.requestedAt,
+  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage, retryAt: one.retryAt, lapsedAt: one.lapsedAt
+});
+/* The days payments-api's audit policy file sets; every other repository sets none, so the defaults apply to it. */
+const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60, source: 'repository' } };
+const brief = (c, assetId) => ({
+  complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
+  unreadable: c.unreadable, sla: SLA[assetId] ?? null
+});
+/* Where each default branch was when it was last checked: payments-api's at the commit of its result, the rest not checked. */
+const HEADS = { [id(1)]: { branch: 'main', sha: COMMIT.payments, checkedAt: '2026-12-20T10:15:00Z' } };
+function assessed(repo) {
+  const scans = SCANS[repo.assetId] ?? [];
+  const succeeded = scans.find(one => one.state === 'succeeded');
+  return {
+    assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
+    head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
+  };
+}
+
+const STANDING = {
+  tracked: FINDINGS,
+  resolved: [
+    { findingId: 'f-cors', ruleId: 'uranus.access.cors-any', severity: 'serious', title: 'Any origin may read responses', path: 'src/app.ts',
+      assetId: id(1), fullName: `${OWNER}/payments-api`, firstSeen: '2026-12-11T09:00:00Z', lastSeen: '2026-12-18T16:06:02Z',
+      state: 'no_longer_found', notFoundAt: '2026-12-20T09:41:12Z' },
+    { findingId: 'f-token-site', ruleId: 'uranus.secrets.api-token', severity: 'serious', title: 'API token in a config file', path: 'config/site.json',
+      assetId: id(2), fullName: `${OWNER}/website`, firstSeen: '2026-12-15T10:00:00Z', lastSeen: '2026-12-17T10:00:00Z',
+      state: 'not_seen', notFoundAt: null }
+  ],
+  assetsScanned: 2, trackedTruncated: false, resolvedTruncated: false,
+  assets: REPOSITORIES.filter(repo => repo.selected || SCANS[repo.assetId]).map(assessed), assetsTruncated: false
+};
+
+const at = minutes => new Date(Date.UTC(2026, 11, 20, 9, 45) - minutes * 60000).toISOString().replace('.000Z', 'Z');
+/* An audit record; its id from its minute, so each is its own and the same on every read. A scan's own step says where the scan was. */
+const SCAN_STAGE_OF = { tree_listed: 'listing', published: 'publishing', source_unavailable: 'reading', attempt_started: 'claimed', lease_lapsed: 'analysing',
+  attempts_spent: 'analysing', cancelled: 'reading' };
+const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null, findingId = null) => ({
+  at: at(minutes), stage, decision, reason, actor, assetId: repo ? repo.assetId : null, fullName: repo ? repo.fullName : null, scanId,
+  eventId: `e0a1b2c3-0000-4000-8000-${String(minutes).padStart(12, '0')}`, scanStage: stage === 'scan' ? SCAN_STAGE_OF[reason] ?? null : null, findingId
+});
+const [payments, website, mobile, infra] = REPOSITORIES;
+const ACTIVITY = {
+  events: [
+    event(1, 'scan', 'record', 'attempts_spent', 'service', website, scan(22)),
+    event(2, 'triage', 'record', 'false_positive', 'you', payments, null, 'f-md5-token'),
+    event(3, 'scan', 'record', 'lease_lapsed', 'service', infra, scan(41)),
+    event(4, 'scan', 'record', 'published', 'service', payments, scan(11)),
+    event(5, 'scan', 'record', 'tree_listed', 'service', payments, scan(11)),
+    event(6, 'admission', 'allow', 'admitted', 'you', payments, scan(11)),
+    event(9, 'scan', 'record', 'lease_lapsed', 'service', website, scan(22)),
+    event(14, 'scan', 'record', 'attempt_started', 'service', infra, scan(41)),
+    event(15, 'admission', 'allow', 'admitted', 'you', infra, scan(41)),
+    event(17, 'scan', 'record', 'attempt_started', 'service', website, scan(22)),
+    event(20, 'scan', 'record', 'published', 'service', website, scan(21)),
+    event(25, 'admission', 'allow', 'admitted', 'you', website, scan(21)),
+    event(38, 'scan', 'deny', 'source_unavailable', 'service', mobile, scan(31)),
+    event(40, 'admission', 'allow', 'admitted', 'you', mobile, scan(31)),
+    event(51, 'select', 'allow', 'granted', 'you', infra),
+    event(52, 'select', 'allow', 'granted', 'you', mobile),
+    event(53, 'select', 'allow', 'granted', 'you', website),
+    event(54, 'select', 'allow', 'granted', 'you', payments),
+    event(61, 'webhook', 'deny', 'unmatched', 'service'),
+    event(90, 'verify', 'allow', 'verified', 'you'),
+    event(95, 'connect', 'allow', 'verified', 'you')
+  ],
+  truncated: false,
+  nextCursor: null
+};
+
+/* The features the hosted deployment serves in account mode (apps/api/src/composition/session-routes.ts). */
+/*
+ * Each selected repository's dependencies as the plane answers (ADR-114): payments-api allowed OSV and deps.dev, and one
+ * of its packages has an advisory while another was past the scan's lookup quota; website gave no consent, so nothing
+ * was asked; the others never had a succeeded scan. The BOM is served only where an inventory was published.
+ */
+const check = (status, complete = status === 'checked') => ({ status, lookupId: status === 'not_asked' ? null : 'lookup-osv-1', complete });
+const pkg = (ordinal, name, version, advisory, advisories = [], over = {}) => ({
+  ordinal, ecosystem: 'npm', name, version, purl: `pkg:npm/${name}@${version}`, source: 'lock', direct: true, dev: false, path: 'package-lock.json',
+  advisory, advisories, licence: check(advisory.status === 'not_asked' ? 'not_asked' : 'checked'), registry: check('not_asked'), ...over
+});
+const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = []) => ({
+  scanId, commitSha, finishedAt: '2026-12-20T09:30:00Z', coverageComplete, coverageLimits, inventory: true, listed: kept, kept, publishedAt: '2026-12-20T09:29:58Z'
+});
+const DEPENDENCIES = {
+  [payments.assetId]: {
+    consent: { sources: ['osv', 'deps_dev'], registry: false, decidedAt: '2026-12-19T12:00:00Z', byYou: true },
+    scan: inventory(scan(11), COMMIT.payments, 3, true),
+    components: [
+      pkg(0, 'lodash', '4.17.20', check('checked'), ['GHSA-35jh-r3h4-6jhm']), pkg(1, 'express', '4.21.2', check('checked')),
+      pkg(2, 'left-pad', '1.3.0', check('quota_exhausted'), [], { direct: false, dev: true })
+    ],
+    coverage: { checked: 2, quota_exhausted: 1 },
+    lookups: [{ lookupId: 'lookup-osv-1', kind: 'osv_query', source: 'osv', status: 'checked', fromCache: false, askedAt: '2026-12-20T09:29:00Z',
+      fetchedAt: '2026-12-20T09:29:01Z', httpStatus: 200, answerSha256: RULESET, expiresAt: '2026-12-21T09:29:01Z', fresh: true, subjects: 2 }]
+  },
+  [website.assetId]: {
+    consent: null,
+    scan: inventory(scan(21), COMMIT.website, 1, false, ['skipped_budget']),
+    components: [pkg(0, 'react', '18.3.1', check('not_asked'))], coverage: { not_asked: 1 }, lookups: []
+  }
+};
+const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], ...DEPENDENCIES[repo.assetId] });
+const sbom = one => ({
+  bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 1,
+  metadata: { component: { type: 'application', 'bom-ref': 'asset', name: one.fullName, version: one.scan.commitSha } },
+  components: one.components.map(c => ({ type: 'library', 'bom-ref': `component-${c.ordinal}`, name: c.name, version: c.version, purl: c.purl }))
+});
+
+/*
+ * What changed between each repository's two latest succeeded scans (nv_authority_pg::changes): payments-api's two are
+ * compared, with more modified paths than the plane names; website has one succeeded scan, the others none.
+ */
+const side = one => ({ scanId: one.scanId, commitSha: one.commit, finishedAt: one.finishedAt, listedAt: one.listedAt, treeTruncated: one.listedAt ? false : null });
+const named = (count, name, notable = {}) => ({ count, workflows: 0, credentialNames: 0, ...notable, paths: Array.from({ length: Math.min(count, 100) }, (_, i) => name(i)) });
+function changes(repo) {
+  const [to, from] = (SCANS[repo.assetId] ?? []).filter(one => one.state === 'succeeded').map(side);
+  const base = { assetId: repo.assetId, fullName: repo.fullName, from: from ?? null, to: to ?? null };
+  if (!from) return { ...base, status: 'unknown', reason: 'fewer_than_two_scans', changes: null };
+  return { ...base, status: 'compared', reason: null, changes: {
+    added: named(2, i => ['src/routes/refunds.ts', 'src/routes/refunds.test.ts'][i]), removed: named(1, () => 'src/legacy/charge.js'),
+    modified: named(103, i => `src/handlers/h${String(i).padStart(3, '0')}.ts`, { workflows: 2, credentialNames: 1 }), uncompared: named(1, () => 'vendor/sdk')
+  } };
+}
+
+const REPOSITORY_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'reports', 'activity', 'neural'];
+const SITE_FEATURES = ['sites', 'activity', 'neural'];
+const HOSTED_FEATURES = [...REPOSITORY_FEATURES, 'sites'];
+
+/*
+ * Each repository's relationship document (ADR-116), as the plane writes it (test/fixtures/neural): payments-api a whole
+ * one; website disconnected, its access unknown; infra holding only its newest 20 scans; docs never scanned;
+ * mobile-app's read fails, so the page says so and asks again on request.
+ */
+const NEURAL = require('node:path').join(__dirname, '..', 'fixtures', 'neural');
+const relationshipsOf = (file, assetId) => {
+  const document = JSON.parse(require('node:fs').readFileSync(require('node:path').join(NEURAL, file), 'utf8')
+    .replaceAll(id(1), assetId).replaceAll(id(2), assetId));
+  /* The documents were recorded for another repository's name: each names its own here, as the plane would. */
+  const named = REPOSITORIES.find(one => one.assetId === assetId);
+  document.nodes = document.nodes.map(node => node.kind === 'repository' && named ? { ...node, label: named.fullName }
+    : node.kind === 'connection' ? { ...node, label: OWNER } : node);
+  return document;
+};
+const RELATIONSHIPS = {
+  [id(1)]: relationshipsOf('relationships.json', id(1)),
+  [id(2)]: relationshipsOf('relationships-disconnected.json', id(2)),
+  [id(4)]: (() => {
+    const document = relationshipsOf('relationships.json', id(4));
+    document.limits = document.limits.map(bound => bound.part === 'scans' ? { ...bound, read: bound.cap, truncated: true } : bound);
+    return document;
+  })(),
+  [id(5)]: (() => {
+    const document = relationshipsOf('relationships.json', id(5));
+    const kept = new Set(document.nodes.filter(node => node.kind === 'repository' || node.kind === 'connection').map(node => node.id));
+    document.nodes = document.nodes.filter(node => kept.has(node.id));
+    document.edges = document.edges.filter(edge => kept.has(edge.source) && kept.has(edge.target));
+    document.limits = document.limits.map(bound => ({ ...bound, read: 0, truncated: false }));
+    document.unknown = [{ part: 'findings', reason: 'no_succeeded_scan' }, { part: 'packages', reason: 'no_succeeded_scan' }];
+    return document;
+  })()
+};
+
+/*
+ * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
+ * has connected nothing yet.
+ */
+function answer(url, { empty = false } = {}) {
+  const where = new URL(url, 'http://fixture.test');
+  const ok = body => ({ status: 200, body });
+  if (where.pathname === '/api/assets/v1/overview') return ok(empty ? EMPTY_OVERVIEW : OVERVIEW);
+  if (where.pathname === '/api/code-security/v1/findings') return ok(empty ? EMPTY_STANDING : STANDING);
+  if (where.pathname === '/api/assets/v1/activity') return ok(empty ? { events: [], truncated: false } : ACTIVITY);
+  if (where.pathname === '/api/code-security/v1/scans') return ok({ scans: empty ? [] : SCANS[where.searchParams.get('assetId') ?? ''] ?? [] });
+  const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
+  if (one) return DETAILS[one[1]] ? ok(DETAILS[one[1]]) : { status: 404, body: {} };
+  if (/\/decisions$/.test(where.pathname)) return ok({ decisions: [] });
+  const deps = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/dependencies(\/sbom)?$/.exec(where.pathname);
+  const repo = deps && REPOSITORIES.find(one => one.assetId === deps[1]);
+  if (deps && !repo) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  if (repo && !deps[2]) return ok(dependencies(repo));
+  if (repo) return DEPENDENCIES[repo.assetId] ? ok(sbom(dependencies(repo))) : { status: 404, body: { code: 'SBOM_UNAVAILABLE', error: 'No bill of materials.' } };
+  const changed = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/changes$/.exec(where.pathname);
+  const asset = changed && REPOSITORIES.find(one => one.assetId === changed[1]);
+  if (changed) return asset ? ok(changes(asset)) : { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  const related = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/relationships$/.exec(where.pathname);
+  if (related && !empty && related[1] === id(3)) {
+    return { status: 503, body: { code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' } };
+  }
+  if (related) {
+    const document = empty ? null : RELATIONSHIPS[related[1]];
+    return document ? ok(document) : { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  }
+  return null;
+}
+
+module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

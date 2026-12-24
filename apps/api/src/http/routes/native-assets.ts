@@ -1,6 +1,7 @@
 /*
- * The connected-asset and code-security routes (NX-4, NX-5, ADR-112), bridged
- * to the native control plane, which serves them on a loopback address.
+ * The connected-asset, site and code-security routes (NX-4, NX-5, ADR-112,
+ * mission section 6), bridged to the native control plane, which serves them
+ * on a loopback address.
  *
  * The browser talks only to this server. It keeps one origin and one session
  * cookie, and the pipeline's protections -- same-origin and the app header,
@@ -18,6 +19,8 @@
 import express from 'express';
 import type { Application, Request, Response } from 'express';
 import { CORRELATION_HEADER } from '../../../../../packages/contracts/src/api-envelope.ts';
+import type { AssetHalves } from '../../../../../packages/contracts/src/asset-halves.ts';
+import { rateLimitNetwork } from '../../platform/rate-limit/rate-limit-network.ts';
 import { member } from '../../platform/values/fields.ts';
 import { createCorrelationId, sendFailure } from '../errors.ts';
 
@@ -30,7 +33,7 @@ export interface NativeAssetRouteDeps {
   readonly timeoutMs?: number;
 }
 
-/* 4 KiB: a scan request names one asset, and nothing the page sends comes near this. */
+/* 4 KiB: a scan request names one asset, a site request one name or policy, and nothing the page sends comes near this. */
 const JSON_BODY_LIMIT = 4096;
 /* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
 const WEBHOOK_LIMIT = 1_048_576;
@@ -61,12 +64,27 @@ export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
  */
 export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>): string {
   const hook = headers['x-github-hook-id'];
+  /* GitHub's numeric hook id: matches "512345678"; refuses "", "abc", "-1".
+     https://regex101.com/?flavor=javascript&regex=%5E%5B0-9%5D%7B1%2C20%7D%24&testString=512345678%0Aabc%0A-1 */
   return `native-assets:${typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified'}`;
 }
+
+/*
+ * A delivery is held in memory until the plane has answered, before anyone knows who sent it. A network has 32 under way at
+ * most, twice what the plane serves at a time: from before one is counted, so what waits for the database is as bounded,
+ * until the work on it ends, whether or not its sender is still there. One more is refused at once, unread. All together
+ * hold 64 MiB: one that would pass it is dropped, and so is one whose body has not come in ten seconds, when GitHub too has
+ * given up on it. That bound is of bytes that came, not of senders, so those that only wait keep no other network's out.
+ */
+const UNDER_WAY_A_NETWORK = 32;
+const HELD_BYTES = 64 * WEBHOOK_LIMIT;
+const DELIVERY_MS = 10000;
 
 /* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
 export interface NativeAssetWebhookDeps extends NativeAssetRouteDeps {
   readonly allow?: (req: Request) => Promise<boolean>;
+  /* How long a delivery's body may take to come: ten seconds, unless a test shortens it. */
+  readonly deliveryMs?: number;
 }
 
 interface Outgoing {
@@ -117,8 +135,13 @@ function bridge(deps: NativeAssetRouteDeps) {
   };
 }
 
+/* The browser's routes also say which halves they are of: a half the deployment does not serve has no route here. */
+export interface NativeAssetHalvesDeps extends NativeAssetRouteDeps {
+  readonly serves: AssetHalves;
+}
+
 /* The browser's routes, registered after the account's own where the deployment names a plane. */
-export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRouteDeps): void {
+export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHalvesDeps): void {
   const forward = bridge(deps);
   const headers = (req: Request, res: Response): Record<string, string> => {
     const sent: Record<string, string> = { [CORRELATION_HEADER]: String(res.locals.correlationId || createCorrelationId()) };
@@ -141,18 +164,45 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
     void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), ...retry, 'content-type': 'application/json' }, body });
   };
 
-  app.get('/api/assets/v1/overview', relay);
-  app.post('/api/assets/v1/connections/github/start', relay);
-  app.get('/api/assets/v1/connections/github/setup', relay);
-  app.get('/api/assets/v1/connections/github/callback', relay);
-  app.post('/api/assets/v1/connections/:connectionId/verify', relay);
-  app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
-  app.post('/api/assets/v1/repositories/:assetId/select', relay);
-  app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
-  app.get('/api/code-security/v1/scans', relay);
-  app.post('/api/code-security/v1/scans', relayJson);
-  app.get('/api/code-security/v1/scans/:scanId', relay);
-  app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
+  if (deps.serves.repositories || deps.serves.sites) {
+    app.get('/api/assets/v1/activity', relay);
+  }
+  if (deps.serves.sites) {
+    app.get('/api/assets/v1/sites', relay);
+    app.post('/api/assets/v1/sites', relayJson);
+    app.get('/api/assets/v1/sites/:assetId', relay);
+    app.delete('/api/assets/v1/sites/:assetId', relay);
+    app.post('/api/assets/v1/sites/:assetId/challenge', relayJson);
+    app.post('/api/assets/v1/sites/:assetId/verify', relay);
+    app.post('/api/assets/v1/sites/:assetId/policy', relayJson);
+    app.delete('/api/assets/v1/sites/:assetId/policy', relay);
+    app.post('/api/assets/v1/sites/:assetId/observe', relayJson);
+    app.get('/api/assets/v1/sites/:assetId/observations', relay);
+  }
+  if (deps.serves.repositories) {
+    app.get('/api/assets/v1/overview', relay);
+    app.post('/api/assets/v1/connections/github/start', relay);
+    app.get('/api/assets/v1/connections/github/setup', relay);
+    app.get('/api/assets/v1/connections/github/callback', relay);
+    app.post('/api/assets/v1/connections/:connectionId/verify', relay);
+    app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
+    app.post('/api/assets/v1/repositories/:assetId/select', relay);
+    app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
+    app.get('/api/code-security/v1/scans', relay);
+    app.post('/api/code-security/v1/scans', relayJson);
+    app.get('/api/code-security/v1/scans/:scanId', relay);
+    app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
+    app.get('/api/code-security/v1/findings', relay);
+    app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
+    app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);
+    app.get('/api/code-security/v1/assets/:assetId/dependencies', relay);
+    app.get('/api/code-security/v1/assets/:assetId/dependencies/sbom', relay);
+    app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);
+    app.delete('/api/code-security/v1/assets/:assetId/dependencies/consent', relay);
+    app.post('/api/code-security/v1/assets/:assetId/head', relay);
+    app.get('/api/code-security/v1/assets/:assetId/changes', relay);
+    app.get('/api/code-security/v1/assets/:assetId/relationships', relay);
+  }
 }
 
 /*
@@ -165,20 +215,41 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
   const forward = bridge(deps);
   const readDelivery = express.raw({ type: () => true, limit: WEBHOOK_LIMIT, inflate: false });
   const allow = deps.allow ?? (async () => true);
+  const underWay = new Map<string, number>();
+  let heldBytes = 0;
   app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
-    /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
-    if (!(await allow(req).catch(() => false))) {
-      sendFailure(res, RATE_LIMITED());
-      return;
-    }
-    readDelivery(req, res, (error?: unknown) => {
+    const network = rateLimitNetwork(req.ip).network || 'unattributed';
+    const theirs = (underWay.get(network) ?? 0) + 1;
+    underWay.set(network, theirs);
+    let size = 0;
+    try {
+      /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
+      if (theirs > UNDER_WAY_A_NETWORK || !(await allow(req).catch(() => false))) {
+        sendFailure(res, RATE_LIMITED());
+        return;
+      }
+      const late = setTimeout(() => { req.destroy(); }, deps.deliveryMs ?? DELIVERY_MS);
+      req.on('data', (chunk: Buffer) => {
+        /* Past the limit nothing is kept (express.raw), and nothing is counted. */
+        const kept = Math.min(chunk.length, WEBHOOK_LIMIT - size);
+        size += kept;
+        heldBytes += kept;
+        if (heldBytes > HELD_BYTES) req.destroy();
+      });
+      const error = await new Promise<unknown>(resolve => { readDelivery(req, res, resolve); });
+      clearTimeout(late);
       if (error) {
         sendFailure(res, member(error, 'status') === PAYLOAD_TOO_LARGE ? TOO_LARGE() : error);
         return;
       }
       const headers = Object.fromEntries(WEBHOOK_HEADERS.map(name => [name, req.headers[name]])
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-      void forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
-    });
+      await forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
+    } finally {
+      heldBytes -= size;
+      const left = (underWay.get(network) ?? 1) - 1;
+      if (left) underWay.set(network, left);
+      else underWay.delete(network);
+    }
   });
 }

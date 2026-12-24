@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use super::{
     AccountKind, ConnectionState, Effect, Expected, GrantRow, Installation, MintedScope,
-    ProviderEvent, REQUIRED_PERMISSIONS, Refusal, Revoke, ScanFacts, ScanVerdict, Selection,
-    authority, canonical_target, effect, issuer_id, judge, judge_scan, proof_fresh, token_holds,
+    PinnedRevision, ProviderEvent, REQUIRED_PERMISSIONS, Refusal, RepositoryIdentity, Revoke,
+    ScanFacts, ScanVerdict, Selection, SourceTree, authority, canonical_target, effect, issuer_id,
+    judge, judge_against, judge_scan, proof_fresh, token_holds,
 };
 use crate::asset::{
     Action, AssetDecision, AssetDenial, AssetRequest, ProofMethod, Purpose, Stage, TrustedIssuer,
@@ -421,5 +422,119 @@ fn a_scan_step_needs_the_same_authority_at_the_same_epoch_and_a_live_requester()
     assert_eq!(
         facts(&|f| f.now = Instant::from_micros(NOW + 23 * HOUR + 1)),
         ScanVerdict::Fenced("proof_stale")
+    );
+}
+
+/* ---- The provider contract (ADR-117): a synthetic second provider, in tests only ---- */
+
+/// A second provider's registration, as an adapter would name it: never registered in production.
+const SYNTHETIC_ISSUER: &str = "synthetic-app:1";
+/// A commit of 40 lowercase hex digits, and another.
+const REV_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const REV_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// What the synthetic provider asks of an installation: its own permission, not GitHub's.
+const SYNTHETIC_PERMISSIONS: [(&str, &str); 1] = [("source", "read")];
+
+fn github(installation: &str, repository: &str) -> Option<RepositoryIdentity> {
+    RepositoryIdentity::new("github", &issuer_id(42), installation, repository)
+}
+
+fn synthetic(installation: &str, repository: &str) -> Option<RepositoryIdentity> {
+    RepositoryIdentity::new("synthetic", SYNTHETIC_ISSUER, installation, repository)
+}
+
+#[test]
+fn two_providers_identities_never_collide() {
+    let (Some(g), Some(y)) = (github("7", "42"), synthetic("7", "42")) else {
+        unreachable!("both identities are well formed")
+    };
+    assert_ne!(
+        g, y,
+        "the same installation and repository ids of two providers are two repositories"
+    );
+    assert_eq!(
+        g.canonical_target(),
+        canonical_target(42),
+        "GitHub's identity is the target the store already keeps"
+    );
+    assert_ne!(g.canonical_target(), y.canonical_target());
+    assert_eq!(y.issuer(), SYNTHETIC_ISSUER);
+    let set: std::collections::BTreeSet<_> = [g.clone(), y.clone()].into_iter().collect();
+    assert_eq!(set.len(), 2);
+    // One provider's identity cannot carry another's registration.
+    assert!(RepositoryIdentity::new("synthetic", &issuer_id(42), "7", "42").is_none());
+    assert!(RepositoryIdentity::new("github", SYNTHETIC_ISSUER, "7", "42").is_none());
+    assert!(
+        github("", "42").is_none() && github("7", "").is_none(),
+        "every part is named"
+    );
+}
+
+#[test]
+fn a_revision_is_pinned_to_one_commit() {
+    let Some(identity) = synthetic("7", "42") else {
+        unreachable!("well formed")
+    };
+    for refused in [
+        "main",
+        "refs/heads/main",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        &REV_A[1..],
+        "",
+    ] {
+        assert!(
+            PinnedRevision::new(identity.clone(), refused).is_none(),
+            "{refused:?} is no commit"
+        );
+    }
+    let sha256 = "c".repeat(64);
+    assert!(
+        PinnedRevision::new(identity.clone(), &sha256).is_some(),
+        "a SHA-256 object id is a commit too"
+    );
+    let Some(pin) = PinnedRevision::new(identity, REV_A) else {
+        unreachable!("a commit")
+    };
+    assert_eq!(pin.revision(), REV_A);
+    let tree = |revision: &str| SourceTree {
+        revision: revision.to_owned(),
+        entries: Vec::new(),
+        truncated: false,
+    };
+    assert!(pin.holds(&tree(REV_A)));
+    assert!(
+        !pin.holds(&tree(REV_B)),
+        "a tree of another commit is not the pinned one's"
+    );
+}
+
+#[test]
+fn permissions_are_not_inherited_across_providers() {
+    let with = |pairs: &[(&str, &str)]| Installation {
+        permissions: permissions(pairs),
+        ..installation()
+    };
+    let github_held = with(&REQUIRED_PERMISSIONS);
+    assert_eq!(judge(&github_held, &EXPECTED), Ok(()));
+    assert_eq!(
+        judge_against(&github_held, &EXPECTED, &SYNTHETIC_PERMISSIONS),
+        Err(Refusal::PermissionsExceed),
+        "what GitHub grants is no grant of another provider's"
+    );
+    let synthetic_held = with(&SYNTHETIC_PERMISSIONS);
+    assert_eq!(
+        judge_against(&synthetic_held, &EXPECTED, &SYNTHETIC_PERMISSIONS),
+        Ok(())
+    );
+    assert_eq!(
+        judge(&synthetic_held, &EXPECTED),
+        Err(Refusal::PermissionsExceed),
+        "and the reverse"
+    );
+    let nothing = with(&[]);
+    assert_eq!(judge(&nothing, &EXPECTED), Err(Refusal::PermissionsMissing));
+    assert_eq!(
+        judge_against(&nothing, &EXPECTED, &SYNTHETIC_PERMISSIONS),
+        Err(Refusal::PermissionsMissing)
     );
 }

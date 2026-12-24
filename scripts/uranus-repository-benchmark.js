@@ -14,8 +14,8 @@ const sites = [
   ['routes/updateProductReviews.ts', 'SEC-029', 18]
 ];
 
-function transportFor(checkout, reader) {
-  const tree = git(checkout, 'ls-tree', '-r', '-l', '-z', corpus.revision).split('\0').filter(Boolean).map(row => {
+function transportFor(checkout, reader, revision) {
+  const tree = git(checkout, 'ls-tree', '-r', '-l', '-z', revision).split('\0').filter(Boolean).map(row => {
     const tab = row.indexOf('\t');
     const [mode, type, sha, size] = row.slice(0, tab).trim().split(/\s+/);
     return { mode, type, sha, size: Number(size), path: row.slice(tab + 1) };
@@ -33,8 +33,8 @@ function transportFor(checkout, reader) {
   return async ({ url, body }) => {
     const endpoint = new URL(url);
     if (endpoint.origin !== 'https://api.github.com') throw new Error('Unexpected benchmark origin');
-    if (endpoint.pathname === prefix + 'commits/' + corpus.revision) return { statusCode: 200, body: corpus.revision };
-    if (endpoint.pathname === prefix + 'git/trees/' + corpus.revision) return json({ tree, truncated: false });
+    if (endpoint.pathname === prefix + 'commits/' + revision) return { statusCode: 200, body: revision };
+    if (endpoint.pathname === prefix + 'git/trees/' + revision) return json({ tree, truncated: false });
     if (endpoint.pathname.startsWith(prefix + 'git/blobs/')) {
       const bytes = contents(byHash.get(endpoint.pathname.slice((prefix + 'git/blobs/').length)));
       return json({ encoding: 'base64', content: bytes.toString('base64') });
@@ -43,8 +43,8 @@ function transportFor(checkout, reader) {
     const repository = {};
     for (const [key, expression] of Object.entries(JSON.parse(body).variables)) {
       if (!/^e\d+$/.test(key)) continue;
-      if (!expression.startsWith(corpus.revision + ':')) throw new Error('Unexpected corpus revision');
-      const bytes = contents(byPath.get(expression.slice(corpus.revision.length + 1)));
+      if (!expression.startsWith(revision + ':')) throw new Error('Unexpected corpus revision');
+      const bytes = contents(byPath.get(expression.slice(revision.length + 1)));
       const { text } = reader.textFromBytes(bytes);
       repository['f' + key.slice(1)] = { text, isBinary: text === null, isTruncated: false, byteSize: bytes.length };
     }
@@ -52,27 +52,42 @@ function transportFor(checkout, reader) {
   };
 }
 
-async function main() {
-  const [checkout, flag, selectedEngine, ...extra] = process.argv.slice(2);
-  if (!checkout || extra.length || (flag !== undefined && (flag !== '--trusted-engine' || !selectedEngine))) {
-    throw new Error('Usage: node scripts/uranus-repository-benchmark.js <juice-shop-checkout> [--trusted-engine <engine-checkout>]');
-  }
-  const engine = path.resolve(selectedEngine || path.join(__dirname, '..'));
+const engineOf = selectedEngine => path.resolve(selectedEngine || path.join(__dirname, '..'));
+const commitOf = selectedEngine => git(engineOf(selectedEngine), 'rev-parse', 'HEAD').trim();
+
+/* One whole-repository audit of a tree, the pinned one unless told, through an engine's production reader and workers, offline. */
+async function auditCorpus(checkout, selectedEngine, revision = corpus.revision) {
+  const engine = engineOf(selectedEngine);
   const { auditRepository, auditWorker } = require(path.join(engine, 'apps/api/src/modules/uranus/index.ts'));
   const reader = require(path.join(engine, 'apps/api/src/modules/quasar/client/exposure-reader.ts'));
-  const transport = transportFor(checkout, reader);
-  const audit = await auditRepository({
-    reader, scope, token: 'offline-fixture', ref: corpus.revision, transport, queryTransport: transport,
+  const transport = transportFor(checkout, reader, revision);
+  return auditRepository({
+    reader, scope, token: 'offline-fixture', ref: revision, transport, queryTransport: transport,
     scanner: input => auditWorker.scanOffThread(input), analyser: input => auditWorker.analyseOffThread(input)
   });
+}
+
+/* The command line both benchmarks share: a checkout, then an optional trusted engine checkout. */
+function argumentsOf(argv, usage) {
+  const [checkout, flag, selectedEngine, ...extra] = argv;
+  if (!checkout || extra.length || (flag !== undefined && (flag !== '--trusted-engine' || !selectedEngine))) throw new Error(usage);
+  return { checkout, selectedEngine };
+}
+
+async function main() {
+  const { checkout, selectedEngine } = argumentsOf(process.argv.slice(2),
+    'Usage: node scripts/uranus-repository-benchmark.js <juice-shop-checkout> [--trusted-engine <engine-checkout>]');
+  const audit = await auditCorpus(checkout, selectedEngine);
+  const engineCommit = commitOf(selectedEngine);
   const verdicts = {};
   for (const finding of audit.findings) verdicts[finding.verdict] = (verdicts[finding.verdict] || 0) + 1;
   const spots = sites.map(([file, rule, labelledLine]) => ({
     path: file, rule, labelledLine,
     sameFileMatches: audit.findings.filter(f => f.path === file && f.rule === rule).map(({ line, verdict }) => ({ line, verdict }))
   }));
-  console.log(JSON.stringify({ corpus, engineCommit: git(engine, 'rev-parse', 'HEAD').trim(), engine: audit.engine,
+  console.log(JSON.stringify({ corpus, engineCommit, engine: audit.engine,
     coverage: audit.coverage, analysisComplete: audit.analysisComplete, findings: audit.findings.length, verdicts, spots }, null, 2));
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { auditCorpus, argumentsOf, commitOf, corpus };

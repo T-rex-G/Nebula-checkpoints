@@ -5,9 +5,11 @@
  * text.
  *
  * Here they are counted, never read: no value is opened, nothing is sent, and
- * the workspace uses none of it. Nothing here deletes it either -- whether it
- * is kept or removed is an owner's retention decision -- so the person is told
- * it is there, and what removes it.
+ * the workspace uses none of it. Counting deletes nothing. Whether it is kept
+ * is the person's decision about their own browser: the account page tells
+ * them it is there, and the workspace's Privacy page removes it when they ask
+ * (clearLegacyHoldings) -- the earlier application's keys and its queue's
+ * database, nothing of the workspace's own, and still without reading any of it.
  */
 import { PRIVATE_STORAGE_PREFIXES } from '../features/access/account-boundary.ts';
 
@@ -132,5 +134,62 @@ export function legacyNotice(held: LegacyHoldings): string | null {
   if (!parts.length) return null;
   return `This browser still keeps what the earlier application saved here: ${parts.join(', ')}. ` +
     'It stays in this browser, unread and unsent: this workspace does not use it and sends it nowhere. ' +
-    'Whether it is kept or removed has not been decided; clearing this site\'s data in your browser removes it, and signs you out here.';
+    'Whether it is kept is your decision: Privacy, in your account menu, removes it from this browser once you are signed in.';
+}
+
+interface ClearableStore extends KeyedStore {
+  removeItem(key: string): void;
+}
+
+export interface Cleared {
+  /* How many of the earlier application's keys were removed from storage. */
+  readonly keys: number;
+  /* The queue's database: removed, not there, or not known to be gone. */
+  readonly queue: 'removed' | 'absent' | 'unknown';
+}
+
+/*
+ * Remove what the earlier application left in this browser, on the person's own request: its keys in each storage
+ * area given (by name, as storedHoldings counts them, none of them read), and its queue's database: where the browser
+ * lists its databases, only when listed; where it cannot list them, deleted directly, which never creates one (deleting
+ * a database that is not there succeeds). A deletion another tab holds open, or
+ * that does not answer within the bound, is unknown, never said to be done.
+ */
+export async function clearLegacyHoldings(areas: readonly (ClearableStore | null)[], factory: IDBFactory | undefined, bound: CountBound = DEFAULT_BOUND): Promise<Cleared> {
+  let keys = 0;
+  for (const area of areas) {
+    if (!area) continue;
+    const named = Array.from({ length: area.length }, (_, index) => area.key(index) ?? '').filter(key => PRIVATE_STORAGE_PREFIXES.some(prefix => key.startsWith(prefix)));
+    for (const key of named) {
+      try { area.removeItem(key); keys += 1; } catch { /* a store that refuses keeps it, and it is not counted as removed */ }
+    }
+  }
+  return { keys, queue: await deleteQueue(factory, bound) };
+}
+
+function deleteQueue(factory: IDBFactory | undefined, bound: CountBound): Promise<Cleared['queue']> {
+  if (!factory) return Promise.resolve('unknown');
+  return new Promise(resolve => {
+    let settled = false;
+    const settle = (said: Cleared['queue']): void => {
+      if (settled) return;
+      settled = true;
+      bound.cancel(timer);
+      resolve(said);
+    };
+    const timer = bound.later(() => settle('unknown'), bound.waitMs);
+    const remove = (): void => {
+      let request: IDBOpenDBRequest;
+      try { request = factory.deleteDatabase(LEGACY_QUEUE_DATABASE); } catch { settle('unknown'); return; }
+      request.onsuccess = () => settle('removed');
+      request.onerror = () => settle('unknown');
+      request.onblocked = () => settle('unknown');
+    };
+    if (typeof factory.databases !== 'function') { remove(); return; }
+    Promise.resolve().then(() => factory.databases()).then(listed => {
+      if (settled) return;
+      if (!listed.some(database => database.name === LEGACY_QUEUE_DATABASE)) { settle('absent'); return; }
+      remove();
+    }, () => settle('unknown'));
+  });
 }

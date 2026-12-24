@@ -1,0 +1,759 @@
+{
+ "written": "2026-12-22",
+ "by": "two readers given only a description of each rule, with no access to the engine, its tests or its earlier cases",
+ "frozen": "labels and programs are as written: none was changed or left out after the engines ran",
+ "cases": [
+  {
+   "id": "sec002-ok-empty-sandbox-esm",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/preview.js",
+     "text": "import { renderTemplate } from './template-engine.js';\n\nconst pane = document.querySelector('#preview-pane');\nconst form = document.querySelector('#editor');\n\nfunction showPreview(source) {\n  const frame = document.createElement('iframe');\n  frame.title = 'Preview';\n  frame.setAttribute('sandbox', '');\n  frame.srcdoc = renderTemplate(source);\n  pane.replaceChildren(frame);\n}\n\nform.addEventListener('submit', (event) => {\n  event.preventDefault();\n  showPreview(new FormData(form).get('body'));\n});\n"
+    }
+   ],
+   "why": "Not weak: the frame gets an empty sandbox attribute before srcdoc, which forbids scripts entirely and gives the content an opaque origin."
+  },
+  {
+   "id": "sec002-ok-sandbox-tokenlist-add-ts",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/widget-host.ts",
+     "text": "import { buildWidgetDocument } from './widget-compiler';\nimport type { WidgetSpec } from './types';\n\nexport class WidgetHost {\n  private current: HTMLIFrameElement | null = null;\n\n  constructor(private readonly mount: HTMLElement) {}\n\n  render(spec: WidgetSpec): void {\n    this.dispose();\n    const frame = document.createElement('iframe');\n    frame.width = String(spec.width);\n    frame.height = String(spec.height);\n    frame.sandbox.add('allow-scripts');\n    frame.srcdoc = buildWidgetDocument(spec);\n    this.mount.appendChild(frame);\n    this.current = frame;\n  }\n\n  dispose(): void {\n    if (!this.current) return;\n    this.current.remove();\n    this.current = null;\n  }\n}\n"
+    }
+   ],
+   "why": "Not weak: adding a token to the sandbox list creates the attribute with only allow-scripts, so scripts run in an opaque origin, and this happens before srcdoc is written."
+  },
+  {
+   "id": "sec002-ok-helper-creates-sandboxed-frame",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/mail-viewer.js",
+     "text": "import { decodeMessageBody } from './mime.js';\n\nfunction createIsolatedFrame(label) {\n  const el = document.createElement('iframe');\n  el.setAttribute('sandbox', 'allow-popups');\n  el.setAttribute('aria-label', label);\n  el.style.border = '0';\n  return el;\n}\n\nexport function openMessage(message, container) {\n  if (!message || !message.raw) {\n    container.textContent = 'This message has no content.';\n    return;\n  }\n\n  const viewer = createIsolatedFrame('Message body');\n  viewer.srcdoc = decodeMessageBody(message.raw);\n  container.replaceChildren(viewer);\n}\n"
+    }
+   ],
+   "why": "Not weak: the helper always sets a sandbox without allow-scripts before returning the frame, and popups stay inside the sandbox because the escape token is absent."
+  },
+  {
+   "id": "sec002-ok-async-try-catch-no-scripts",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "web/reports/open-report.mjs",
+     "text": "import { fetchReportHtml } from '../api/reports.mjs';\n\nexport const openReport = async (reportId, container) => {\n  if (!reportId) return null;\n\n  const frame = document.createElement('iframe');\n  frame.className = 'report-frame';\n  frame.setAttribute('sandbox', 'allow-forms allow-popups');\n  container.append(frame);\n\n  try {\n    frame.srcdoc = await fetchReportHtml(reportId);\n  } catch (err) {\n    console.error('report failed to load', err);\n    container.textContent = 'Report unavailable';\n    return null;\n  }\n\n  return frame;\n};\n"
+    }
+   ],
+   "why": "Not weak: the sandbox is set unconditionally before the awaited HTML is written, and it allows neither scripts, top navigation nor escaping popups."
+  },
+  {
+   "id": "sec002-ok-both-branches-safe-ts",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/playground/run.ts",
+     "text": "import { bundleSnippet } from './bundler';\n\ninterface RunOptions {\n  interactive: boolean;\n}\n\nexport function runSnippet(code: string, output: HTMLElement, options: RunOptions): HTMLIFrameElement {\n  const stage = document.createElement('iframe');\n\n  if (options.interactive) {\n    stage.setAttribute('sandbox', 'allow-scripts');\n  } else {\n    stage.setAttribute('sandbox', '');\n  }\n\n  stage.srcdoc = bundleSnippet(code);\n  output.innerText = '';\n  output.appendChild(stage);\n  return stage;\n}\n"
+    }
+   ],
+   "why": "Not weak: every path sets a fixed sandbox before srcdoc, one with scripts in an opaque origin and the other with no scripts at all."
+  },
+  {
+   "id": "sec002-ok-constant-policy-commonjs",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "renderer/plugin-panel.js",
+     "text": "'use strict';\n\nconst { loadPluginMarkup } = require('./plugin-loader');\n\nconst PANEL_SANDBOX = 'allow-scripts allow-modals';\n\nfunction mountPluginPanel(root, pluginId) {\n  const panel = document.createElement('iframe');\n  panel.id = 'plugin-panel';\n  panel.setAttribute('sandbox', PANEL_SANDBOX);\n  panel.setAttribute('srcdoc', loadPluginMarkup(pluginId));\n  root.appendChild(panel);\n\n  return function unmount() {\n    panel.remove();\n  };\n}\n\nmodule.exports = { mountPluginPanel };\n"
+    }
+   ],
+   "why": "Not weak: the sandbox comes from a fixed module constant that allows scripts without allow-same-origin, top navigation or escaping popups, and it is set before srcdoc."
+  },
+  {
+   "id": "sec002-ok-react-effect-sandbox-property",
+   "rule": "SEC-002",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/components/ChartEmbed.jsx",
+     "text": "import { useEffect, useRef } from 'react';\nimport { chartToHtml } from '../lib/chart-export';\n\nexport default function ChartEmbed({ chart }) {\n  const hostRef = useRef(null);\n\n  useEffect(() => {\n    const host = hostRef.current;\n    if (!host || !chart) return undefined;\n\n    const embed = document.createElement('iframe');\n    embed.sandbox = 'allow-scripts allow-forms';\n    embed.srcdoc = chartToHtml(chart);\n    host.appendChild(embed);\n\n    return () => host.removeChild(embed);\n  }, [chart]);\n\n  return <div className=\"chart-embed\" ref={hostRef} />;\n}\n"
+    }
+   ],
+   "why": "Not weak: assigning the sandbox property sets the attribute, and the fixed value allows scripts without allow-same-origin before srcdoc is written."
+  },
+  {
+   "id": "sec002-weak-no-sandbox-ts",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/newsletter/preview.ts",
+     "text": "import { renderNewsletter } from './renderer';\n\ntype Draft = { subject: string; body: string };\n\nexport function previewNewsletter(draft: Draft, target: HTMLElement): void {\n  const frame = document.createElement('iframe');\n  frame.title = draft.subject;\n  frame.style.width = '100%';\n  frame.srcdoc = renderNewsletter(draft);\n  target.replaceChildren(frame);\n}\n"
+    }
+   ],
+   "why": "Weak: the frame has no sandbox, so scripts in the unresolved HTML run with the embedding page's origin."
+  },
+  {
+   "id": "sec002-weak-scripts-and-same-origin",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/docs/live-example.js",
+     "text": "import { compileExample } from './compile-example.js';\n\nexport async function mountLiveExample(node) {\n  const source = node.dataset.source;\n  if (!source) return;\n\n  const frame = document.createElement('iframe');\n  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');\n  frame.srcdoc = await compileExample(source);\n  node.append(frame);\n}\n\ndocument.querySelectorAll('[data-source]').forEach((node) => {\n  mountLiveExample(node).catch((err) => console.error(err));\n});\n"
+    }
+   ],
+   "why": "Weak: allow-scripts together with allow-same-origin lets the framed HTML run scripts in the page's own origin, which defeats the sandbox."
+  },
+  {
+   "id": "sec002-weak-sandbox-only-on-some-paths",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "public/js/document-viewer.js",
+     "text": "const { convertToHtml } = require('./converter');\n\nfunction showDocument(container, doc, options = {}) {\n  const viewer = document.createElement('iframe');\n  viewer.className = 'document-viewer';\n\n  if (options.readOnly) {\n    viewer.setAttribute('sandbox', '');\n  }\n\n  viewer.srcdoc = convertToHtml(doc);\n  container.appendChild(viewer);\n  return viewer;\n}\n\nmodule.exports = showDocument;\n"
+    }
+   ],
+   "why": "Weak: when readOnly is not set the frame has no sandbox at all, yet the unresolved HTML is still written to srcdoc."
+  },
+  {
+   "id": "sec002-weak-widened-before-write",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/extensions/mount-extension.js",
+     "text": "import { readExtensionPage } from './extension-store.js';\n\nexport function mountExtension(manifest, slot) {\n  const frame = document.createElement('iframe');\n  frame.sandbox = 'allow-scripts';\n\n  if (manifest.usesStorage) {\n    frame.sandbox.add('allow-same-origin');\n  }\n\n  frame.srcdoc = readExtensionPage(manifest.id);\n  slot.appendChild(frame);\n  return frame;\n}\n"
+    }
+   ],
+   "why": "Weak: the sandbox starts safe but is widened with allow-same-origin on one path before srcdoc is written, which combines same-origin access with scripts."
+  },
+  {
+   "id": "sec002-weak-sandbox-removed-before-write",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/invoices/print-invoice.ts",
+     "text": "import { invoiceMarkup } from './invoice-markup';\n\nfunction newFrame(): HTMLIFrameElement {\n  const frame = document.createElement('iframe');\n  frame.setAttribute('sandbox', '');\n  frame.hidden = true;\n  return frame;\n}\n\nexport function printInvoice(invoiceId: string): void {\n  const frame = newFrame();\n  // The print dialog does not open from a sandboxed frame.\n  frame.removeAttribute('sandbox');\n  frame.onload = () => {\n    frame.contentWindow?.print();\n  };\n  frame.srcdoc = invoiceMarkup(invoiceId);\n  document.body.appendChild(frame);\n}\n"
+    }
+   ],
+   "why": "Weak: the sandbox set by the helper is removed before srcdoc is written, so the unresolved HTML loads without any sandbox."
+  },
+  {
+   "id": "sec002-weak-sandbox-on-other-element",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/compare/side-by-side.js",
+     "text": "import { renderRevision } from './revisions.js';\n\nexport const showComparison = (container, beforeId, afterId) => {\n  const left = document.createElement('iframe');\n  const right = document.createElement('iframe');\n\n  left.setAttribute('sandbox', '');\n  left.srcdoc = renderRevision(beforeId);\n\n  right.title = 'After';\n  right.srcdoc = renderRevision(afterId);\n\n  container.replaceChildren(left, right);\n};\n"
+    }
+   ],
+   "why": "Weak: only the left frame is sandboxed, and the right frame receives unresolved HTML with no sandbox of its own."
+  },
+  {
+   "id": "sec002-weak-sandbox-computed-from-data",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/dashboard/tile.ts",
+     "text": "import { getTile } from './tile-client';\n\nexport async function drawTile(tileId: string, cell: HTMLElement): Promise<void> {\n  try {\n    const tile = await getTile(tileId);\n    const frame = document.createElement('iframe');\n    frame.setAttribute('sandbox', tile.permissions.join(' '));\n    frame.srcdoc = tile.html;\n    cell.appendChild(frame);\n  } catch {\n    cell.textContent = 'Could not load this tile';\n  }\n}\n"
+    }
+   ],
+   "why": "Weak: the sandbox tokens come from the same loaded data as the HTML, so that data can grant itself both allow-scripts and allow-same-origin."
+  },
+  {
+   "id": "sec002-weak-allows-top-navigation",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "assets/promo-slot.mjs",
+     "text": "import { pickPromo } from './promo-service.mjs';\n\nconst SLOT_POLICY = 'allow-scripts allow-top-navigation';\n\nexport async function fillPromoSlot(slot) {\n  const markup = await pickPromo(slot.dataset.zone);\n  if (!markup) {\n    slot.hidden = true;\n    return;\n  }\n\n  const frame = document.createElement('iframe');\n  frame.setAttribute('sandbox', SLOT_POLICY);\n  frame.setAttribute('srcdoc', markup);\n  slot.appendChild(frame);\n}\n"
+    }
+   ],
+   "why": "Weak: the sandbox allows scripts with top navigation, so the framed HTML can send the whole page to another address."
+  },
+  {
+   "id": "sec002-weak-sandbox-set-after-srcdoc",
+   "rule": "SEC-002",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/snippets/show-snippet.js",
+     "text": "import { snippetToPage } from './snippet-page.js';\n\nexport function showSnippet(snippet, host) {\n  const frame = document.createElement('iframe');\n  host.appendChild(frame);\n  frame.srcdoc = snippetToPage(snippet);\n  frame.setAttribute('sandbox', '');\n  return frame;\n}\n"
+    }
+   ],
+   "why": "Weak: the frame is already in the page when srcdoc is written, so that load starts with no sandbox, and a sandbox attribute added later does not apply to it."
+  },
+  {
+   "id": "hyg003-ok-npm-lock-beside",
+   "rule": "HYG-003",
+   "weak": false,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"uptime-page\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"main\": \"server.js\",\n  \"scripts\": {\n    \"start\": \"node server.js\"\n  },\n  \"dependencies\": {\n    \"ms\": \"^2.1.3\"\n  }\n}\n"
+    },
+    {
+     "path": "package-lock.json",
+     "text": "{\n  \"name\": \"uptime-page\",\n  \"version\": \"1.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"uptime-page\",\n      \"version\": \"1.0.0\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\"\n      }\n    },\n    \"node_modules/ms\": {\n      \"version\": \"2.1.3\",\n      \"license\": \"MIT\"\n    }\n  }\n}\n"
+    },
+    {
+     "path": "server.js",
+     "text": "const http = require('node:http');\nconst ms = require('ms');\n\nconst server = http.createServer((req, res) => {\n  res.setHeader('Content-Type', 'text/plain');\n  res.end(`up for ${ms(Math.round(process.uptime() * 1000))}\\n`);\n});\n\nserver.listen(3000);\n"
+    }
+   ],
+   "why": "Not a finding: a package-lock.json that installs the declared package stands beside the package.json."
+  },
+  {
+   "id": "hyg003-ok-npm-workspace-member-linked",
+   "rule": "HYG-003",
+   "weak": false,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"depot\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"workspaces\": [\n    \"packages/*\"\n  ]\n}\n"
+    },
+    {
+     "path": "package-lock.json",
+     "text": "{\n  \"name\": \"depot\",\n  \"version\": \"0.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"depot\",\n      \"version\": \"0.0.0\",\n      \"workspaces\": [\n        \"packages/*\"\n      ]\n    },\n    \"node_modules/@depot/calendar\": {\n      \"resolved\": \"packages/calendar\",\n      \"link\": true\n    },\n    \"node_modules/dayjs\": {\n      \"version\": \"1.11.13\",\n      \"license\": \"MIT\"\n    },\n    \"packages/calendar\": {\n      \"name\": \"@depot/calendar\",\n      \"version\": \"1.2.0\",\n      \"dependencies\": {\n        \"dayjs\": \"^1.11.13\"\n      }\n    }\n  }\n}\n"
+    },
+    {
+     "path": "packages/calendar/package.json",
+     "text": "{\n  \"name\": \"@depot/calendar\",\n  \"version\": \"1.2.0\",\n  \"type\": \"module\",\n  \"main\": \"index.js\",\n  \"dependencies\": {\n    \"dayjs\": \"^1.11.13\"\n  }\n}\n"
+    },
+    {
+     "path": "packages/calendar/index.js",
+     "text": "import dayjs from 'dayjs';\n\nexport const nextDelivery = (from, days) => dayjs(from).add(days, 'day').format('YYYY-MM-DD');\n"
+    }
+   ],
+   "why": "Not a finding: the root npm lock lists packages/calendar as a linked workspace member and installs its dependency."
+  },
+  {
+   "id": "hyg003-ok-yarn-lock-above",
+   "rule": "HYG-003",
+   "weak": false,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"storefront\",\n  \"private\": true,\n  \"workspaces\": [\n    \"apps/*\"\n  ]\n}\n"
+    },
+    {
+     "path": "yarn.lock",
+     "text": "# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\nkoa@^2.15.3:\n  version \"2.15.3\"\n"
+    },
+    {
+     "path": "apps/catalog/package.json",
+     "text": "{\n  \"name\": \"catalog\",\n  \"version\": \"2.0.1\",\n  \"private\": true,\n  \"dependencies\": {\n    \"koa\": \"^2.15.3\"\n  }\n}\n"
+    },
+    {
+     "path": "apps/catalog/index.js",
+     "text": "const Koa = require('koa');\n\nconst app = new Koa();\n\napp.use(async (ctx) => {\n  ctx.body = { items: [] };\n});\n\napp.listen(process.env.PORT || 4000);\n"
+    }
+   ],
+   "why": "Not a finding: a yarn.lock at the root stands above apps/catalog, and any project below a yarn.lock counts as covered."
+  },
+  {
+   "id": "hyg003-ok-pnpm-lock-above",
+   "rule": "HYG-003",
+   "weak": false,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"dispatch\",\n  \"version\": \"0.1.0\",\n  \"private\": true\n}\n"
+    },
+    {
+     "path": "pnpm-workspace.yaml",
+     "text": "packages:\n  - 'services/*'\n"
+    },
+    {
+     "path": "pnpm-lock.yaml",
+     "text": "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n\n  services/router:\n    dependencies:\n      fastify:\n        specifier: ^4.28.1\n        version: 4.28.1\n"
+    },
+    {
+     "path": "services/router/package.json",
+     "text": "{\n  \"name\": \"router\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"dependencies\": {\n    \"fastify\": \"^4.28.1\"\n  }\n}\n"
+    },
+    {
+     "path": "services/router/src/main.ts",
+     "text": "import Fastify from 'fastify';\n\nconst app = Fastify({ logger: true });\n\napp.get('/health', async () => ({ ok: true }));\n\nawait app.listen({ port: 8080 });\n"
+    }
+   ],
+   "why": "Not a finding: the root pnpm-lock.yaml stands above services/router and lists it as an importer."
+  },
+  {
+   "id": "hyg003-ok-example-has-own-lock",
+   "rule": "HYG-003",
+   "weak": false,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"tiny-retry\",\n  \"version\": \"3.1.0\",\n  \"main\": \"index.js\",\n  \"devDependencies\": {\n    \"picocolors\": \"^1.1.1\"\n  }\n}\n"
+    },
+    {
+     "path": "package-lock.json",
+     "text": "{\n  \"name\": \"tiny-retry\",\n  \"version\": \"3.1.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"tiny-retry\",\n      \"version\": \"3.1.0\",\n      \"devDependencies\": {\n        \"picocolors\": \"^1.1.1\"\n      }\n    },\n    \"node_modules/picocolors\": {\n      \"version\": \"1.1.1\",\n      \"dev\": true,\n      \"license\": \"ISC\"\n    }\n  }\n}\n"
+    },
+    {
+     "path": "index.js",
+     "text": "module.exports = async function retry(task, attempts) {\n  let lastError;\n  for (let i = 0; i < attempts; i += 1) {\n    try {\n      return await task(i);\n    } catch (err) {\n      lastError = err;\n    }\n  }\n  throw lastError;\n};\n"
+    },
+    {
+     "path": "examples/cli/package.json",
+     "text": "{\n  \"name\": \"tiny-retry-cli-example\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"commander\": \"^12.1.0\"\n  }\n}\n"
+    },
+    {
+     "path": "examples/cli/package-lock.json",
+     "text": "{\n  \"name\": \"tiny-retry-cli-example\",\n  \"version\": \"0.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"tiny-retry-cli-example\",\n      \"version\": \"0.0.0\",\n      \"dependencies\": {\n        \"commander\": \"^12.1.0\"\n      }\n    },\n    \"node_modules/commander\": {\n      \"version\": \"12.1.0\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=18\"\n      }\n    }\n  }\n}\n"
+    },
+    {
+     "path": "examples/cli/main.js",
+     "text": "const { program } = require('commander');\nconst retry = require('../../index.js');\n\nprogram.option('-n, --attempts <count>', 'number of attempts', '3');\nprogram.parse();\n\nretry(async (i) => console.log('attempt', i + 1), Number(program.opts().attempts));\n"
+    }
+   ],
+   "why": "Not a finding: the root lock does not list the example, but the example has its own package-lock.json beside it, and the root is locked too."
+  },
+  {
+   "id": "hyg003-weak-no-lock-at-all",
+   "rule": "HYG-003",
+   "weak": true,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"link-shortener\",\n  \"version\": \"1.4.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"start\": \"node src/app.js\"\n  },\n  \"dependencies\": {\n    \"express\": \"^4.19.2\"\n  }\n}\n"
+    },
+    {
+     "path": "src/app.js",
+     "text": "const express = require('express');\n\nconst app = express();\nconst links = new Map([['home', '/']]);\n\napp.get('/l/:slug', (req, res) => {\n  if (!links.has(req.params.slug)) return res.sendStatus(404);\n  return res.json({ target: links.get(req.params.slug) });\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "A finding: the package.json declares express from the registry and the project contains no lockfile."
+  },
+  {
+   "id": "hyg003-weak-example-not-in-root-npm-lock",
+   "rule": "HYG-003",
+   "weak": true,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"route-table\",\n  \"version\": \"0.9.0\",\n  \"type\": \"module\",\n  \"main\": \"index.js\",\n  \"dependencies\": {\n    \"kleur\": \"^4.1.5\"\n  }\n}\n"
+    },
+    {
+     "path": "package-lock.json",
+     "text": "{\n  \"name\": \"route-table\",\n  \"version\": \"0.9.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"route-table\",\n      \"version\": \"0.9.0\",\n      \"dependencies\": {\n        \"kleur\": \"^4.1.5\"\n      }\n    },\n    \"node_modules/kleur\": {\n      \"version\": \"4.1.5\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=6\"\n      }\n    }\n  }\n}\n"
+    },
+    {
+     "path": "index.js",
+     "text": "import kleur from 'kleur';\n\nexport function printRoutes(routes) {\n  for (const { method, path } of routes) {\n    console.log(kleur.green(method), path);\n  }\n}\n"
+    },
+    {
+     "path": "examples/fastify-basic/package.json",
+     "text": "{\n  \"name\": \"route-table-fastify-basic\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"dependencies\": {\n    \"fastify\": \"^4.28.1\"\n  }\n}\n"
+    },
+    {
+     "path": "examples/fastify-basic/server.js",
+     "text": "import Fastify from 'fastify';\nimport { printRoutes } from '../../index.js';\n\nconst app = Fastify();\napp.get('/', async () => ({ hello: 'world' }));\n\nprintRoutes([{ method: 'GET', path: '/' }]);\nawait app.listen({ port: 3000 });\n"
+    }
+   ],
+   "why": "A finding: the example declares fastify but has no lockfile of its own, and the root npm lock does not list it as a member."
+  },
+  {
+   "id": "hyg003-weak-lock-only-in-sibling",
+   "rule": "HYG-003",
+   "weak": true,
+   "files": [
+    {
+     "path": "client/package.json",
+     "text": "{\n  \"name\": \"booking-client\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"dependencies\": {\n    \"dayjs\": \"^1.11.13\"\n  }\n}\n"
+    },
+    {
+     "path": "client/package-lock.json",
+     "text": "{\n  \"name\": \"booking-client\",\n  \"version\": \"1.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"booking-client\",\n      \"version\": \"1.0.0\",\n      \"dependencies\": {\n        \"dayjs\": \"^1.11.13\"\n      }\n    },\n    \"node_modules/dayjs\": {\n      \"version\": \"1.11.13\",\n      \"license\": \"MIT\"\n    }\n  }\n}\n"
+    },
+    {
+     "path": "client/src/format.js",
+     "text": "import dayjs from 'dayjs';\n\nexport const formatSlot = (iso) => dayjs(iso).format('ddd D MMM, HH:mm');\n"
+    },
+    {
+     "path": "server/package.json",
+     "text": "{\n  \"name\": \"booking-server\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^4.19.2\"\n  }\n}\n"
+    },
+    {
+     "path": "server/index.js",
+     "text": "const express = require('express');\n\nconst app = express();\n\napp.get('/slots', (_req, res) => {\n  res.json([]);\n});\n\napp.listen(5000);\n"
+    }
+   ],
+   "why": "A finding: only the sibling client directory has a lockfile, and nothing beside or above server/package.json installs its express dependency."
+  },
+  {
+   "id": "hyg003-weak-lock-only-below",
+   "rule": "HYG-003",
+   "weak": true,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"feedback-api\",\n  \"version\": \"2.3.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"koa\": \"^2.15.3\"\n  }\n}\n"
+    },
+    {
+     "path": "src/index.js",
+     "text": "const Koa = require('koa');\n\nconst app = new Koa();\n\napp.use(async (ctx, next) => {\n  try {\n    await next();\n  } catch (err) {\n    ctx.status = 500;\n    ctx.body = { error: 'internal' };\n  }\n});\n\napp.use((ctx) => {\n  ctx.body = { status: 'ok' };\n});\n\napp.listen(7000);\n"
+    },
+    {
+     "path": "docs/package.json",
+     "text": "{\n  \"name\": \"feedback-docs\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"picocolors\": \"^1.1.1\"\n  }\n}\n"
+    },
+    {
+     "path": "docs/yarn.lock",
+     "text": "# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\npicocolors@^1.1.1:\n  version \"1.1.1\"\n"
+    }
+   ],
+   "why": "A finding: the root package.json declares koa, and the only lockfile sits below it in docs, where it covers docs but not the root."
+  },
+  {
+   "id": "hyg003-weak-workspace-member-missing-from-lock",
+   "rule": "HYG-003",
+   "weak": true,
+   "files": [
+    {
+     "path": "package.json",
+     "text": "{\n  \"name\": \"toolbox\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"workspaces\": [\n    \"packages/*\"\n  ]\n}\n"
+    },
+    {
+     "path": "package-lock.json",
+     "text": "{\n  \"name\": \"toolbox\",\n  \"version\": \"0.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"toolbox\",\n      \"version\": \"0.0.0\",\n      \"workspaces\": [\n        \"packages/*\"\n      ]\n    },\n    \"node_modules/@toolbox/timer\": {\n      \"resolved\": \"packages/timer\",\n      \"link\": true\n    },\n    \"node_modules/ms\": {\n      \"version\": \"2.1.3\",\n      \"license\": \"MIT\"\n    },\n    \"packages/timer\": {\n      \"name\": \"@toolbox/timer\",\n      \"version\": \"1.0.0\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\"\n      }\n    }\n  }\n}\n"
+    },
+    {
+     "path": "packages/timer/package.json",
+     "text": "{\n  \"name\": \"@toolbox/timer\",\n  \"version\": \"1.0.0\",\n  \"main\": \"index.js\",\n  \"dependencies\": {\n    \"ms\": \"^2.1.3\"\n  }\n}\n"
+    },
+    {
+     "path": "packages/timer/index.js",
+     "text": "const ms = require('ms');\n\nexports.after = (duration, callback) => setTimeout(callback, ms(duration));\n"
+    },
+    {
+     "path": "packages/printer/package.json",
+     "text": "{\n  \"name\": \"@toolbox/printer\",\n  \"version\": \"0.1.0\",\n  \"main\": \"index.js\",\n  \"dependencies\": {\n    \"kleur\": \"^4.1.5\"\n  }\n}\n"
+    },
+    {
+     "path": "packages/printer/index.js",
+     "text": "const kleur = require('kleur');\n\nexports.warn = (message) => console.warn(kleur.yellow(message));\n"
+    }
+   ],
+   "why": "A finding: packages/printer matches the workspace pattern, but the root npm lock lists only packages/timer, so no lockfile installs printer's kleur dependency."
+  },
+  {
+   "id": "sec022-ok-01-express-resolve-prefix-sep",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "server.js",
+     "text": "const express = require('express');\nconst fs = require('fs');\nconst path = require('path');\n\nconst app = express();\nconst DOCS_DIR = path.resolve(__dirname, 'docs');\n\napp.get('/docs', (req, res) => {\n  const requested = String(req.query.page || 'index.md');\n  const fullPath = path.resolve(DOCS_DIR, requested);\n\n  if (!fullPath.startsWith(DOCS_DIR + path.sep)) {\n    return res.status(403).send('Forbidden');\n  }\n\n  fs.readFile(fullPath, 'utf8', (err, text) => {\n    if (err) return res.status(404).send('Not found');\n    res.type('text/markdown').send(text);\n  });\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Not weak: the resolved path must start with the docs directory plus a separator, and the handler returns before readFile when it does not."
+  },
+  {
+   "id": "sec022-ok-02-http-esm-relative",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "static-server.mjs",
+     "text": "import { createServer } from 'node:http';\nimport { createReadStream } from 'node:fs';\nimport { dirname, isAbsolute, join, relative, resolve } from 'node:path';\nimport { fileURLToPath } from 'node:url';\n\nconst here = dirname(fileURLToPath(import.meta.url));\nconst assets = join(here, 'assets');\n\nfunction fail(res, code) {\n  res.statusCode = code;\n  res.end();\n}\n\nconst server = createServer((req, res) => {\n  let pathname;\n  try {\n    pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);\n  } catch {\n    fail(res, 400);\n    return;\n  }\n  if (pathname.includes('\\0')) {\n    fail(res, 400);\n    return;\n  }\n\n  const target = resolve(assets, '.' + pathname);\n  const rel = relative(assets, target);\n  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {\n    fail(res, 404);\n    return;\n  }\n\n  const stream = createReadStream(target);\n  stream.on('error', () => fail(res, 404));\n  stream.pipe(res);\n});\n\nserver.listen(8080);\n"
+    }
+   ],
+   "why": "Not weak: decoding happens first, then path.relative on the final resolved path rejects anything outside the assets directory before the stream is opened."
+  },
+  {
+   "id": "sec022-ok-03-koa-ts-throwing-helper",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/safePath.ts",
+     "text": "import path from 'node:path';\n\nexport class OutsideRootError extends Error {}\n\nexport function resolveInside(root: string, untrusted: string): string {\n  const base = path.resolve(root);\n  const candidate = path.resolve(base, untrusted);\n  if (!candidate.startsWith(base + path.sep)) {\n    throw new OutsideRootError('path leaves the allowed directory');\n  }\n  return candidate;\n}\n"
+    },
+    {
+     "path": "src/server.ts",
+     "text": "import Koa from 'koa';\nimport { readFile } from 'node:fs/promises';\nimport path from 'node:path';\nimport { OutsideRootError, resolveInside } from './safePath';\n\nconst app = new Koa();\nconst REPORTS = path.join(process.cwd(), 'reports');\n\napp.use(async (ctx) => {\n  const name = String(ctx.query.name ?? '');\n  try {\n    const file = resolveInside(REPORTS, name);\n    ctx.body = await readFile(file, 'utf8');\n  } catch (err) {\n    ctx.status = err instanceof OutsideRootError ? 403 : 404;\n    ctx.body = 'Report unavailable';\n  }\n});\n\napp.listen(4000);\n"
+    }
+   ],
+   "why": "Not weak: the imported helper throws unless the resolved path is under the reports directory plus a separator, and the read uses only the path the helper returns."
+  },
+  {
+   "id": "sec022-ok-04-fastify-null-helper",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "media.mjs",
+     "text": "import Fastify from 'fastify';\nimport { promises as fs } from 'node:fs';\nimport path from 'node:path';\n\nconst fastify = Fastify({ logger: true });\nconst mediaRoot = path.resolve(process.cwd(), 'media');\n\nconst locate = (input) => {\n  const absolute = path.normalize(path.join(mediaRoot, input));\n  return absolute.startsWith(`${mediaRoot}${path.sep}`) ? absolute : null;\n};\n\nfastify.get('/media/*', async (request, reply) => {\n  const file = locate(request.params['*']);\n  if (file === null) {\n    return reply.code(404).send({ error: 'not found' });\n  }\n\n  try {\n    const data = await fs.readFile(file);\n    return reply.type('application/octet-stream').send(data);\n  } catch (err) {\n    request.log.info(err);\n    return reply.code(404).send({ error: 'not found' });\n  }\n});\n\nawait fastify.listen({ port: 3000 });\n"
+    }
+   ],
+   "why": "Not weak: the helper returns null for any normalized path not under the media directory plus a separator, and the handler returns on null before reading."
+  },
+  {
+   "id": "sec022-ok-05-express-realpath-double-check",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "routes/invoices.js",
+     "text": "const path = require('path');\nconst { realpath, readFile } = require('fs/promises');\nconst { Router } = require('express');\n\nconst router = Router();\nconst INVOICES = path.join(__dirname, '..', 'invoices');\n\nfunction contains(parent, child) {\n  const rel = path.relative(parent, child);\n  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);\n}\n\nrouter.get('/:file', async (req, res, next) => {\n  try {\n    const requested = path.resolve(INVOICES, req.params.file);\n    if (!contains(INVOICES, requested)) {\n      res.sendStatus(404);\n      return;\n    }\n\n    const realRoot = await realpath(INVOICES);\n    const realFile = await realpath(requested);\n    if (!contains(realRoot, realFile)) {\n      res.sendStatus(404);\n      return;\n    }\n\n    const pdf = await readFile(realFile);\n    res.type('application/pdf').send(pdf);\n  } catch (err) {\n    next(err);\n  }\n});\n\nmodule.exports = router;\n"
+    }
+   ],
+   "why": "Not weak: path.relative proves containment before any fs call, and the symlink-resolved path is checked again before it is read."
+  },
+  {
+   "id": "sec022-ok-06-express-ts-write-predicate",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/notes.ts",
+     "text": "import express, { Request, Response } from 'express';\nimport { mkdir, writeFile } from 'node:fs/promises';\nimport * as path from 'node:path';\n\nconst app = express();\nconst NOTES_ROOT = path.resolve(process.env.NOTES_ROOT ?? 'notes');\n\nfunction isInside(parent: string, child: string): boolean {\n  const rel = path.relative(parent, child);\n  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);\n}\n\napp.put('/notes/:folder/:title', express.text(), async (req: Request, res: Response) => {\n  const destination = path.resolve(NOTES_ROOT, req.params.folder, `${req.params.title}.txt`);\n  if (!isInside(NOTES_ROOT, destination)) {\n    res.status(400).json({ error: 'invalid note name' });\n    return;\n  }\n\n  try {\n    await mkdir(path.dirname(destination), { recursive: true });\n    await writeFile(destination, String(req.body), 'utf8');\n    res.sendStatus(204);\n  } catch {\n    res.sendStatus(500);\n  }\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Not weak: the full destination, built from both parameters, is proved to be inside the notes directory before mkdir and writeFile run."
+  },
+  {
+   "id": "sec022-ok-07-http-cjs-positive-branch",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "themes.js",
+     "text": "'use strict';\n\nconst http = require('node:http');\nconst fs = require('node:fs');\nconst path = require('node:path');\n\nconst THEMES = path.join(__dirname, 'themes');\n\nhttp\n  .createServer((req, res) => {\n    const { searchParams } = new URL(req.url, 'http://localhost');\n    const wanted = path.resolve(THEMES, searchParams.get('theme') || 'default.css');\n\n    if (wanted.startsWith(THEMES + path.sep)) {\n      res.setHeader('Content-Type', 'text/css');\n      fs.createReadStream(wanted)\n        .on('error', () => {\n          res.statusCode = 404;\n          res.end();\n        })\n        .pipe(res);\n    } else {\n      res.statusCode = 403;\n      res.end('Forbidden');\n    }\n  })\n  .listen(8081);\n"
+    }
+   ],
+   "why": "Not weak: the file is opened only inside the branch where the resolved path starts with the themes directory plus a separator."
+  },
+  {
+   "id": "sec022-ok-08-express-esm-url-root-trailing-slash",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "app.mjs",
+     "text": "import express from 'express';\nimport path from 'node:path';\nimport { readFile } from 'node:fs/promises';\nimport { fileURLToPath } from 'node:url';\n\n// The trailing slash is kept by fileURLToPath, so this ends with a separator.\nconst publicDir = fileURLToPath(new URL('./public/', import.meta.url));\n\nconst app = express();\n\napp.get('/download', async (req, res) => {\n  const full = path.resolve(publicDir, String(req.query.f ?? ''));\n  if (!full.startsWith(publicDir)) {\n    return res.status(403).end();\n  }\n\n  try {\n    const bytes = await readFile(full);\n    return res.attachment(path.basename(full)).send(bytes);\n  } catch {\n    return res.status(404).end();\n  }\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Not weak: the directory string already ends with a separator, because the URL './public/' keeps its trailing slash, so the prefix test on the resolved path cannot match a sibling directory."
+  },
+  {
+   "id": "sec022-ok-09-koa-transform-then-check",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "i18n.js",
+     "text": "const Koa = require('koa');\nconst Router = require('@koa/router');\nconst fs = require('fs');\nconst path = require('path');\n\nconst LOCALES = path.join(__dirname, 'locales');\nconst app = new Koa();\nconst router = new Router();\n\nrouter.get('/i18n/:lang/:ns', async (ctx) => {\n  const { lang, ns } = ctx.params;\n  const name = decodeURIComponent(`${lang}/${ns}`).replace(/\\\\/g, '/') + '.json';\n  const file = path.join(LOCALES, name);\n\n  const rel = path.relative(LOCALES, file);\n  if (rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) {\n    ctx.throw(404, 'Unknown locale');\n  }\n\n  ctx.type = 'application/json';\n  ctx.body = await fs.promises.readFile(file, 'utf8');\n});\n\napp.use(router.routes());\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Not weak: decoding, slash replacement and the extension all come before the path.relative check, and ctx.throw raises an error that stops the request."
+  },
+  {
+   "id": "sec022-ok-10-fastify-ts-store-class",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "src/attachment-store.ts",
+     "text": "import { createReadStream, ReadStream } from 'node:fs';\nimport { resolve, sep } from 'node:path';\n\nexport class AttachmentStore {\n  private readonly root: string;\n\n  constructor(directory: string) {\n    this.root = resolve(directory);\n  }\n\n  private pathFor(key: string): string {\n    const location = resolve(this.root, key);\n    if (!location.startsWith(this.root + sep)) {\n      throw new RangeError('attachment key is outside the store');\n    }\n    return location;\n  }\n\n  open(key: string): ReadStream {\n    return createReadStream(this.pathFor(key));\n  }\n}\n"
+    },
+    {
+     "path": "src/main.ts",
+     "text": "import Fastify from 'fastify';\nimport { join } from 'node:path';\nimport { AttachmentStore } from './attachment-store';\n\nconst server = Fastify();\nconst store = new AttachmentStore(join(__dirname, '..', 'attachments'));\n\nserver.get<{ Querystring: { key: string } }>('/attachments', async (request, reply) => {\n  try {\n    const stream = store.open(request.query.key);\n    return reply.type('application/octet-stream').send(stream);\n  } catch {\n    return reply.code(400).send({ message: 'Bad attachment key' });\n  }\n});\n\nserver.listen({ port: 3000 }).catch((err) => {\n  console.error(err);\n  process.exit(1);\n});\n"
+    }
+   ],
+   "why": "Not weak: the store opens only the path returned by pathFor, which throws unless the resolved path is under the root plus a separator."
+  },
+  {
+   "id": "sec022-ok-11-express-middleware-indexof",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "middleware/serve-dir.js",
+     "text": "var fs = require('fs');\nvar path = require('path');\n\nmodule.exports = function serveDir(directory) {\n  var base = path.resolve(process.cwd(), directory);\n\n  return function (req, res, next) {\n    if (req.method !== 'GET') return next();\n\n    var decoded;\n    try {\n      decoded = decodeURIComponent(req.path);\n    } catch (e) {\n      res.status(400).end();\n      return;\n    }\n\n    var file = path.normalize(path.join(base, decoded));\n    if (file.indexOf(base + path.sep) !== 0) {\n      next();\n      return;\n    }\n\n    fs.readFile(file, function (err, contents) {\n      if (err) return next();\n      res.type(path.extname(file) || 'txt').send(contents);\n    });\n  };\n};\n"
+    },
+    {
+     "path": "index.js",
+     "text": "var express = require('express');\nvar serveDir = require('./middleware/serve-dir');\n\nvar app = express();\napp.use('/static', serveDir('static'));\napp.use(function (req, res) {\n  res.status(404).send('Nothing here');\n});\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Not weak: indexOf must be exactly 0 for the base directory plus a separator on the decoded, normalized path, and the middleware returns before readFile otherwise."
+  },
+  {
+   "id": "sec022-ok-12-fastify-root-from-fixed-map",
+   "rule": "SEC-022",
+   "weak": false,
+   "files": [
+    {
+     "path": "library.js",
+     "text": "const fastify = require('fastify')();\nconst { readFile } = require('node:fs/promises');\nconst path = require('node:path');\n\nconst ROOTS = new Map([\n  ['images', path.join(__dirname, 'library', 'images')],\n  ['fonts', path.join(__dirname, 'library', 'fonts')],\n]);\n\nfastify.get('/library/:kind', async (request, reply) => {\n  const root = ROOTS.get(request.params.kind);\n  if (!root) {\n    return reply.code(404).send('Unknown kind');\n  }\n\n  const item = path.resolve(root, String(request.query.item));\n  const rel = path.relative(root, item);\n  const outside = rel === '' || rel.startsWith('..') || path.isAbsolute(rel);\n  if (outside) {\n    return reply.code(403).send('Forbidden');\n  }\n\n  try {\n    return reply.send(await readFile(item));\n  } catch {\n    return reply.code(404).send('Not found');\n  }\n});\n\nfastify.listen({ port: 3000 });\n"
+    }
+   ],
+   "why": "Not weak: the directory comes from a fixed table, and path.relative proves the resolved item is inside that directory before it is read."
+  },
+  {
+   "id": "sec022-weak-01-express-ts-no-check",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/avatars.ts",
+     "text": "import express, { Request, Response } from 'express';\nimport fs from 'fs';\nimport path from 'path';\n\nconst app = express();\n\napp.get('/avatars', async (req: Request, res: Response) => {\n  const file = path.join(__dirname, 'avatars', String(req.query.file));\n  try {\n    const image = await fs.promises.readFile(file);\n    res.type('png').send(image);\n  } catch {\n    res.status(404).send('No such avatar');\n  }\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: the query value is joined to the directory and read with no containment check, so '../' segments reach any readable file."
+  },
+  {
+   "id": "sec022-weak-02-fastify-prefix-no-separator",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "public.mjs",
+     "text": "import Fastify from 'fastify';\nimport { readFile } from 'node:fs/promises';\nimport { resolve } from 'node:path';\n\nconst PUBLIC_DIR = '/srv/public';\nconst app = Fastify();\n\napp.get('/public', async (request, reply) => {\n  const absolute = resolve(PUBLIC_DIR, request.query.path ?? 'index.html');\n  if (!absolute.startsWith(PUBLIC_DIR)) {\n    return reply.code(403).send('Forbidden');\n  }\n\n  try {\n    const body = await readFile(absolute);\n    return reply.type('application/octet-stream').send(body);\n  } catch {\n    return reply.code(404).send('Not found');\n  }\n});\n\nawait app.listen({ port: 3000 });\n"
+    }
+   ],
+   "why": "Weak: the prefix has no trailing separator, so '../public-secret/file' resolves to /srv/public-secret/file and passes the check."
+  },
+  {
+   "id": "sec022-weak-03-http-check-on-other-variable",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "gallery.js",
+     "text": "const http = require('http');\nconst fs = require('fs');\nconst path = require('path');\n\nconst GALLERY = path.join(__dirname, 'gallery');\n\nconst server = http.createServer((req, res) => {\n  const params = new URL(req.url, 'http://localhost').searchParams;\n\n  const folder = path.resolve(GALLERY, params.get('album') || '.');\n  if (folder !== GALLERY && !folder.startsWith(GALLERY + path.sep)) {\n    res.writeHead(403);\n    res.end();\n    return;\n  }\n\n  const photo = path.join(folder, params.get('photo') || 'cover.jpg');\n  const stream = fs.createReadStream(photo);\n  stream.on('error', () => {\n    res.statusCode = 404;\n    res.end();\n  });\n  stream.pipe(res);\n});\n\nserver.listen(8080);\n"
+    }
+   ],
+   "why": "Weak: only the album folder is checked, while the photo parameter is joined afterwards unchecked and can contain '../' segments."
+  },
+  {
+   "id": "sec022-weak-04-koa-check-does-not-stop",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "docs.js",
+     "text": "const Koa = require('koa');\nconst fs = require('fs/promises');\nconst path = require('path');\n\nconst ROOT = path.resolve(__dirname, 'docs');\nconst app = new Koa();\n\napp.use(async (ctx) => {\n  const file = path.resolve(ROOT, String(ctx.query.doc || 'readme.txt'));\n  const rel = path.relative(ROOT, file);\n\n  if (rel.startsWith('..') || path.isAbsolute(rel)) {\n    ctx.status = 403;\n    ctx.body = 'Forbidden';\n  }\n\n  ctx.body = await fs.readFile(file, 'utf8');\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: the check sets a 403 status but never returns or throws, so the outside file is still read and replaces the response body."
+  },
+  {
+   "id": "sec022-weak-05-http-esm-decode-after-check",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "files.mjs",
+     "text": "import http from 'node:http';\nimport { createReadStream } from 'node:fs';\nimport path from 'node:path';\nimport { fileURLToPath } from 'node:url';\n\nconst ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'files');\n\nconst handler = (req, res) => {\n  const rawPath = req.url.split('?')[0];\n  const candidate = path.resolve(ROOT, '.' + rawPath);\n\n  if (!candidate.startsWith(ROOT + path.sep)) {\n    res.writeHead(403).end();\n    return;\n  }\n\n  // file names may contain spaces\n  const file = decodeURIComponent(candidate);\n  createReadStream(file)\n    .on('error', () => {\n      res.statusCode = 404;\n      res.end();\n    })\n    .pipe(res);\n};\n\nhttp.createServer(handler).listen(8080);\n"
+    }
+   ],
+   "why": "Weak: the path is percent-decoded after the check, so '/..%2f..%2fetc/passwd' passes and then becomes real '../' segments."
+  },
+  {
+   "id": "sec022-weak-06-express-strip-once",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "templates.js",
+     "text": "const express = require('express');\nconst fs = require('fs');\nconst path = require('path');\n\nconst app = express();\n\nconst clean = (value) => String(value).replace('../', '');\n\napp.get('/template', (req, res) => {\n  const name = clean(req.query.name);\n  const file = path.join(__dirname, 'templates', name);\n\n  fs.readFile(file, 'utf8', (err, source) => {\n    if (err) {\n      res.status(404).send('Template not found');\n      return;\n    }\n    res.type('text/plain').send(source);\n  });\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: replace with a string pattern removes only the first '../', so further '../' segments survive and leave the templates directory."
+  },
+  {
+   "id": "sec022-weak-07-express-write-before-check",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "upload.mjs",
+     "text": "import express from 'express';\nimport path from 'node:path';\nimport { writeFile } from 'node:fs/promises';\n\nconst INBOX = path.resolve(process.cwd(), 'inbox');\nconst app = express();\n\napp.post('/upload', express.raw({ type: '*/*', limit: '5mb' }), async (req, res) => {\n  const target = path.resolve(INBOX, String(req.query.filename));\n\n  try {\n    await writeFile(target, req.body);\n\n    if (!target.startsWith(INBOX + path.sep)) {\n      return res.status(400).json({ error: 'invalid filename' });\n    }\n    return res.status(201).json({ saved: path.basename(target) });\n  } catch {\n    return res.status(500).json({ error: 'upload failed' });\n  }\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: the containment check is correct but runs after writeFile, so a file outside the inbox has already been written."
+  },
+  {
+   "id": "sec022-weak-08-fastify-ts-raw-input-check",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/logs.ts",
+     "text": "import Fastify, { FastifyReply, FastifyRequest } from 'fastify';\nimport { readFile } from 'node:fs/promises';\nimport path from 'node:path';\n\ntype LogQuery = { Querystring: { name: string } };\n\nconst LOG_DIR = path.join(process.cwd(), 'logs');\nconst app = Fastify();\n\nasync function showLog(request: FastifyRequest<LogQuery>, reply: FastifyReply) {\n  const { name } = request.query;\n  if (path.isAbsolute(name) || name.startsWith('..')) {\n    return reply.code(400).send('Invalid log name');\n  }\n\n  try {\n    const text = await readFile(path.join(LOG_DIR, name), 'utf8');\n    return reply.type('text/plain').send(text);\n  } catch {\n    return reply.code(404).send('Log not found');\n  }\n}\n\napp.get<LogQuery>('/logs', showLog);\napp.listen({ port: 3000 });\n"
+    }
+   ],
+   "why": "Weak: only the start of the raw input is checked, so 'x/../../secret' passes and path.join then resolves it outside the log directory."
+  },
+  {
+   "id": "sec022-weak-09-express-ts-path-changed-after-check",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/images.ts",
+     "text": "import { createReadStream } from 'node:fs';\nimport path from 'node:path';\nimport { Router } from 'express';\n\nconst IMAGES = path.resolve(__dirname, '../images');\n\nexport const images = Router();\n\nimages.get('/', (req, res) => {\n  let file = path.resolve(IMAGES, String(req.query.image));\n  if (!file.startsWith(IMAGES + path.sep)) {\n    res.status(403).end();\n    return;\n  }\n\n  if (req.query.variant) {\n    file = path.join(path.dirname(file), String(req.query.variant), path.basename(file));\n  }\n\n  createReadStream(file)\n    .on('error', () => res.status(404).end())\n    .pipe(res);\n});\n"
+    }
+   ],
+   "why": "Weak: after the check passes, the path is rebuilt with the unchecked variant parameter, which can add '../' segments."
+  },
+  {
+   "id": "sec022-weak-10-express-helper-result-ignored",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "lib/paths.js",
+     "text": "const path = require('path');\n\nfunction ensureInside(root, file) {\n  const rel = path.relative(root, file);\n  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);\n}\n\nmodule.exports = { ensureInside };\n"
+    },
+    {
+     "path": "server.js",
+     "text": "const express = require('express');\nconst fs = require('fs/promises');\nconst path = require('path');\nconst { ensureInside } = require('./lib/paths');\n\nconst EXPORTS_DIR = path.join(__dirname, 'exports');\nconst app = express();\n\napp.get('/exports', async (req, res) => {\n  const file = path.resolve(EXPORTS_DIR, String(req.query.file));\n  ensureInside(EXPORTS_DIR, file);\n\n  try {\n    const csv = await fs.readFile(file, 'utf8');\n    res.type('text/csv').send(csv);\n  } catch {\n    res.sendStatus(404);\n  }\n});\n\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: the helper only returns true or false and never throws, and the caller ignores the result, so outside paths are still read."
+  },
+  {
+   "id": "sec022-weak-11-http-ts-unresolved-concat",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "src/snippets.ts",
+     "text": "import { createServer, IncomingMessage, ServerResponse } from 'node:http';\nimport { readFile } from 'node:fs/promises';\n\nconst BASE = `${process.cwd()}/snippets`;\n\nasync function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {\n  const url = new URL(req.url ?? '/', 'http://localhost');\n  const name = url.searchParams.get('name') ?? 'hello.txt';\n  const target = `${BASE}/${name}`;\n\n  if (!target.startsWith(`${BASE}/`)) {\n    res.writeHead(403).end('Forbidden');\n    return;\n  }\n\n  try {\n    const text = await readFile(target, 'utf8');\n    res.writeHead(200, { 'Content-Type': 'text/plain' }).end(text);\n  } catch {\n    res.writeHead(404).end('Not found');\n  }\n}\n\ncreateServer((req, res) => {\n  void handle(req, res);\n}).listen(8080);\n"
+    }
+   ],
+   "why": "Weak: the path is concatenated and never resolved, so the prefix test is always true even when the name contains '../' segments."
+  },
+  {
+   "id": "sec022-weak-12-koa-and-instead-of-or",
+   "rule": "SEC-022",
+   "weak": true,
+   "files": [
+    {
+     "path": "manuals.mjs",
+     "text": "import Koa from 'koa';\nimport Router from '@koa/router';\nimport { createReadStream } from 'node:fs';\nimport { stat } from 'node:fs/promises';\nimport path from 'node:path';\n\nconst MANUALS = path.resolve(process.cwd(), 'manuals');\nconst router = new Router();\n\nrouter.get('/manuals', async (ctx) => {\n  const file = path.resolve(MANUALS, String(ctx.query.file));\n  const rel = path.relative(MANUALS, file);\n\n  if (rel.startsWith('..') && path.isAbsolute(rel)) {\n    ctx.throw(403, 'Forbidden');\n  }\n\n  const info = await stat(file).catch(() => null);\n  if (!info || !info.isFile()) {\n    ctx.throw(404, 'Not found');\n  }\n\n  ctx.type = 'application/pdf';\n  ctx.body = createReadStream(file);\n});\n\nconst app = new Koa();\napp.use(router.routes()).use(router.allowedMethods());\napp.listen(3000);\n"
+    }
+   ],
+   "why": "Weak: the two conditions are joined with && instead of ||, and a path cannot both start with '..' and be absolute, so the check never rejects anything."
+  }
+ ]
+}

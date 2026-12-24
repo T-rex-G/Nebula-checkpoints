@@ -13,9 +13,15 @@
 //! loopback address or a local socket may go without, for local work.
 //!
 //! `NV_NATIVE_ASSETS_DATABASE_URL`, when set, turns on the connected-asset
-//! routes (NX-4, ADR-112), and then every one of these is required, or the
-//! service refuses to start: the authority's database above; a role that holds
-//! exactly the asset store's grants; `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
+//! routes (NX-4, ADR-112): it needs the authority's database above, and a role
+//! that holds exactly the asset store's grants. `NV_NATIVE_ASSETS_SERVES` names
+//! which of them this deployment serves: `sites` (domains and sites, which need
+//! no provider), `repositories`, or `repositories,sites`, the default. Any
+//! other value, or one without that database, is refused at start; and a
+//! missing GitHub App never turns repositories off by itself.
+//!
+//! Where repositories are served, every one of these is required, or the
+//! service refuses to start: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
 //! `NV_GITHUB_CLIENT_ID`; the files `NV_GITHUB_CLIENT_SECRET_FILE`,
 //! `NV_GITHUB_PRIVATE_KEY_FILE` and `NV_GITHUB_WEBHOOK_SECRET_FILE` (secrets
 //! are read from files the operator's secret store mounts, never from the
@@ -26,17 +32,41 @@
 //! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
 //! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
 //! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
-//! that declares that Uranus ruleset.
+//! that declares that Uranus ruleset; `NV_SCAN_SECRET_KEY_FILE` (32+
+//! characters, not the worker's secret), when set, has every scan look for
+//! committed credentials under fingerprints keyed by it (ADR-120). Keep that
+//! file as long as the database: another key makes every credential another
+//! finding.
+//!
+//! `NV_SITE_PROBE` names how the site routes read what a site publishes
+//! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
+//! from the file `NV_SITE_PROBE_FIXTURES` names, or none) and `loopback` (a
+//! lab's fixture server on `127.0.0.1:NV_SITE_PROBE_LOOPBACK_PORT`) serve a
+//! local lab, and production refuses them, and either variable, at start.
+//! `public` reads the public sites an operator's approval names, through the
+//! site prober (ADR-121), and starts only with all of
+//! `NV_SITE_PUBLIC_PORT` (the prober's, on loopback),
+//! `NV_SITE_PUBLIC_SECRET_FILE` (32+ characters, shared with it),
+//! `NV_SITE_PUBLIC_APPROVAL_FILE` and the `NV_PUBLIC_ORIGIN` the approval is for.
+//!
+//! The database must hold exactly the migrations this build was made with, by
+//! name and checksum (`nv_authority_pg::schema`), with none running, or the
+//! service refuses to start. Every write of the asset store holds it to that
+//! again, and so does a check every half minute: the one that finds the
+//! schema moved stops the service, which then exits failed.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
-use nv_control_plane::assets::Assets;
+use nv_control_plane::assets::{Assets, Core, Serves};
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
+use nv_control_plane::sites::{self, PublicSettings, SitePlane, Sites};
 use nv_github::{AppConfig, Base, Github};
 use tracing_subscriber::EnvFilter;
 
@@ -79,7 +109,7 @@ fn variable(name: &str) -> Result<Option<String>, String> {
 fn required(name: &str) -> Result<String, String> {
     variable(name)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{name} is required with NV_NATIVE_ASSETS_DATABASE_URL"))
+        .ok_or_else(|| format!("{name} is required where repositories are served"))
 }
 
 /// A secret, from the file a variable names; its content is never logged.
@@ -111,11 +141,74 @@ async fn authority() -> Result<Option<AuthorityStore>, String> {
         .verify_role()
         .await
         .map_err(|error| format!("the authority store's role is refused: {error:?}"))?;
+    store.verify_schema().await.map_err(|e| unfit(&e))?;
     Ok(Some(store))
 }
 
-/// The connected-asset routes, when the deployment configured them all.
-async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, String> {
+/// How often a running plane holds the database's schema to its own again.
+const SCHEMA_CHECK: Duration = Duration::from_secs(30);
+
+/// Why a database is not this build's to serve.
+fn unfit(error: &StoreError) -> String {
+    match error {
+        StoreError::Migrating => {
+            "a migration is running: start the plane once it has ended".to_owned()
+        }
+        StoreError::Schema(newest) => format!(
+            "the database is at migration {}, and this build is for {SCHEMA}",
+            newest.as_deref().unwrap_or("none")
+        ),
+        StoreError::SchemaRecord => format!(
+            "the database is at migration {SCHEMA}, as this build is, but an earlier migration is missing from its record or was applied with another checksum"
+        ),
+        other => format!("the database's schema could not be read: {other:?}"),
+    }
+}
+
+/// The probe the site routes read through: none by default (mission §6), a
+/// lab's outside production, or the public site prober, which every one of its
+/// settings must name (ADR-121). A setting of one beside another is refused.
+fn sites() -> Result<Sites, String> {
+    let mode = variable("NV_SITE_PROBE")?;
+    let port = variable("NV_SITE_PROBE_LOOPBACK_PORT")?;
+    let fixtures = variable("NV_SITE_PROBE_FIXTURES")?;
+    let public = [
+        "NV_SITE_PUBLIC_PORT",
+        "NV_SITE_PUBLIC_SECRET_FILE",
+        "NV_SITE_PUBLIC_APPROVAL_FILE",
+    ];
+    if mode.as_deref() != Some("public") {
+        for name in public {
+            if variable(name)?.is_some() {
+                return Err(format!("{name} goes with NV_SITE_PROBE=public only"));
+            }
+        }
+        return sites::configured(
+            mode.as_deref(),
+            port.as_deref(),
+            fixtures.as_deref(),
+            production(),
+        );
+    }
+    if port.is_some() || fixtures.is_some() {
+        return Err("a lab's NV_SITE_PROBE settings are refused with NV_SITE_PROBE=public".into());
+    }
+    for name in public {
+        if variable(name)?.is_none_or(|value| value.is_empty()) {
+            return Err(format!("{name} is required with NV_SITE_PROBE=public"));
+        }
+    }
+    sites::public(PublicSettings {
+        port: variable("NV_SITE_PUBLIC_PORT")?.as_deref(),
+        secret: Some(&secret_file("NV_SITE_PUBLIC_SECRET_FILE")?),
+        approval: Some(&secret_file("NV_SITE_PUBLIC_APPROVAL_FILE")?),
+        origin: variable("NV_PUBLIC_ORIGIN")?.as_deref(),
+    })
+}
+
+/// What every connected-asset route needs, when the deployment names an asset
+/// database; its role and schema verified before it serves.
+async fn core(sessions: Option<&AuthorityStore>) -> Result<Option<Core>, String> {
     let Some(address) = variable("NV_NATIVE_ASSETS_DATABASE_URL")? else {
         return Ok(None);
     };
@@ -127,6 +220,22 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         .verify_role()
         .await
         .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
+    store.verify_schema().await.map_err(|e| unfit(&e))?;
+    let cookie = if production() {
+        ACCOUNT_COOKIE_SECURE
+    } else {
+        ACCOUNT_COOKIE
+    };
+    Ok(Some(Core {
+        sessions: sessions.clone(),
+        cookie,
+        store,
+    }))
+}
+
+/// The repository half over `core`: it needs the GitHub App and the public
+/// origin, and the service refuses to start without either.
+async fn repositories(core: Core) -> Result<Assets, String> {
     let loopback = variable("NV_GITHUB_ALLOW_LOOPBACK_HTTP")?.as_deref() == Some("1");
     if loopback && production() {
         return Err("NV_GITHUB_ALLOW_LOOPBACK_HTTP is refused in production".to_owned());
@@ -156,46 +265,94 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
     {
         return Err("NV_PUBLIC_ORIGIN must be an origin: https://host[:port], or http to loopback outside production".to_owned());
     }
-    store
+    core.store
         .register_issuer(app_id, &config.app_slug)
         .await
         .map_err(|error| format!("the app could not be registered as an issuer: {error:?}"))?;
     let github = Github::new(config, Duration::from_secs(10))
         .map_err(|error| format!("the GitHub adapter could not start: {error:?}"))?;
-    let cookie = if production() {
-        ACCOUNT_COOKIE_SECURE
-    } else {
-        ACCOUNT_COOKIE
+    let assets = Assets::new(core, github, origin);
+    // Dependency lookups only where the deployment allows them; the loopback base never in production (ADR-114).
+    let assets = match nv_control_plane::lookups::configured(
+        variable("NV_DEPENDENCY_LOOKUPS")?.as_deref(),
+        variable("NV_DEPENDENCY_LOOKUP_BASE")?.as_deref(),
+        production(),
+    )? {
+        Some(lookups) => assets.with_lookups(lookups),
+        None => assets,
     };
-    let assets = Assets::new(sessions.clone(), cookie, store, github, origin);
-    // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
-    Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
+    broker(assets)
+}
+
+/// What the deployment configured, each part verified: the sessions' store,
+/// the asset routes' core, and the halves it names of them.
+struct Configured {
+    sessions: Option<AuthorityStore>,
+    core: Option<Core>,
+    repositories: Option<Assets>,
+    sites: Option<SitePlane>,
+}
+
+async fn configured() -> Result<Configured, String> {
+    let sessions = authority().await?;
+    let core = core(sessions.as_ref()).await?;
+    let serves = Serves::configured(
+        core.is_some(),
+        variable("NV_NATIVE_ASSETS_SERVES")?.as_deref(),
+    )?;
+    // Read whichever half is served, so production refuses a lab's probe settings either way.
+    let probe = sites()?;
+    let sites = core
+        .clone()
+        .filter(|_| serves.sites)
+        .map(|core| SitePlane::new(core, probe));
+    let repositories = match core.clone().filter(|_| serves.repositories) {
+        Some(core) => Some(repositories(core).await?),
+        None => None,
+    };
+    Ok(Configured {
+        sessions,
+        core,
+        repositories,
+        sites,
+    })
+}
+
+/// The scan broker's worker routes, which exist only when a worker secret is
+/// mounted (ADR-113), and what the deployment holds their scans to.
+fn broker(assets: Assets) -> Result<Assets, String> {
+    if variable("NV_SCAN_WORKER_SECRET_FILE")?.is_none() {
+        return Ok(assets);
+    }
+    let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
+    if secret.len() < 32 {
+        return Err("the scan worker's secret must be at least 32 characters".to_owned());
+    }
+    let assets = assets.with_worker_secret(&secret);
+    let assets = match variable("NV_SCAN_SECRET_KEY_FILE")? {
         Some(_) => {
-            let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
-            if secret.len() < 32 {
-                return Err("the scan worker's secret must be at least 32 characters".to_owned());
+            let key = secret_file("NV_SCAN_SECRET_KEY_FILE")?;
+            if key.len() < 32 || key == secret {
+                return Err("NV_SCAN_SECRET_KEY_FILE must hold at least 32 characters, and not the worker's secret".to_owned());
             }
-            let assets = assets.with_worker_secret(&secret);
-            match variable("NV_SCAN_RULESET_DIGEST")? {
-                Some(pin)
-                    if pin.len() == 64
-                        && pin
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-                {
-                    assets.with_ruleset_pin(&pin)
-                }
-                Some(_) => {
-                    return Err(
-                        "NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters"
-                            .to_owned(),
-                    );
-                }
-                None => assets,
-            }
+            assets.with_scan_secret_key(&key)
         }
         None => assets,
-    }))
+    };
+    match variable("NV_SCAN_RULESET_DIGEST")? {
+        Some(pin)
+            if pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Ok(assets.with_ruleset_pin(&pin))
+        }
+        Some(_) => {
+            Err("NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters".to_owned())
+        }
+        None => Ok(assets),
+    }
 }
 
 async fn shutdown_signal() {
@@ -230,12 +387,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let configured = async {
-        let sessions = authority().await?;
-        let assets = assets(sessions.as_ref()).await?;
-        Ok::<_, String>((sessions, assets))
-    };
-    let (sessions, assets) = match configured.await {
+    let Configured {
+        sessions,
+        core,
+        repositories,
+        sites,
+    } = match configured().await {
         Ok(configured) => configured,
         Err(problem) => {
             tracing::error!(%problem, "refusing to start");
@@ -243,7 +400,23 @@ async fn main() -> ExitCode {
         }
     };
     let reads_database = sessions.is_some();
-    let connects_assets = assets.is_some();
+    let (serves_repositories, serves_sites) = (repositories.is_some(), sites.is_some());
+    // Which of the two stopped the service is the exit code's to say.
+    let moved = Arc::new(AtomicBool::new(false));
+    let stop = {
+        let found = nv_control_plane::schema_moved(
+            sessions.clone(),
+            core.as_ref().map(Core::schema_moved),
+            SCHEMA_CHECK,
+        );
+        let moved = Arc::clone(&moved);
+        async move {
+            tokio::select! {
+                () = shutdown_signal() => {},
+                () = found => moved.store(true, Ordering::Relaxed),
+            }
+        }
+    };
     let authority = sessions.map(|store| Authority::new(store, production()));
     let listener = match nv_control_plane::listen(address, &nv_control_plane::Limits::DEFAULT) {
         Ok(listener) => listener,
@@ -252,14 +425,30 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(%address, reads_database, connects_assets, "nv-control-plane listening");
-    nv_control_plane::serve(
+    tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
+    // What policies have read on their own, for as long as the service runs.
+    let schedule = sites
+        .clone()
+        .map(|sites| tokio::spawn(nv_control_plane::site_schedule::run(sites)));
+    Box::pin(nv_control_plane::serve(
         listener,
-        nv_control_plane::router_for(authority, assets),
+        nv_control_plane::router_for(authority, repositories, sites),
         &nv_control_plane::Limits::DEFAULT,
-        shutdown_signal(),
-    )
+        stop,
+    ))
     .await;
+    if let Some(schedule) = schedule {
+        schedule.abort();
+    }
+    // Exit failed, so the orchestrator starts the plane again into the
+    // start's refusal, which says how the schema differs.
+    if moved.load(Ordering::Relaxed) {
+        tracing::error!(
+            expected = SCHEMA,
+            "nv-control-plane stopped: the database's schema is not this build's"
+        );
+        return ExitCode::FAILURE;
+    }
     tracing::info!("nv-control-plane stopped");
     ExitCode::SUCCESS
 }

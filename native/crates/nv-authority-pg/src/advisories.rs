@@ -283,16 +283,20 @@ impl Open {
 
 /// Adds what is known from before to an inventory that was not read whole:
 /// what it leaves out may only not have been read. A version that was installed
-/// is not undone either by a range that accepts it, for the same reason.
+/// is not undone either by a range that accepts it, for the same reason. One
+/// that a manifest stated is gone where that manifest was read, which the
+/// inventory shows by anything else it has from it, and states it no more.
 fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
     let known: HashSet<_> = stated
         .iter()
         .map(|of| (of.version(), of.installed()))
         .collect();
+    let read: HashSet<&str> = stated.iter().map(|of| of.path.as_str()).collect();
     let mut added = HashSet::new();
     let remembered: Vec<Stated> = open
         .iter()
         .map(|one| &one.of)
+        .filter(|of| of.source == "lock" || !read.contains(of.path.as_str()))
         .filter(|of| {
             !known.contains(&(of.version(), true))
                 && (of.installed() || !known.contains(&(of.version(), false)))

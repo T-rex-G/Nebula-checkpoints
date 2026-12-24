@@ -14,6 +14,7 @@ use sqlx::postgres::PgRow;
 
 use crate::advisories::{Known, known_of};
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
+use crate::findings::{fit, size};
 use crate::scans::standing;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
@@ -128,6 +129,25 @@ pub struct Dependencies {
     pub lookups: Vec<Lookup>,
     /// What the deployment's own feed of advisories says of them (057): none before a scan succeeded.
     pub known: Option<Known>,
+}
+
+impl Dependencies {
+    /// The answer cut to about `limit` bytes. The inventory and its lookups
+    /// stay, and what the feed says of it is cut to the room they leave: the
+    /// gravest matches are kept, and how many were judged says how many are
+    /// not here. What ended is kept an eighth of that room, or what those leave.
+    #[must_use]
+    pub fn within(mut self, limit: usize) -> Self {
+        let mut known = self.known.take();
+        let room = limit.saturating_sub(size(&self));
+        if let Some(known) = &mut known {
+            let kept = size(&known.ended).min(room / 8);
+            fit(&mut known.found, room.saturating_sub(kept));
+            let left = room.saturating_sub(size(&known.found));
+            fit(&mut known.ended, left);
+        }
+        Self { known, ..self }
+    }
 }
 
 /// 044's advisory id grammar.

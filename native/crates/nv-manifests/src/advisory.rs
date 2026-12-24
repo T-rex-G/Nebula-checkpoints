@@ -149,11 +149,13 @@ enum Part {
 }
 
 impl Order {
-    /// The order of a range of this type; none for one of commits, or of a type not known here.
+    /// The order of a range of this type; none for one of commits, or of a type
+    /// not known here. A record may write a range of any ecosystem as `SEMVER`,
+    /// and the versions installed are still ordered as that ecosystem has them.
     fn of(kind: &str, ecosystem: &str) -> Option<Self> {
         match (kind, ecosystem) {
-            ("SEMVER", _) | ("ECOSYSTEM", "npm" | "cargo" | "go") => Some(Self::Semver),
-            ("ECOSYSTEM", _) => Some(Self::Numbers),
+            ("SEMVER" | "ECOSYSTEM", "npm" | "cargo" | "go") => Some(Self::Semver),
+            ("SEMVER" | "ECOSYSTEM", _) => Some(Self::Numbers),
             _ => None,
         }
     }
@@ -467,14 +469,28 @@ impl Advisory {
     /// Whether what a repository states is affected.
     #[must_use]
     pub fn judge(&self, stated: &Stated) -> Answer {
+        match self.names(stated) {
+            Answer::Affected { .. } => Answer::Affected {
+                fixed: self.fix(stated),
+            },
+            answer => answer,
+        }
+    }
+
+    /// What it says of the package, which may be more than one entry.
+    fn of<'a>(&'a self, stated: &'a Stated) -> impl Iterator<Item = &'a Affected> {
+        self.affected
+            .iter()
+            .filter(|one| one.ecosystem == stated.ecosystem && one.name == stated.name)
+    }
+
+    /// The answer, without a fix.
+    fn names(&self, stated: &Stated) -> Answer {
         if self.withdrawn.is_some() {
             return Answer::NotAffected;
         }
         let mut found = Answer::NotAffected;
-        for one in &self.affected {
-            if one.ecosystem != stated.ecosystem || one.name != stated.name {
-                continue;
-            }
+        for one in self.of(stated) {
             match one.judge(stated) {
                 affected @ Answer::Affected { .. } => return affected,
                 may @ Answer::MayBe(_) => found = may,
@@ -482,6 +498,26 @@ impl Advisory {
             }
         }
         found
+    }
+
+    /// The version it is fixed in: by the range that holds it, or, where that
+    /// range is not read, the one fix it names. A fix that another range holds
+    /// is none: that one's own is asked for then, which comes after it. Nor is
+    /// one that the advisory names as affected all the same, or may.
+    fn fix(&self, stated: &Stated) -> Option<String> {
+        let ranges: Vec<&Range> = self.of(stated).flat_map(|one| &one.ranges).collect();
+        let at = |version: &str| Stated::read(&stated.ecosystem, &stated.name, version, true);
+        if let [Range::Unread(only)] = ranges.as_slice() {
+            let named = |fix: &String| matches!(self.names(&at(fix)), Answer::Affected { .. });
+            return only.clone().filter(|fix| !named(fix));
+        }
+        let (mut from, mut fixed) = (stated.clone(), None);
+        while let Some(range) = ranges.iter().find(|one| one.holds(&from) == Some(true)) {
+            let next = range.fix(&from)?.to_owned();
+            from = at(&next);
+            fixed = Some(next);
+        }
+        fixed.filter(|_| self.names(&from) == Answer::NotAffected)
     }
 }
 
@@ -540,9 +576,7 @@ impl Affected {
             self.lists_from(stated).or(without.then_some(false))
         };
         match (within || listed == Some(true), stated.installed) {
-            (true, true) => Answer::Affected {
-                fixed: self.fix(stated),
-            },
+            (true, true) => Answer::Affected { fixed: None },
             (true, false) => Answer::MayBe(Unsure::Declared),
             (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),
             (false, _) => Answer::NotAffected,
@@ -577,21 +611,5 @@ impl Affected {
         }
         let all_placed = self.places.len() == self.listed.len() && last.is_some();
         (self.listed.is_empty() || all_placed).then_some(false)
-    }
-
-    /// The version it is fixed in: by the range that holds it, or, where that
-    /// range is not read, the one fix it names. A fix that another range holds
-    /// is none: that one's own is asked for then, which comes after it.
-    fn fix(&self, stated: &Stated) -> Option<String> {
-        if let [Range::Unread(fix)] = self.ranges.as_slice() {
-            return fix.clone();
-        }
-        let (mut at, mut fixed) = (stated.clone(), None);
-        while let Some(range) = self.ranges.iter().find(|one| one.holds(&at) == Some(true)) {
-            let next = range.fix(&at)?.to_owned();
-            at = Stated::read(self.ecosystem, &self.name, &next, true);
-            fixed = Some(next);
-        }
-        fixed
     }
 }

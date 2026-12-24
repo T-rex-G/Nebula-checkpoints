@@ -366,10 +366,11 @@ pub(crate) async fn pinned(
     }
 }
 
-/// The most bytes of findings one answer carries, under the 4 MiB the
-/// server's bridge relays (`apps/api/src/http/routes/native-assets.ts`),
-/// which refuses an answer over it whole.
-const STANDING_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
+/// The most bytes of findings one answer carries, or of what is known of
+/// dependencies, under the 4 MiB the server's bridge relays
+/// (`apps/api/src/http/routes/native-assets.ts`), which refuses an answer
+/// over it whole.
+pub(crate) const STANDING_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
 
 /// An owner's request for a scan: admitted by `judge_scan` at admission (a
 /// stale proof is verified again first), the default branch's commit resolved

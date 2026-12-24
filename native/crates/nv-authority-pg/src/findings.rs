@@ -234,13 +234,13 @@ pub struct Standing {
 }
 
 /// How long a value is as JSON, and past any limit if it cannot be written.
-fn size<T: Serialize>(value: &T) -> usize {
+pub(crate) fn size<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
 /// Cuts rows to the first that fit in `limit` bytes as a JSON array, and
 /// says whether any were cut.
-fn fit<T: Serialize>(rows: &mut Vec<T>, limit: usize) -> bool {
+pub(crate) fn fit<T: Serialize>(rows: &mut Vec<T>, limit: usize) -> bool {
     let mut held = 2_usize;
     let keep = rows
         .iter()

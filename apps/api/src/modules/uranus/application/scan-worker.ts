@@ -32,7 +32,7 @@ import type { AuditTransport } from '../client/advisory-lookup.ts';
 import { createIntelCache } from '../client/exploit-intel.ts';
 import { lookupTransport, type AnswerTally, type SourceTallies } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
-import { componentInventory } from './scan-inventory.ts';
+import { componentInventory, lockUnread } from './scan-inventory.ts';
 import { LIMITS, type AuditLimits } from '../domain/audit-files.ts';
 import { selectFiles } from './audit-engine.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
@@ -182,7 +182,7 @@ function tracedOf(audit: unknown): { readonly counts: AnalysisCounts; readonly l
 const unanswered = (source: 'licences' | 'registry', tally: AnswerTally | undefined, left: number): readonly string[] =>
   (tally && (tally.missed || (tally.answered && left)) ? [`dependency_${source}_${tally.answered ? 'incomplete' : 'not_checked'}`] : []);
 
-export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, sources: Partial<SourceTallies> = {}): ScanCoverage {
+export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, sources: Partial<SourceTallies> = {}, paths: readonly string[] = []): ScanCoverage {
   const { advisories } = sources;
   const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
   const trace = tracedOf(audit);
@@ -199,13 +199,14 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   /*
    * Advisories count as checked only where the plane answered an OSV query (ADR-114 §4). The check is partial when some
    * question went unanswered, or when the engine itself says versions were never asked, were left unknown, or came from
-   * an inventory it could not read whole.
+   * an inventory it could not read whole; and when a lockfile of the tree gave it nothing, which it does not say.
    */
   const engine = isObject(coverage.advisories) ? coverage.advisories : null;
-  const engineGap = !!engine && (engine.inventoryComplete === false || countOf(engine.unknown) > 0 || countOf(engine.notChecked) > 0);
+  const inventoryGap = !!engine && (engine.inventoryComplete === false || lockUnread(audit, paths));
+  const engineGap = !!engine && (inventoryGap || countOf(engine.unknown) > 0 || countOf(engine.notChecked) > 0);
   /* No package declared and no version to ask about, from an inventory read whole: nothing was left unchecked. */
   const packages = isObject(coverage.packages) ? coverage.packages : null;
-  const nothingToAsk = !!engine && !!packages && engine.inventoryComplete !== false && countOf(engine.versions) === 0 && countOf(packages.declared) === 0;
+  const nothingToAsk = !!engine && !!packages && !inventoryGap && countOf(engine.versions) === 0 && countOf(packages.declared) === 0;
   if (!nothingToAsk && !advisories?.answered) limits.push('dependency_advisories_not_checked');
   else if (!nothingToAsk && (advisories?.missed || engineGap)) limits.push('dependency_advisories_incomplete');
   /* What the engine left past its own bound on questions is not known either. */
@@ -221,7 +222,7 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
     complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => countOf(notFollowed[reason]) > 0)
       && (countOf(coverage.read) > 0 || countOf(coverage.filesInTree) === 0) && !trace?.limit,
     limits,
-    ...(engine && { inventoryComplete: engine.inventoryComplete === true }),
+    ...(engine && { inventoryComplete: engine.inventoryComplete === true && !inventoryGap }),
     ...(trace && { analysis: trace.counts })
   };
 }
@@ -667,7 +668,7 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, sources);
+    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, sources, observed.entries.map(entry => entry.path));
     const covered = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
     const findings = Array.isArray(audit.findings) ? audit.findings : [];
     const bounded = boundPublication(findingRows(pass ? pass.merge(findings) : findings), pass ? pass.account(covered) : covered);

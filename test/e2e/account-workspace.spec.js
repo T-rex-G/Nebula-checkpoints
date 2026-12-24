@@ -1510,6 +1510,12 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
     const fixed = refusal && request.method() !== 'GET' ? refusal : store(request.url(), request.method(), body);
     return fixed ? route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) }) : route.fallback();
   });
+  /* The clock goes on, a look of the page at a time, until what is meant to be there is: while a read is on its way no timer stands for a jump to reach. */
+  const looks = check => expect(async () => {
+    await page.clock.fastForward(15_000);
+    await check({ timeout: 1000 });
+  }).toPass();
+  const says = text => looks(quick => expect(page.locator('.ws-notice')).toHaveText(text, quick));
   await page.goto(`/workspace/security/code?asset=${assetId}`);
   const own = page.getByRole('region', { name: 'Automatic scans' });
   await expect(own).toContainText('Off. This repository is scanned only when you ask.');
@@ -1536,8 +1542,7 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   expect(sent.at(-1)).toEqual(['POST', `/api/code-security/v1/assets/${assetId}/watch`, { onPush: true, every: 'day' }]);
   /* A push arrives while the page is open: its scan is said and listed at the page's next read, with no reload, and the scan the reader has open stays open. */
   store.push(assetId);
-  await page.clock.fastForward(15_000);
-  await expect(page.locator('.ws-notice')).toHaveText(/An automatic scan of octo-owner\/payments-api at e5a7c9b\w*, after a push: queued\./);
+  await says(/An automatic scan of octo-owner\/payments-api at e5a7c9b\w*, after a push: queued\./);
   const listed = page.getByRole('region', { name: 'Scans of octo-owner/payments-api' }).getByRole('listitem');
   await expect(listed).toHaveCount(3);
   await expect(listed.first()).toContainText(/Queued.*after a push/s);
@@ -1559,8 +1564,7 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   await listed.nth(1).getByRole('button').click();
   await expect(page.getByRole('region', { name: 'Findings' })).toBeVisible();
   store.end(assetId);
-  await page.clock.fastForward(15_000);
-  await expect(page.locator('.ws-notice')).toHaveText(/An automatic scan of octo-owner\/payments-api at e5a7c9b\w*, after a push: finished\./);
+  await says(/An automatic scan of octo-owner\/payments-api at e5a7c9b\w*, after a push: finished\./);
   await expect(listed.first()).toContainText('Finished');
   /* While the page is not seen it asks nothing. Seen again, it says what a push brought meanwhile, though its scan is over already, and the open list of changes has both. */
   const seen = state => page.evaluate(now => {
@@ -1573,28 +1577,23 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   await page.clock.fastForward(60_000);
   expect(asked, 'nothing is asked for a page nobody sees').toBe(before);
   await seen('visible');
-  await page.clock.fastForward(15_000);
+  await says(/An automatic scan of octo-owner\/payments-api at a1c3e5f\w*, after a push: finished\./);
   await expect(listed).toHaveCount(4);
-  await expect(page.locator('.ws-notice')).toHaveText(/An automatic scan of octo-owner\/payments-api at a1c3e5f\w*, after a push: finished\./);
   await expect(moved).toHaveCount(2);
   await expect(moved.first()).toContainText(/main went from e5a7c9b\w* to a1c3e5f\w*/);
   /* A read that fails takes nothing from what is shown, is said, and is tried again on its own. */
   silent = true;
-  await page.clock.fastForward(15_000);
   const failed = page.getByRole('alert').filter({ hasText: 'What is shown of automatic scans is what the service last said.' });
-  await expect(failed).toBeVisible();
+  await looks(quick => expect(failed).toBeVisible(quick));
   await expect(own).toContainText('Scanned when main moves, and every day');
   silent = false;
-  await page.clock.fastForward(15_000);
-  await expect(failed).toHaveCount(0);
+  await looks(quick => expect(failed).toHaveCount(0, quick));
   /* One that ends and one that begins between two reads are both said. */
   store.push(assetId);
-  await page.clock.fastForward(15_000);
-  await expect(page.locator('.ws-notice')).toHaveText(/at b2d4f6a\w*, after a push: queued\./);
+  await says(/at b2d4f6a\w*, after a push: queued\./);
   store.end(assetId);
   store.push(assetId);
-  await page.clock.fastForward(15_000);
-  await expect(page.locator('.ws-notice')).toHaveText(/at b2d4f6a\w*, after a push: finished\. .+ at c4e6a8b\w*, after a push: queued\./);
+  await says(/at b2d4f6a\w*, after a push: finished\. .+ at c4e6a8b\w*, after a push: queued\./);
   /* Turned off elsewhere, a pause is refused; the page says why and reads again how things stand. */
   refusal = { status: 409, body: { code: 'WATCH_NOT_ON', error: 'This repository\'s automatic scans are off or have ended. Turn them on first.' } };
   const reads = asked;
@@ -1609,8 +1608,7 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   await expect(own).toContainText('Paused: nothing is scanned on its own until you resume it.');
   /* The scan under way goes on through the pause, and its end is said. */
   store.end(assetId);
-  await page.clock.fastForward(15_000);
-  await expect(page.locator('.ws-notice')).toHaveText(/at c4e6a8b\w*, after a push: finished\./);
+  await says(/at c4e6a8b\w*, after a push: finished\./);
   await expect(listed.first()).toContainText('Finished');
   await page.keyboard.press('Enter');
   await expect(own.getByRole('button', { name: 'Pause' })).toBeFocused();

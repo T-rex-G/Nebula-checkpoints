@@ -143,11 +143,14 @@ impl RepositoryProvider for Synthetic {
         identity: &RepositoryIdentity,
         _now: Instant,
     ) -> Result<RepositoryIdentity, ProviderFailure> {
-        if identity.issuer() == self.issuer() {
-            Ok(identity.clone())
-        } else {
-            Err(ProviderFailure::Configuration)
+        if identity.issuer() != self.issuer() {
+            return Err(ProviderFailure::Configuration);
         }
+        let held = self.installations.get(identity.installation());
+        if held.is_some_and(|installation| installation.suspended) {
+            return Err(ProviderFailure::Forbidden);
+        }
+        Ok(identity.clone())
     }
 
     /// Every repository of it is at `loc`.
@@ -542,6 +545,322 @@ async fn a_delivery_is_judged_by_its_own_adapter_only() -> Outcome {
         Some(DeliveryRefusal::Unsigned)
     );
     Ok(())
+}
+
+/// A provider with somebody's hand on it: its adapter, and what moves and
+/// tells of the repository followed, each in the provider's own way.
+trait Lab {
+    type Adapter: RepositoryProvider;
+    fn adapter(&self) -> &Self::Adapter;
+    /// The repository followed: its installation, its id, and where it is.
+    fn followed(&self) -> [&'static str; 3];
+    /// Its default branch moves on to a revision of its own.
+    fn advance(&mut self, nth: usize) -> Outcome;
+    /// What the provider delivers, under the id `key`, of a move between two revisions.
+    fn told(&self, key: &str, moved: [&str; 2]) -> Result<(HeaderMap, Vec<u8>), Failure>;
+    fn suspend(&mut self) -> Outcome;
+}
+
+/// The synthetic provider answers from memory and tells of a line that advanced.
+struct Memory(Synthetic);
+
+impl Lab for Memory {
+    type Adapter = Synthetic;
+
+    fn adapter(&self) -> &Synthetic {
+        &self.0
+    }
+
+    fn followed(&self) -> [&'static str; 3] {
+        ["7", "42", "loc"]
+    }
+
+    fn advance(&mut self, nth: usize) -> Outcome {
+        let bytes = format!("const NTH: usize = {nth};\n").into_bytes();
+        let blob = codec::git_blob_id(&bytes);
+        let revision = codec::sha256_hex(&bytes);
+        let tree = SourceTree {
+            revision: revision.clone(),
+            entries: vec![SourceEntry {
+                path: format!("src/{nth}.rs"),
+                kind: EntryKind::Blob,
+                blob: Some(blob.clone()),
+                size: u64::try_from(bytes.len()).ok(),
+            }],
+            truncated: false,
+        };
+        self.0.blobs.insert(blob, bytes);
+        self.0.trees.insert(revision.clone(), tree);
+        self.0.heads.insert("main".to_owned(), revision);
+        Ok(())
+    }
+
+    fn told(&self, key: &str, [_, after]: [&str; 2]) -> Result<(HeaderMap, Vec<u8>), Failure> {
+        let body = format!(
+            r#"{{"installation":"7","kind":"line","action":"advanced","project":"42","line":"main","tip":"{after}"}}"#
+        )
+        .into_bytes();
+        Ok((signed(&body, SECRET, Some(key))?, body))
+    }
+
+    fn suspend(&mut self) -> Outcome {
+        self.0
+            .installations
+            .get_mut("7")
+            .ok_or("installation 7")?
+            .suspended = true;
+        Ok(())
+    }
+}
+
+/// GitHub's real adapter, over HTTP to the simulated GitHub, which tells of a push.
+struct Simulated {
+    github: Github,
+    sim: nv_github_sim::Sim,
+}
+
+impl Simulated {
+    async fn start() -> Result<Self, Failure> {
+        let key = app_key()?;
+        let public = codec::AppKey::from_pem(&key).ok_or("the app's key")?;
+        let world = serde_json::json!({
+            "token_overreach": false, "app_id": APP, "app_slug": "nebulavisory-dev", "client_id": "Iv1simclient", "client_secret": "sim-client-secret-0123456789",
+            "setup_url": "http://127.0.0.1:9/setup", "users": [{ "id": 900, "login": "octo-owner", "installations": [7] }], "install_as": { "user": 900, "installation": 7 },
+            "installations": [{
+                "id": 7, "account": { "id": 900, "login": "octo-owner", "type": "User" }, "repository_selection": "selected",
+                "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [101]
+            }],
+            "repositories": [{ "id": 101, "full_name": "octo-owner/alpha", "default_branch": "main", "private": true,
+                "files": [{ "path": "src/0.js", "content": "0;\n" }] }]
+        });
+        let sim = nv_github_sim::Sim::new(world, public.public_der())?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let app = nv_github_sim::router(sim.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let at = || Base::parse(&base, true).ok_or("a base");
+        let config = AppConfig::new(
+            APP,
+            "nebulavisory-dev",
+            "Iv1simclient",
+            "sim-client-secret-0123456789",
+            &key,
+            GITHUB_SECRET,
+            at()?,
+            at()?,
+        )
+        .ok_or("the app's configuration")?;
+        let github = Github::new(config, Duration::from_secs(5)).map_err(fail)?;
+        Ok(Self { github, sim })
+    }
+}
+
+impl Lab for Simulated {
+    type Adapter = Github;
+
+    fn adapter(&self) -> &Github {
+        &self.github
+    }
+
+    fn followed(&self) -> [&'static str; 3] {
+        ["7", "101", "octo-owner/alpha"]
+    }
+
+    fn advance(&mut self, nth: usize) -> Outcome {
+        let files = serde_json::json!([{ "path": format!("src/{nth}.js"), "content": format!("{nth};\n") }]);
+        Ok(self
+            .sim
+            .update_repository(101, &serde_json::json!({ "files": files }))?)
+    }
+
+    fn told(&self, key: &str, [before, after]: [&str; 2]) -> Result<(HeaderMap, Vec<u8>), Failure> {
+        let body = serde_json::json!({ "ref": "refs/heads/main", "before": before, "after": after,
+            "repository": { "id": 101, "full_name": "octo-owner/alpha" }, "installation": { "id": 7 } })
+        .to_string()
+        .into_bytes();
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-github-event", "push"),
+            ("x-github-delivery", key),
+            (
+                "x-hub-signature-256",
+                &codec::webhook_signature(GITHUB_SECRET.as_bytes(), &body),
+            ),
+        ] {
+            headers.insert(name, HeaderValue::from_str(value)?);
+        }
+        Ok((headers, body))
+    }
+
+    fn suspend(&mut self) -> Outcome {
+        Ok(self
+            .sim
+            .update_installation(7, &serde_json::json!({ "suspended": true }))?)
+    }
+}
+
+/// The continuous loop in the contract's terms alone (ADR-117, ADR-123): the
+/// authority, a first pin, moves told of twice and out of order, a scan's
+/// reads while the branch moves on, and access that ends. Nothing in it knows
+/// which provider it is about.
+async fn followed_through<L: Lab>(mut lab: L) -> Outcome {
+    let now = Instant::from_micros(
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_micros(),
+        )
+        .unwrap_or(i64::MAX),
+    );
+    let [installation, repository, locator] = lab.followed();
+    let held = lab.adapter().authority(installation).await.map_err(fail)?;
+    let expected = connection::Expected {
+        app_id: held.app_id,
+        installation_id: held.installation_id,
+        account_id: None,
+        administrator: None,
+    };
+    assert_eq!(
+        connection::judge_against(&held, &expected, lab.adapter().required_permissions()),
+        Ok(())
+    );
+    let identity = lab
+        .adapter()
+        .identity(installation, repository)
+        .ok_or("an identity")?;
+    let credential = lab
+        .adapter()
+        .credential(&identity, now)
+        .await
+        .map_err(fail)?;
+    let at = lab
+        .adapter()
+        .locate(&credential, &identity, locator)
+        .await
+        .map_err(fail)?;
+
+    // Where the branch is, at first and after each of two moves.
+    let mut tips = Vec::new();
+    for nth in 0..3 {
+        if nth > 0 {
+            lab.advance(nth)?;
+        }
+        let pin = lab
+            .adapter()
+            .pin(&credential, &identity, &at.locator, &at.branch)
+            .await
+            .map_err(fail)?;
+        tips.push(pin.revision().to_owned());
+    }
+    let [first, middle, last] = tips.as_slice() else {
+        return Err("three revisions".into());
+    };
+    assert!(first != middle && middle != last && first != last);
+
+    // The later move is told first and twice, the earlier one last: each is taken once by its key, and whichever
+    // brings the look, the look finds where the branch is.
+    let mut taken = std::collections::BTreeSet::new();
+    let mut looked = Vec::new();
+    for (key, moved) in [
+        ("d-2", [middle.as_str(), last]),
+        ("d-2", [middle.as_str(), last]),
+        ("d-1", [first.as_str(), middle]),
+    ] {
+        let (headers, body) = lab.told(key, moved)?;
+        let delivery = lab.adapter().delivery(&headers, &body).map_err(fail)?;
+        assert_eq!(
+            (delivery.issuer.as_str(), delivery.installation.as_deref()),
+            (lab.adapter().issuer().as_str(), Some(installation))
+        );
+        let ProviderEvent::BranchMoved(said) = &delivery.event else {
+            return Err(format!("a branch that moved, not {:?}", delivery.event).into());
+        };
+        assert_eq!(
+            (&said.repository, &said.branch, said.after.as_deref()),
+            (&repository.to_owned(), &at.branch, Some(moved[1]))
+        );
+        assert_eq!(
+            connection::effect(ConnectionState::Verified, &delivery.event),
+            connection::effect(ConnectionState::Verified, &ProviderEvent::Other),
+            "a move takes no access away, and gives none"
+        );
+        let mut forged = body.clone();
+        forged.push(b' ');
+        assert_eq!(
+            lab.adapter().delivery(&headers, &forged),
+            Err(DeliveryRefusal::Unsigned),
+            "what was signed is these bytes"
+        );
+        if taken.insert((delivery.issuer, delivery.key)) {
+            let pin = lab
+                .adapter()
+                .pin(&credential, &identity, &at.locator, &said.branch)
+                .await
+                .map_err(fail)?;
+            looked.push(pin);
+        }
+    }
+    assert_eq!(
+        looked
+            .iter()
+            .map(PinnedRevision::revision)
+            .collect::<Vec<_>>(),
+        [last, last]
+    );
+
+    // The scan reads what was pinned, though the branch has moved on meanwhile.
+    let pin = looked.first().ok_or("a pin")?;
+    lab.advance(3)?;
+    let tree = pinned_tree(lab.adapter(), &credential, pin, &at.locator)
+        .await
+        .map_err(fail)?;
+    assert_eq!(tree.revision, *last);
+    let blobs: Vec<&String> = tree
+        .entries
+        .iter()
+        .filter_map(|entry| entry.blob.as_ref())
+        .collect();
+    assert!(
+        !blobs.is_empty()
+            && tree
+                .entries
+                .iter()
+                .all(|entry| entry.path.starts_with("src/2."))
+    );
+    for blob in blobs {
+        let bytes = lab
+            .adapter()
+            .read_blob(&credential, pin, &at.locator, blob, 1024)
+            .await
+            .map_err(fail)?;
+        assert_eq!(codec::git_blob_id(&bytes), *blob);
+        assert_eq!(
+            lab.adapter()
+                .read_blob(&credential, pin, &at.locator, blob, 1)
+                .await
+                .err(),
+            Some(ProviderFailure::TooLarge)
+        );
+    }
+
+    // Access ends at the provider: the authority is refused for what it is, and nothing is lent on it.
+    lab.suspend()?;
+    let held = lab.adapter().authority(installation).await.map_err(fail)?;
+    assert_eq!(
+        connection::judge_against(&held, &expected, lab.adapter().required_permissions()),
+        Err(connection::Refusal::Suspended)
+    );
+    assert_eq!(
+        lab.adapter().credential(&identity, now).await.err(),
+        Some(ProviderFailure::Forbidden)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_loop_follows_a_repository_of_either_provider() -> Outcome {
+    followed_through(Memory(synthetic())).await?;
+    followed_through(Simulated::start().await?).await
 }
 
 #[tokio::test]

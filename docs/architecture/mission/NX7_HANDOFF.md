@@ -9,6 +9,44 @@ not shown where it is hosted stays open until each is shown as its [§16.11](NX6
 nor the start of NX-7 closes it. Nothing
 here is a dependency, a permission to reach a target, or a feature of this release.
 
+## The continuous loop: what stands, and what was measured
+
+**Scans by a push or a schedule** ([ADR-123](../ARCHITECTURE_DECISIONS.md), migration 056). An owner
+turns them on for one selected repository, for ninety days at most. A signed push brings a look at
+the branch, and the look decides; a push that never came is found by the look made about once an
+hour. Nothing is on by default, and nothing of it is deployed.
+
+**Shown locally**, against the simulator and with the processes a deployment runs
+(`node native/slice/vertical-slice.cjs`): a push delivered twice and an earlier one delivered last bring
+one scan, of where the branch is; the finding that was mended is no longer found and the one put in is
+new; a move no push told of is found; the control plane killed right after it answered for a push
+scans it once it is started again; disconnecting ends it. The page left open shows all of it.
+
+**Measured on 24 December 2026** (`NV_SLICE_MEASURE=12` before the same command), on one machine of four cores with
+PostgreSQL 17 beside it, one scanner, 12 repositories of one small file each, and three pushes for
+each repository, every one delivered twice:
+
+| | |
+|---|---|
+| Pushes delivered, kept, kept twice, left unanswered | 72, 36, 0, 0 |
+| Scans made of them | 12, one for each repository |
+| From delivery to its answer | 18 ms at the middle, 36 ms at the 95th of a hundred |
+| From the push to its scan in the queue | 16 s at the middle, 26 s at the most: three seconds wait for more pushes, and then a workspace's repositories are looked at one every two seconds, which is about what one scanner needs for each. A single push takes three to five |
+| From the queue to the result | 1.5 s at the middle, 2.1 s at the most |
+| Kept for each push | about 1.4 KB, its indexes included, for ninety days |
+| Processor time of the control plane: ten idle seconds, and the whole burst | 10 ms, and 0.2 s |
+| Memory of the control plane, the server and the scanner | 13, 212 and 134 MB |
+
+One run each, of tiny repositories, and a simulator that answers at once: this is what the loop adds, and says
+nothing of GitHub's own delay or of a large repository.
+
+**What only the owner can do, once a deployment runs 056:** run the native grants again, then
+subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
+it the hourly look does the same work later.
+
+**Not built yet:** a live stream (the page asks every fifteen seconds), a second provider in the
+simulator, and advisories judged again when they change.
+
 ## Research register
 
 Each note was checked against its source on 22 December 2026 unless it says otherwise. The
@@ -203,7 +241,8 @@ In the order that looks useful. None is promised.
 3. Instructions kept apart from content, and memory with provenance and quarantine.
 4. Limits on cost and resources that no score overrides.
 5. Security Assurance Recall on live results, from the signals NX-6 records.
-6. Carried over from NX-6: scans started by a schedule or a push; restore from a preview;
+6. Carried over from NX-6: scans started by a schedule or a push (proposed: the section above);
+   restore from a preview;
    snapshots of tags; organization installations; approvals and a merge gate; signed exports and
    outbound webhooks; findings in nested archives; and tracing languages other than TypeScript
    through path guards. (The second press of Back on a phone was corrected on 23 December.)

@@ -49,6 +49,7 @@ const { accountPagePolicy } = require('../../apps/api/src/modules/identity-acces
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
 const { serverEntry } = require('../../test/helpers/server-entry');
+const { measure, measuredRepositories } = require('./continuous-measure.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -57,6 +58,8 @@ const ADMIN = process.env.NV_TEST_DATABASE_URL;
 const LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
 const PROFILE = process.env.NV_SLICE_PROFILE || 'release';
 const SHOTS = process.env.NV_SLICE_SCREENSHOTS;
+/* How many more repositories to follow and measure (continuous-measure.cjs); none unless asked for. */
+const MEASURE = Number(process.env.NV_SLICE_MEASURE || 0);
 const TAG = crypto.randomBytes(5).toString('hex');
 const DATABASE = `nv_slice_${TAG}`;
 const ROLES = { owner: `nv_slice_owner_${TAG}`, runtime: `nv_slice_runtime_${TAG}`, reader: `nv_slice_reader_${TAG}`, writer: `nv_slice_writer_${TAG}` };
@@ -144,11 +147,12 @@ function scenario(origin) {
     install_as: { user: 900, installation: 7 },
     installations: [{
       id: 7, account: { id: 900, login: 'octo-owner', type: 'User' }, repository_selection: 'selected',
-      permissions: { contents: 'read', metadata: 'read' }, suspended: false, repositories: [101, 102]
+      permissions: { contents: 'read', metadata: 'read' }, suspended: false, repositories: [101, 102, ...measuredRepositories(MEASURE).map(one => one.id)]
     }],
     repositories: [
       { id: 101, full_name: 'octo-owner/alpha', default_branch: 'main', private: true, files: [...files('alpha'), { path: 'src/run.js', content: VULNERABLE }] },
-      { id: 102, full_name: 'octo-owner/beta', default_branch: 'main', private: false, files: files('beta') }
+      { id: 102, full_name: 'octo-owner/beta', default_branch: 'main', private: false, files: files('beta') },
+      ...measuredRepositories(MEASURE)
     ],
     token_overreach: false,
     /* GitHub's install and authorize pages wait for a click, so the browser leaves them as a navigation GitHub's site began. */
@@ -839,6 +843,17 @@ async function main() {
     const acts = (await ask('/api/assets/v1/activity', { cookie: owner.cookie })).body.events.filter(one => one.stage === 'watch' || /^admitted_/.test(one.reason));
     assert.deepEqual(acts.map(one => [one.reason, one.actor]).reverse(), [['watch_set', 'you'], ['admitted_push', 'service'], ['admitted_catch_up', 'service'], ['admitted_push', 'service']],
       `the owner turned it on, and the service did the rest: ${JSON.stringify(acts)}`);
+
+    if (MEASURE) {
+      const child = pid => execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(line => [Number.parseInt(line, 10), line]);
+      await measure({
+        count: MEASURE, ask, cookie: owner.cookie, eventually, timePasses,
+        deliver: (id, name, one) => deliver('push', { ref: 'refs/heads/main', before: one.before, after: one.after, repository: { id, full_name: name, pushed_at: now() }, installation: { id: 7 } }, { id: one.id }),
+        change: (id, files) => fetch(`${SIM}/_sim/repositories/${id}`, { method: 'POST', body: JSON.stringify({ files }) }),
+        query: (text, values) => onDatabase(urlAs(new URL(ADMIN).username, decodeURIComponent(new URL(ADMIN).password)), async admin => (await admin.query(text, values)).rows),
+        processes: () => Object.fromEntries([['plane', planeBinary], ['server', 'apps/api'], ['worker', 'worker']].flatMap(([name, mark]) => child(host.pid).filter(([, line]) => line.includes(mark)).slice(0, 1).map(([pid]) => [name, pid])))
+      });
+    }
 
     /* 7. GitHub's other deliveries: unsigned changes nothing; signed, a removed repository is removed. */
     const removal = { action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] };

@@ -6,7 +6,7 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority_pg::advisories::{Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Taken};
-use nv_authority_pg::dependencies::Quotas;
+use nv_authority_pg::dependencies::{Dependencies, Quotas};
 use nv_manifests::advisory::Advisory;
 use serde_json::Value;
 
@@ -76,13 +76,17 @@ impl World {
         Ok(assets.iter().map(|one| one.known).collect())
     }
 
-    /// What its owner is told of the asset.
-    async fn known(&self, who: &Account, asset: &str) -> Result<Known, Failure> {
+    async fn dependencies(&self, who: &Account, asset: &str) -> Result<Dependencies, Failure> {
         let read = self
             .store
             .dependencies(&who.principal, &who.workspace, asset, QUOTAS)
             .await;
-        let known = read.map_err(fail)?.map_err(fail)?.known;
+        read.map_err(fail)?.map_err(fail)
+    }
+
+    /// What its owner is told of the asset.
+    async fn known(&self, who: &Account, asset: &str) -> Result<Known, Failure> {
+        let known = self.dependencies(who, asset).await?.known;
         known.ok_or_else(|| "a scan succeeded".into())
     }
 }
@@ -337,6 +341,51 @@ async fn only_a_whole_inventory_says_that_a_dependency_is_gone() -> Outcome {
     world.end().await
 }
 
+/// Where a lockfile cannot be read, the manifests still are: what one stated
+/// and states no more is gone, or no fix would ever show, and what only the
+/// lockfile said is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manifest_that_was_read_says_what_it_no_longer_states() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let records = [
+        advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21"),
+        advisory("GHSA-minimist", 1, "minimist", "0", "1.2.6"),
+        advisory("GHSA-vite1", 1, "vite", "0", "2.0.0"),
+    ];
+    assert_eq!(world.take(feed(1, &records)?).await?, new(3, 0));
+    let before = [
+        ("lodash", "4.17.20", "range"),
+        ("minimist", "1.2.5", "pin"),
+        ("vite", "1.0.0", "lock"),
+    ];
+    world.scan(&alice, &a, 1, false, &before).await?;
+    assert_eq!(world.judge(&a).await?, judged(3, 0));
+    // Nothing of any file: nothing is known to be gone.
+    world.scan(&alice, &a, 2, false, &[]).await?;
+    assert_eq!(world.judge(&a).await?, judged(0, 0));
+
+    let after = [("lodash", "4.17.21", "range"), ("minimist", "1.2.6", "pin")];
+    world.scan(&alice, &a, 3, false, &after).await?;
+    assert_eq!(world.judge(&a).await?, judged(0, 2));
+    let known = world.known(&alice, &a).await?;
+    assert_eq!(
+        told(&known.found),
+        ["GHSA-vite1 1.0.0 affected inventory unread"]
+    );
+    let mut ended = told(&known.ended);
+    ended.sort();
+    assert_eq!(
+        ended,
+        [
+            "GHSA-1odash 4.17.20 possible declared not_declared",
+            "GHSA-minimist 1.2.5 affected not_declared",
+        ]
+    );
+    world.end().await
+}
+
 /// A lockfile that comes or goes changes how a version is known, and not the
 /// advisory: it is said so, and one that still names it has not gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -505,6 +554,22 @@ async fn what_is_new_and_graver_takes_the_place_of_what_stood() -> Outcome {
         told(&named.into_iter().cloned().collect::<Vec<_>>()),
         ["GHSA-minimist 1.2.5 affected advisory"]
     );
+
+    // An answer has a bound, and past it the whole of it is refused on its way: the gravest are told of, and the
+    // inventory stays. So does what the judgement counted, by which a reader knows that some are not here.
+    let all = world.dependencies(&alice, &a).await?;
+    let whole = serde_json::to_vec(&all)?.len();
+    assert_eq!(all.clone().within(whole.saturating_add(100)), all);
+    let cut = all.clone().within(whole / 2);
+    assert!(serde_json::to_vec(&cut)?.len() <= whole / 2);
+    assert_eq!(cut.components, all.components);
+    let known = cut.known.ok_or("known")?;
+    let first = known.found.first().ok_or("one")?;
+    assert_eq!(first.advisory_id, "GHSA-minimist");
+    assert!(known.found.len() > 1 && known.found.len() < MAX_KEPT);
+    assert_eq!((known.judged, known.ended.len()), (Some(by), 1));
+    let none = all.within(0).known.ok_or("known")?;
+    assert_eq!((none.found.len(), none.ended.len()), (0, 0));
     world.end().await
 }
 

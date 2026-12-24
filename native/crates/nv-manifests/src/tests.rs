@@ -134,7 +134,8 @@ fn an_installed_version_is_judged_as_the_schema_judges_it() -> Result<(), &'stat
 
 #[test]
 fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &'static str> {
-    let ranges = |fixed: &str| json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": fixed }] }]);
+    // However the record names the range's type, the versions are ordered as their ecosystem has them.
+    let ranges = |kind: &str, fixed: &str| json!([{ "type": kind, "events": [{ "introduced": "0" }, { "fixed": fixed }] }]);
     for (ecosystem, name, inventory, fixed, version, answer) in [
         (
             "PyPI",
@@ -202,16 +203,81 @@ fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &
         // Build metadata of another form is no version.
         ("npm", "a", "npm", "2.0.0+a\u{0}", "1.0.0", UNREAD),
     ] {
-        let one = advisory(ecosystem, name, &ranges(fixed), &json!([])).ok_or("a record")?;
-        let asked = if name == "Flask_Cors" {
-            "flask.cors"
-        } else {
-            name
-        };
+        for kind in ["ECOSYSTEM", "SEMVER"] {
+            let one =
+                advisory(ecosystem, name, &ranges(kind, fixed), &json!([])).ok_or("a record")?;
+            let asked = if name == "Flask_Cors" {
+                "flask.cors"
+            } else {
+                name
+            };
+            assert_eq!(
+                judge(&one, inventory, asked, version, true),
+                answer,
+                "{kind} {ecosystem} {version}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A fix that the same advisory names as affected, in whatever part of it, is no fix to tell of.
+#[test]
+fn a_fix_is_one_that_the_whole_advisory_leaves_out() -> Result<(), &'static str> {
+    let range = |from: &str, to: &str| json!({ "type": "SEMVER", "events": [{ "introduced": from }, { "fixed": to }] });
+    let entry = |ranges: Value, versions: Value| json!({ "package": { "ecosystem": "npm", "name": "a" }, "ranges": ranges, "versions": versions });
+    let unread = |fixed: &str| json!({ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": fixed }] });
+    let (first, second) = (range("0", "1.5.0"), range("1.4.0", "2.0.0"));
+    for (affected_of, fixed) in [
+        // Two entries of one package, as one entry with both ranges; and in the other order.
+        (
+            vec![
+                entry(json!([first]), json!([])),
+                entry(json!([second]), json!([])),
+            ],
+            Some("2.0.0"),
+        ),
+        (
+            vec![
+                entry(json!([second]), json!([])),
+                entry(json!([first]), json!([])),
+            ],
+            Some("2.0.0"),
+        ),
+        // Listed all the same, there or in another entry.
+        (vec![entry(json!([first]), json!(["1.5.0"]))], None),
+        (
+            vec![
+                entry(json!([first]), json!([])),
+                entry(json!([]), json!(["1.5.0"])),
+            ],
+            None,
+        ),
+        // A range that is not read may hold it.
+        (
+            vec![
+                entry(json!([first]), json!([])),
+                entry(json!([unread("two")]), json!([])),
+            ],
+            None,
+        ),
+        // The one fix there is, which has no place: told of, unless it is listed.
+        (
+            vec![entry(json!([unread("two")]), json!(["1.4.5"]))],
+            Some("two"),
+        ),
+        (
+            vec![entry(json!([unread("two")]), json!(["1.4.5", "two"]))],
+            None,
+        ),
+        (vec![entry(json!([first]), json!([]))], Some("1.5.0")),
+    ] {
+        let record = json!({ "id": "GHSA-0000-0000-0002", "modified": "2026-12-24T10:00:00Z", "affected": affected_of });
+        let one = Advisory::read(&record).ok_or("a record")?;
         assert_eq!(
-            judge(&one, inventory, asked, version, true),
-            answer,
-            "{ecosystem} {version}"
+            judge(&one, "npm", "a", "1.4.5", true),
+            affected(fixed),
+            "{record}"
         );
     }
     Ok(())

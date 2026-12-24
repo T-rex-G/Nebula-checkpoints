@@ -52,7 +52,11 @@ const [another, third] = ['GHSA-another', 'GHSA-third'].map(advisoryId => ({ ...
 assert.equal(knownVerdict(read({ found: [FOUND, another, { ...MAYBE, ...third, state: 'possible', uncertain: 'declared' }] })), '2 advisories name a version this repository uses, and 1 more may.');
 assert.equal(knownVerdict(read({ found: [FOUND, { ...FOUND, judgementId: 'b', version: '3.10.1' }, MAYBE] })), '1 advisory names a version this repository uses.', 'one that names three of its versions is one');
 assert.equal(knownVerdict(read({ found: [MAYBE] })), '1 advisory may name a version this repository uses; none does for certain.');
-const nothing = knownVerdict(read({ found: [] }));
+/* An answer has a bound: what did not fit is not said to be nothing, nor what did to be all. */
+assert.equal(knownVerdict(read({ judged: { ...JUDGED, found: 2, kept: 2 } })), 'At least 1 advisory names a version this repository uses.');
+assert.equal(knownVerdict(read({ judged: { ...JUDGED, found: 2, kept: 2 }, found: [] })), '2 matches of an advisory and a version were found, and there is no room to list them here.');
+assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, found: 2, kept: 2 } })), ['The gravest 1 of 2 matches are listed here: with an inventory of this size there is no room for more.']);
+const nothing = knownVerdict(read({ judged: { ...JUDGED, found: 0, kept: 0 }, found: [] }));
 assert.match(nothing, /^No advisory the feed holds names a version of 3 packages listed\..* this is not a clean result\.$/);
 assert.match(knownVerdict(read({ judged: null, found: [] })), /have not been judged by the feed yet/);
 assert.match(knownVerdict(read({ feed: { ...FEED, name: null, asOf: null, takenAt: null, problem: 'feed_missing' }, judged: null, found: [] })), /^No feed has been taken yet/);
@@ -75,7 +79,7 @@ assert.equal(awaited({ feed: { ...FEED, name: null, asOf: null, takenAt: null, p
 
 assert.deepEqual(knownLimits(read()), []);
 const limits = knownLimits(read({ feed: { ...FEED, old: true }, judged: { ...JUDGED, current: false, whole: false, found: 9, kept: 8 }, found: [{ ...FOUND, stated: false }] }));
-assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 matches of', 'The feed is', 'One marked “not']);
+assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 matches of', 'The gravest 1', 'The feed is', 'One marked “not']);
 assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, ofLatest: false } })), ['The latest scan published no list of packages, so what is shown is of the last one that did.']);
 
 const stopped = knownLimits(read({ feed: { ...FEED, lookedAt: false }, judged: { ...JUDGED, current: false } }));

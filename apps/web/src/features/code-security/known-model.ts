@@ -143,7 +143,9 @@ export const isAwaited = (known: Known | null): boolean => Boolean(known?.feed?.
 export function knownVerdict({ feed, judged, found }: Known): string {
   if (!judged) return feed?.asOf ? 'This repository\'s packages have not been judged by the feed yet.' : 'No feed has been taken yet, so nothing has been judged.';
   const affected = new Set(found.filter(one => one.uncertain === null).map(one => one.advisoryId)).size;
-  return countsText({ affected, possible: new Set(found.map(one => one.advisoryId)).size - affected }) ??`No advisory the feed holds names a version of ${plural(judged.components, 'package', 'packages')} listed. A feed says nothing of what it does not hold, so this is not a clean result.`;
+  const counted = countsText({ affected, possible: new Set(found.map(one => one.advisoryId)).size - affected });
+  if (counted) return found.length < judged.found ? `At least ${counted}` : counted;
+  return judged.found ? `${plural(judged.found, 'match', 'matches')} of an advisory and a version were found, and there is no room to list them here.` : `No advisory the feed holds names a version of ${plural(judged.components, 'package', 'packages')} listed. A feed says nothing of what it does not hold, so this is not a clean result.`;
 }
 
 /* What the reader must know beside it. */
@@ -154,12 +156,13 @@ export function knownLimits({ feed, judged, found }: Known): readonly string[] {
     judged?.current && !judged.ofLatest ? 'The latest scan published no list of packages, so what is shown is of the last one that did.' : null,
     judged && !judged.whole ? 'The inventory is not whole, so an advisory may be missing here, and none is said to be over because it was not read.' : null,
     judged && judged.kept < judged.found ? `${judged.found} matches of an advisory and a version were found, and the gravest ${judged.kept} are kept. There may be more advisories than are counted here.` : null,
+    judged && found.length < judged.kept ? `The gravest ${found.length} of ${judged.kept} matches are listed here: with an inventory of this size there is no room for more.` : null,
     feed?.old ? 'The feed is more than a week old: what was published since is not in it.' : null,
     found.some(one => !one.stated) ? 'One marked “not read again” is known from an earlier inventory; the latest does not say that it is gone.' : null
   ].filter((line): line is string => line !== null);
 }
 /* What is judged at all: said wherever a judgement is, since what is left out is left out of every one. */
-export const JUDGED_WHAT = 'What is judged is each version that a lockfile installs or a manifest requires exactly, and otherwise the release that a declared range starts at. A range that starts nowhere, such as * or <2.0, is not judged.';
+export const JUDGED_WHAT = 'What is judged is each version that a lockfile installs or a manifest requires exactly, and otherwise the release that a declared range starts at. A range whose start the scan does not read is not judged: one that starts nowhere (* or <2.0), after a version (>1.0), or in more than one place (^3.0 || ^4.0), and any range of Maven, Gradle or NuGet.';
 
 const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonly look: Look }>> = Object.freeze({
   critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross' } },
@@ -193,7 +196,7 @@ const ENDED: Readonly<Record<Ending, string>> = Object.freeze({
   withdrawn: 'the advisory was withdrawn',
   corrected: 'the advisory was corrected, and says something else of this version now, or nothing',
   restated: 'the repository states this version another way now: exactly where only a range was, or the reverse',
-  not_declared: 'a scan that read everything no longer finds this version declared',
+  not_declared: 'a scan that read where this version was declared no longer finds it',
   not_kept: 'more was found than is kept, and this is not among the gravest'
 });
 export const endedText = (one: KnownAdvisory): string => (one.ended ? ENDED[one.ended.why] : '');

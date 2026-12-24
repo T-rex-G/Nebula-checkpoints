@@ -486,9 +486,11 @@ pub async fn serve(
                 }
                 () = tokio::time::sleep(spent) => {
                     // It has been told to close, or was idle, and has not
-                    // closed: finish the request under way, then close. A
-                    // client that will not take its answer is dropped, and its
-                    // place freed, after the grace.
+                    // closed: finish the request under way, then close. Only
+                    // one whose last answer began before the lifetime ended,
+                    // and was read past it, is closed without having been told.
+                    // A client that will not take its answer is dropped, and
+                    // its place freed, after the grace.
                     connection.as_mut().graceful_shutdown();
                     if let Ok(outcome) = tokio::time::timeout(close_grace, connection.as_mut()).await {
                         outcome

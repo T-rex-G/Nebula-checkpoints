@@ -6128,7 +6128,9 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
     // Each case is made in the record itself, of a database of either lineage, and undone after it.
     for made_new in [false, true] {
         let (lineage, other) = (common::lineage(made_new)?, common::lineage(!made_new)?);
-        let (first, beneath) = (&lineage[0].0, &lineage[lineage.len() - 2].0);
+        let id = |found: Option<&(String, String)>| found.map(|(id, _)| id.clone()).ok_or("a file");
+        let (first, others) = (id(lineage.first())?, id(other.first())?);
+        let beneath = id(lineage.iter().rev().nth(1))?;
         let extra = |id: &str| {
             format!(
                 "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('{id}', 'fixture')"
@@ -6142,7 +6144,7 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
                 StoreError::Schema(Some("999_newer".to_owned())),
             ),
             (gone(SCHEMA), StoreError::Schema(Some(beneath.clone()))),
-            (gone(beneath), StoreError::SchemaRecord),
+            (gone(&beneath), StoreError::SchemaRecord),
             (
                 format!(
                     "UPDATE nv_schema_migrations SET checksum = repeat('0', 64) WHERE migration_id = '{first}'"
@@ -6150,7 +6152,7 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
                 StoreError::SchemaRecord,
             ),
             (extra("044_another"), StoreError::SchemaRecord),
-            (extra(&other[0].0), StoreError::SchemaRecord),
+            (extra(&others), StoreError::SchemaRecord),
             (
                 "DELETE FROM nv_schema_migrations".to_owned(),
                 StoreError::Schema(None),

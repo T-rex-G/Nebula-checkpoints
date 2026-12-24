@@ -171,6 +171,8 @@ impl World {
                       $5::timestamptz, $6::jsonb, 0
                  FROM nv_asset_grants g WHERE g.asset_id = $1::uuid AND g.state = 'verified'
                RETURNING scan_id, workspace_id),
+             told AS (
+               UPDATE nv_asset_repositories SET head_branch = default_branch, head_sha = $4, head_checked_at = $5::timestamptz WHERE asset_id = $1::uuid),
              i AS (
                INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
                SELECT scan_id, workspace_id, 1, $10, cardinality($7::text[]) FROM s WHERE $10::int IS NOT NULL RETURNING scan_id)

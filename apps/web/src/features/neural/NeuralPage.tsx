@@ -245,8 +245,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   const open = useCallback((assetId: string, again = false) => {
     const now = documents.get(assetId);
     if (now && (now.busy || !again)) return;
-    /* One that could not be read stays said, with its button, while it is tried again. */
-    setDocuments(held => new Map(held).set(assetId, now?.read.kind === 'failed' ? { ...now, busy: true } : heldBusy(held.get(assetId))));
+    setDocuments(held => new Map(held).set(assetId, heldBusy(held.get(assetId))));
     void (async () => {
       const next = takeRelationships(await send('GET', relationshipsPath(assetId)));
       const here = card.current?.contains(document.activeElement) ?? false;
@@ -305,7 +304,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
 
   if (overview.read.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   /* A read that failed is said with a way to ask again; what it would have held is not known, so nothing is called empty. */
-  if (overview.read.kind === 'failed') return <Failed said={overview.read.said} retry={overview.again} />;
+  if (overview.read.kind === 'failed') return <Failed said={overview.read.said} retry={overview.again} busy={overview.busy} />;
   if (!graph.nodes.length) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby={ids.title}>
@@ -439,7 +438,7 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   };
 
   if (list.read.kind === 'loading') return <Reading what="Reading this workspace's sites…" />;
-  if (list.read.kind === 'failed') return <Failed said={list.read.said} retry={list.again} />;
+  if (list.read.kind === 'failed') return <Failed said={list.read.said} retry={list.again} busy={list.busy} />;
   const off = sites?.checks === 'off';
   if (!graph.nodes.length) {
     return (

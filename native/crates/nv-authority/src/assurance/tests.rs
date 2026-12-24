@@ -39,6 +39,7 @@ const NOW: Now<'static> = Now {
     engine: [Some("3.0.0"), Some("e1")],
     head: Some("r1"),
     told: None,
+    renamed: None,
     revoked: false,
     source: Source::Current,
     checking: false,
@@ -161,6 +162,15 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
             },
             State::Current,
             vec![],
+        ),
+        (
+            "another default branch, where nobody looked yet",
+            Now {
+                renamed: Some(["main", "develop"]),
+                ..NOW
+            },
+            State::Unknown,
+            vec![Why::BranchChanged],
         ),
         (
             "a policy revoked",
@@ -417,7 +427,7 @@ proptest! {
     #[test]
     fn nothing_that_speaks_against_a_result_leaves_it_standing(
         outcome in prop_oneof![Just(Outcome::Pass), Just(Outcome::Fail), Just(Outcome::Unknown)],
-        (about, access, revoked, checking) in any::<(bool, bool, bool, bool)>(),
+        (about, access, revoked, checking, renamed) in any::<(bool, bool, bool, bool, bool)>(),
         source in prop_oneof![Just(Source::Missing), Just(Source::Unread), Just(Source::Old), Just(Source::Current)],
         engine in prop::option::of("e[12]"),
         (head, told) in (prop::option::of("r[12]"), prop::option::of("r[12]")),
@@ -428,7 +438,7 @@ proptest! {
             .map(|(version, since, watched, named)| Need { version: version.as_deref(), since: since.as_deref(), watched: *watched, named })
             .collect();
         let claim = Claim { of_advisories: about, ..claim(outcome, &read) };
-        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), told: told.as_deref(), revoked, source, checking };
+        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), told: told.as_deref(), renamed: renamed.then_some(["main", "develop"]), revoked, source, checking };
         let (state, because) = stand(&claim, &now);
         prop_assert_eq!(state == State::Current, because.is_empty());
         prop_assert!(because.is_sorted());
@@ -440,7 +450,7 @@ proptest! {
         let changed = engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1") || told.is_some_and(|r| r != "r1")
             || read.iter().any(|need| need.version.is_none() || need.since.is_some_and(|since| Some(since) != need.version));
         let named = outcome == Outcome::Pass && read.iter().any(|need| !need.named.is_empty());
-        prop_assert!(state != State::Current || (access && !revoked && at <= 30 && !changed && !named));
+        prop_assert!(state != State::Current || (access && !revoked && !renamed && at <= 30 && !changed && !named));
         prop_assert!(state != State::Requalifying || (checking && access));
     }
 }

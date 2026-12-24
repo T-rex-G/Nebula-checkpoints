@@ -28,6 +28,7 @@ use crate::StoreError;
 use crate::assets::{
     AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, audit, authorised, micros_of,
 };
+use crate::head::{Asked, keep_head};
 use crate::scans::{
     LIVE_SCANS_PER_WORKSPACE, NewScan, admission, hold_authority, insert_scan, standing,
 };
@@ -749,25 +750,6 @@ async fn known(
     })
 }
 
-/// Keeps where the provider says the default branch is, and what it calls it.
-async fn keep_head(
-    c: &mut sqlx::PgConnection,
-    look: &Look,
-    head: &Head,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE nv_asset_repositories SET default_branch = $3, head_branch = $3, head_sha = $4, head_checked_at = clock_timestamp()
-          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
-    )
-    .bind(&look.workspace_id)
-    .bind(&look.asset_id)
-    .bind(&head.branch)
-    .bind(&head.sha)
-    .execute(&mut *c)
-    .await?;
-    Ok(())
-}
-
 /// Writes down that the default branch is not where the last look found it,
 /// when no push that arrived here names where it is now.
 async fn write_move(
@@ -1418,7 +1400,8 @@ impl AssetStore {
                     failed(c, &look, reason, false, &k).await?;
                     return Ok(Ok(Settled::Refused(reason)));
                 }
-                keep_head(c, &look, &head).await?;
+                let stands = (offer.authority_id.as_str(), offer.authority_epoch);
+                keep_head(c, [w, a], stands, [&head.branch, &head.sha], Asked::At(look.covers)).await?;
                 // Read under the admission's lock: no scan is queued beside this.
                 let under_way: Option<String> = sqlx::query_scalar(
                     "SELECT scan_id::text FROM nv_code_scans WHERE asset_id = $1::uuid AND state IN ('queued', 'running')",

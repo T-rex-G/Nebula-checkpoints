@@ -26,7 +26,7 @@ const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 're
 type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
   'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
-  'push_told', 'advisory_may_affect', 'not_observed', 'source_missing', 'source_unread', 'source_old'
+  'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'source_missing', 'source_unread', 'source_old'
 ] as const);
 type Why = (typeof WHYS)[number];
 
@@ -227,15 +227,18 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   advisory_gone: () => 'No advisory names these versions any more, which is what it failed for or could not say.',
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
   push_told: ({ then, now }) => `A push says that the branch went to ${shortSha(now ?? '')}, and nobody has looked there since. This is of ${shortSha(then ?? '')}.`,
+  branch_changed: ({ then, now }) => `The default branch is ${now} now, and nobody has looked there yet. This is of ${then}.`,
   not_observed: reason => `Nobody observed ${partOf(reason)}.${reason.foundIn ? ` The record says: ${reason.foundIn}` : ''}`,
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
-  source_unread: () => `The feed of advisories has not been read for minutes, ${NOBODY_SAYS}.`,
+  source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
   source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.'
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
 
 export interface NextStep { readonly text: string; readonly link: { readonly to: string; readonly text: string } | null }
 const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advisories.';
+/* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
+const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });
 const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`, text: 'Open its dependencies' });
 
@@ -245,7 +248,7 @@ export function nextStep(claim: Claim, assetId: string): NextStep | null {
   if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', link: scans(assetId) };
   if (!first || claim.state === 'current' || claim.state === 'replaced') return null;
   if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
-  if (first.why.startsWith('source_')) return { text: FEED_STEP, link: null };
+  if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
   return claim.scanId ? scanStep(first, assetId) : recordStep(first);
 }
 
@@ -292,6 +295,9 @@ export function tally(claims: readonly Claim[]): Tally {
 /* Whether results are left out that nothing took the place of. Those that were replaced are told last, so where one of them is told no other is missing. */
 export const isCut = ({ claims, truncated }: Pick<AssuredRepository, 'claims' | 'truncated'>): boolean => truncated && !claims.some(one => one.state === 'replaced');
 
+/* Whether what became of a result is told from its beginning. Whatever is said of one has a first change; where none is told, all were left out. */
+export const isHistoryCut = ({ state, changes }: Pick<Claim, 'state' | 'changes'>): boolean => (changes.length ? changes.at(-1)?.seq !== 1 : state !== null);
+
 /* The gravest of it first, and that all is well only where all of it is here and was asked about. */
 export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'truncated'>): Verdict {
   const { holds: held, failed, again, unasked, unknown, all } = tally(claims);
@@ -305,11 +311,12 @@ export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepositor
 }
 
 /*
- * The service asks again within seconds. For longer than this it could not, and that is said: counted from when this page
- * was first told that it is still to ask, for that they were last asked about long ago says only that nothing changed.
+ * The service asks again within seconds. For longer than this it could not, and that is said: counted from the first read
+ * that said that it is still to ask to the latest that said so, for that they were last asked about long ago says only that
+ * nothing changed, and while nobody reads nothing is known of the service.
  */
 const OVERDUE_MS = 300_000;
-export const overdueText = (toldAt: number | null, now: number): string | null => (toldAt === null || now - toldAt < OVERDUE_MS ? null
+export const overdueText = (toldAt: string | null, readAt: string | null): string | null => (!toldAt || !readAt || Date.parse(readAt) - Date.parse(toldAt) < OVERDUE_MS ? null
   : 'Something under these results has changed, and for minutes the service has not been able to ask about them again. Until it has, none is said to hold.');
 /* What the details of a repository are read again for: whatever is said of its results is another than it was. */
 export const asOf = ({ asked, reviewedAt, claims }: AssuredRepository): string => [asked, reviewedAt, ...claims.map(({ claimId, state }) => `${claimId} ${state}`)].join(' ');

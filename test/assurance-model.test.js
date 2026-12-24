@@ -87,7 +87,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     push_told: [{ then: SHA, now: 'c'.repeat(40) }, /^A push says that the branch went to ccccccc, and nobody has looked there since\. This is of aaaaaaa\.$/, /check again/, /Scan the repository again/],
     not_observed: [{ layer: 'deployed', kind: 'npm', name: 'node', foundIn: 'nobody looked' }, /^Nobody observed node, deployed\. The record says: nobody looked$/, /Look at node, deployed, and add a record/, /Scan the repository again/],
     source_missing: [{}, /has no feed of advisories/, /current feed/, /current feed/],
-    source_unread: [{}, /has not been read for minutes/, /current feed/, /current feed/],
+    branch_changed: [{ then: 'main', now: 'develop' }, /^The default branch is develop now, and nobody has looked there yet\. This is of main\.$/, /check again/, /Scan the repository again/],
+    source_unread: [{}, /^Nobody has compared it with the feed of advisories for minutes/, /why the feed is not read, or not compared/, /why the feed is not read, or not compared/],
     source_old: [{}, /more than a week old/, /current feed/, /current feed/]
   };
   for (const [why, [more, says, byRecord, byScan]] of Object.entries(reasons)) {
@@ -145,12 +146,22 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(verdict(claim({ outcome: 'unknown' })), '1 not known', 'a check that could not say is not one that holds');
 }
 
+/* What became of a result begins with its first change. Where some were left out, or all of them, that is said. */
+{
+  const change = seq => ({ seq, at: '2026-12-21T11:00:05Z', state: 'current', because: [], replacedBy: null });
+  const cut = (state, ...seqs) => model.isHistoryCut({ state, changes: seqs.map(change) });
+  assert.deepEqual([cut('current', 2, 1), cut('current', 3, 2), cut('stale'), cut(null)], [false, true, true, false]);
+}
+
 /* The page asks again while something is about to be known, and says so where the service has not been able to ask for minutes. */
 {
-  const told = Date.parse('2026-12-21T11:00:05Z');
+  const told = '2026-12-21T11:00:05.000Z';
+  const later = ms => new Date(Date.parse(told) + ms).toISOString();
   assert.equal(model.overdueText(null, told), null, 'nothing is late that was asked about');
-  assert.equal(model.overdueText(told, told + 299_000), null, 'seconds are no delay');
-  assert.match(model.overdueText(told, told + 301_000), /has changed, and for minutes .*none is said to hold\.$/);
+  assert.equal(model.overdueText(told, null), null);
+  assert.equal(model.overdueText(told, told), null, 'while nobody reads, nothing is known of the service');
+  assert.equal(model.overdueText(told, later(299_000)), null, 'seconds are no delay');
+  assert.match(model.overdueText(told, later(301_000)), /has changed, and for minutes .*none is said to hold\.$/);
   /* The details are read again for whatever else is said of a result, and not for the same said once more. */
   const base = repository([claim()]);
   const others = [{ asked: false }, { reviewedAt: '2026-12-21T11:00:06Z' }, { claims: [claim({ state: 'stale' })] }, { claims: [claim(), claim({ claimId: 'c2' })] }];

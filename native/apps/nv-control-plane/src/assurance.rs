@@ -31,7 +31,7 @@ use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{LONGEST, Record};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{AcquireError, Notify, Semaphore};
+use tokio::sync::{AcquireError, Notify, Semaphore, SemaphorePermit};
 
 use crate::advisory_feed::EVERY;
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
@@ -60,17 +60,43 @@ const LONGEST_REASON: usize = 500;
 /// connections, and how long a caller waits for a place among them. Of these
 /// one workspace has one at the most: whoever asks often waits for themself.
 static READS: Semaphore = Semaphore::const_new(2);
-static LANES: [Semaphore; 32] = [const { Semaphore::const_new(1) }; 32];
 const PATIENT: Duration = Duration::from_secs(2);
+/// Whoever waits has one of the places that the plane has for all of its
+/// answers. So of one workspace no more than these are let wait or read, and
+/// one more is told at once to come again.
+const IN_LINE: usize = 4;
+
+/// The way of a workspace to its answers.
+struct Lane {
+    line: Semaphore,
+    reads: Semaphore,
+}
+static LANES: [Lane; 32] = [const {
+    Lane {
+        line: Semaphore::const_new(IN_LINE),
+        reads: Semaphore::const_new(1),
+    }
+}; 32];
 
 /// The lane of a workspace: its own, or one it shares with a few others.
-fn lane(workspace: &str) -> &'static Semaphore {
+fn lane(workspace: &str) -> Option<&'static Lane> {
     let mut hasher = DefaultHasher::new();
     workspace.hash(&mut hasher);
-    let of = u64::try_from(LANES.len()).unwrap_or(1);
-    let place = hasher.finish().checked_rem(of).unwrap_or_default();
-    let found = usize::try_from(place).ok().and_then(|n| LANES.get(n));
-    found.unwrap_or(&READS)
+    let place = hasher
+        .finish()
+        .checked_rem(u64::try_from(LANES.len()).ok()?)?;
+    LANES.get(usize::try_from(place).ok()?)
+}
+
+/// A place in the lane of a workspace, and then one among the answers that are
+/// read; none where its line is full, or nobody made way in time.
+async fn place_for(workspace: &str) -> Option<[SemaphorePermit<'static>; 3]> {
+    let lane = lane(workspace)?;
+    let waits = lane.line.try_acquire().ok()?;
+    let turn =
+        async { Ok::<_, AcquireError>([lane.reads.acquire().await?, READS.acquire().await?]) };
+    let [own, read] = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
+    Some([waits, own, read])
 }
 
 /// The repositories that could not be asked about: when last, and how often in a row.
@@ -190,13 +216,7 @@ async fn told(assets: &Assets, headers: &HeaderMap, asset_id: Option<&str>) -> R
     if asset_id.is_some_and(|id| !is_lower_uuid(id)) {
         return refused(Refused::Unknown, &correlation);
     }
-    let place = async {
-        Ok::<_, AcquireError>((
-            lane(&who.workspace).acquire().await?,
-            READS.acquire().await?,
-        ))
-    };
-    let Ok(Ok(_place)) = tokio::time::timeout(PATIENT, place).await else {
+    let Some(_place) = place_for(&who.workspace).await else {
         return unavailable(&correlation);
     };
     let read = assets
@@ -338,4 +358,38 @@ pub fn routes(assets: Assets) -> Router {
             post(revoke).layer(DefaultBodyLimit::max(4096)),
         )
         .with_state(assets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One workspace that asks many times at once has one read, a few that wait,
+    /// and for the rest an answer at once; another has its own way meanwhile.
+    #[tokio::test]
+    async fn a_workspace_that_asks_often_waits_for_itself() -> Result<(), &'static str> {
+        let own = place_for("one").await.ok_or("a place")?;
+        let waiting: Vec<_> = (1..IN_LINE)
+            .map(|_| tokio::spawn(async { place_for("one").await.map(drop).is_some() }))
+            .collect();
+        tokio::task::yield_now().await;
+        let begun = Instant::now();
+        assert!(place_for("one").await.is_none());
+        let elsewhere = (0..100)
+            .map(|n| n.to_string())
+            .find(|name| {
+                !lane(name)
+                    .zip(lane("one"))
+                    .is_some_and(|(a, b)| std::ptr::eq(a, b))
+            })
+            .ok_or("another lane")?;
+        assert!(place_for(&elsewhere).await.is_some());
+        assert!(begun.elapsed() < PATIENT / 2, "neither waited");
+        drop(own);
+        for one in waiting {
+            assert!(one.await.map_err(|_| "it ended")?, "each had its turn");
+        }
+        assert!(place_for("one").await.is_some());
+        Ok(())
+    }
 }

@@ -1988,6 +1988,108 @@ test('a repository that one answer leaves out is not said to be unchecked, and a
   await expect(page.getByRole('region', { name: website.fullName, exact: true })).toContainText('Nothing was checked yet.');
 });
 
+test('a page of earlier results that stays open says what is so by now, and what it could not read can be asked for again', async ({ page }) => {
+  const [payments, website, added] = fixtures.REPOSITORIES;
+  const store = fixtures.assuranceStore();
+  const named = (advisory, then) => ({ why: 'advisory_affects', layer: 'installed', kind: 'npm', name: 'lodash', then, advisory, fixed: '4.17.21' });
+  const both = [named('GHSA-b', '4.17.15'), named('GHSA-b', '4.17.20')];
+  /* What the service says now: the reasons of the first result, when it asked, whether its details can be read, and what is left out of them. */
+  let because = both;
+  let reviewedAt = '2026-12-20T10:05:00Z';
+  let detail = 200;
+  let cut = false;
+  let selected = false;
+  let lists = 0;
+  let release = null;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/overview', route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fixtures.OVERVIEW, repositories: fixtures.REPOSITORIES.filter(one => one !== added || selected).map(one => ({ ...one, selected: true, presence: 'listed' })) }) }));
+  await page.route(url => /^\/api\/.+\/assurance$/.test(url.pathname), async (route, request) => {
+    const { pathname } = new URL(request.url());
+    const own = pathname.includes('/assets/');
+    if (!own) lists += 1;
+    if (own && release) await new Promise(resolve => { release = resolve; });
+    if (own && detail !== 200) {
+      await route.fulfill({ status: detail, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' }) });
+      return;
+    }
+    const body = structuredClone(store(request.url()).body);
+    /* The other repository first, so that this one's card is not the first of the page. */
+    body.assets.reverse();
+    const one = body.assets.find(({ assetId }) => assetId === payments.assetId);
+    one.reviewedAt = reviewedAt;
+    Object.assign(one.claims[0], { state: 'stale', because });
+    if (own && cut) { one.claims[1].changes = []; one.claims.pop(); }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.goto('/workspace/security/code/assurance');
+  const card = page.getByRole('region', { name: payments.fullName, exact: true });
+  const again = page.getByRole('button', { name: 'Read which results still stand again' });
+  const reasons = card.getByRole('list', { name: 'Why: The server\'s tests pass' }).getByRole('listitem');
+
+  /* One advisory names two versions of a package, another comes before it, and the first is withdrawn: each time the reasons are those there are. */
+  await expect(reasons).toHaveCount(2);
+  because = [named('GHSA-a', '4.17.15'), ...both];
+  await again.click();
+  await expect(reasons).toHaveCount(3);
+  because = because.slice(0, 1);
+  await again.click();
+  await expect(reasons).toHaveText([/^GHSA-a names lodash 4\.17\.15/]);
+
+  /* An advisory that names what a scan listed is a result of its own: the page hears of it. */
+  await expect.poll(async () => (await streams(page)).at(-1)?.url).toBe(FOLLOWING);
+  const before = lists;
+  await tell(page, 'activity', { data: { events: [{
+    at: '2026-12-20T10:19:58Z', stage: 'advisory', decision: 'record', reason: 'advisories_named', actor: 'service', assetId: payments.assetId, fullName: payments.fullName, scanId: null,
+    eventId: 'e0a1b2c3-0000-4000-8000-0000000000d7', scanStage: null, findingId: null, advisories: { begun: 1, ended: 0 }
+  }] } });
+  await expect.poll(() => lists).toBeGreaterThan(before);
+
+  /* A repository that was selected since is there once the page is read again. */
+  await expect(page.getByRole('region', { name: added.fullName, exact: true })).toHaveCount(0);
+  selected = true;
+  await again.click();
+  await expect(page.getByRole('region', { name: added.fullName, exact: true })).toContainText('Nothing was checked yet.');
+
+  /* The dialog is named by its own question, wherever its card is on the page. */
+  await card.getByText('Add a record, or take a policy back').click();
+  await card.getByRole('button', { name: 'Take back policy release-gate 1' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Take back policy release-gate 1?' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  /* The details could not be read again: that is said beside what was read before, and they can be asked for. The button is there until they come, and the focus goes on from it. */
+  const opener = card.getByText('What became of each result', { exact: true });
+  await opener.click();
+  const history = card.getByRole('list', { name: /^What became of each result of/ });
+  await expect(history.locator(':scope > li')).toHaveCount(3);
+  detail = 503;
+  reviewedAt = '2026-12-20T10:06:00Z';
+  await again.click();
+  const failed = card.locator('details').filter({ has: page.getByText('What became of each result', { exact: true }) }).getByRole('alert');
+  await expect(failed).toContainText('What is shown is from the read before, and may no longer be so.');
+  await expect(history.locator(':scope > li')).toHaveCount(3);
+  detail = 200;
+  cut = true;
+  release = () => {};
+  const retry = failed.getByRole('button');
+  await retry.click();
+  await expect(retry).toHaveText('Trying again…');
+  await expect(retry).toBeFocused();
+  release();
+  await expect(failed).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  /* What is left out of them is said to be left out, and not that there is nothing. */
+  await expect(history.locator(':scope > li')).toHaveCount(2);
+  await expect(history.locator(':scope > li').nth(1)).toContainText('What was before is kept, and not listed here.');
+  const deployed = card.getByRole('list', { name: `Results of ${payments.fullName}` }).locator(':scope > li').filter({ hasText: 'What is deployed is what was checked' });
+  await deployed.getByText('What it rests on', { exact: true }).click();
+  await expect(deployed).toContainText('What it rests on is not in what was read of this repository, and is not listed here.');
+  await expect(page.getByRole('region', { name: website.fullName, exact: true })).toBeVisible();
+});
+
 test('an export of everything reads what the answer was cut short of, and says so when it cannot', async ({ page }) => {
   await openPopulated(page, '/workspace/reports');
   const assetId = fixtures.REPOSITORIES[0].assetId;

@@ -422,7 +422,7 @@
       "originalGate": "not recorded",
       "originalDate": "deferred by the owner on 6 Dec 2026",
       "status": "pending",
-      "evidence": "The owner's deferral is recorded. No independent backup has been executed. A deferral is not a supersession.",
+      "evidence": "The owner's deferral is recorded. A deferral is not a supersession. On 23 December 2026 the owner took one encrypted backup of the development database, kept off its host, and restored it into a separate project, where 80 of 80 tables compare equal (NX6_GENESIS.md 16.4). None of the repository has been executed, and none is scheduled.",
       "nx": "NX-8 (recovery readiness); related to the mission section E private handoff",
       "notes": "The repo record speaks of a repository backup. Whether B7 means the repository, the database or both needs owner confirmation."
     },
@@ -6761,7 +6761,7 @@
       "state": "operator tool",
       "switch": "An operator runs it: runbooks 06 and 07",
       "record": "NX6_GENESIS.md 15.5 and 16.4. CI runs the rehearsal without the earlier release, which is run here",
-      "missing": { "kind": "authority", "what": "A backup of the real database kept off its host, and a restore of it into an isolated one", "owner": "repository owner", "gate": "G5, NX6_GENESIS.md 15.10, decision 1" }
+      "missing": { "kind": "authority", "what": "This tool itself against the hosted database. The owner's backup and restore of 23 December were made with other tools", "owner": "repository owner", "gate": "G5, NX6_GENESIS.md 16.6 and 16.11" }
     },
     {
       "id": "current.corona-customer-restore",

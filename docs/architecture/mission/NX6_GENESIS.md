@@ -4,7 +4,7 @@ This record covers milestone NX-6, which follows the merge of pull request 91
 (main `d7191f85`). It holds the measurements, decisions and deferrals the
 milestone produces, in the order the work happened. Claims carry the run,
 file or command that shows them. Each section is of its own day: **the state
-is section 16** (23 December 2026), and 16.7 lists the earlier sentences that
+is section 16** (23 and 24 December 2026), and 16.7 lists the earlier sentences that
 are no longer so.
 
 ## 1. Starting point
@@ -1347,6 +1347,12 @@ asked about on a schedule, look at the incident, prepare the way back exactly, a
 no milestone. Nothing was deployed, migrated, activated, merged or bought, and no secret was read. Where this section and
 an earlier one differ, this one is the state.
 
+**The owner's decisions of 24 December.** There are no customers. The development service starts on a database made from
+nothing, and the databases and backups there are stay as they are (16.6). No row leaves the provider, and the recovery
+that was done is not done again (16.4). All five entries of the incident were the owner's own (16.3). NX-6 closes with the
+merge of this branch as the development baseline, once the owner approves it. What has not run where it is hosted is
+listed in 16.11, and is not a pass.
+
 ### 16.1 The review's findings
 Each was made to happen in a test before it was corrected. None needed a migration.
 
@@ -1408,19 +1414,20 @@ Nothing was changed, and no raw line is kept here.
   Rust plane. So a hostile document for `JSON.parse()` had to come from somebody with the credential, or lie in a
   repository that was scanned: the scanner reads manifests with it, and the repositories were the owner's.
 - **Seen:** five entries, all with that credential. 26 requests that changed something, and all of a kind the owner does
-  there: signing in, one connection, choosing repositories, scans. Whether each was the owner is theirs to say. Eleven
+  there: signing in, one connection, choosing repositories, scans. **All five were the owner's own**, they said on
+  24 December. Eleven
   requests came without a credential and none with a wrong one. Eleven answers of 401 and none of 500. No crash, no memory
   error, no restart but the platform's own sleep.
 - **Not seen, and it matters:** the platform kept no request log and no addresses on this plan. Our own server writes no
   line for a request refused late in a minute, nor for a webhook delivery. For two hours on the evening of 18 December the
   platform counts about 2.6 MB sent and there is no log line at all. Nothing explains it yet.
 - **Not looked at:** the audit logs of the database, the identity provider and GitHub.
-- **What is asked of the owner** is in 16.9. The platform keeps raw logs for seven days, so the first may be gone from
-  24 December. Those that were read are kept: checksummed, encrypted to a key only the owner holds, and given to the owner
-  on 23 December. They are the runtime lines, deploys, events and metrics. Build logs were not read.
-- **Until then** the service stays suspended, nothing is deleted, and no credential is rotated for this alone. If the
-  owner does not recognise an entry: keep it suspended, end every session, and replace what that process held
-  (the database roles, `SESSION_SECRET`, the GitHub App's key and secrets), in that order.
+- **The evidence.** The platform keeps raw logs for seven days, so the first may be gone from 24 December. Those that were
+  read are kept: checksummed, encrypted to a key only the owner holds, and given to the owner on 23 December. They are the
+  runtime lines, deploys, events and metrics. Build logs were not read.
+- **What follows.** No entry is a stranger's, so nothing is contained or rotated for this. The two hours of the 18th stay
+  unexplained, and that is why the disposition does not change. The build stays suspended for its Node.js, and is not
+  started again (16.6). The new service starts with a database, roles and a session secret that the old process never held.
 
 **What it cost to look** is a requirement for later: a deployment has to record what it refused, what arrived by webhook,
 and which revision runs ([NX7_HANDOFF](NX7_HANDOFF.md)).
@@ -1438,7 +1445,19 @@ under. All are corrected, and tests hold them (`663bdadb`).
 |---|---|---|
 | **1. Backup** | One encrypted backup of the development database (PostgreSQL 17, migration 042), kept off the machine it was made on, its key apart | **Done by the owner**, 23 December, 18:06 UTC |
 | **2. Isolated restore** | Into a new project of the same version, and compared | **Done by the owner** the same evening: the fingerprints of 80 of 80 tables are the same |
-| **3. The earlier release on it** | The patched fallback of 16.5 against the restored copy, with no other way out | Waits for its own approval (16.9) |
+| **3. The earlier release on it** | The patched fallback of 16.5 against the restored copy, with no other way out | **Not run, and no longer to be.** The machine this work is done on opens no database connection to the provider, whatever key it has. The rows would have had to leave the provider, and the owner decided that they do not. What the copy holds was read there instead, below |
+
+**Read on the copy, 24 December**, on a temporary branch of it, over the provider's HTTPS interface, with a key for that
+project alone. The fallback's own checks were asked as the three real roles. Its 42 migrations, the server's role and both
+of the plane's are as they must be. The catalog is the one its migrations make, line for line: 2,315 lines of columns,
+constraints, indexes, triggers, functions, row security and grants. No sequence is behind its rows, and there is no large
+object and no extension of its own. So the copy is whole by its release's measure. It was not compared with the source
+again. **This is not the fallback running.** The branch and its passwords are gone, and the copy holds what it held.
+
+**One fault, now corrected.** The server's role had lost its own settings: three time limits, and the compiler off. They
+belong to a role and not to a database, so no backup brings them back, and `db-role-grants.js check` passed the role all
+the same. The statements that grant always gave them; now the check asks for them too, and the runbooks say so. Held by
+`runtime-role-postgres.test.js`, where the old check passed a role with none.
 
 **What the owner's receipt says and does not.** The backup and the comparison were made and read by the owner, not here.
 On the copy alone, three things differ from the source: temporary tables are no longer allowed to everyone, the server's
@@ -1447,9 +1466,8 @@ objects, extensions, triggers, every single privilege, and that the source was q
 The tool that would show them ran here on synthetic data only: 80 tables, 5 sequences, the whole catalog, 582 denied
 actions.
 
-*Kept:* the backup, the source and the copy, until the owner accepts NX-6 and one later backup is proven. *Never run on
-the source:* `restore`, `migrate`, any grant, `DELETE` or `UPDATE`, outside 16.6. For that migration one more backup is
-taken within its hour: this one is too old to open the gate, and stays the second way back.
+*Kept:* the backup, the source and the copy, until the owner says otherwise. *Never run on the source:* `restore`,
+`migrate`, any grant, `DELETE` or `UPDATE`. The new service has another database (16.6), so none of them is needed.
 
 **Shown here, on local PostgreSQL 17.12 and 16.16** with the patched fallback itself: backup, migration to
 055, the earlier release stopped by the migrated database, a restore over it refused, the restore into a new database
@@ -1457,8 +1475,10 @@ equal to the original by every table's digest, catalog and six roles' privileges
 three seconds, and nothing sent off the machine. **It says nothing of the hosted database.**
 
 ### 16.5 The fallback for migration 042
-- **Suspension is the fallback today.** The build that was live must not be started again: Node 26.15.0, and one committed
-  line of 800 spaces holds its scan worker for ten seconds, growing with the cube of the spaces.
+- **Suspension is the fallback, and stays it.** The build that was live must not be started again: Node 26.15.0, and one
+  committed line of 800 spaces holds its scan worker for ten seconds, growing with the cube of the spaces. With a database
+  of its own for the new service (16.6), the way back from it is to suspend it. What follows is needed only if somebody
+  wants the rows of 042 served again.
 - **A patched one exists as a local candidate, now a second one.** The first, `3b275d62`, had Node 26.15.1 in every pin and
   that line bounded, but by collapsing spaces, which could weaken a finding (16.1). It also kept `parse5` 7.3.0, which has
   a high advisory (GHSA-wp8c-jm64-5g84) that nobody had said of it: no page it reads can reach the fault. The second is
@@ -1475,45 +1495,47 @@ three seconds, and nothing sent off the machine. **It says nothing of the hosted
   started again with its sessions. It does not start on a role with one grant too many or too few, or without its
   identity provider in production, and serves nothing on a database short of a migration or migrated to 055.
 - **Not shown:** any of that on the restored copy, and any host. And a crafted manifest can still hold its worker: ending
-  the worker would end that release's whole host. It is for the owner's own repositories until the release is back.
-- **It is in no remote branch.** To be deployed it needs a branch that the platform can build, which is the owner's to
-  allow.
+  the worker would end that release's whole host. It is for the owner's own repositories until the release is back. Its
+  own `db-role-grants.js check` does not look at the role's settings (16.4): `db-role-settings.js check` does.
+- **It is in no remote branch.** The owner has it encrypted. To be deployed it needs a branch that the platform can build,
+  which is the owner's to allow.
 
 ### 16.6 A safe order for a later deployment
-A proposal. It needs groups 1 to 3 done, the fallback on a branch the platform can build, and two approvals of its own:
-one for the migration, one for the deployment.
+Changed by the owner's decision of 24 December: the development service starts on **a database made from nothing**, at 055.
+The one at 042, its restored copy and the backup stay as they are. Nothing in them is carried over: everybody signs in
+again, and GitHub is connected again. It needs one approval, the deployment's. Nothing of it has been done.
 
-1. With the service still suspended: set `NV_SCAN_RULESET_DIGEST` to `fe842418…`, and leave the credential pass, lookups
-   and site checks off. The site's credential ends on 30 December, and after that step 5 could not be read: issue a new
-   one if it is later. Read the number of rows of each table, `nv_code_scans` above all: 043 rewrites it whole, within
-   65 seconds or not at all.
-2. Migrate 043 to 055, **while it is suspended**, in the order of [NX0 12.6](NX0_RECONCILIATION.md), item 4: the grant that
-   fences every earlier plane; one more backup, through the same address; the default privileges the runner asks to have
-   taken back; then the migration, within the hour. Without the first and third it refuses and changes nothing. Nothing in
-   it notices a running server, so suspension is the fence there: first read `pg_stat_activity`, and see nobody. Cut off,
-   it is run again and goes on; keep the backup made at 042. After it the old build cannot serve even if it is resumed: it
-   stops at start on a database that knows more than it does (16.4). Given up before it, the fence is taken back
-   (`REVOKE SELECT ON nv_schema_migrations`), or the 042 plane does not start.
-3. Run the statements of all three roles again, the server's, the reader's and the writer's, and the check.
-4. Resume, and at once deploy the commit whose qualification the pull request names, by its SHA, with automatic deploys off. The platform's guide says
-   that a deploy may name a commit. It does **not** say whether a suspended service can be deployed first, so this expects
-   that it cannot, and step 2 is what makes that safe.
+1. **A service of its own. The old one is never resumed.** The platform applies saved settings only with a deploy
+   (`render.com/docs/configure-environment-variables`), so a resumed service first starts the old build, with its Node.js,
+   on the addresses it had. The earlier order made that harmless by migrating the database under it. Now that database
+   stays at 042, and would serve it. So: a new service from `deploy/genesis/Dockerfile`, with automatic deploys off. Its
+   address is new at the identity provider and in the GitHub App (setup, callback and webhook).
+2. **The database**, by [DEPLOY_RENDER_NEON](../../operations/DEPLOY_RENDER_NEON.md), "A database made from nothing": a new
+   project, not a branch; the roles, made in SQL; a backup of the empty database; the migrations; the three roles'
+   statements; the check. It takes a machine that can open a connection to the provider. The schema and the roles were
+   made there once, on 24 December, in an empty database since removed (16.8).
+3. **The settings.** The three addresses with `sslmode=verify-full`; `NV_SCAN_RULESET_DIGEST` at `fe842418…`; a new session
+   secret, and a new credential for the site: the old one ends on 30 December. The credential pass, dependency lookups and
+   site checks stay off.
+4. **Deploy** the commit whose qualification the pull request names, by its SHA.
 5. With the site's credential, read `/readyz`, which must answer 200 with the database `connected` and name 055 (a 503 names
    it too, and proves nothing), and `/api/version`, whose `servedAssetsSha256` must be the
    qualified build's, `81fe45bbd669bccf31e86414ee4428cae1663de856a49d84b41057cd6a6c48ea`: the image and a checkout make the
-   same one. Its `releaseTreeSha256` is the image's own, which holds a program that a checkout does not. The commit is in the platform's own record of the deploy. No route names Node: the image
-   refuses to be built on another than the pinned one, and the build's log shows it. Anything else: suspend, keep what it
-   said, and do not try again in a loop.
+   same one. Its `releaseTreeSha256` is the image's own, which holds a program that a checkout does not. The commit is in the
+   platform's own record of the deploy. No route names Node: the image refuses to be built on another than the pinned one,
+   and the build's log shows it. Anything else: suspend, keep what it said, and do not try again in a loop.
    If the host refuses because a secret file may be read by others, leave `NV_NATIVE_ASSETS_DATABASE_URL` and
    `NV_NATIVE_ASSETS_SERVES` out: accounts work while the files are put right, and no worker runs.
 6. Then the owner's own walk through the workspace, on a computer and on the iPhone.
 
-**After 055 there is no way back by code alone.** The ways on are this release, a corrected one, or a restore of the last
-backup into a new database, which loses what was written since and brings back what was removed or revoked since. A scan
-that was waiting at 042 is taken up at the first start and ends as `proof_stale`, unless its connection is verified first.
+**The way back** is to suspend the new service. Nothing older was touched.
 
-If step 2 is not wanted, the alternative is a second service from the new commit, and the old one never resumed. That
-needs new addresses at the identity provider and at GitHub.
+**A database with rows that must be kept** is migrated instead, 043 to 055, in the order of [NX0 12.6](NX0_RECONCILIATION.md),
+item 4, and with its service suspended. That was rehearsed with both images on synthetic rows (16.8), and never on real
+ones. Read on the restored copy on 24 December: no row there would be refused by a rule that 043 to 055 add. After 055 there
+is no way back by code alone. The ways on are this release, a corrected one, or a restore of the last backup into a new
+database, which loses what was written since and brings back what was removed or revoked since. A scan that was waiting at
+042 is taken up at the first start and ends as `proof_stale`, unless its connection is verified first.
 
 ### 16.7 What earlier pages still say
 They are records of their day and stay as they were. These sentences are no longer so, or never were:
@@ -1541,6 +1563,14 @@ The state of each legacy system, by its code, tests, CI job, evidence on the hos
 [NX0_LEDGER.json](NX0_LEDGER.json), `current`. The research is in [NX7_HANDOFF](NX7_HANDOFF.md).
 
 ### 16.8 Qualification
+**A database made from nothing, on the provider itself**, 24 December. An empty database on a temporary branch, PostgreSQL
+17.12, as the provider's own owner role, which is no superuser. This release's runner applied 001 to 055 in 4.3 seconds, and
+nothing when run again. Its statements made the three roles. Then its checks were asked as each: the 55 migrations, the
+server's role with its settings, and both of the plane's have nothing wrong. The catalog is the one a local PostgreSQL 17.12
+gets, line for line, 2,653 lines. With the settings taken away the check failed and named all four; given back, it passed.
+It went over the provider's HTTPS interface, each migration as one transaction, and the branch is gone. So this shows the
+schema, the roles and the checks. It does not show the tool on a connection, nor the application (16.11).
+
 **The evening's corrections** (16.1) were qualified on `75581306`, after which came only this record. The whole local
 gate passes: the lines of the table below but the last two, with 462 unit programs and none failing alone, 388 and 241
 Rust tests on PostgreSQL 17 and 16, the way back on both with the second fallback, and the VPS profile on a Docker daemon.
@@ -1573,31 +1603,46 @@ place in a long list after a record was closed; the self-audit could believe a m
 of 16.6, as first written, would have been refused at the migration.
 
 ### 16.9 What is asked of the owner
-**About the incident:** keep the encrypted log file you were given with your backups, one copy off the phone. Then say
-whether each of the five entries was you, and whether you know what the service did on the evening of the 18th. Their
-times are given to you apart from this file. Neither holds up what follows, unless an entry was not you (16.3).
+**One approval: the merge** of pull request #92 into `main`, as the development baseline. It deploys nothing: every service
+of this project has automatic deploys off, and the only one that follows `main` is suspended (read on 24 December). Two
+things start with it: the daily audit (16.2), and `main`'s own CI. Merge it with a merge commit: this record names commits
+of the branch, and a squash would leave them on no branch but this one.
 
-**One approval: group 3 of 16.4**, the patched fallback started against your restored copy. The backup and the restore are
-done, and it is the last thing to show before the migration. The provider also holds one snapshot of the source since
-23 December, which you approved.
-
-After it, each with an approval of its own: the migration, then the deployment of 16.6; the walk on the iPhone; the merge. The other
-decisions of 15.10 stand as they are. Of its two smaller ones, the line in `app.env.example` is done, and the daily audit
-is written and starts with the merge, unless its file is left out. The connector that read the platform's logs can also
-change things there. It was used to read only, and can be disconnected now.
+After it, each with an approval of its own: the deployment of 16.6, then the walk on the iPhone. The other decisions of
+15.10 stand as they are, but its first two: the recovery is done, and the deployment is now 16.6's. Keep the encrypted log
+file and the encrypted fallback with your backups, one copy off the phone. The provider also holds one snapshot of the
+source since 23 December, which you approved. The connector that read the platform's logs can also change things there. It
+was used to read only, and can be disconnected now. So can the key for the recovery project.
 
 ### 16.10 The exit gates
 
 | Gate | State | Whose, and what |
 |---|---|---|
 | G1 Source and security | **PASS** | F1 to F5 are closed, the runtime is patched in every pin, and the audit answers with nothing blocking. What a stranger or one account could use of the gaps left open is closed (16.1). The rest are in NX7_HANDOFF, backlog 7, each with what it waits for |
-| G2 Code security | **PASS** in isolation; on the real provider **BLOCKED** | GitHub was a simulator. The owner: the deployment |
+| G2 Code security | **PASS** in isolation; on the real provider **NOT SHOWN** | GitHub was a simulator. The owner: the deployment |
 | G3 Domains and sites | **PASS** on loopback; public checks **DISABLED** | In no image, and refused at start. The owner: a target, dates and limits |
-| G4 Product | **PASS** on desktop and phone sizes; the owner's iPhone **BLOCKED** | The owner: after the deployment |
-| G5 Operations | Local recovery **PASS**, now with the images themselves; the hosted backup and restore **done and compared by the owner**, not read here; the earlier release on that copy **BLOCKED**; the incident is open for want of evidence; the VPS **NOT APPLICABLE** until there is one | The owner: 16.9 |
+| G4 Product | **PASS** on desktop and phone sizes; the owner's iPhone **NOT SHOWN** | The owner: after the deployment |
+| G5 Operations | Local recovery **PASS**, with the images themselves; the hosted backup and restore **done and compared by the owner**, and the copy read there on 24 December (16.4); a database made from nothing on the provider **PASS** for its schema and roles; any release running on a hosted database since 22 December **NOT SHOWN**; the VPS **NOT APPLICABLE** until there is one | The owner: the deployment |
 | G6 Release | The local gate **PASS** (16.8); CI on the pushed commit is reported in the pull request | The four live and hosted jobs of alpha.17 are skipped, which is not a pass |
-| G7 Acceptance | **BLOCKED** | The owner |
+| G7 Acceptance | **The merge waits for the owner**; acceptance as a hosted product is **NOT SHOWN** | The owner: 16.9 |
 
-**NOT READY for acceptance**, for the same reason as before: acceptance is on the deployed build, and nothing may be
-migrated or deployed before the earlier release has run on the restored copy. What could be done without the owner is
-done.
+**Ready for the owner's review and merge, as the development baseline.** Not accepted as a hosted product: the gates above
+that say NOT SHOWN stay open after the merge, and 16.11 lists what each is made of. The earlier rule, acceptance on the
+deployed build, holds for that acceptance and no longer for the merge: the owner's decision of 24 December.
+
+### 16.11 What has not run where it is hosted
+None of this is a pass, and none is waived. What is nearest to it is said, so that nobody takes one for the other.
+
+| Not shown | The nearest that is | Shown by |
+|---|---|---|
+| This release's image built and started by the hosting platform, in its memory, behind its proxy | The same Dockerfile built and run here, read-only and in 512 MB. A large repository came to 95 % of that in 13.2: its trace was cut, and the scan said so | The deployment. One CPU and 1 GiB analyse it whole (15.10) |
+| This release's server and plane on a connection to the hosted database: TLS with `verify-full`, how the password is proven, a compute that wakes from idle, a pooler | Its schema, roles and checks on that provider, over HTTPS (16.8); the whole path on local PostgreSQL 17.12, the provider's version; the build that was live until 22 December, which ran there at 042 | The deployment |
+| `alpha-db.js` of this release against the provider: backup, migrate, restore | The same commands on local PostgreSQL 17 and in the VPS profile; the owner's own backup and restore, with other tools | Step 2 of 16.6 |
+| Migrations 043 to 055 over real rows | Both images on synthetic rows; no real row that a new rule would refuse | Only if rows of 042 are ever wanted |
+| The patched fallback on the restored copy | Its checks, asked there as its three roles; the image on synthetic rows | Decided against (16.4) |
+| The real GitHub: installing, connecting, a signed delivery, reading a repository, scanning it | A simulator. The build that was live did connect and scan there, from 20 December | The deployment |
+| The real identity provider with this release | Tokens signed here. The build that was live did sign in there | The deployment |
+| The owner's iPhone | Chromium at phone sizes | The owner, after the deployment |
+| The four live and hosted jobs of alpha.17 | Nothing here stands for them | By hand, with live inputs |
+| Public site checks; a VPS: its reboot, firewall, public certificate and visitors over IPv6 | Loopback, and the profile on a Docker daemon | A target and a machine, each the owner's to choose |
+| How it holds under many users for days | Bounds shown one by one in tests. No load was measured on a host | After the deployment |

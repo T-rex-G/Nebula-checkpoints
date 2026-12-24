@@ -1,7 +1,8 @@
 # NX-7 handoff: research kept, backlog, and what NX-6 leaves ready
 
-Status: notes only. NX-7 has not started. It starts after the owner accepts NX-6
-([NX6 §15.10](NX6_GENESIS.md)), with a scope and a safety qualification of its own. Nothing
+Status: notes only. NX-7 has not started. It starts on the owner's word after NX-6 is merged
+([NX6 §16.9](NX6_GENESIS.md)), with a scope and a safety qualification of its own. What NX-6 has
+not shown where it is hosted (its §16.11) stays open until then and is not closed by the merge. Nothing
 here is a dependency, a permission to reach a target, or a feature of this release.
 
 ## Research register
@@ -225,10 +226,28 @@ In the order that looks useful. None is promised.
    - *before customers:* many networks sending whole webhook bodies at once can keep the provider's
      deliveries out, which is for the platform's edge; and on the VPS profile nobody has tested
      what address the app sees for a visitor over IPv6.
-8. Cleanup set aside by the owner on 23 December, each a small pull request of its own once NX-6 is
-   accepted: the earlier frontend; the 177 routes refused where accounts sign in, and their
+8. **Consolidation, before new milestones build on it.** The cleanup set aside by the owner on
+   23 December, each a small pull request of its own once NX-6 is merged: the earlier frontend; the 177 routes refused where accounts sign in, and their
    handlers; the image's broad copy of the checkout; the generated documents that still name NX-3;
    and the tests and packaging that only hold the earlier implementation in place.
+9. **One baseline for the database, and fewer migrations** (asked for by the owner on 24 December).
+   It belongs to the same consolidation, comes after the routes and tables of item 8 are decided, and
+   before new migrations pile up. A database made from nothing runs 55 files today, and some only take
+   back what an earlier one made. In this order:
+   - *First, what becomes of the databases at 042.* An applied migration is never rewritten. While a
+     database that has some of the 55 may still be carried forward, the files stay as they are and
+     their record stays readable.
+   - *The baseline:* one file that makes what 001 to 055 leave. The proof is a comparison and not a
+     reading: the catalogs of a database made each way are equal, line for line, and so are the rows
+     the migrations themselves put in. On 24 December such a comparison of two databases was 2,653
+     lines ([NX6_GENESIS](NX6_GENESIS.md) 16.8).
+   - *The record:* the runner, the server's readiness and the native plane each hold every
+     migration's id and checksum. A database made by the baseline has to say so, one with all 55 is
+     accepted as the same or refused by name, and nothing guesses.
+   - *What reads the files as they are:* tests that build the list of tables from them, a backup's
+     `schemaVersion`, the restore's check of its own release, and the runbooks.
+   - *Tables nobody writes any more* leave in a migration of their own, after a backup, and never
+     inside the baseline.
 
 Not in any backlog without a separate decision: autonomous attack agents, unrestricted network or
 shell tools, tests of other people's systems, and monitoring of customers' agents.

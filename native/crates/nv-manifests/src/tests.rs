@@ -246,6 +246,17 @@ fn a_listed_version_needs_no_order_and_one_not_listed_is_safe_only_where_somethi
             "{version} {installed}"
         );
     }
+    // Letters would have them 1.0, 10.0, 2.0, 9.0.
+    let many = advisory(
+        "PyPI",
+        "a",
+        &json!([]),
+        &json!(["9.0", "1.0", "10.0", "2.0"]),
+    );
+    let many = many.ok_or("a record")?;
+    for version in ["1.0.0", "2.0.0", "9.0.0", "10.0.0"] {
+        assert_eq!(judge(&many, "pypi", "a", version, true), affected(None));
+    }
     // Where a range answers, a listed version that has no place does not undo it.
     let beside =
         advisory("PyPI", "a", &ranges("3.2.4"), &json!(["3.0", "3.2rc1"])).ok_or("a record")?;
@@ -255,6 +266,7 @@ fn a_listed_version_needs_no_order_and_one_not_listed_is_safe_only_where_somethi
     for ranges in [
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "0.9rc1" }, { "introduced": "1.0" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }, { "introduced": "3.0" }, { "fixed": "3.1rc1" }] }]),
+        json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "0.9rc1" }, { "fixed": "2.0rc1" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0 or later" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }] }, { "type": "NEWER", "events": [] }]),
     ] {

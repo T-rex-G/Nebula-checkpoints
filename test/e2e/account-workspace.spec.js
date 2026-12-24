@@ -1449,6 +1449,8 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
 /* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
 const FINDINGS_PATH = '/api/code-security/v1/findings';
 const answered = path => fixtures.answer(`http://fixture.test${path}`).body;
+/* A timer that has run may have a request on its way still: two that the test makes after it are answered after it. */
+const settled = page => page.evaluate(async () => { for (let nth = 0; nth < 2; nth += 1) await fetch(window.location.href); });
 test('Code Security asks again for a count that is not by the latest scan yet', async ({ page }) => {
   const [payments] = fixtures.REPOSITORIES;
   const standing = answered(FINDINGS_PATH);
@@ -1471,6 +1473,7 @@ test('Code Security asks again for a count that is not by the latest scan yet', 
   await expect.poll(() => reads).toBe(before + 1);
   await expect(count).not.toContainText('That is as it was last judged');
   await page.clock.runFor(60_000);
+  await settled(page);
   expect(reads, 'and no more').toBe(before + 1);
 });
 test('a judgement that is due is asked for a few times, and what goes from the page gives its focus on', async ({ page }) => {
@@ -1509,13 +1512,15 @@ test('a judgement that is due is asked for a few times, and what goes from the p
   for (const [nth, wait] of [6000, 12_000, 24_000, 48_000].entries()) {
     down = nth === 1;
     await page.clock.runFor(wait - 1000);
-    expect(reads).toBe(nth + 1);
+    await settled(page);
+    expect(reads, `not before ${wait}`).toBe(nth + 1);
     await page.clock.runFor(1000);
     await expect.poll(() => reads).toBe(nth + 2);
     await expect(section).toContainText(due);
     await expect(section.getByText('What is shown below is from the earlier read.')).toHaveCount(down ? 1 : 0);
   }
   await page.clock.runFor(200_000);
+  await settled(page);
   expect(reads, 'and no more').toBe(5);
   const recorded = {
     at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
@@ -1534,6 +1539,7 @@ test('a judgement that is due is asked for a few times, and what goes from the p
   await expect(section).not.toContainText(due);
   await expect(section.getByRole('heading', { name: 'Known advisories' })).toBeFocused();
   await page.clock.runFor(60_000);
+  await settled(page);
   expect(reads, 'nothing is due any more').toBe(7);
 });
 

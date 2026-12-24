@@ -336,12 +336,9 @@ impl Range {
     }
 }
 
-/// A version without the `v` that some write before it, as an inventory has it: `v4.0.0`, and not `vNext`.
+/// A version without the `v` that some write before it, as an inventory has it.
 fn spelt(version: &str) -> &str {
-    version
-        .strip_prefix('v')
-        .filter(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
-        .unwrap_or(version)
+    version.strip_prefix('v').unwrap_or(version)
 }
 
 /// Whether a version is a word that can be shown and kept as it is written.

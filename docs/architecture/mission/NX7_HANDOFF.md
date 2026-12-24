@@ -44,7 +44,7 @@ One run each, of tiny repositories, and a simulator that answers at once: this i
 nothing of GitHub's own delay or of a large repository. Nor do these repositories meet a bound: a
 workspace that is pushed to all day waits for the five minutes, the 24 scans and the hour's files of ADR-123.
 
-**What only the owner can do, once a deployment runs 056:** run the native grants again, then
+**What only the owner can do, once a deployment runs 056 or 057:** run the native grants again, then
 subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
 it the hourly look does the same work later.
 
@@ -54,7 +54,8 @@ is. A published result says how many findings are new and how many are no longer
 result before it, or that the two scans did not look at the same things. The same run has both accounts
 follow through the server while the plane is killed, and the server with it, confirms one session while it
 follows, and then compares them with the database. Of 138 records, those of the measured burst among them,
-none was lost, none of another workspace was told, and none came twice. A record reached the page after 1.3 s
+none was lost and none of another workspace was told. From one run to the next, none to three came twice, which
+the page shows once. A record reached the page after 1.3 s
 at the middle, 2.9 s at the 95th of a hundred and 6.8 s at the most. With four pages following, the control
 plane took 40 ms of processor time in ten idle seconds.
 
@@ -63,7 +64,25 @@ pinned while its branch moves on, and access that ends is written once, in the p
 (`native/apps/nv-control-plane/tests/synthetic_provider.rs`). It runs over GitHub's adapter against its
 simulator and over a synthetic provider. That shows the contract carries over. It is no support for any real second provider.
 
-**Not built yet:** advisories judged again when they change.
+**A dependency judged again when what is known of it changes** ([ADR-125](../ARCHITECTURE_DECISIONS.md), migration
+057). An operator names one local file of advisories. When it changes, or when a scan brings another
+inventory, the control plane judges the packages the latest scan listed, and reads no code for it. The
+Dependencies page shows what stands, what may, and what no longer does and why. Off unless
+`NV_ADVISORY_FEED_FILE` is set; no deployment file sets it, and nothing fetches advisories.
+
+Shown in the same run, on a page left open: an advisory put in place, two more published after the scan,
+one corrected and one withdrawn, a file cut short, an older one, and none. The number of scans and of files read
+stays the same through all of it. Measured on the same machine on 24 December 2026:
+
+| | |
+|---|---|
+| From a file in place to a repository judged, over three changes | 6 to 12 s: the file is looked at every 15 s, and what is due is asked for every 5 |
+| From there to the open page | about 3 s, the stream's own step |
+| The largest file, 10,000 advisories in 7.5 MB, for 12 repositories of 400 packages each | taken at the first look, 14 s after it was in place; all judged 0.4 s later, 29 ms each at the middle |
+| Processor time and memory of the control plane for it | 0.3 s; from 20 to 44 MB |
+| Kept in the database for it | 13 MB |
+
+Every advisory here is made up. This says nothing of how good or complete a real feed is.
 
 ## Research register
 

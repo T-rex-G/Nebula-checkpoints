@@ -109,9 +109,10 @@ assert.deepStrictEqual(
     finalRelease: 'pending'
   }
 );
-assert.strictEqual(state.nextAuthorizedAction.type, 'qualify-continuity-schema-successor');
-/* The description is free text; assert it still states the pending posture. */
+assert.strictEqual(state.nextAuthorizedAction.type, 'build-nx7-continuous-security-intelligence');
+/* The description is free text; assert it still states the pending posture, and what waits for the owner. */
 assert.match(state.nextAuthorizedAction.description, /pending/i);
+assert.match(state.nextAuthorizedAction.description, /waits for the owner: a merge, a deployment/);
 assert(!serialized.includes('lastPushedCommit'));
 assert(!serialized.includes('lastPushedSourceCommit'));
 assert(!serialized.includes('pending_publication'));

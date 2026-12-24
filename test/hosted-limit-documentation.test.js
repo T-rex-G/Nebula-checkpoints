@@ -71,7 +71,7 @@ assert.strictEqual(raisable, bounds.length,
  * printed "default 2,048" for an upload ceiling that refused anything over 25,
  * and the reader who followed it took the service down on the next deploy.
  */
-const readme = read('README.md');
+const readme = read('docs/reference/EARLIER_PROFILE.md'); /* The README until NX-7: these limits are the earlier profile's. */
 const documented = new Map();
 for (const match of readme.matchAll(/^\| `(NV_[A-Z_]+)` \| Optional \| ([^|]+)\|$/gm)) {
   const stated = /default ([\d,]+)/.exec(match[2]);

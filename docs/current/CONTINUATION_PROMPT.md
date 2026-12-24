@@ -35,14 +35,16 @@ Read in order:
 
 1. `WORK_CONTINUITY.json`
 2. `docs/current/PROJECT_STATE.md`
-3. `docs/current/ROADMAP.md`
-4. `docs/release/RELEASE_SECURITY_GATES.md`
-5. `docs/release/EVIDENCE_INDEX.md`
-6. `docs/architecture/ARCHITECTURE_DECISIONS.md`
+3. `docs/architecture/mission/NX6_GENESIS.md`
+4. `docs/architecture/mission/NX7_HANDOFF.md`
+5. `docs/current/ROADMAP.md`
+6. `docs/release/RELEASE_SECURITY_GATES.md`
+7. `docs/release/EVIDENCE_INDEX.md`
+8. `docs/architecture/ARCHITECTURE_DECISIONS.md`
 
 Next authorized action:
 
-Development main carries the merged NX-2 closure (PR #89); the NX-3 milestone (native read-only authority as a non-authoritative shadow, ADR-111, and the continuity and repository-discipline fixes) waits on its draft pull request for the owner's acceptance. Run all automated gates against its exact candidate; do not merge, cut over, deploy or start NX-4 without the owner. The alpha.17 identities above stay the immutable qualified baseline. Live GitHub, real Clerk, real-device, hosted recovery, manual accessibility and final release evidence remain pending; no deployment, cutover or cohort opening is authorized.
+Main carries NX-6, merged as the development baseline (PR #92, 0cc9b7b2). NX-7 is open by the owner's mission of 24 December 2026, in small pull requests of their own: a bounded consolidation; then continuous security intelligence for connected repositories, from a signed change to a scan of one commit, its findings and what changed; then a measured candidate of the engine, and the recall of conclusions whose grounds have moved. Its backlog and research are in NX7_HANDOFF.md. Each of these waits for the owner: a merge, a deployment, any change to a hosted service or database, a new credential or permission of the GitHub App, a test against a real provider that has effects, a read of a public site, and another engine pin. The alpha.17 identities above stay the immutable qualified baseline. Live GitHub, the real identity provider, a hosted run, a real device, manual accessibility and final release evidence remain pending.
 
 Keep the live-provider qualification, hosted qualification, manual accessibility and final release gates as recorded. Do not merge,
 deploy, open the cohort, or dispatch live qualification from this prompt.

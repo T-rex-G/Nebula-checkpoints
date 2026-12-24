@@ -7,11 +7,31 @@ The last immutable automated baseline is recorded in
 must be frozen, qualified, and reviewed externally before any live-provider dispatch; this roadmap
 does not convert planned work into release evidence.
 
-**Current scope (9 October 2026):** [Six-system hardening](SIX_SYSTEM_HARDENING.md), with GitHub-only product and golden qualification retained.
-GitLab and Gitea connections and qualification jobs are removed; their older
-records are historical. The [beta plan](../superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
+**Current scope (24 December 2026): NX-7, continuous security intelligence.**
+NX-1 to NX-6 made the present product: accounts, repositories connected read
+only, scans of one commit with their evidence, and domains and sites. NX-7
+makes it follow what changes. In this order, each in small pull requests:
+
+1. A bounded consolidation: the governing record, then one baseline of the
+   database for new installations.
+2. The continuous loop for a connected repository: a signed change at the
+   provider, or a schedule the owner chose, leads to a scan of one commit, to
+   what changed in its findings, and to live activity. An advisory that changes
+   is judged against the inventory already held.
+3. A measured candidate of the engine beside the qualified 3.0.0.
+4. Assurance Recall: a conclusion is marked stale when what it stood on moves,
+   and only then.
+
+The open gates are in [NX6_GENESIS](../architecture/mission/NX6_GENESIS.md),
+section 16.11, and the backlog and research in
+[NX7_HANDOFF](../architecture/mission/NX7_HANDOFF.md). None of it is a promise.
+
+The phases below are the direction of the earlier programme, kept as it was
+written. [Six-system hardening](SIX_SYSTEM_HARDENING.md) was its scope in
+October 2026. GitLab and Gitea connections and qualification jobs are removed;
+their older records are historical. The
+[beta plan](../superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
 describes future readiness work, not a completed beta or permission to launch.
-The current PR remains open and unmerged for another AI review.
 
 ## Phase 1 — Secure Access and Policy Digital Twin
 

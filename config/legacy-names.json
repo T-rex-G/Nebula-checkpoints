@@ -584,7 +584,7 @@
       ],
       "ownerDecision": "Renaming the Render service is the owner's provider change.",
       "alsoIn": [
-        "README.md",
+        "docs/reference/EARLIER_PROFILE.md",
         "docs/operations/DEPLOY_RENDER_NEON.md",
         "test/package-contract.test.js"
       ]

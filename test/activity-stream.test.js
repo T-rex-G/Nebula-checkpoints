@@ -284,7 +284,14 @@ const refused = async (page, status, code) => {
    * Beside it, one that reads is told all of the same: it is the reading that differs, and not how much there is.
    */
   native.records.get('alice').length = 0;
-  const slow = await server(native.origin, { stuckMs: TICK_MS * 10 });
+  const places = createLiveHub({ maxTotal: 100, maxPerKey: 5 });
+  let unasked = 0;
+  const add = (key, res, session) => {
+    const write = res.write.bind(res);
+    res.write = (...sent) => { unasked += Number(res.writableNeedDrain); return write(...sent); };
+    places.add(key, res, session);
+  };
+  const slow = await server(native.origin, { stuckMs: TICK_MS * 10, hub: { ...places, add } });
   const socket = net.connect({ port: slow.port, host: '127.0.0.1' });
   try {
     const reads = follow(slow.origin);
@@ -298,6 +305,7 @@ const refused = async (page, status, code) => {
       await pause(TICK_MS);
     }
     assert.equal(slow.hub.count(), 1, 'the one that does not read is dropped');
+    assert.equal(unasked, 0, 'and nothing was written to either before it had taken the last');
     const all = native.records.get('alice').length;
     await until(() => reads.ids().length === all, 'the one that does has every record');
     assert(!reads.ended);

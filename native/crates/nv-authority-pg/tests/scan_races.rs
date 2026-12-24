@@ -4113,12 +4113,15 @@ async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Ou
             .tracked
             .iter()
             .map(|one| format!("{} {}", one.finding.finding_id, one.trend))
-            .chain(
-                standing
-                    .resolved
-                    .iter()
-                    .map(|one| format!("{} {}", one.finding_id, one.state)),
-            )
+            .chain(standing.resolved.iter().map(|one| {
+                let hour = one.not_found_at.as_deref().and_then(|at| at.get(11..13));
+                format!(
+                    "{} {} {}",
+                    one.finding_id,
+                    one.state,
+                    hour.unwrap_or("never")
+                )
+            }))
             .collect();
         said.sort();
         Ok::<_, Failure>(said)
@@ -4128,32 +4131,38 @@ async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Ou
     assert_eq!(
         read().await?,
         [
-            "code1 no_longer_found",
-            "lic1 not_seen",
-            "osv1 not_seen",
-            "reg1 not_seen"
+            "code1 no_longer_found 02",
+            "lic1 not_seen never",
+            "osv1 not_seen never",
+            "reg1 not_seen never"
         ]
     );
     scan(3, &[], &["code2", "lic2", "osv2", "reg2"]).await?;
     assert_eq!(
         read().await?,
         [
-            "code1 no_longer_found",
+            "code1 no_longer_found 02",
             "code2 new",
-            "lic1 no_longer_found",
+            "lic1 no_longer_found 03",
             "lic2 first_reported",
-            "osv1 no_longer_found",
+            "osv1 no_longer_found 03",
             "osv2 first_reported",
-            "reg1 no_longer_found",
+            "reg1 no_longer_found 03",
             "reg2 first_reported"
-        ]
+        ],
+        "gone since the first scan that heard the source"
     );
     scan(4, &[], &["lic3", "osv3", "reg3"]).await?;
     let last = read().await?;
     assert!(
-        ["lic3 new", "osv3 new", "reg3 new", "osv2 no_longer_found"]
-            .iter()
-            .all(|one| last.contains(&(*one).to_owned())),
+        [
+            "lic3 new",
+            "osv3 new",
+            "reg3 new",
+            "osv2 no_longer_found 04"
+        ]
+        .iter()
+        .all(|one| last.contains(&(*one).to_owned())),
         "{last:?}"
     );
     owner.close().await?;

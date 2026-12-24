@@ -1293,6 +1293,10 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   /* Not heard from for longer than the service is ever silent: the connection may be dead with nobody told, so another is opened, from the last message. */
   expect(await outwait(page)).toBe(1);
   await expect.poll(last).toBe(`${FOLLOWING}&after=where-1`);
+  /* One that never opens is given up the same. */
+  const unopened = (await streams(page)).length;
+  expect(await outwait(page)).toBe(1);
+  await expect.poll(async () => (await streams(page)).length).toBe(unopened + 1);
   await expect(card).toContainText('New records do not appear just now.');
   await tell(page, 'open');
   await expect(card).toContainText('within seconds.');

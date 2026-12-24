@@ -64,8 +64,9 @@ pub struct Tracked {
     /// `persisting` (the scan before found it too), `first_scan` (no scan
     /// before), `returned` (an earlier scan found it, and the one before did
     /// not), `new` (never found, and the scan before read the whole commit
-    /// under the same rules), or `first_reported` (never found, and the scan
-    /// before read less or under other rules, so since when is not known).
+    /// under the same rules, and looked for it), or `first_reported` (never
+    /// found, and the scan before read less, under other rules, or without the
+    /// source it comes from, so since when is not known).
     pub trend: String,
     pub disposition: Option<Disposition>,
 }
@@ -90,10 +91,11 @@ pub struct Resolved {
     /// When the last scan that found it finished.
     pub last_seen: String,
     /// `no_longer_found`: a scan since then read the whole commit under the
-    /// rules that last found it, and did not find it. Without one:
-    /// `rules_changed` when the latest scan read the whole commit, under
-    /// other rules, and `not_seen` when the latest did not read it all,
-    /// which is not the same as fixed.
+    /// rules that last found it, looked for it, and did not find it. Without
+    /// one: `rules_changed` when the latest scan read the whole commit, under
+    /// other rules, and `not_seen` when the latest did not read it all, or
+    /// the source it comes from was not asked or did not answer, which is not
+    /// the same as fixed.
     pub state: String,
     /// For one no longer found: when the first such scan finished.
     pub not_found_at: Option<String>,
@@ -395,17 +397,17 @@ const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 /// is made under the scan's own scheme (`secret_scheme`: its key and its
 /// detectors, ADR-120; none before there was a key), so what two scans say of
 /// one compares only under the same scheme, as every finding does only under
-/// the same ruleset.
+/// the same ruleset. `limits` says what a scan could not look for ([`looked`]).
 const SCOPES: &str = "WITH latest AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
-               s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), previous AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
-               s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
@@ -416,6 +418,27 @@ const SCOPES: &str = "WITH latest AS (
          WHERE d.workspace_id = $1::uuid AND ($2::uuid IS NULL OR d.asset_id = $2::uuid)
          ORDER BY d.asset_id, d.finding_id, d.decided_at DESC, d.decision_id DESC
      ) ";
+
+/// Whether a scan with these limits looked for what this rule reports. Most
+/// rules read the code alone. Some report what a source said of a dependency
+/// (OSV, deps.dev, a public registry), and where that source was not asked, or
+/// left a question unanswered, a finding that is absent says nothing.
+fn looked(rule: &str, limits: &str) -> String {
+    let unless = |source: &str| {
+        format!(
+            "ARRAY['dependency_{source}_not_checked', 'dependency_{source}_incomplete']::text[]"
+        )
+    };
+    format!(
+        "NOT COALESCE({limits} ?| CASE WHEN {rule} IN ('DEP-003', 'DEP-005', 'DEP-006') THEN {}
+                                       WHEN {rule} IN ('DEP-001', 'DEP-002') THEN {}
+                                       WHEN {rule} LIKE 'LIC-%' THEN {}
+                                       ELSE ARRAY[]::text[] END, false)",
+        unless("advisories"),
+        unless("registry"),
+        unless("licences"),
+    )
+}
 
 fn decision_of(row: &PgRow) -> Result<Decision, sqlx::Error> {
     Ok(Decision {
@@ -650,7 +673,7 @@ async fn tracked(
                      WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
                      WHEN f.rule_id = 'SCR-001' AND p.secret_scheme IS DISTINCT FROM g.secret_scheme THEN 'first_reported'
                      WHEN seen.scans > 1 THEN 'returned'
-                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest
+                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest AND {looked}
                           AND (f.rule_id <> 'SCR-001' OR p.secret_scheme IS NOT DISTINCT FROM g.secret_scheme) THEN 'new'
                      ELSE 'first_reported' END AS trend,
                 d.disposition, d.reason AS decided_reason,
@@ -663,7 +686,8 @@ async fn tracked(
            LEFT JOIN previous p ON p.asset_id = g.asset_id
            LEFT JOIN decided d ON d.asset_id = g.asset_id AND d.finding_id = g.finding_id
           ORDER BY g.place",
-        over = MAX_TRACKED.saturating_add(1)
+        over = MAX_TRACKED.saturating_add(1),
+        looked = looked("f.rule_id", "p.limits")
     )))
     .bind(workspace)
     .bind(asset)
@@ -685,10 +709,10 @@ async fn gone(
 ) -> Result<Vec<Resolved>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SCOPES}, recent AS (
-            SELECT l.asset_id, l.complete AS latest_complete, b.*
+            SELECT l.asset_id, l.complete AS latest_complete, l.limits AS latest_limits, b.*
               FROM latest l
              CROSS JOIN LATERAL (
-               SELECT s.scan_id, s.finished_at, s.ruleset_digest, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               SELECT s.scan_id, s.finished_at, s.ruleset_digest, s.coverage -> 'limits' AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                       COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
                       row_number() OVER (ORDER BY s.finished_at DESC, s.scan_id) AS place
                  FROM nv_code_scans s
@@ -700,7 +724,7 @@ async fn gone(
              GROUP BY b.asset_id, pf.finding_id
             HAVING min(b.place) > 1
          ), listed AS MATERIALIZED (
-            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_complete, b.place, r.full_name,
+            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_complete, b.latest_limits, b.place, r.full_name,
                    f.finding_id, f.rule_id, f.severity, f.title, f.path,
                    CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END AS rank
               FROM gone g
@@ -712,7 +736,7 @@ async fn gone(
          )
          SELECT g.finding_id, g.rule_id, g.severity, g.title, g.path, g.asset_id::text AS asset_id, g.full_name,
                 CASE WHEN ended.at IS NOT NULL THEN 'no_longer_found'
-                     WHEN g.latest_complete THEN 'rules_changed'
+                     WHEN g.latest_complete AND {latest_looked} THEN 'rules_changed'
                      ELSE 'not_seen' END AS state,
                 to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen,
                 to_char(g.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen,
@@ -727,11 +751,13 @@ async fn gone(
           CROSS JOIN LATERAL (
             SELECT min(n.finished_at) AS at
               FROM recent n
-             WHERE n.asset_id = g.asset_id AND n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest
+             WHERE n.asset_id = g.asset_id AND n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest AND {looked}
                AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
           ) ended
           ORDER BY g.rank, g.full_name, g.path NULLS LAST, g.finding_id",
-        over = MAX_RESOLVED.saturating_add(1)
+        over = MAX_RESOLVED.saturating_add(1),
+        latest_looked = looked("g.rule_id", "g.latest_limits"),
+        looked = looked("g.rule_id", "n.limits")
     )))
     .bind(workspace)
     .bind(asset)

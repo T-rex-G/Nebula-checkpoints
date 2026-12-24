@@ -49,7 +49,7 @@ export interface ResultChange {
   readonly since: string | null;
   readonly added: number;
   readonly gone: number;
-  /* Whether the two scans looked at the same things, so that a difference is one in the code. */
+  /* Whether the two scans looked at the same things. A difference may still be in what a source says of a dependency, and not in the code. */
   readonly alike: boolean;
 }
 
@@ -142,8 +142,12 @@ export function readActivity(body: unknown): Activity | null {
 
 /* ---- Following what is recorded next -------------------------------------------------------- */
 
-/* The stream of what is recorded after a cursor the plane gave, or, with none, from when it opens. */
-export const activityStream = (after: string | null): string => `${ACTIVITY_PATH}/stream${after ? `?after=${encodeURIComponent(after)}` : ''}`;
+/*
+ * The stream of what is recorded in a workspace after a cursor the plane gave, or, with none, from when it opens. The
+ * workspace is the one the page shows: a browser signed in to another one since is refused, not answered with that one's.
+ */
+export const activityStream = (workspaceId: string, after: string | null): string =>
+  `${ACTIVITY_PATH}/stream?${new URLSearchParams({ workspace: workspaceId, ...(after && { after }) }).toString()}`;
 
 /* Whether a page is being told of what is recorded: it is, it is not just now, or it is not at all. */
 export type Following = 'live' | 'connecting' | 'off';
@@ -531,22 +535,24 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
 });
 /*
  * What a result changed, in figures the plane counted. A difference is called new or no longer found only where the two
- * scans looked at the same things; elsewhere it is said to be a difference between two results, and not one in the code.
+ * scans looked at the same things; elsewhere it is said to be a difference between two results. Between two scans of one
+ * commit it is never one in the code: an advisory was published since, say, or a source answered this time.
  */
-export function changeText({ findings, complete, since, added, gone, alike }: ResultChange): string {
+export function changeText({ findings, complete, since, added, gone, alike }: ResultChange, commit: string | null): string {
   const held = findings === 0 ? 'No findings' : `${findings} ${findings === 1 ? 'finding' : 'findings'}`;
   const short = complete ? null : 'Not every file was read.';
   const said = (parts: readonly (string | null)[]): string => [...parts, short].filter(Boolean).join(' ');
   if (since === null) return said([`${held}, in the repository's first result.`]);
   const before = shortCommit(since);
-  if (!added && !gone) return said([`${held}, the same as at ${before}.`]);
+  const unlike = 'The two scans did not look at the same things';
+  if (!added && !gone) return said([`${held}, the same as at ${before}.`, alike ? null : `${unlike}.`]);
   const [came, went] = alike ? [`New since ${before}`, `No longer found since ${before}`] : [`Not in the result at ${before}`, `In the result at ${before}, and not here`];
-  return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null,
-    alike ? null : 'The two scans did not look at the same things, so this need not be a change in the code.']);
+  const why = alike ? null : `${unlike}, so this need not be a change in the code.`;
+  return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null, since === commit ? 'It is the same commit, so this is no change in the code.' : why]);
 }
 
 export function meaningOf(event: ActivityEvent): string | null {
-  if (event.change) return `The scan finished and its result was published. ${changeText(event.change)}`;
+  if (event.change) return `The scan finished and its result was published. ${changeText(event.change, event.commit)}`;
   if (event.stage === 'watch' && event.decision === 'deny' && event.actor === 'service') return 'The repository could not be looked at. It is tried again, less often while that goes on, and is told here again only if the reason changes.';
   const said = own(MEANINGS, event.reason);
   if (said) return said;

@@ -345,10 +345,10 @@ async function main() {
       return { status: response.status, body: parsed, setCookie: response.headers.get('set-cookie') || '' };
     };
     const now = () => Math.floor(Date.now() / 1000);
-    const signIn = async (sub, sid) => {
+    const signIn = async (sub, sid, held) => {
       const head = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'ins_slice' })}.${encode({ iss: ISSUER, azp: ORIGIN, sub, sid, iat: now() - 1, nbf: now() - 10, exp: now() + 59, v: 2, jti: crypto.randomBytes(8).toString('hex') })}`;
       const token = `${head}.${crypto.sign('sha256', Buffer.from(head), signing.privateKey).toString('base64url')}`;
-      const answer = await ask('/api/account/session', { method: 'POST', body: { token } });
+      const answer = await ask('/api/account/session', { method: 'POST', body: { token }, ...(held && { cookie: held }) });
       assert.equal(answer.status, 200, JSON.stringify(answer.body));
       const cookie = answer.setCookie.split(';')[0];
       const account = await ask('/api/account', { cookie });
@@ -809,7 +809,8 @@ async function main() {
       assert(theirs.status >= 400 && theirs.status < 500, `another workspace's ${method} is refused: ${theirs.status}`);
     }
     /* From here on both accounts follow what is recorded (ADR-124), the owner in a page of their own as well, left open to the end. */
-    const following = { owner: follow({ origin: ORIGIN, cookie: owner.cookie }), other: follow({ origin: ORIGIN, cookie: other.cookie }) };
+    const followedBy = who => follow({ origin: ORIGIN, cookie: who.cookie, workspace: who.state.body.workspace.id });
+    const following = { owner: followedBy(owner), other: followedBy(other) };
     followers.push(following.owner, following.other);
     const live = await first.context.newPage();
     pages.push(live);
@@ -914,10 +915,16 @@ async function main() {
     await live.close();
     /* A session that ends takes its stream with it. */
     const leaving = await signIn('user_sliceOther', 'sess_leaving');
-    const left = follow({ origin: ORIGIN, cookie: leaving.cookie });
+    const left = followedBy(leaving);
     followers.push(left);
     await eventually('its stream', async () => left.opened);
-    const signedOut = await ask('/api/account/session', { method: 'DELETE', cookie: leaving.cookie });
+    /* Confirmed, as a page does every few minutes, it goes on under another cookie: the stream with it, and nothing is said of an end. */
+    const confirmed = await signIn('user_sliceOther', 'sess_leaving', leaving.cookie);
+    assert.notEqual(confirmed.cookie, leaving.cookie);
+    left.cookie = confirmed.cookie;
+    await eventually('its stream under the new one', async () => left.opened > 1 || left.ended);
+    assert(!left.ended, 'a session confirmed has not ended');
+    const signedOut = await ask('/api/account/session', { method: 'DELETE', cookie: confirmed.cookie });
     assert(signedOut.status >= 200 && signedOut.status < 300, `signed out: ${signedOut.status}`);
     const leftAt = Date.now();
     await eventually('the end of its stream', async () => left.ended);

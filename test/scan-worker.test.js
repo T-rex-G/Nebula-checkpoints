@@ -331,19 +331,25 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       { traced: { javascript: 0, python: 0, go: 0, java: 0, php: 0 }, cut: 0, truncated: 0, failed: 0 }, 'only whole counts are kept');
     assert.equal(coverageOf({ coverage: whole, engine: { traced: { limit: 'toString' } } }, {}).complete, true, 'a limit the engine does not name is not one');
     /* Advisories are checked only as far as the plane answered OSV queries (ADR-114 §4). */
-    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 0, missed: 2 }).limits, ['dependency_advisories_not_checked'], 'asked, never answered');
-    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 2, missed: 0 }).limits, [], 'every advisory query answered');
-    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 1, missed: 1 }).limits, ['dependency_advisories_incomplete'], 'some answered, some not');
+    const advised = (answered, missed) => ({ advisories: { answered, missed } });
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, advised(0, 2)).limits, ['dependency_advisories_not_checked'], 'asked, never answered');
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, advised(2, 0)).limits, [], 'every advisory query answered');
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, advised(1, 1)).limits, ['dependency_advisories_incomplete'], 'some answered, some not');
+    /* Licences and registries are their own sources: what none of their answers could show is said, and only where they were asked. */
+    const [all, some, no] = [{ answered: 2, missed: 0 }, { answered: 1, missed: 1 }, { answered: 0, missed: 3 }];
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: some, registry: no }).limits, ['dependency_licences_incomplete', 'dependency_registry_not_checked']);
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: no, registry: some }).limits, ['dependency_licences_not_checked', 'dependency_registry_incomplete']);
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { advisories: all, licences: all, registry: { answered: 0, missed: 0 } }).limits, [], 'answered, or never asked');
     /* The engine's own account: versions never asked, left unknown, or from an inventory it could not read whole. */
     for (const gap of [{ notChecked: 3 }, { unknown: 1 }, { inventoryComplete: false }]) {
-      const advised = { coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0, ...gap } } };
-      assert.deepEqual(coverageOf(advised, {}, { answered: 2, missed: 0 }).limits, ['dependency_advisories_incomplete'], JSON.stringify(gap));
-      assert.deepEqual(coverageOf(advised, {}, { answered: 0, missed: 0 }).limits, ['dependency_advisories_not_checked'], 'nothing answered is not checked');
+      const short = { coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0, ...gap } } };
+      assert.deepEqual(coverageOf(short, {}, advised(2, 0)).limits, ['dependency_advisories_incomplete'], JSON.stringify(gap));
+      assert.deepEqual(coverageOf(short, {}, advised(0, 0)).limits, ['dependency_advisories_not_checked'], 'nothing answered is not checked');
     }
-    assert.deepEqual(coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0 } } }, {}, { answered: 2, missed: 0 }).limits, [],
+    assert.deepEqual(coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0 } } }, {}, advised(2, 0)).limits, [],
       'every version asked and answered');
     /* Nothing declared, nothing to ask: no advisory limit. Declared packages without versions, or an unread inventory, are not that. */
-    const none = (packages, advisories) => coverageOf({ coverage: { ...whole, packages, advisories } }, {}, { answered: 0, missed: 0 }).limits;
+    const none = (packages, advisories) => coverageOf({ coverage: { ...whole, packages, advisories } }, {}, advised(0, 0)).limits;
     assert.deepEqual(none({ declared: 0 }, { inventoryComplete: true, versions: 0 }), [], 'no dependencies');
     assert.deepEqual(none({ declared: 3 }, { inventoryComplete: true, versions: 0 }), ['dependency_advisories_not_checked'], 'declared ranges never asked');
     assert.deepEqual(none({ declared: 0 }, { inventoryComplete: false, versions: 0 }), ['dependency_advisories_not_checked'], 'an inventory not read whole');

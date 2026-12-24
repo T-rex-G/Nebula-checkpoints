@@ -9,10 +9,10 @@
  */
 const RETRY_MS = 3000;
 
-function follow({ origin, cookie }) {
+function follow({ origin, cookie, workspace }) {
   /* Each record told of, by its id, with when it first came. */
   const told = new Map();
-  const seen = { told, repeated: 0, opened: 0, ended: false, last: null };
+  const seen = { cookie, told, repeated: 0, opened: 0, ended: false, last: null };
   let stopped = false;
   let abort = null;
   let wake = () => {};
@@ -28,7 +28,7 @@ function follow({ origin, cookie }) {
   };
   const listen = async () => {
     abort = new AbortController();
-    const response = await fetch(`${origin}/api/assets/v1/activity/stream`, { headers: { cookie, ...(seen.last ? { 'last-event-id': seen.last } : {}) }, signal: abort.signal });
+    const response = await fetch(`${origin}/api/assets/v1/activity/stream?workspace=${workspace}`, { headers: { cookie: seen.cookie, ...(seen.last ? { 'last-event-id': seen.last } : {}) }, signal: abort.signal });
     if (response.status !== 200) {
       seen.ended = response.status === 401;
       return;

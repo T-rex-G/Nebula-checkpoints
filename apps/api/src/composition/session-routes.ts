@@ -83,7 +83,7 @@ export function registerSessionSurface(app: Application, release: Release, setti
         target: env.nativeAssets, hub: core.liveHub, fail: sendFailure,
         accountOf: async req => {
           const state = await core.accountSessionFor?.(req, readCookie(req, accountCookieName(process.env.NODE_ENV === 'production')) ?? '');
-          return state && !('superseded' in state) ? state.principalId : null;
+          return state && !('superseded' in state) ? state : null;
         }
       });
       registerNativeAssetRoutes(app, { target: env.nativeAssets, serves: halves, follow });

@@ -101,16 +101,19 @@ function withUnasked(body: string, asked: number, left: readonly number[]): stri
 
 /* What each kind's questions came to, for the run's log and coverage. */
 export type LookupTally = Record<string, number>;
-/* The advisory questions alone (osv_query): how many the plane answered `checked`, and how many it did not. */
-export interface AdvisoryTally { answered: number; missed: number }
+/* The questions of one source: how many were answered, and how many were not. */
+export interface AnswerTally { answered: number; missed: number }
+/* Those whose answers findings are made of, by source: OSV's queries, deps.dev's licences, and whether a registry has the name. */
+export interface SourceTallies { readonly advisories: AnswerTally; readonly licences: AnswerTally; readonly registry: AnswerTally }
+const SOURCE_OF: Readonly<Partial<Record<LookupKind, keyof SourceTallies>>> = Object.freeze({ osv_query: 'advisories', licence: 'licences', registry: 'registry' });
 
 /* One transport for every client: each request becomes a question to the plane, under this scan's lease, until `over` says the lookups' time is spent. */
 export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, lease: string, over: () => boolean = () => false): {
-  readonly transport: AuditTransport; readonly tally: Readonly<LookupTally>; readonly advisories: Readonly<AdvisoryTally>;
+  readonly transport: AuditTransport; readonly tally: Readonly<LookupTally>; readonly sources: SourceTallies;
 } {
   const settled = new Map<LookupKind, string>();
   const tally: LookupTally = {};
-  const advisories: AdvisoryTally = { answered: 0, missed: 0 };
+  const sources: SourceTallies = { advisories: { answered: 0, missed: 0 }, licences: { answered: 0, missed: 0 }, registry: { answered: 0, missed: 0 } };
   const transport: AuditTransport = async (input: GuardedFetchInput) => {
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
@@ -123,12 +126,13 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;
-    /* An OSV query is answered only by `checked`: the engine reads any other batch answer as no answer. */
-    if (question.kind === 'osv_query') advisories[body && status === 'checked' ? 'answered' : 'missed'] += 1;
+    /* An OSV query is answered only by `checked`: the engine reads any other batch answer as no answer. Elsewhere `unknown` is the source's answer that it has no such package. */
+    const source = SOURCE_OF[question.kind];
+    if (source) sources[source][body && (status === 'checked' || (status === 'unknown' && question.kind !== 'osv_query')) ? 'answered' : 'missed'] += 1;
     if (SETTLED.has(status)) settled.set(question.kind, status);
     if (!body || !DEFINITE.has(status)) throw new Error(`The lookup was ${status}`);
     const text = typeof body.body === 'string' ? body.body : '';
     return { statusCode: Number(body.statusCode), body: left.length ? withUnasked(text, asked.identifiers.length, left) : text };
   };
-  return { transport, tally, advisories };
+  return { transport, tally, sources };
 }

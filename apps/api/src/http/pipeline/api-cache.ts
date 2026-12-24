@@ -28,7 +28,8 @@ export function apiNoStore(offlineBinding: (req: Request) => OfflineBinding | nu
       } else {
         res.removeHeader(OFFLINE_SCOPE_HEADER);
         res.removeHeader(OFFLINE_REPO_HEADER);
-        res.setHeader('Cache-Control', 'no-store');
+        /* A stream held back to be compressed would come late, or not until it ends. */
+        res.setHeader('Cache-Control', String(res.getHeader('Content-Type')).startsWith('text/event-stream') ? 'no-store, no-transform' : 'no-store');
       }
       const written: Response = Reflect.apply(writeHead, this, args);
       return written;

@@ -84,9 +84,11 @@ pub struct Change {
     /// Findings the result before held that it does not.
     pub gone: i64,
     /// Whether the two looked alike: both read everything, under the same
-    /// rules, the same naming of credentials and the same advisory lookups,
-    /// none left unanswered. Where they did not, a finding that is gone may
-    /// only not have been looked for, and one added may be old.
+    /// rules, the same naming of credentials and the same dependency lookups
+    /// (advisories, licences, registries), none left unanswered. Where they
+    /// did not, a finding that is gone may only not have been looked for, and
+    /// one added may be old. Where they did, what a source says of a
+    /// dependency may still have changed, and not the code.
     pub alike: bool,
 }
 
@@ -94,6 +96,9 @@ pub struct Change {
 /// its transaction's start, and a store's transaction is given three seconds
 /// in all ([`crate::Limits`]), its commit included; this leaves two more.
 const SETTLED_SECONDS: i64 = 5;
+/// How long a writer that does not end holds a reader back: one opened by
+/// hand and left open does not keep everyone from what was recorded since.
+const HELD_SECONDS: i64 = 60;
 /// Before every id of its instant.
 const NO_ID: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -219,12 +224,17 @@ fn events() -> String {
 }
 
 /// The instant before which nothing more can be recorded, in microseconds:
-/// read by the transaction's own clock, which is no later than its snapshot.
-async fn settled(c: &mut sqlx::PgConnection) -> Result<i64, sqlx::Error> {
+/// read by the transaction's own clock, which is no later than its snapshot,
+/// and no later than the oldest writer still at work began ([`AssetStore::writing`]).
+async fn settled(c: &mut sqlx::PgConnection, writing: Option<i64>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT (extract(epoch FROM now() - $1 * interval '1 second') * 1000000)::int8",
+        "SELECT (extract(epoch FROM greatest(
+                   least(now() - $1 * interval '1 second', timestamptz 'epoch' + $2::int8 * interval '1 microsecond'),
+                   now() - $3 * interval '1 second')) * 1000000)::int8",
     )
     .bind(SETTLED_SECONDS)
+    .bind(writing)
+    .bind(HELD_SECONDS)
     .fetch_one(&mut *c)
     .await
 }
@@ -255,6 +265,10 @@ impl AssetStore {
     ) -> Outcome<Activity> {
         let (w, p) = (workspace.to_owned(), principal.to_owned());
         let limit = page.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
+        let writing = match page.before {
+            Some(_) => None,
+            None => self.writing().await?,
+        };
         self.snapshot(
             Scope::Owner {
                 principal,
@@ -270,7 +284,7 @@ impl AssetStore {
                         Some(_) => None,
                         None => Some(
                             Cursor {
-                                micros: settled(c).await?,
+                                micros: settled(c, writing).await?,
                                 event_id: NO_ID.to_owned(),
                             }
                             .to_string(),
@@ -340,6 +354,7 @@ impl AssetStore {
         after: Cursor,
     ) -> Outcome<Since> {
         let (w, p) = (workspace.to_owned(), principal.to_owned());
+        let writing = self.writing().await?;
         self.snapshot(
             Scope::Owner {
                 principal,
@@ -347,7 +362,16 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    let settled = settled(c).await?;
+                    let settled = settled(c, writing).await?;
+                    // A cursor ahead of the clock: it was set back since, and what is recorded now comes before the cursor.
+                    let after = if after.micros > settled {
+                        Cursor {
+                            micros: settled,
+                            event_id: NO_ID.to_owned(),
+                        }
+                    } else {
+                        after
+                    };
                     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                         "{}
                             AND (a.at, a.audit_id) > (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid)

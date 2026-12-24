@@ -469,7 +469,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const ASSET = '11111111-1111-4111-8111-111111111111';
   const gone = { findingId: 'f-gone', assetId: ASSET, state: 'not_seen' };
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: true }, `${ASSET}/f-gone`),
-    'The finding this address names is not in its repository\'s latest result, so it is not opened here. The latest scan did not read the repository in full, so it is not said to be fixed.');
+    'The finding this address names is not in its repository\'s latest result, so it is not opened here. The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.');
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: false }, `${ASSET}/f-other`),
     'The finding this address names is not among the findings listed here, so nothing is opened.', 'no reason the plane did not give');
   assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');

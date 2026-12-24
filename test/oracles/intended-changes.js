@@ -136,6 +136,14 @@ const INTENDED_CHANGES = Object.freeze({
    * (no staging credential is configured and no database is), so its own
    * refusals are held by the test named with it.
    */
+  /* A setting made of the application since the record, once, with its reason. */
+  addedSettings: Object.freeze({
+    'set(\'query parser\', \'simple\')': Object.freeze({
+      heldBy: 'test/composition.test.js',
+      reason: 'A query is read as text or a list of texts. Read as nested objects, a value could throw where a handler made it a string, ' +
+        'and a rejection no handler catches ends the process (NX-7).'
+    })
+  }),
   addedMiddleware: Object.freeze({
     'staging-access': Object.freeze({
       mount: '/', after: 'security-headers', heldBy: 'test/staging-access-server.test.js',

@@ -1143,6 +1143,20 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(page.getByRole('heading', { name: 'Weak hash used for a token' })).toBeVisible();
 });
 
+/* From here on a wait of three quarters of a minute or more is over when the test says so, and not before: for what comes of waiting. */
+const holdWaits = page => page.evaluate(() => {
+  const [wait, stop] = [window.setTimeout.bind(window), window.clearTimeout.bind(window)];
+  const held = new Map();
+  window.setTimeout = (run, ms, ...rest) => {
+    if (!(ms >= 45_000)) return wait(run, ms, ...rest);
+    const id = -1 - held.size - Math.floor(performance.now() * 1000);
+    held.set(id, run);
+    return id;
+  };
+  window.clearTimeout = id => (held.delete(id) ? undefined : stop(id));
+  window.__outwait = () => { const runs = [...held.values()]; held.clear(); runs.forEach(run => run()); return runs.length; };
+});
+const outwait = page => page.evaluate(() => window.__outwait());
 /* In the browser's own place, streams that a test speaks through: each one opened is kept, with its address, and the last is the one spoken to. */
 const followable = page => page.addInitScript(() => {
   window.__streams = [];
@@ -1160,11 +1174,12 @@ const followable = page => page.addInitScript(() => {
   };
 });
 const [CONNECTING, OPEN, CLOSED] = [0, 1, 2];
-const tell = (page, name, { data, state = OPEN } = {}) => page.evaluate(([named, body, at]) => {
+const FOLLOWING = `/api/assets/v1/activity/stream?workspace=${WORKSPACE_ID}`;
+const tell = (page, name, { data, id = '', state = OPEN } = {}) => page.evaluate(([named, body, lastEventId, at]) => {
   const stream = window.__streams.at(-1);
   stream.readyState = at;
-  stream.dispatchEvent(body === null ? new Event(named) : new MessageEvent(named, { data: JSON.stringify(body) }));
-}, [name, data ?? null, state]);
+  stream.dispatchEvent(new MessageEvent(named, { data: JSON.stringify(body), lastEventId }));
+}, [name, data ?? {}, id, state]);
 const streams = page => page.evaluate(() => window.__streams.map(({ url, readyState }) => ({ url, readyState })));
 const inView = (page, visible) => page.evaluate(state => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
@@ -1185,7 +1200,7 @@ test('activity is told as it is recorded, each record once, and the page says wh
   const items = card.locator('.ws-activity-item');
   await expect(items).toHaveCount(PAGE);
   await expect(card).toContainText('New records do not appear just now. None is lost');
-  expect((await streams(page)).at(-1).url, 'followed from where the read left off').toBe(`/api/assets/v1/activity/stream?after=${cursor(reads)}`);
+  expect((await streams(page)).at(-1).url, 'followed from where the read left off').toBe(`${FOLLOWING}&after=${cursor(reads)}`);
   await tell(page, 'open');
   await expect(card).toContainText('New records appear here as they are written, within seconds.');
 
@@ -1212,6 +1227,11 @@ test('activity is told as it is recorded, each record once, and the page says wh
   await expect(items.nth(1)).toContainText('Scan: an attempt started');
   await noGraveViolation(page);
   await shoot(page, info, 'activity-live');
+  /* Narrowing is no read: what has come since the read is still new since it, and still counted. */
+  await card.getByRole('button', { name: /^Refused/ }).click();
+  await expect(card.getByRole('status')).toContainText('2 new since the last read.');
+  await card.getByRole('button', { name: /^Everything/ }).click();
+  await expect(items.first()).toContainText('New since the last read');
 
   /* Cut off, the browser connects again on its own, and it is said; told that too much was missed, the page reads afresh and follows from there. */
   await tell(page, 'error', { state: CONNECTING });
@@ -1240,25 +1260,148 @@ test('activity is told as it is recorded, each record once, and the page says wh
   await expect.poll(() => reads).toBeGreaterThan(before + 1);
 });
 
+test('what interrupts a page that follows takes nothing from it, and what it cannot follow it says', async ({ page }) => {
+  let reads = 0;
+  let down = false;
+  const cursor = nth => `17662260001234${String(nth).padStart(2, '0')}_00000000-0000-0000-0000-000000000000`;
+  const [payments] = fixtures.REPOSITORIES;
+  const nth = n => ({
+    at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'record', reason: 'attempt_started', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: null, eventId: `f1a1b2c3-0000-4000-8000-${String(n).padStart(12, '0')}`, scanStage: null, findingId: null
+  });
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
+    const older = route.request().url().includes('before=');
+    reads += older ? 0 : 1;
+    if (down) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pagedActivity(route.request().url()), ...(!older && { liveCursor: cursor(reads) }) }) });
+  });
+  await page.goto('/workspace/activity');
+  const card = page.getByRole('region', { name: 'Recorded activity' });
+  const items = card.locator('.ws-activity-item');
+  const last = async () => (await streams(page)).at(-1).url;
+  await expect(items).toHaveCount(PAGE);
+  await tell(page, 'open');
+  await card.getByRole('button', { name: 'Read older records' }).click();
+  await expect.poll(() => items.count()).toBeGreaterThan(PAGE);
+  const all = await items.count();
+  await holdWaits(page);
+  await tell(page, 'activity', { data: { events: [nth(1)] }, id: 'where-1' });
+  await expect(items).toHaveCount(all + 1);
+
+  /* Not heard from for longer than the service is ever silent: the connection may be dead with nobody told, so another is opened, from the last message. */
+  expect(await outwait(page)).toBe(1);
+  await expect.poll(last).toBe(`${FOLLOWING}&after=where-1`);
+  await expect(card).toContainText('New records do not appear just now.');
+  await tell(page, 'open');
+  await expect(card).toContainText('within seconds.');
+  await tell(page, 'quiet', { id: 'where-2' });
+  expect(await outwait(page)).toBe(1);
+  await expect.poll(last).toBe(`${FOLLOWING}&after=where-2`);
+  await tell(page, 'open');
+  await expect(items, 'the older records opened, and what came, stay').toHaveCount(all + 1);
+  expect(reads, 'and nothing was read again').toBe(1);
+
+  /* What it cannot read is not passed over: the page reads again, says that it could not, and does so once more when the service is heard. */
+  down = true;
+  await tell(page, 'activity', { data: { events: [{ ...nth(2), actor: 'someone-new' }] } });
+  await expect(card.getByRole('alert')).toContainText('The records below are from the earlier read.');
+  await expect(items).toHaveCount(all + 1);
+  down = false;
+  const reopened = async () => {
+    const opened = (await streams(page)).length;
+    expect(await outwait(page)).toBe(1);
+    await expect.poll(async () => (await streams(page)).length).toBe(opened + 1);
+    await tell(page, 'open');
+  };
+  await reopened();
+  expect(await last()).toBe(`${FOLLOWING}&after=where-2`);
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect.poll(last).toBe(`${FOLLOWING}&after=${cursor(reads)}`);
+
+  /* Its session over, it says so, aloud as well, and asks again in its time. */
+  await tell(page, 'open');
+  await tell(page, 'ended');
+  await expect(card.locator('[aria-live="polite"]')).toHaveText('New records do not appear on their own. Read again to see them.');
+  await expect.poll(last, 'it has read again, and has another place to go on from').toBe(`${FOLLOWING}&after=${cursor(reads)}`);
+  await tell(page, 'open');
+  await expect(card.locator('[aria-live="polite"]')).toHaveText('New records appear here as they are written, within seconds.');
+
+  /* More than a page is told of is not told: it stops, says so, and keeps what it shows. */
+  await expect(items).toHaveCount(PAGE);
+  for (let batch = 0; batch < 5; batch += 1) await tell(page, 'activity', { data: { events: Array.from({ length: 200 }, (_, i) => nth(1000 + batch * 200 + i)) } });
+  await expect(items).toHaveCount(PAGE + 1000);
+  await tell(page, 'activity', { data: { events: [nth(9000)] } });
+  await expect(card).toContainText('New records do not appear on their own. Read again to see them.');
+  await expect(items).toHaveCount(PAGE + 1000);
+  await card.getByRole('button', { name: 'Read again' }).click();
+  await expect(items).toHaveCount(PAGE);
+});
+
+test('a workspace with nothing recorded says whether it is being told, and can be read again', async ({ page }) => {
+  let events = [];
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/activity', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ events, truncated: false, nextCursor: null, liveCursor: '1766226000123456_00000000-0000-0000-0000-000000000000' })
+  }));
+  await page.goto('/workspace/activity');
+  const empty = page.getByRole('region', { name: 'Nothing recorded yet' });
+  await expect(empty).toContainText('New records do not appear just now.');
+  await tell(page, 'error', { state: CLOSED });
+  await expect(empty).toContainText('New records do not appear on their own. Read again to see them.');
+  await noGraveViolation(page);
+  ({ events } = fixtures.ACTIVITY);
+  await empty.getByRole('button', { name: 'Read again' }).click();
+  await expect(page.getByRole('region', { name: 'Recorded activity' }).locator('.ws-activity-item')).toHaveCount(events.length);
+});
+
 test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {
   const [payments] = fixtures.REPOSITORIES;
   const begun = { ...fixtures.SCANS[payments.assetId][0], scanId: '9c1b2c3d-0000-4000-8000-0000000000b1', state: 'queued', stage: 'queued', reason: 'admitted', findingCount: null, finishedAt: null };
   let scans = fixtures.SCANS[payments.assetId];
+  let reads = 0;
+  let down = false;
   await followable(page);
   await openPopulated(page, '/workspace');
-  await page.route(url => url.pathname === '/api/code-security/v1/scans', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ scans }) }));
+  await page.route(url => url.pathname === '/api/code-security/v1/scans', async route => {
+    const answer = down ? { status: 503, body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) } : { status: 200, body: JSON.stringify({ scans }) };
+    await route.fulfill({ contentType: 'application/json', ...answer });
+    reads += 1;
+  });
   await page.goto('/workspace/security/code');
   const list = page.getByRole('region', { name: `Scans of ${payments.fullName}` });
   await expect(list.locator('.ws-scan-row, li').first()).toBeVisible();
-  expect((await streams(page)).at(-1).url, 'from now on').toBe('/api/assets/v1/activity/stream');
+  expect((await streams(page)).at(-1).url, 'from now on').toBe(FOLLOWING);
+  /* What an open stream reads once more is read before anything changes, so that only the record can bring the change. */
+  await expect.poll(() => reads).toBe(1);
   await tell(page, 'open');
+  await expect.poll(() => reads).toBe(2);
   await expect(list).not.toContainText('Queued');
-  scans = [begun, ...scans];
-  await tell(page, 'activity', { data: { events: [{
+  const recorded = {
     at: '2026-12-20T10:19:58Z', stage: 'admission', decision: 'allow', reason: 'admitted', actor: 'member', assetId: payments.assetId, fullName: payments.fullName, scanId: begun.scanId,
     eventId: 'e0a1b2c3-0000-4000-8000-0000000000b2', scanStage: null, findingId: null
-  }] } });
+  };
+  scans = [begun, ...scans];
+  await tell(page, 'activity', { data: { events: [recorded] } });
   await expect(list).toContainText('Queued');
+  expect(reads).toBe(3);
+
+  /* A read nobody asked for that fails takes nothing away, and can be asked for. */
+  down = true;
+  await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000b3' }] } });
+  await expect(list.getByRole('alert')).toContainText('What is shown is from the earlier read.');
+  await expect(list).toContainText('Queued');
+  down = false;
+  await list.getByRole('button', { name: 'Read it again' }).click();
+  await expect(list.getByRole('alert')).toHaveCount(0);
+
+  /* Too much missed to be told of: it reads once more and follows from now on, at once. */
+  const opened = (await streams(page)).length;
+  await tell(page, 'reset');
+  await expect.poll(async () => (await streams(page)).length).toBe(opened + 1);
+  expect((await streams(page)).at(-1)).toEqual({ url: FOLLOWING, readyState: CONNECTING });
 });
 
 test('the branch is checked when asked, and what it says is of that moment', async ({ page }, info) => {

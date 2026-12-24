@@ -52,7 +52,7 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
     if (question.kind === 'licence') return { status: 'checked', fromCache: false, statusCode: 200, body: fixture('deps-dev-lodash-4.17.20.json') };
     return { status: 'not_asked' };
   });
-  const { transport, tally, advisories } = lookupTransport(broker, SCAN, LEASE);
+  const { transport, tally, sources } = lookupTransport(broker, SCAN, LEASE);
   const entries = [{ ecosystem: 'npm', name: 'lodash', version: '4.17.20' }, { ecosystem: 'npm', name: 'minimist', version: '1.2.5' }];
   const { ids, unknown } = await queryAdvisoryIds(entries, transport);
   assert.deepEqual([...ids.values()].flat().sort(), ['GHSA-29mw-wpgm-hmr9', 'GHSA-35jh-r3h4-6jhm', 'GHSA-r5fr-rjxr-66jc', 'GHSA-xvch-5gv4-984h', 'GHSA-xxjr-mmjv-4gpg']);
@@ -64,7 +64,18 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
   assert.ok(broker.sent.every(call => call.method === 'POST' && call.route === `/internal/scans/v1/${SCAN}/lookups` && call.lease === LEASE));
   assert.ok(broker.sent.every(call => Object.keys(call.body).sort().join() === 'identifiers,kind'), 'only the kind and the identifiers');
   assert.equal(tally.checked, 3);
-  assert.deepEqual(advisories, { answered: 1, missed: 0 }, 'only the OSV query counts as an advisory question');
+  assert.deepEqual(sources, { advisories: { answered: 1, missed: 0 }, licences: { answered: 1, missed: 0 }, registry: { answered: 0, missed: 0 } }, 'only the OSV query counts as an advisory question');
+});
+
+/* Findings are made of three sources' answers, and each is counted by itself: that a source has no such package is its answer, and no answer is not. */
+test('what each source answered is counted apart, so that what was not looked for can be said', async () => {
+  const broker = plane(question => (question.kind === 'registry' && question.identifiers[0].name === 'gone' ? { status: 'unknown', statusCode: 404, body: '' } : { status: 'rate_limited', statusCode: 429 }));
+  const { transport, sources } = lookupTransport(broker, SCAN, LEASE);
+  const { answers } = await lookupPackages([{ ecosystem: 'npm', name: 'gone' }, { ecosystem: 'npm', name: 'lodash' }], transport, { ...LIMITS, lookupConcurrency: 1 });
+  assert.deepEqual([...answers.values()], ['missing', 'unknown']);
+  const licences = await lookupLicences([{ ecosystem: 'npm', name: 'lodash', version: '4.17.20', direct: true }], transport);
+  assert.deepEqual([...licences.answers.values()], ['unknown'], 'so no licence finding can come of it');
+  assert.deepEqual(sources, { advisories: { answered: 0, missed: 0 }, licences: { answered: 0, missed: 1 }, registry: { answered: 1, missed: 1 } });
 });
 
 test('recorded EPSS and KEV answers reach the unchanged intel client through the plane', async () => {
@@ -114,11 +125,11 @@ test('unavailable, rate-limited, exhausted and refused answers throw, so the cli
   /* A broker that cannot be reached is unavailable, and an advisory question it left unanswered counts as missed. */
   const unreachable = lookupTransport({ call: async () => { throw new Error('connect ECONNREFUSED'); } }, SCAN, LEASE);
   await assert.rejects(unreachable.transport({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"npm"},"version":"1"}]}' }), /unavailable/);
-  assert.deepEqual(unreachable.advisories, { answered: 0, missed: 1 });
+  assert.deepEqual(unreachable.sources.advisories, { answered: 0, missed: 1 });
   /* An OSV query the source answers 404 (`unknown`) still reaches the client, but is not an answered advisory question. */
   const none = lookupTransport({ call: async () => ({ status: 200, body: { status: 'unknown', statusCode: 404, body: '' } }) }, SCAN, LEASE);
   assert.equal((await none.transport({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"npm"},"version":"1"}]}' })).statusCode, 404);
-  assert.deepEqual(none.advisories, { answered: 0, missed: 1 });
+  assert.deepEqual(none.sources.advisories, { answered: 0, missed: 1 });
   assert.equal(unreachable.tally.unavailable, 1);
 });
 
@@ -143,7 +154,7 @@ test('a batch goes without the packages the plane would not take, and they alone
   const none = plane(() => assert.fail('asked'));
   const only = lookupTransport(none, SCAN, LEASE);
   assert.equal((await queryAdvisoryIds(entries.slice(0, 1), only.transport)).unknown.size, 1);
-  assert.deepEqual([none.sent.length, only.advisories], [0, { answered: 0, missed: 1 }]);
+  assert.deepEqual([none.sent.length, only.sources.advisories], [0, { answered: 0, missed: 1 }]);
 });
 
 test('a source that limits the rate is left alone for the rest of the scan', async () => {
@@ -157,14 +168,14 @@ test('a source that limits the rate is left alone for the rest of the scan', asy
 test('past the lookups\' time nothing is asked: each question is unavailable, an advisory one missed', async () => {
   const broker = plane(() => ({ status: 'checked', statusCode: 200, body: fixture('osv-querybatch.json') }));
   let over = false;
-  const { transport, tally, advisories } = lookupTransport(broker, SCAN, LEASE, () => over);
+  const { transport, tally, sources } = lookupTransport(broker, SCAN, LEASE, () => over);
   const query = { url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"lodash","ecosystem":"npm"},"version":"4.17.20"}]}' };
   assert.equal((await transport(query)).statusCode, 200);
   over = true;
   await assert.rejects(transport(query), /unavailable/);
   await assert.rejects(transport({ url: 'https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h', method: 'GET' }), /unavailable/);
   assert.equal(broker.sent.length, 1, 'asked only within the time');
-  assert.deepEqual(advisories, { answered: 1, missed: 1 });
+  assert.deepEqual(sources.advisories, { answered: 1, missed: 1 });
   assert.equal(tally.unavailable, 2);
 });
 

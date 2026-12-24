@@ -1455,8 +1455,10 @@ const CHANGE: &str = "WITH this AS (
               'alike', COALESCE((this.coverage ->> 'complete')::boolean AND (before.coverage ->> 'complete')::boolean
                           AND this.ruleset_digest = before.ruleset_digest
                           AND (this.coverage -> 'secrets' ->> 'scheme') IS NOT DISTINCT FROM (before.coverage -> 'secrets' ->> 'scheme')
-                          AND NOT (this.coverage -> 'limits' ? 'dependency_advisories_incomplete' OR before.coverage -> 'limits' ? 'dependency_advisories_incomplete')
-                          AND (this.coverage -> 'limits' ? 'dependency_advisories_not_checked') = (before.coverage -> 'limits' ? 'dependency_advisories_not_checked'), false)))
+                          AND NOT EXISTS (
+                             SELECT 1 FROM unnest(ARRAY['advisories', 'licences', 'registry']) AS source
+                              WHERE this.coverage -> 'limits' ? ('dependency_' || source || '_incomplete') OR before.coverage -> 'limits' ? ('dependency_' || source || '_incomplete')
+                                 OR (this.coverage -> 'limits' ? ('dependency_' || source || '_not_checked')) <> (before.coverage -> 'limits' ? ('dependency_' || source || '_not_checked'))), false)))
        FROM this LEFT JOIN before ON true
       WHERE n.scan_id = this.scan_id";
 

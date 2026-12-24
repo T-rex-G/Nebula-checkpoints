@@ -4058,6 +4058,108 @@ async fn scanned(
     Ok(())
 }
 
+/// What a source says of a dependency is compared only between scans that
+/// heard it: where OSV, deps.dev or a registry was not asked, or left a
+/// question unanswered, nothing it would have shown is gone, and what it shows
+/// next is not new. What is read in the code is compared as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Outcome {
+    const SOURCES: [&str; 3] = [
+        "dependency_advisories_not_checked",
+        "dependency_licences_incomplete",
+        "dependency_registry_not_checked",
+    ];
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2712).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = '2026-01-01T00:00:00Z', finding_count = 0,
+                stage = 'finished', lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, ruleset_digest = $2,
+                coverage = '{\"complete\": true, \"limits\": []}'::jsonb
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .bind(RULESET)
+    .execute(&mut owner)
+    .await?;
+    let mut scan = async |n: u32, limits: &[&str], ids: &[&str]| -> Outcome {
+        scanned(&mut owner, &first.scan, n, true, (RULESET, None), ids).await?;
+        sqlx::query("UPDATE nv_code_scans SET coverage = jsonb_set(coverage, '{limits}', to_jsonb($2::text[])) WHERE scan_id = $1::uuid")
+            .bind(format!("00000000-0000-4000-8000-0000000002{n:02}"))
+            .bind(limits)
+            .execute(&mut owner)
+            .await?;
+        sqlx::query(
+            "UPDATE nv_code_scan_findings SET rule_id = CASE left(finding_id, 3) WHEN 'osv' THEN 'DEP-003' WHEN 'lic' THEN 'LIC-002' WHEN 'reg' THEN 'DEP-001' ELSE rule_id END
+              WHERE workspace_id = $1::uuid",
+        )
+        .bind(&first.owner.workspace)
+        .execute(&mut owner)
+        .await?;
+        Ok(())
+    };
+    let read = async || {
+        let standing = store
+            .findings(
+                &first.owner.principal,
+                &first.owner.workspace,
+                Some(&first.asset),
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let mut said: Vec<String> = standing
+            .tracked
+            .iter()
+            .map(|one| format!("{} {}", one.finding.finding_id, one.trend))
+            .chain(
+                standing
+                    .resolved
+                    .iter()
+                    .map(|one| format!("{} {}", one.finding_id, one.state)),
+            )
+            .collect();
+        said.sort();
+        Ok::<_, Failure>(said)
+    };
+    scan(1, &[], &["code1", "lic1", "osv1", "reg1"]).await?;
+    scan(2, &SOURCES, &[]).await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code1 no_longer_found",
+            "lic1 not_seen",
+            "osv1 not_seen",
+            "reg1 not_seen"
+        ]
+    );
+    scan(3, &[], &["code2", "lic2", "osv2", "reg2"]).await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code1 no_longer_found",
+            "code2 new",
+            "lic1 no_longer_found",
+            "lic2 first_reported",
+            "osv1 no_longer_found",
+            "osv2 first_reported",
+            "reg1 no_longer_found",
+            "reg2 first_reported"
+        ]
+    );
+    scan(4, &[], &["lic3", "osv3", "reg3"]).await?;
+    let last = read().await?;
+    assert!(
+        ["lic3 new", "osv3 new", "reg3 new", "osv2 no_longer_found"]
+            .iter()
+            .all(|one| last.contains(&(*one).to_owned())),
+        "{last:?}"
+    );
+    owner.close().await?;
+    scratch.drop().await
+}
+
 /// A credential's id is made under the scan's scheme (ADR-120): a scan under
 /// another key or other detectors names every credential anew, so what the
 /// one before held is never said to be gone, nor what it names to be new.

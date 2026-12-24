@@ -398,8 +398,9 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(earlierAttemptText(retrying), 'An earlier attempt stopped while reading files; this is attempt 3 of 3.');
   assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
   assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
-  /* Every limit the credential pass can give has words, long and short. */
-  for (const limit of Object.values(SECRET_LIMITS)) {
+  /* Every limit the credential pass and the dependency lookups can give has words, long and short. */
+  const lookups = ['advisories', 'licences', 'registry'].flatMap(source => [`dependency_${source}_not_checked`, `dependency_${source}_incomplete`]);
+  for (const limit of [...Object.values(SECRET_LIMITS), ...lookups]) {
     assert.notEqual(limitShort(limit), limit.replaceAll('_', ' '), limit);
     assert(!coverageStatement(coverage({ complete: false, limits: [limit] })).details.some(line => line.startsWith('Limit recorded')), limit);
   }

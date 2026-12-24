@@ -261,8 +261,8 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
 
 /* What came while the page was open: each once, by its time, above what was read; and where the page stands with older records is left alone. */
 {
-  assert.equal(activityStream(null), '/api/assets/v1/activity/stream');
-  assert.equal(activityStream(CURSOR), `/api/assets/v1/activity/stream?after=${CURSOR}`);
+  assert.equal(activityStream('w-1', null), '/api/assets/v1/activity/stream?workspace=w-1');
+  assert.equal(activityStream('w-1', CURSOR), `/api/assets/v1/activity/stream?workspace=w-1&after=${CURSOR}`);
   const at = minute => `2026-12-17T09:${minute}:00Z`;
   const read = readActivity({ events: [event({ at: at(30) }), event({ at: at(28) })], truncated: true, nextCursor: CURSOR, liveCursor: CURSOR });
   const [late, first, second] = [event({ at: at(29) }), event({ at: at(31) }), event({ at: at(31) })];
@@ -282,11 +282,16 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
 
 /* What a result changed: new and no longer found are said only where the two scans looked at the same things. */
 {
-  const said = change => meaningOf(readActivity({ events: [event({ stage: 'scan', decision: 'allow', reason: 'published', commit: COMMIT, change: { ...CHANGE, ...change } })], truncated: false }).events[0]);
+  const LATER = 'e5a7c9b1'.repeat(5);
+  const said = (change, commit = LATER) => meaningOf(readActivity({ events: [event({ stage: 'scan', decision: 'allow', reason: 'published', commit, change: { ...CHANGE, ...change } })], truncated: false }).events[0]);
   assert.equal(said({}), 'The scan finished and its result was published. 6 findings. New since 3f9a1c2: 2. No longer found since 3f9a1c2: 1.');
   assert.match(said({ findings: 0, added: 0 }), /published\. No findings\. No longer found since 3f9a1c2: 1\.$/, 'only what there is');
   assert.match(said({ gone: 0 }), /published\. 6 findings\. New since 3f9a1c2: 2\.$/);
   assert.match(said({ findings: 1, added: 0, gone: 0 }), /1 finding, the same as at 3f9a1c2\.$/);
+  assert.match(said({ added: 0, gone: 0, alike: false }), /6 findings, the same as at 3f9a1c2\. The two scans did not look at the same things\.$/, 'the same figures, and not the same scan');
+  /* One commit scanned twice: whatever differs, it is not the code. */
+  assert.match(said({ gone: 0 }, COMMIT), /6 findings\. New since 3f9a1c2: 2\. It is the same commit, so this is no change in the code\.$/);
+  assert.match(said({ added: 0, alike: false }, COMMIT), /, and not here: 1\. It is the same commit, so this is no change in the code\.$/);
   assert.match(said({ since: null, added: 0, gone: 0, alike: false }), /6 findings, in the repository's first result\.$/);
   assert.match(said({ since: null, added: 0, gone: 0, alike: false, complete: false }), /first result\. Not every file was read\.$/);
   const unlike = said({ alike: false, complete: false });

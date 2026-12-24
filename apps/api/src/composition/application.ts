@@ -37,6 +37,8 @@ export interface Listening {
 export function registerApplication(app: Application, root: string, listening: Listening) {
   const release = loadRelease(root, process.env);
   app.set('trust proxy', loadTrustedProxies(process.env.NV_TRUSTED_PROXIES));
+  /* A query holds text, or a list of texts. Read as nested objects, `?a[toString]=x` is a value that throws where it is made a string. */
+  app.set('query parser', 'simple');
   const settings = loadSettings(process.env);
 
   /*

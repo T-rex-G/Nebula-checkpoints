@@ -17,7 +17,6 @@ import {
   Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
-import { activityStream } from '../activity/activity-model.ts';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
@@ -357,7 +356,17 @@ const named = (name: 'asset' | 'scan'): string | null => {
   return value && MINTED.test(value) ? value : null;
 };
 
-export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+/* What the page read again by itself and could not: what is shown stays, said to be from before, with a way to ask once more. */
+function NotReadAgain({ said, retry }: { readonly said: string | null; readonly retry: () => void }): ReactElement | null {
+  if (!said) return null;
+  return (
+    <Callout tone="serious" alert>
+      <p className="ws-text">{said} What is shown is from the earlier read. <button type="button" className="ws-link-button" onClick={retry}>Read it again</button></p>
+    </Callout>
+  );
+}
+
+export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
   const { standing: overview, reload: reloadOverview } = useOverview(send);
   const [said, say] = useState('');
@@ -383,10 +392,10 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
 
   const repositories = overview.kind === 'ready' ? selectedRepositories(overview.value) : [];
   const ids = repositories.map(one => one.assetId).join(' ');
-  const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
+  const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read.', true);
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
   /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The rest of the page works without it. */
-  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read, so it is not shown.');
+  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read.', true);
   const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
   const chosenAsset = assessment.loaded.kind === 'ready' ? assessment.loaded.value.assets.find(one => one.assetId === chosen) ?? null : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
@@ -452,7 +461,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
    * recorded of, such as a look that found nothing new, is what the reads above are for.
    */
   const readAgain = (): void => setScansAgain(n => n + 1);
-  useLiveActivity(repositories.length ? activityStream(null) : null, {
+  useLiveActivity(repositories.length ? workspaceId : null, null, {
     onOpen: readAgain, onStale: readAgain, onEvents: events => { if (events.some(event => event.assetId !== null)) readAgain(); }
   });
 
@@ -530,7 +539,8 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     <>
       <Outcome said={said} />
       {assessment.loaded.kind === 'loading' ? <Reading what="Reading the summary of every repository…" /> : null}
-      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
+      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} /> : null}
+      <NotReadAgain said={assessment.failed} retry={readAgain} />
       {summaryRows && summaryRows.length ? (
         <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
       ) : null}
@@ -565,7 +575,8 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           <div className="ws-actions">{history}{chosen ? link(repositoryInNeural(chosen), 'See how it relates', `See how it relates: ${chosenName}`) : null}</div>
         </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
-        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
+        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={readAgain} /> : null}
+        <NotReadAgain said={scans.failed} retry={readAgain} />
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length > 0 ? (
           <ul className="ws-rows">

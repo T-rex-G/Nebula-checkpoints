@@ -1616,7 +1616,7 @@ fn keyed(assets: &Assets, coverage: &Value, findings: &[Finding]) -> bool {
 }
 
 /// The fields a coverage may hold: what is stored is what was checked.
-const COVERAGE_KEYS: [&str; 14] = [
+const COVERAGE_KEYS: [&str; 15] = [
     "filesInTree",
     "eligible",
     "read",
@@ -1625,6 +1625,7 @@ const COVERAGE_KEYS: [&str; 14] = [
     "treeTruncated",
     "complete",
     "limits",
+    "inventoryComplete",
     "policy",
     "classes",
     "ineligible",
@@ -1754,6 +1755,8 @@ fn coverage_holds(coverage: &Value) -> bool {
             .all(count)
         && flag("treeTruncated")
         && flag("complete")
+        // Whether every manifest is in the inventory (ADR-125). Optional.
+        && coverage.get("inventoryComplete").is_none_or(Value::is_boolean)
         && skipped
         && limits
         && by_class
@@ -2483,6 +2486,11 @@ mod tests {
             !coverage_holds(&extra),
             "the broker's record is the broker's to write"
         );
+        for (said, holds) in [(json!(true), true), (json!(false), true), (json!(1), false)] {
+            let mut inventoried = base.clone();
+            set(&mut inventoried, "inventoryComplete", said.clone());
+            assert_eq!(coverage_holds(&inventoried), holds, "{said}");
+        }
     }
 
     #[test]

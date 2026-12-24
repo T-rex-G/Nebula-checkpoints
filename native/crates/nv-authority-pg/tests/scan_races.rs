@@ -4885,6 +4885,15 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
          SELECT '{watch}', workspace_id, asset_id, requested_by, true, now() + interval '90 days' FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source, kind, branch, state)
          SELECT '{watch}', 1, workspace_id, asset_id, '{watch}', authority_id, 1, '{issuer}', 'look', 'branch_moved', 'main', 'pending'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_advisories(advisory_id, revision, modified, summary, aliases, record, taken_seq)
+         VALUES ('GHSA-35jh-r3h4-6jhm', repeat('d', 64), now(), '', ARRAY[]::text[], '{{}}', 1);
+         INSERT INTO nv_asset_advisory_judgements(asset_id, workspace_id, scan_id, seq, as_of, whole, components, found, kept)
+         SELECT asset_id, workspace_id, scan_id, 1, now(), true, 1, 1, 1 FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_advisories(judgement_id, workspace_id, asset_id, advisory_id, revision, ecosystem, name, version, source,
+                                         direct, dev, path, state, brought, scan_id)
+         SELECT gen_random_uuid(), workspace_id, asset_id, 'GHSA-35jh-r3h4-6jhm', repeat('d', 64), 'npm', 'lodash', '4.17.20', 'lock',
+                true, false, 'package-lock.json', 'affected', 'inventory', scan_id
            FROM nv_code_scans WHERE scan_id = '{scan}';",
         scan = alpha.scan,
         principal = alice.principal,

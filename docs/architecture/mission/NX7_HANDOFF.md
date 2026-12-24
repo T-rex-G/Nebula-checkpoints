@@ -293,7 +293,10 @@ In the order that looks useful. None is promised.
      manifests take cubic time (`ecosystems.ts`: a version and a property in `pom.xml`, a group in a
      Gemfile, an open array in TOML, a version in `*.csproj`), a property in `pom.xml` can grow
      without a bound, and two that read YAML and Dockerfiles take quadratic time. Since 23 December
-     such a file costs its own scan and at most some minutes of the others';
+     such a file costs its own scan and at most some minutes of the others'. The same version can close
+     what its inventory leaves out, found on 24 December (ADR-125, Limits): a range that starts nowhere
+     (`<2.0`), the pre-release a range is written on, that one version is both installed and declared,
+     and a lockfile past the 600 files that are traced, which is read and not inventoried;
    - *before the credential pass is switched on:* `CLOSING` in `scan-exposure.ts` takes quadratic
      time on a long run of closing brackets;
    - *before dependency lookups are switched on:* in the plane, a project's version in `pom.xml` is

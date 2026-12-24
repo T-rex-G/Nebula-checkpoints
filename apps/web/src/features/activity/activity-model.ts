@@ -11,6 +11,7 @@
 import { COMMIT_SHA } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, isCount, shortCommit, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
+import { dependenciesOf } from '../code-security/dependencies-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
 import { NO_FILTERS } from '../code-security/standing-model.ts';
 import { SITES_PAGE } from '../sites/sites-model.ts';
@@ -564,12 +565,13 @@ export function changeText({ findings, complete, since, added, gone, alike }: Re
   return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null, since === commit ? 'It is the same commit, so this is no change in the code.' : why]);
 }
 
-/* What a judgement by the feed of advisories changed, and that the code is not what did. */
+/* What a judgement by the feed of advisories changed, and that the code is not what did. It counts matches: one advisory has one with each version it names. */
 export function advisoriesText({ begun, ended }: AdvisoryCounts, reason: string): string {
-  const names = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-  const over = begun ? names(ended, 'no longer does.', 'no longer do.') : `${names(ended, 'advisory no longer names', 'advisories no longer name')} a version it uses.`;
+  const matches = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+  const between = 'between an advisory and a version it uses, or may use';
+  const over = begun ? matches(ended, 'no longer stands.', 'no longer stand.') : matches(ended, `match ${between}, no longer stands.`, `matches ${between}, no longer stand.`);
   const counts = [
-    begun ? `${names(begun, 'advisory came', 'advisories came')} to name a version it uses, or may use.` : null,
+    begun ? `${matches(begun, 'new match', 'new matches')} ${between}.` : null,
     ended ? over : null
   ].filter(Boolean).join(' ');
   return reason === 'advisory_changed' ? `${counts} The advisories changed; its code was not read again.` : counts;
@@ -597,7 +599,7 @@ export function eventLink(event: ActivityEvent): { readonly to: string; readonly
   if (event.assetId && event.stage === 'triage' && event.findingId) {
     return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
   }
-  if (event.stage === 'advisory') return { to: '/workspace/security/code/dependencies', text: 'Open the dependencies' };
+  if (event.assetId && event.stage === 'advisory') return { to: dependenciesOf(event.assetId), text: 'Open its dependencies' };
   if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
   if (asset && event.stage === 'triage') return { to: `${FINDINGS_PAGE}?repo=${asset}&status=all`, text: 'Open its findings' };
   if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };

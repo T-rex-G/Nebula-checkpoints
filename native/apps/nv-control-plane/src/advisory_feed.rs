@@ -54,13 +54,43 @@ pub fn configured(setting: Option<&str>) -> Result<Option<PathBuf>, String> {
 
 /// What the plane remembers between two looks: the file it saw last and what
 /// came of it, and which repositories it could not judge, and when.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Seen {
     file: Option<(String, Option<&'static str>)>,
     failed: HashMap<String, Instant>,
+    at_once: i64,
+    again: Duration,
 }
 
-/// Looks at the file and judges what is due for as long as it is let run.
+impl Default for Seen {
+    fn default() -> Self {
+        Self::paced(AT_ONCE, AGAIN)
+    }
+}
+
+impl Seen {
+    /// Nothing seen yet; so many repositories are asked for at once, and one
+    /// that could not be judged is left for so long.
+    #[must_use]
+    pub fn paced(at_once: i64, again: Duration) -> Self {
+        Self {
+            file: None,
+            failed: HashMap::new(),
+            at_once,
+            again,
+        }
+    }
+}
+
+/// How many repositories were judged, and whether more are due already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    pub judged: usize,
+    pub more: bool,
+}
+
+/// Looks at the file and judges what is due for as long as it is let run. A
+/// round of judging ends where the next look is due, however many are left.
 pub async fn run(store: AssetStore, path: PathBuf) {
     let (mut seen, mut looked) = (Seen::default(), None::<Instant>);
     loop {
@@ -68,8 +98,9 @@ pub async fn run(store: AssetStore, path: PathBuf) {
             looked = Some(Instant::now());
             look(&store, &path, &mut seen).await;
         }
-        judge(&store, &mut seen).await;
-        tokio::time::sleep(EVERY).await;
+        if !judge(&store, &mut seen).await.more {
+            tokio::time::sleep(EVERY).await;
+        }
     }
 }
 
@@ -105,8 +136,8 @@ pub async fn look(store: &AssetStore, path: &Path, seen: &mut Seen) {
                     kept.map(|()| Some(problem))
                 }
             };
-            // What the store did not keep is handed in again at the next look.
-            came.map(|came| seen.file = Some((digest, came)))
+            // What the store did not keep is handed in again at the next look, and so is what is only ahead of its time.
+            came.map(|came| seen.file = (came != Some("feed_ahead")).then_some((digest, came)))
         }
     };
     if let Err(error) = kept {
@@ -129,52 +160,58 @@ fn said(taken: &Taken) -> Option<&'static str> {
     }
 }
 
-/// Judges every repository that is due: how many. One that cannot be is left
-/// for a while, and holds up no other.
-pub async fn judge(store: &AssetStore, seen: &mut Seen) -> usize {
-    let mut judged = 0_usize;
-    seen.failed.retain(|_, at| at.elapsed() < AGAIN);
-    loop {
-        let failed = i64::try_from(seen.failed.len()).unwrap_or(i64::MAX);
-        let most = AT_ONCE.saturating_add(failed);
-        let due = match store.to_judge(most).await {
-            Ok(due) => due,
-            Err(error) => {
-                tracing::warn!(?error, "what is to be judged by advisories is not known");
-                return judged;
-            }
-        };
-        let listed = i64::try_from(due.len()).unwrap_or(i64::MAX);
-        let before = judged;
-        for asset in due {
-            if seen.failed.contains_key(&asset) {
-                continue;
-            }
-            match store.judge(&asset, &mint_correlation_id()).await {
-                Ok(Some(one)) => {
-                    judged = judged.saturating_add(1);
-                    let (begun, ended) = (one.begun, one.ended);
-                    if begun > 0 || ended > 0 {
-                        tracing::info!(begun, ended, "a repository was judged by advisories");
-                    }
-                }
-                // Judged by another plane, or no longer due.
-                Ok(None) => {}
-                Err(error @ (StoreError::Migrating | StoreError::Schema(_))) => {
-                    tracing::warn!(?error, "nothing is judged on another schema");
-                    return judged;
-                }
-                Err(error) => {
-                    tracing::warn!(?error, asset, "a repository could not be judged");
-                    seen.failed.insert(asset, Instant::now());
-                }
-            }
+/// Judges repositories that are due. One that cannot be is left for a while,
+/// and holds up no other.
+pub async fn judge(store: &AssetStore, seen: &mut Seen) -> Round {
+    let (begun, again) = (Instant::now(), seen.again);
+    let mut round = Round {
+        judged: 0,
+        more: false,
+    };
+    seen.failed.retain(|_, at| at.elapsed() < again);
+    let left = seen.failed.len();
+    let most = seen
+        .at_once
+        .saturating_add(i64::try_from(left).unwrap_or(i64::MAX));
+    let due = match store.to_judge(most).await {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::warn!(?error, "what is to be judged by advisories is not known");
+            return round;
         }
-        // All that was due is judged, or another plane is at it.
-        if listed < most || judged == before {
-            return judged;
+    };
+    let listed = i64::try_from(due.len()).unwrap_or(i64::MAX);
+    for asset in due {
+        if begun.elapsed() >= LOOK {
+            round.more = true;
+            return round;
+        }
+        if seen.failed.contains_key(&asset) {
+            continue;
+        }
+        match store.judge(&asset, &mint_correlation_id()).await {
+            Ok(Some(one)) => {
+                round.judged = round.judged.saturating_add(1);
+                let (begun, ended) = (one.begun, one.ended);
+                if begun > 0 || ended > 0 {
+                    tracing::info!(begun, ended, "a repository was judged by advisories");
+                }
+            }
+            // Judged by another plane, or no longer due.
+            Ok(None) => {}
+            Err(error @ (StoreError::Migrating | StoreError::Schema(_))) => {
+                tracing::warn!(?error, "nothing is judged on another schema");
+                return round;
+            }
+            Err(error) => {
+                tracing::warn!(?error, asset, "a repository could not be judged");
+                seen.failed.insert(asset, Instant::now());
+            }
         }
     }
+    // Where none of a full list was got through, another plane is at it.
+    round.more = listed >= most && (round.judged > 0 || seen.failed.len() > left);
+    round
 }
 
 /// The file's bytes, or why there are none.
@@ -217,7 +254,7 @@ impl<'de> Deserialize<'de> for Record {
         Ok(Self(
             Advisory::read(&record)
                 .filter(|_| text.len() <= LONGEST_RECORD)
-                .map(|advisory| (advisory, text)),
+                .map(|advisory| (advisory.without_versions(), text)),
         ))
     }
 }

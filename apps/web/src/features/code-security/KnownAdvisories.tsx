@@ -2,12 +2,14 @@
  * What the deployment's own feed of advisories says of one repository's packages (ADR-125), beside what its scan asked:
  * the feed and its date, what stands, and what no longer does and why. Every sentence is known-model.ts's.
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
-import { Callout, Stat, StatusChip, When } from '../assets/AssetPages.tsx';
+import { Callout, LeavesFocus, Stat, StatusChip, When } from '../assets/AssetPages.tsx';
 import { kindLabel } from './dependencies-model.ts';
-import { advisorySeverity, endedText, feedProblem, knownLimits, knownVerdict, sinceText, stateText, versionText } from './known-model.ts';
+import {
+  JUDGED_WHAT, advisorySeverity, endedCount, endedText, feedProblem, knownLimits, knownVerdict, sinceText, stateText, versionText
+} from './known-model.ts';
 import type { Known, KnownAdvisory } from './known-model.ts';
 
 /* As many as are read at a glance; the rest are asked for. */
@@ -31,8 +33,8 @@ function Advisory({ one }: { readonly one: KnownAdvisory }): ReactElement {
   );
 }
 
-/* The gravest first, as the service lists them. */
-function Standing({ found, label }: { readonly found: readonly KnownAdvisory[]; readonly label: string }): ReactElement {
+/* The gravest first, as the service lists them. The button may go while it is held, since the page reads again by itself: `goOn` then says where focus goes. */
+function Standing({ found, label, goOn }: { readonly found: readonly KnownAdvisory[]; readonly label: string; readonly goOn: () => void }): ReactElement {
   const [all, setAll] = useState(false);
   return (
     <>
@@ -40,22 +42,24 @@ function Standing({ found, label }: { readonly found: readonly KnownAdvisory[]; 
         {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.judgementId} one={one} />)}
       </ul>
       {found.length > SHOWN ? (
-        <div className="ws-actions">
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-expanded={all} onClick={() => setAll(now => !now)}>
-            {all ? `Show the first ${SHOWN} only` : `Show all ${found.length}`}
-          </button>
-        </div>
+        <LeavesFocus to={goOn}>
+          <div className="ws-actions">
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-expanded={all} onClick={() => setAll(now => !now)}>
+              {all ? `Show the first ${SHOWN} only` : `Show all ${found.length}`}
+            </button>
+          </div>
+        </LeavesFocus>
       ) : null}
     </>
   );
 }
 
-function Ended({ ended }: { readonly ended: readonly KnownAdvisory[] }): ReactElement {
+function Ended({ known }: { readonly known: Known }): ReactElement {
   return (
     <details className="ws-ids">
-      <summary>No longer said of this repository: {ended.length}</summary>
+      <summary>No longer said of this repository: {endedCount(known)}</summary>
       <ul className="ws-list">
-        {ended.map(one => (
+        {known.ended.map(one => (
           <li key={one.judgementId}>
             <span className="ws-mono">{one.advisoryId}</span>, <span className="ws-mono">{one.name} {one.version}</span>: {endedText(one)}
             {one.ended ? <>, <When at={one.ended.at} /></> : null}.
@@ -68,12 +72,13 @@ function Ended({ ended }: { readonly ended: readonly KnownAdvisory[] }): ReactEl
 
 /* Nothing where the deployment was never given a feed: then there is nobody who says anything. */
 export function KnownAdvisories({ known, fullName }: { readonly known: Known | null; readonly fullName: string }): ReactElement | null {
+  const heading = useRef<HTMLHeadingElement>(null);
   if (!known?.feed) return null;
   const { feed, judged, found, ended } = known;
   const problem = feedProblem(feed);
   return (
     <>
-      <h4 className="ws-subtitle">Known advisories</h4>
+      <h4 className="ws-subtitle" ref={heading} tabIndex={-1}>Known advisories</h4>
       {feed.asOf ? (
         <dl className="ws-stats">
           <Stat label="Feed">{feed.name}</Stat>
@@ -84,8 +89,9 @@ export function KnownAdvisories({ known, fullName }: { readonly known: Known | n
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       <p className="ws-summary">{knownVerdict(known)}</p>
       <ul className="ws-list">{knownLimits(known).map(line => <li key={line}>{line}</li>)}</ul>
-      {found.length ? <Standing found={found} label={`Known advisories in ${fullName}`} /> : null}
-      {ended.length ? <Ended ended={ended} /> : null}
+      {judged ? <p className="ws-text ws-muted">{JUDGED_WHAT}</p> : null}
+      {found.length ? <Standing found={found} label={`Known advisories in ${fullName}`} goOn={() => heading.current?.focus()} /> : null}
+      {ended.length ? <Ended known={known} /> : null}
     </>
   );
 }

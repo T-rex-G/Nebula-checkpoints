@@ -212,7 +212,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1 } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -290,7 +290,7 @@ const known = (advisoryId, name, version, over = {}) => ({
 });
 const KNOWN = {
   feed: { name: 'Security team feed', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
-  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, whole: true, components: 3, found: 2, kept: 2 },
+  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2 },
   found: [
     known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
     known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })
@@ -311,6 +311,8 @@ const DEPENDENCIES = {
       fetchedAt: '2026-12-20T09:29:01Z', httpStatus: 200, answerSha256: RULESET, expiresAt: '2026-12-21T09:29:01Z', fresh: true, subjects: 2 }]
   },
   [website.assetId]: {
+    /* As the plane answers of a succeeded scan where the deployment was given no feed. */
+    known: { feed: null, judged: null, found: [], ended: [] },
     consent: null,
     scan: inventory(scan(21), COMMIT.website, 1, false, ['skipped_budget']),
     components: [pkg(0, 'react', '18.3.1', check('not_asked'))], coverage: { not_asked: 1 }, lookups: []

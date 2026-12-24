@@ -19,6 +19,8 @@ const LONGEST_SUMMARY: usize = 300;
 const MOST_ALIASES: usize = 64;
 /// The longest name a package may have: no registry here takes a longer one.
 const LONGEST_NAME: usize = 256;
+/// The longest version that is told of as a fix.
+const LONGEST_VERSION: usize = 128;
 
 /// One advisory, as far as it says what is affected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,16 +44,42 @@ pub struct Affected {
     pub ecosystem: &'static str,
     /// [`name_key`] of the package.
     pub name: String,
-    versions: Vec<String>,
+    /// The versions it names one by one as they are written, and those of them
+    /// whose place is known: both in order, to be looked up in.
+    listed: Vec<String>,
+    places: Vec<Version>,
     ranges: Vec<Range>,
 }
 
-/// One range of versions, or that it was written in a form not read here.
+/// A version a repository states, read once for every advisory that may name it.
+#[derive(Debug, Clone)]
+pub struct Stated {
+    ecosystem: String,
+    name: String,
+    version: String,
+    /// Whether it is the one installed. Where only a range is declared, it is
+    /// the lowest that range accepts, but for the pre-releases of that version:
+    /// the inventory states `^5.0.0-beta.3` as `5.0.0`.
+    installed: bool,
+    semver: Option<Version>,
+    numbers: Option<Version>,
+}
+
+/// One range of versions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Range {
     /// Its events in the order of their versions, and that order.
-    Read(Order, Vec<(Version, Edge)>),
-    Unread,
+    Read(Order, Vec<Event>),
+    /// Written in a form not read here; and the one fix it names, where it names one.
+    Unread(Option<String>),
+}
+
+/// What begins or ends at a version, and that version as it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Event {
+    at: Version,
+    edge: Edge,
+    text: String,
 }
 
 /// What begins or ends at a version. Two at one version are taken in this
@@ -66,7 +94,7 @@ enum Edge {
 /// Whether a version is affected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// It is; and the version it was fixed in, where the advisory names one.
+    /// It is; and the version it was fixed in, where that can be told from the advisory.
     Affected {
         fixed: Option<String>,
     },
@@ -77,7 +105,7 @@ pub enum Answer {
 /// Why it is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsure {
-    /// The manifest states a range, and an affected version is within its reach.
+    /// The manifest states a range, and an affected version is not below it. Where the range ends is not known here.
     Declared,
     /// The version, or the advisory's range, is written in a form whose order is not known here.
     Unread,
@@ -111,7 +139,6 @@ struct Version {
     numbers: Vec<u64>,
     /// A pre-release's identifiers; none for a release.
     pre: Vec<Part>,
-    text: String,
 }
 
 /// An identifier of a pre-release: numbers come before words.
@@ -136,14 +163,18 @@ impl Order {
             least,
             numbers,
             pre,
-            text: text.to_owned(),
         };
         match self {
             _ if text == "0" => Some(version(true, Vec::new(), Vec::new())),
             Self::Numbers => Some(version(false, numbers(text)?, Vec::new())),
             Self::Semver => {
-                // Build metadata has no part in the order.
-                let whole = text.split_once('+').map_or(text, |(whole, _)| whole);
+                // Build metadata has a form, and no part in the order.
+                let (whole, build) = text
+                    .split_once('+')
+                    .map_or((text, None), |(whole, build)| (whole, Some(build)));
+                if !build.is_none_or(|build| build.split('.').all(|one| part(one).is_some())) {
+                    return None;
+                }
                 let (core, pre) = whole
                     .split_once('-')
                     .map_or((whole, None), |(core, pre)| (core, Some(pre)));
@@ -194,6 +225,35 @@ impl Version {
                 (false, false) => self.pre.cmp(&other.pre),
             })
     }
+
+    /// Whether it is a pre-release of `other`.
+    fn precedes(&self, other: &Self) -> bool {
+        !self.least && !self.pre.is_empty() && other.pre.is_empty() && self.numbers == other.numbers
+    }
+}
+
+impl Stated {
+    /// `version` as an inventory states it: the one installed, or else the lowest a declared range accepts.
+    #[must_use]
+    pub fn read(ecosystem: &str, name: &str, version: &str, installed: bool) -> Self {
+        let version = spelt(version);
+        let read = |order: Order| order.read(version).filter(|version| !version.least);
+        Self {
+            ecosystem: ecosystem.to_owned(),
+            name: name_key(ecosystem, name),
+            version: version.to_owned(),
+            installed,
+            semver: read(Order::Semver),
+            numbers: read(Order::Numbers),
+        }
+    }
+
+    const fn by(&self, order: Order) -> Option<&Version> {
+        match order {
+            Order::Semver => self.semver.as_ref(),
+            Order::Numbers => self.numbers.as_ref(),
+        }
+    }
 }
 
 impl Range {
@@ -214,30 +274,35 @@ impl Range {
                         "last_affected" => Edge::LastAffected,
                         _ => return None,
                     };
-                    let version = order.read(spelt(ecosystem, version.as_str()?))?;
-                    said.next().is_none().then_some((version, edge))
+                    let text = spelt(version.as_str()?);
+                    let at = order.read(text)?;
+                    let text = text.to_owned();
+                    said.next().is_none().then_some(Event { at, edge, text })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            events.sort_by(|(a, one), (b, other)| a.compare(b).then(one.cmp(other)));
-            let begins = events.iter().any(|(_, edge)| *edge == Edge::Introduced);
+            events.sort_by(|a, b| a.at.compare(&b.at).then(a.edge.cmp(&b.edge)));
+            let begins = events.iter().any(|one| one.edge == Edge::Introduced);
             begins.then_some(Self::Read(order, events))
         });
-        read.unwrap_or(Self::Unread)
+        read.unwrap_or_else(|| {
+            let mut fixes = list(value, "events").filter_map(|event| event.get("fixed")?.as_str());
+            let only = fixes.next().filter(|_| fixes.next().is_none());
+            Self::Unread(only.filter(|text| plain(text)).map(str::to_owned))
+        })
     }
 
     /// The version's place among its events; none when that is not known.
-    fn place(&self, version: &str) -> Option<(Version, &[(Version, Edge)])> {
-        let Self::Read(order, events) = self else {
-            return None;
-        };
-        let version = order.read(version).filter(|version| !version.least)?;
-        Some((version, events))
+    fn place<'a, 'b>(&'a self, stated: &'b Stated) -> Option<(&'b Version, &'a [Event])> {
+        match self {
+            Self::Read(order, events) => Some((stated.by(*order)?, events)),
+            Self::Unread(_) => None,
+        }
     }
 
-    fn holds(&self, version: &str) -> Option<bool> {
-        let (version, events) = self.place(version)?;
-        Some(events.iter().fold(false, |held, (at, edge)| {
-            match (edge, version.compare(at)) {
+    fn holds(&self, stated: &Stated) -> Option<bool> {
+        let (version, events) = self.place(stated)?;
+        Some(events.iter().fold(false, |held, one| {
+            match (one.edge, version.compare(&one.at)) {
                 (Edge::Introduced, Ordering::Equal | Ordering::Greater) => true,
                 (Edge::Fixed, Ordering::Equal | Ordering::Greater)
                 | (Edge::LastAffected, Ordering::Greater) => false,
@@ -247,31 +312,37 @@ impl Range {
     }
 
     /// The first fix after a version it holds.
-    fn fix(&self, version: &str) -> Option<&str> {
-        let (version, events) = self.place(version)?;
+    fn fix(&self, stated: &Stated) -> Option<&str> {
+        let (version, events) = self.place(stated)?;
         events
             .iter()
-            .find(|(at, edge)| *edge == Edge::Fixed && at.compare(&version).is_gt())
-            .map(|(at, _)| at.text.as_str())
+            .find(|one| one.edge == Edge::Fixed && one.at.compare(version).is_gt())
+            .map(|one| one.text.as_str())
     }
 
-    /// Whether it holds `version` or any after it; none when that is not known.
-    fn reaches(&self, version: &str) -> Option<bool> {
-        let (from, events) = self.place(version)?;
-        let later = events
-            .iter()
-            .any(|(at, edge)| *edge == Edge::Introduced && at.compare(&from).is_gt());
-        Some(later || self.holds(version)?)
+    /// Whether it holds a version that a range from this one may accept: the
+    /// version itself, any after it, or a pre-release of it, which the range
+    /// may have been written from. None when that is not known.
+    fn reaches(&self, stated: &Stated) -> Option<bool> {
+        let (from, events) = self.place(stated)?;
+        let within = events.iter().any(|one| {
+            (one.edge == Edge::Introduced && one.at.compare(from).is_gt()) || one.at.precedes(from)
+        });
+        Some(within || self.holds(stated)?)
     }
 }
 
-/// A version as an inventory's key has it: Go's without its `v`.
-fn spelt<'a>(ecosystem: &str, version: &'a str) -> &'a str {
-    if ecosystem == "go" {
-        version.strip_prefix('v').unwrap_or(version)
-    } else {
-        version
-    }
+/// A version without the `v` that some write before it, as an inventory has it: `v4.0.0`, and not `vNext`.
+fn spelt(version: &str) -> &str {
+    version
+        .strip_prefix('v')
+        .filter(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+        .unwrap_or(version)
+}
+
+/// Whether a version is a word that can be shown and kept as it is written.
+fn plain(version: &str) -> bool {
+    (1..=LONGEST_VERSION).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The inventory's name of an OSV ecosystem, a registry's address after it left aside.
@@ -382,20 +453,28 @@ impl Advisory {
         })
     }
 
-    /// Whether the package is affected at `version`: the one installed, or,
-    /// where only a range is stated, the lowest that range accepts.
+    /// The advisory without the versions it names, for where only its packages
+    /// are asked: a whole feed is held at once.
     #[must_use]
-    pub fn judge(&self, ecosystem: &str, name: &str, version: &str, installed: bool) -> Answer {
+    pub fn without_versions(mut self) -> Self {
+        for one in &mut self.affected {
+            (one.listed, one.places, one.ranges) = (Vec::new(), Vec::new(), Vec::new());
+        }
+        self
+    }
+
+    /// Whether what a repository states is affected.
+    #[must_use]
+    pub fn judge(&self, stated: &Stated) -> Answer {
         if self.withdrawn.is_some() {
             return Answer::NotAffected;
         }
-        let (name, version) = (name_key(ecosystem, name), spelt(ecosystem, version));
         let mut found = Answer::NotAffected;
         for one in &self.affected {
-            if one.ecosystem != ecosystem || one.name != name {
+            if one.ecosystem != stated.ecosystem || one.name != stated.name {
                 continue;
             }
-            match one.judge(version, installed) {
+            match one.judge(stated) {
                 affected @ Answer::Affected { .. } => return affected,
                 may @ Answer::MayBe(_) => found = may,
                 Answer::NotAffected => {}
@@ -409,65 +488,105 @@ impl Affected {
     fn read(value: &Value) -> Option<Self> {
         let package = value.get("package")?;
         let ecosystem = ecosystem_of(package.get("ecosystem")?.as_str()?)?;
-        let versions: Vec<String> = list(value, "versions")
-            .filter_map(|version| Some(spelt(ecosystem, version.as_str()?).to_owned()))
+        let mut listed: Vec<String> = list(value, "versions")
+            .filter_map(|version| Some(spelt(version.as_str()?).to_owned()))
             .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        let order = Order::of("ECOSYSTEM", ecosystem);
+        let mut places: Vec<Version> = listed
+            .iter()
+            .filter_map(|version| order?.read(version))
+            .collect();
+        places.sort_by(Version::compare);
         // Commits say nothing of a version, and are left aside where something else does.
         let mut ranges: Vec<Range> = list(value, "ranges")
             .filter(|range| range.get("type").and_then(Value::as_str) != Some("GIT"))
             .map(|range| Range::from(range, ecosystem))
             .collect();
-        if ranges.is_empty() && versions.is_empty() {
-            ranges.push(Range::Unread);
+        if ranges.is_empty() && listed.is_empty() {
+            ranges.push(Range::Unread(None));
         }
         let name = name_key(ecosystem, package.get("name")?.as_str()?);
-        let plain = (1..=LONGEST_NAME).contains(&name.len()) && !name.contains(char::is_control);
-        plain.then_some(Self {
+        let named = (1..=LONGEST_NAME).contains(&name.len()) && !name.contains(char::is_control);
+        named.then_some(Self {
             ecosystem,
             name,
-            versions,
+            listed,
+            places,
             ranges,
         })
     }
 
-    fn judge(&self, version: &str, installed: bool) -> Answer {
-        let order = Order::of("ECOSYSTEM", self.ecosystem);
-        let read = |text: &str| order.and_then(|order| order.read(text));
-        let here = read(version);
-        // Its place against a version the advisory lists by itself.
-        let against = |one: &String| Some(read(one)?.compare(here.as_ref()?));
-        let known: Vec<Option<bool>> = if installed {
-            let listed = self
-                .versions
-                .iter()
-                .any(|one| one == version || against(one).is_some_and(Ordering::is_eq));
-            let ranges = self.ranges.iter().map(|range| range.holds(version));
-            ranges.chain([Some(listed)]).collect()
-        } else {
-            let listed = self
-                .versions
-                .iter()
-                .map(|one| against(one).map(Ordering::is_ge));
-            let ranges = self.ranges.iter().map(|range| range.reaches(version));
-            ranges.chain(listed).collect()
-        };
-        if known.contains(&Some(true)) {
-            if !installed {
-                return Answer::MayBe(Unsure::Declared);
-            }
-            let fixed = self
-                .ranges
-                .iter()
-                .filter(|range| range.holds(version) == Some(true))
-                .find_map(|range| range.fix(version));
-            return Answer::Affected {
-                fixed: fixed.map(str::to_owned),
+    fn judge(&self, stated: &Stated) -> Answer {
+        let (mut within, mut without, mut unknown) = (false, false, false);
+        for range in &self.ranges {
+            let answer = if stated.installed {
+                range.holds(stated)
+            } else {
+                range.reaches(stated)
             };
+            match answer {
+                Some(true) => within = true,
+                Some(false) => without = true,
+                None => unknown = true,
+            }
         }
-        if known.contains(&None) {
-            Answer::MayBe(Unsure::Unread)
+        let listed = if stated.installed {
+            self.lists(stated)
         } else {
-            Answer::NotAffected
+            // Where a range answers, one listed version that cannot be placed does not undo it.
+            self.lists_from(stated).or(without.then_some(false))
+        };
+        match (within || listed == Some(true), stated.installed) {
+            (true, true) => Answer::Affected {
+                fixed: self.fix(stated).map(str::to_owned),
+            },
+            (true, false) => Answer::MayBe(Unsure::Declared),
+            (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),
+            (false, _) => Answer::NotAffected,
         }
+    }
+
+    /// The version's place in its ecosystem's order, where that is known.
+    fn place<'a>(&self, stated: &'a Stated) -> Option<&'a Version> {
+        stated.by(Order::of("ECOSYSTEM", self.ecosystem)?)
+    }
+
+    /// Whether it names the version by itself. None when it names some and the
+    /// version's place is not known: it may be one of them, spelt otherwise.
+    fn lists(&self, stated: &Stated) -> Option<bool> {
+        let written = |one: &String| one.as_str().cmp(&stated.version);
+        if self.listed.is_empty() || self.listed.binary_search_by(written).is_ok() {
+            return Some(!self.listed.is_empty());
+        }
+        let here = self.place(stated)?;
+        Some(
+            self.places
+                .binary_search_by(|one| one.compare(here))
+                .is_ok(),
+        )
+    }
+
+    /// Whether it names one that a range from this version may accept, as [`Range::reaches`] says it.
+    fn lists_from(&self, stated: &Stated) -> Option<bool> {
+        let last = self.places.last().zip(self.place(stated));
+        if last.is_some_and(|(last, from)| last.compare(from).is_ge() || last.precedes(from)) {
+            return Some(true);
+        }
+        let all_placed = self.places.len() == self.listed.len() && last.is_some();
+        (self.listed.is_empty() || all_placed).then_some(false)
+    }
+
+    /// The version it is fixed in: by the range that holds it, or, where that
+    /// range is not read, the one fix it names.
+    fn fix(&self, stated: &Stated) -> Option<&str> {
+        if let [Range::Unread(fix)] = self.ranges.as_slice() {
+            return fix.as_deref();
+        }
+        self.ranges
+            .iter()
+            .filter(|range| range.holds(stated) == Some(true))
+            .find_map(|range| range.fix(stated))
     }
 }

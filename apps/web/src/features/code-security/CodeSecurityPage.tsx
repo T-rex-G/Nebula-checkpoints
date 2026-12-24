@@ -19,6 +19,7 @@ import {
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
+import { dependenciesOf } from './dependencies-model.ts';
 import { countText } from './known-model.ts';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
@@ -233,7 +234,7 @@ function RepositorySummary({ rows, chosen, onChoose, link }: {
   /* What is known of its packages now, which may have changed since the result was made (ADR-125). */
   const knownOf = (row: RepositoryRow): ReactElement | null => {
     const text = row.known ? countText(row.known) : null;
-    return text ? <span className="ws-row-meta">{text} {link('/workspace/security/code/dependencies', 'See its packages', `See the packages of ${row.fullName}`)}</span> : null;
+    return text ? <span className="ws-row-meta">{text} {link(dependenciesOf(row.assetId), 'See its packages', `See the packages of ${row.fullName}`)}</span> : null;
   };
   const engineOf = (row: RepositoryRow): ReactElement | string => {
     const scan = row.result ?? row.latest;

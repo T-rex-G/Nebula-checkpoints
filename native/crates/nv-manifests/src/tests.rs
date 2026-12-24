@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::advisory::{Advisory, Answer, Unsure};
+use super::advisory::{Advisory, Answer, Stated, Unsure};
 use super::{declared, exact, floor, is_manifest, name_key, version_key};
 
 /// A record of one package, with these ranges and listed versions.
@@ -20,6 +20,10 @@ fn advisory(ecosystem: &str, name: &str, ranges: &Value, versions: &Value) -> Op
 
 fn semver(events: &Value) -> Value {
     json!([{ "type": "SEMVER", "events": events }])
+}
+
+fn judge(one: &Advisory, ecosystem: &str, name: &str, version: &str, installed: bool) -> Answer {
+    one.judge(&Stated::read(ecosystem, name, version, installed))
 }
 
 fn affected(fixed: Option<&str>) -> Answer {
@@ -70,14 +74,14 @@ fn an_installed_version_is_judged_as_the_schema_judges_it() -> Result<(), &'stat
         ("0", UNREAD),
     ] {
         assert_eq!(
-            one.judge("npm", "left-pad", version, true),
+            judge(&one, "npm", "left-pad", version, true),
             answer,
             "{version}"
         );
     }
-    assert_eq!(one.judge("npm", "left-pad-2", "1.0.0", true), NOT);
+    assert_eq!(judge(&one, "npm", "left-pad-2", "1.0.0", true), NOT);
     assert_eq!(
-        one.judge("pypi", "left-pad", "1.0.0", true),
+        judge(&one, "pypi", "left-pad", "1.0.0", true),
         NOT,
         "another registry's package"
     );
@@ -108,7 +112,7 @@ fn an_installed_version_is_judged_as_the_schema_judges_it() -> Result<(), &'stat
     ] {
         let one = advisory("npm", "a", &semver(&events), &json!([])).ok_or("a record")?;
         assert_eq!(
-            one.judge("npm", "a", version, true),
+            judge(&one, "npm", "a", version, true),
             answer,
             "{version} of {events}"
         );
@@ -166,6 +170,25 @@ fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &
             affected(Some("2.2.10")),
         ),
         ("crates.io", "a", "cargo", "0.2.0", "0.2.0", NOT),
+        // Tagged with a v, which the inventory leaves out.
+        (
+            "Packagist",
+            "acme/lib",
+            "packagist",
+            "v4.0.26",
+            "4.0.0",
+            affected(Some("4.0.26")),
+        ),
+        (
+            "Packagist",
+            "acme/lib",
+            "packagist",
+            "v4.0.26",
+            "vNext",
+            UNREAD,
+        ),
+        // Build metadata of another form is no version.
+        ("npm", "a", "npm", "2.0.0+a\u{0}", "1.0.0", UNREAD),
     ] {
         let one = advisory(ecosystem, name, &ranges(fixed), &json!([])).ok_or("a record")?;
         let asked = if name == "Flask_Cors" {
@@ -174,23 +197,61 @@ fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &
             name
         };
         assert_eq!(
-            one.judge(inventory, asked, version, true),
+            judge(&one, inventory, asked, version, true),
             answer,
             "{ecosystem} {version}"
         );
     }
-    // A listed version needs no order, and one not listed is safe only where the ranges say so.
+    Ok(())
+}
+
+#[test]
+fn a_listed_version_needs_no_order_and_one_not_listed_is_safe_only_where_something_says_so()
+-> Result<(), &'static str> {
+    let ranges = |fixed: &str| json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": fixed }] }]);
     let listed =
         advisory("PyPI", "a", &ranges("2.0rc1"), &json!(["1.0", "1.0.post1"])).ok_or("a record")?;
-    assert_eq!(listed.judge("pypi", "a", "1.0.post1", true), affected(None));
+    let fix = || affected(Some("2.0rc1"));
+    assert_eq!(judge(&listed, "pypi", "a", "1.0.post1", true), fix());
     assert_eq!(
-        listed.judge("pypi", "a", "1.0.0", true),
-        affected(None),
-        "the same version, spelt otherwise"
+        judge(&listed, "pypi", "a", "1.0.0", true),
+        fix(),
+        "the same version, spelt otherwise; and the one fix there is, though its place is not known"
     );
-    assert_eq!(listed.judge("pypi", "a", "1.1", true), UNREAD);
-    let alone = advisory("PyPI", "a", &json!([]), &json!(["1.0"])).ok_or("a record")?;
-    assert_eq!(alone.judge("pypi", "a", "1.1", true), NOT);
+    assert_eq!(judge(&listed, "pypi", "a", "1.1", true), UNREAD);
+    let alone = advisory("PyPI", "a", &json!([]), &json!(["1.0", "2.0.0b3"])).ok_or("a record")?;
+    for (version, installed, answer) in [
+        ("1.0.0", true, affected(None)),
+        ("1.1", true, NOT),
+        // PEP 440 has this and the second for one version, which is not known here.
+        ("2.0.0-beta3", true, UNREAD),
+        ("0.9", false, DECLARED),
+        ("1.1", false, UNREAD),
+    ] {
+        assert_eq!(
+            judge(&alone, "pypi", "a", version, installed),
+            answer,
+            "{version} {installed}"
+        );
+    }
+    // Where a range answers, a listed version that has no place does not undo it.
+    let beside =
+        advisory("PyPI", "a", &ranges("3.2.4"), &json!(["3.0", "3.2rc1"])).ok_or("a record")?;
+    assert_eq!(judge(&beside, "pypi", "a", "4.2.0", false), NOT);
+    assert_eq!(judge(&beside, "pypi", "a", "3.1", false), DECLARED);
+    // More than one fix that has no place is none to tell of, and a fix is a plain word.
+    for ranges in [
+        json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }, { "introduced": "3.0" }, { "fixed": "3.1rc1" }] }]),
+        json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0 or later" }] }]),
+        json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }] }, { "type": "NEWER", "events": [] }]),
+    ] {
+        let one = advisory("PyPI", "a", &ranges, &json!(["1.0"])).ok_or("a record")?;
+        assert_eq!(
+            judge(&one, "pypi", "a", "1.0", true),
+            affected(None),
+            "{ranges}"
+        );
+    }
 
     // Ranges this does not read say so, and commits say nothing beside something that does.
     for ranges in [
@@ -204,15 +265,20 @@ fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &
         json!(["2.0.0"]),
     ] {
         let one = advisory("npm", "a", &ranges, &json!([])).ok_or("a record")?;
-        assert_eq!(one.judge("npm", "a", "9.0.0", true), UNREAD, "{ranges}");
-        assert_eq!(one.judge("npm", "a", "9.0.0", false), UNREAD, "{ranges}");
+        for installed in [true, false] {
+            assert_eq!(
+                judge(&one, "npm", "a", "9.0.0", installed),
+                UNREAD,
+                "{ranges}"
+            );
+        }
     }
     let beside = json!([
         { "type": "GIT", "events": [{ "introduced": "0" }] },
         { "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "2.0.0" }] }
     ]);
     let one = advisory("npm", "a", &beside, &json!([])).ok_or("a record")?;
-    assert_eq!(one.judge("npm", "a", "9.0.0", true), NOT);
+    assert_eq!(judge(&one, "npm", "a", "9.0.0", true), NOT);
     Ok(())
 }
 
@@ -232,12 +298,54 @@ fn a_declared_range_may_reach_what_its_lowest_version_does_not() -> Result<(), &
         ("3.0.0", NOT),
         ("next", UNREAD),
     ] {
-        assert_eq!(one.judge("npm", "a", floor, false), answer, "from {floor}");
+        assert_eq!(
+            judge(&one, "npm", "a", floor, false),
+            answer,
+            "from {floor}"
+        );
     }
     assert_eq!(
-        one.judge("npm", "a", "1.0.0", true),
+        judge(&one, "npm", "a", "1.0.0", true),
         NOT,
         "installed, it is known"
+    );
+    // The inventory states ^5.0.0-beta.3 as 5.0.0, so what is wrong with 5.0.0's pre-releases may be in its reach.
+    let early = semver(&json!([{ "introduced": "5.0.0-beta.0" }, { "fixed": "5.0.0-beta.30" }]));
+    for (ranges, versions) in [
+        (early, json!([])),
+        (json!([]), json!(["4.0.0", "5.0.0-beta.5"])),
+    ] {
+        let one = advisory("npm", "a", &ranges, &versions).ok_or("a record")?;
+        for (floor, installed, answer) in [
+            ("5.0.0", false, DECLARED),
+            ("5.0.1", false, NOT),
+            ("5.0.0", true, NOT),
+        ] {
+            assert_eq!(
+                judge(&one, "npm", "a", floor, installed),
+                answer,
+                "{floor} {installed}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn many_versions_of_one_package_are_judged_at_once_by_many_that_are_listed()
+-> Result<(), &'static str> {
+    let listed: Vec<String> = (0..30_000).map(|n| format!("1.0.{n}")).collect();
+    let one = advisory("npm", "a", &json!([]), &json!(listed)).ok_or("a record")?;
+    let begun = std::time::Instant::now();
+    let affected = (0..5_000)
+        .filter(|n| judge(&one, "npm", "a", &format!("1.{}.{n}", n % 2), true) != NOT)
+        .count();
+    assert_eq!(affected, 2_500);
+    // Each against each other took minutes.
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        judge(&one.without_versions(), "npm", "a", "1.0.0", true),
+        NOT
     );
     Ok(())
 }
@@ -256,7 +364,7 @@ fn a_record_that_is_not_one_is_refused_and_a_withdrawn_one_affects_nothing() {
     assert!(Advisory::read(&good).is_some());
     let withdrawn = with("withdrawn", json!("2026-12-24T11:00:00Z"));
     assert_eq!(
-        withdrawn.map(|one| one.judge("npm", "a", "1.0.0", true)),
+        withdrawn.map(|one| judge(&one, "npm", "a", "1.0.0", true)),
         Some(NOT)
     );
     for (key, value) in [

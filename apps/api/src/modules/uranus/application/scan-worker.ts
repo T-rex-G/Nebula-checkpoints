@@ -95,6 +95,11 @@ export interface ScanCoverage {
   readonly treeTruncated: boolean;
   readonly complete: boolean;
   readonly limits: readonly string[];
+  /*
+   * Whether every manifest and lockfile of the tree is in the inventory. A file past the engine's traced set is read for
+   * the rules alone, so a complete scan may have left a lockfile out (ADR-125). Absent where the engine did not say.
+   */
+  readonly inventoryComplete?: boolean;
   /* The eligibility policy the classes are counted under, and the counts (below). */
   readonly policy?: { readonly name: string; readonly ruleset: string };
   readonly classes?: Readonly<Record<string, { readonly inTree: number; readonly released: number }>>;
@@ -216,6 +221,7 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
     complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => countOf(notFollowed[reason]) > 0)
       && (countOf(coverage.read) > 0 || countOf(coverage.filesInTree) === 0) && !trace?.limit,
     limits,
+    ...(engine && { inventoryComplete: engine.inventoryComplete === true }),
     ...(trace && { analysis: trace.counts })
   };
 }

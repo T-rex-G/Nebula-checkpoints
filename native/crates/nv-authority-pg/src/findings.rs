@@ -22,7 +22,7 @@ use serde::Serialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::advisories::KnownCount;
+use crate::advisories::{KnownCount, counted};
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
@@ -363,10 +363,17 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
         head: head_of(row)?,
         latest_scan: scan_record(row, "l_")?,
         latest_succeeded,
-        known: row
-            .try_get::<Option<i64>, _>("known_affected")?
-            .zip(row.try_get("known_possible")?)
-            .map(|(affected, possible)| KnownCount { affected, possible }),
+        known: match (
+            row.try_get("known_affected")?,
+            row.try_get("known_possible")?,
+        ) {
+            (Some(affected), Some(possible)) => Some(KnownCount {
+                affected,
+                possible,
+                current: row.try_get::<Option<bool>, _>("known_current")? == Some(true),
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -632,18 +639,15 @@ async fn assessed(
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
                 (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
                 ss.coverage -> 'sla' ->> 'source' AS sla_source,
-                k.known_affected, k.known_possible
+                k.known_affected, k.known_possible, k.known_current
            FROM nv_asset_repositories r
-           LEFT JOIN LATERAL (
-             SELECT count(o.asset_id) FILTER (WHERE o.state = 'affected') AS known_affected, count(o.asset_id) FILTER (WHERE o.state = 'possible') AS known_possible
-               FROM nv_asset_advisory_judgements j LEFT JOIN nv_asset_advisories o ON o.asset_id = j.asset_id AND o.ended_at IS NULL
-              WHERE j.workspace_id = $1::uuid AND j.asset_id = r.asset_id GROUP BY j.asset_id) k ON true
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id
               ORDER BY s.requested_at DESC, s.scan_id DESC LIMIT 1) ls ON true
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id AND s.state = 'succeeded'
               ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) ss ON true
+           LEFT JOIN LATERAL ({known}) k ON true
           WHERE r.workspace_id = $1::uuid AND ($2::uuid IS NULL OR r.asset_id = $2::uuid)
             AND (ls.scan_id IS NOT NULL
                  OR EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified'))
@@ -651,6 +655,7 @@ async fn assessed(
           LIMIT {over_assets}",
         latest = scan_columns("ls", "l_"),
         succeeded = scan_columns("ss", "s_"),
+        known = counted(),
         over_assets = MAX_ASSETS.saturating_add(1)
     )))
     .bind(workspace)

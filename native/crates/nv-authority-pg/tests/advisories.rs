@@ -5,14 +5,14 @@
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
 
-use nv_authority_pg::advisories::{Feed, Found, Judged, Known, KnownCount, Taken};
+use nv_authority_pg::advisories::{Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Taken};
 use nv_authority_pg::dependencies::Quotas;
 use nv_manifests::advisory::Advisory;
 use serde_json::Value;
 
 mod common;
 
-use common::scanned::{CORRELATION, States, World, advisory, day, fail};
+use common::scanned::{CORRELATION, States, World, advisory, day, fail, whole_coverage};
 use common::{Account, Failure, Outcome};
 
 const QUOTAS: Quotas = Quotas {
@@ -39,6 +39,15 @@ const fn new(changed: usize, older: i64) -> Taken {
     Taken::New { changed, older }
 }
 
+#[allow(clippy::unnecessary_wraps)] // as a repository that was judged is counted
+const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount> {
+    Some(KnownCount {
+        affected,
+        possible,
+        current,
+    })
+}
+
 #[allow(clippy::unnecessary_wraps)] // as a judgement that was made is answered
 const fn judged(begun: usize, ended: usize) -> Option<Judged> {
     Some(Judged { begun, ended })
@@ -57,6 +66,13 @@ impl World {
         let mut due = self.store.to_judge(100).await.map_err(fail)?;
         due.sort();
         Ok(due)
+    }
+
+    /// What is said beside the findings of each of their repositories.
+    async fn counted(&self, who: &Account) -> Result<Vec<Option<KnownCount>>, Failure> {
+        let read = self.store.findings(&who.principal, &who.workspace, None);
+        let assets = read.await.map_err(fail)?.map_err(fail)?.assets;
+        Ok(assets.iter().map(|one| one.known).collect())
     }
 
     /// What its owner is told of the asset.
@@ -78,7 +94,7 @@ fn told(found: &[Found]) -> Vec<String> {
             let mut parts = vec![one.advisory_id.as_str(), &one.version, &one.state];
             parts.extend(one.uncertain.as_deref());
             parts.push(one.ended_reason.as_deref().unwrap_or(&one.brought));
-            if !one.stated {
+            if !one.stated && one.ended_at.is_none() {
                 parts.push("unread");
             }
             parts.join(" ")
@@ -95,7 +111,7 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
     let (alice, hers) = world.owner_of(7, 1).await?;
     let (bob, his) = world.owner_of(8, 1).await?;
     let [a, b] = [&hers, &his].map(|assets| assets.first().cloned().unwrap_or_default());
-    let states: [States; 3] = [
+    let states: [States<'_>; 3] = [
         ("lodash", "4.17.20", "lock"),
         ("left-pad", "1.0.0", "range"),
         ("minimist", "1.2.5", "pin"),
@@ -186,16 +202,7 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
     assert!(over.is_err(), "nor by its id");
 
     // Beside the findings: how many stand of each, and none said of what no feed judged.
-    let read = world
-        .store
-        .findings(&alice.principal, &alice.workspace, None);
-    let assessed = read.await.map_err(fail)?.map_err(fail)?.assets;
-    let counted: Vec<_> = assessed.iter().map(|one| one.known).collect();
-    let one = KnownCount {
-        affected: 0,
-        possible: 1,
-    };
-    assert_eq!(counted, [Some(one)]);
+    assert_eq!(world.counted(&alice).await?, [count(0, 1, true)]);
 
     // Each judgement that changed something is in the activity of its workspace, and no scan was made for it.
     let activity = async |who: &Account| {
@@ -240,33 +247,225 @@ async fn only_a_whole_inventory_says_that_a_dependency_is_gone() -> Outcome {
         advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21"),
         advisory("GHSA-minimist", 1, "minimist", "0", "1.2.6"),
     ];
-    let (lodash, minimist): (States, States) =
+    let (lodash, minimist): (States<'_>, States<'_>) =
         (("lodash", "4.17.20", "lock"), ("minimist", "1.2.5", "lock"));
     world.scan(&alice, &a, 1, true, &[lodash, minimist]).await?;
     assert_eq!(world.take(feed(1, &records)?).await?, new(2, 0));
     assert_eq!(world.judge(&a).await?, judged(2, 0));
 
-    world.scan(&alice, &a, 2, false, &[lodash]).await?;
-    assert_eq!(world.judge(&a).await?, judged(0, 0));
+    // Each way a scan has of saying that it did not read, or publish, every manifest; and one that does not say.
+    let said = |key: &str, value: Value| {
+        let mut coverage = whole_coverage();
+        if let Some(fields) = coverage.as_object_mut() {
+            fields.insert(key.to_owned(), value);
+        }
+        coverage
+    };
+    for (n, coverage, listed) in [
+        (2, said("complete", false.into()), 1),
+        (3, said("treeTruncated", true.into()), 1),
+        (4, said("inventoryComplete", false.into()), 1),
+        (5, said("inventoryComplete", Value::Null), 1),
+        (6, whole_coverage(), 2),
+    ] {
+        world
+            .scan_saying(&alice, &a, n, &coverage, Some(listed), &[lodash])
+            .await?;
+        assert_eq!(world.judge(&a).await?, judged(0, 0), "{coverage} {listed}");
+        let known = world.known(&alice, &a).await?;
+        assert_eq!(
+            told(&known.found),
+            [
+                "GHSA-1odash 4.17.20 affected inventory",
+                "GHSA-minimist 1.2.5 affected inventory unread",
+            ],
+            "{coverage} {listed}"
+        );
+        let by = known.judged.ok_or("judged")?;
+        assert_eq!(
+            (by.current, by.whole, by.components, by.found),
+            (true, false, 1, 2)
+        );
+    }
+
+    // What is not read again is judged on all the same: by what is new of it, and by what is corrected.
+    let more = [
+        advisory("GHSA-minimist", 2, "minimist", "0", "1.2.5"),
+        advisory("GHSA-another1", 2, "minimist", "0", "1.2.7"),
+    ];
+    assert_eq!(world.take(feed(2, &more)?).await?, new(2, 0));
+    assert_eq!(world.judge(&a).await?, judged(1, 1));
     let known = world.known(&alice, &a).await?;
     assert_eq!(
-        told(&known.found),
-        [
-            "GHSA-1odash 4.17.20 affected inventory",
-            "GHSA-minimist 1.2.5 affected inventory unread",
-        ]
+        (told(&known.found), told(&known.ended)),
+        (
+            vec![
+                "GHSA-1odash 4.17.20 affected inventory".to_owned(),
+                "GHSA-another1 1.2.5 affected advisory unread".to_owned(),
+            ],
+            vec!["GHSA-minimist 1.2.5 affected corrected".to_owned()]
+        )
     );
-    let by = known.judged.ok_or("judged")?;
-    assert_eq!((by.current, by.whole, by.found), (true, false, 1));
 
     // Read whole: one is upgraded past its fix, and the other no longer declared.
-    let upgraded: States = ("lodash", "4.17.21", "lock");
-    world.scan(&alice, &a, 3, true, &[upgraded]).await?;
+    let upgraded: States<'_> = ("lodash", "4.17.21", "lock");
+    world.scan(&alice, &a, 7, true, &[upgraded]).await?;
     assert_eq!(world.judge(&a).await?, judged(0, 2));
     let known = world.known(&alice, &a).await?;
     assert_eq!(told(&known.found), Vec::<String>::new());
-    let gone = |one: &Found| one.ended_reason.as_deref() == Some("not_declared");
-    assert!(known.ended.len() == 2 && known.ended.iter().all(gone));
+    let mut ended = told(&known.ended);
+    ended.sort();
+    assert_eq!(
+        ended,
+        [
+            "GHSA-1odash 4.17.20 affected not_declared",
+            "GHSA-another1 1.2.5 affected not_declared",
+            "GHSA-minimist 1.2.5 affected corrected",
+        ]
+    );
+    world.end().await
+}
+
+/// A lockfile that comes or goes changes how a version is known, and not the
+/// advisory: it is said so, and one that still names it has not gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_version_known_another_way_is_not_an_advisory_corrected() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    // The first names the version, and the second only one after it.
+    let records = [
+        advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21"),
+        advisory("GHSA-later1", 1, "lodash", "4.18.0", "4.18.1"),
+    ];
+    assert_eq!(world.take(feed(1, &records)?).await?, new(2, 0));
+    let [range, lock]: [States<'_>; 2] =
+        ["range", "lock"].map(|source| ("lodash", "4.17.20", source));
+    let (named, may) = ("GHSA-1odash 4.17.20", "GHSA-later1 4.17.20");
+    let both = [
+        format!("{named} possible declared inventory"),
+        format!("{may} possible declared inventory"),
+    ];
+    world.scan(&alice, &a, 1, true, &[range]).await?;
+    assert_eq!(world.judge(&a).await?, judged(2, 0));
+    assert_eq!(told(&world.known(&alice, &a).await?.found), both);
+
+    world.scan(&alice, &a, 2, true, &[lock]).await?;
+    assert_eq!(world.judge(&a).await?, judged(1, 1));
+    let known = world.known(&alice, &a).await?;
+    let installed = [format!("{named} affected inventory")];
+    assert_eq!(told(&known.found), installed);
+    let mut ended = told(&known.ended);
+    ended.sort();
+    assert_eq!(
+        ended,
+        [
+            format!("{named} possible declared restated"),
+            format!("{may} possible declared restated"),
+        ]
+    );
+
+    // A lockfile that was not read this time is not one that is gone.
+    world.scan(&alice, &a, 3, false, &[range]).await?;
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    let known = world.known(&alice, &a).await?;
+    let [unread, declared] = [
+        format!("{named} affected inventory unread"),
+        format!("{may} possible declared inventory"),
+    ];
+    assert_eq!(told(&known.found), [unread, declared]);
+
+    world.scan(&alice, &a, 4, true, &[range]).await?;
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    assert_eq!(told(&world.known(&alice, &a).await?.found), both);
+
+    // Installed in one place and declared in another, it is one version, and the graver answer stands.
+    world.scan(&alice, &a, 5, true, &[range, lock]).await?;
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    let known = world.known(&alice, &a).await?;
+    let [as_installed] = installed;
+    assert_eq!(
+        told(&known.found),
+        [as_installed, format!("{may} possible declared inventory")]
+    );
+    let restated = |one: &Found| one.ended_reason.as_deref() == Some("restated");
+    assert!(known.ended.len() == 4 && known.ended.iter().all(restated));
+    world.end().await
+}
+
+/// A result that published no inventory says nothing of the packages: what the
+/// one before it listed is judged on, and is said to be of before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_without_an_inventory_does_not_stop_the_judging() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let states: [States<'_>; 1] = [("lodash", "4.17.20", "lock")];
+    world.scan(&alice, &a, 1, true, &states).await?;
+    world
+        .scan_saying(&alice, &a, 2, &whole_coverage(), None, &[])
+        .await?;
+    let lodash = advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21");
+    assert_eq!(world.take(feed(2, &[lodash])?).await?, new(1, 0));
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    let known = world.known(&alice, &a).await?;
+    let by = known.judged.ok_or("judged")?;
+    assert_eq!((by.current, by.of_latest), (true, false));
+    let counted = world.counted(&alice).await?;
+    assert_eq!(counted, [count(1, 0, false)], "not of the latest result");
+    world.end().await
+}
+
+/// The gravest are kept, whether they stood before or not, and each advisory
+/// is counted once however many versions it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_new_and_graver_takes_the_place_of_what_stood() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let versions: Vec<String> = (0..=MAX_KEPT).map(|n| format!("1.0.{n}")).collect();
+    let mut states: Vec<States<'_>> = versions
+        .iter()
+        .map(|version| ("lodash", version.as_str(), "lock"))
+        .collect();
+    states.push(("minimist", "1.2.5", "lock"));
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let lodash = advisory("GHSA-1odash", 1, "lodash", "0", "2.0.0");
+    assert_eq!(world.take(feed(1, &[lodash])?).await?, new(1, 0));
+    assert_eq!(world.judge(&a).await?, judged(MAX_KEPT, 0));
+    let mut grave = advisory("GHSA-minimist", 2, "minimist", "0", "1.2.6");
+    if let Some(severity) = grave.pointer_mut("/database_specific/severity") {
+        *severity = "CRITICAL".into();
+    }
+    assert_eq!(world.take(feed(2, &[grave])?).await?, new(1, 0));
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    let known = world.known(&alice, &a).await?;
+    let first = known.found.first().ok_or("one")?;
+    assert_eq!(first.advisory_id, "GHSA-minimist");
+    assert_eq!(known.found.len(), MAX_KEPT);
+    let ended: Vec<_> = known.ended.iter().map(|one| &one.ended_reason).collect();
+    assert_eq!(ended, [&Some("not_kept".to_owned())]);
+    let by = known.judged.ok_or("judged")?;
+    assert_eq!((by.found, by.kept), (2002, 2000));
+    assert_eq!(world.counted(&alice).await?, [count(2, 0, true)]);
+
+    // Told of by a finding of the scan too, by another name it goes by.
+    sqlx::raw_sql(
+        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                           rule_id, category, severity, verdict, title, why, fix)
+         SELECT scan_id, workspace_id, 'f-1', asset_id, commit_sha, engine_version, ruleset, 'DEP-001', 'dependencies', 'serious', 'confirmed', 't', '', ''
+           FROM nv_code_scans;
+         INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve)
+         SELECT scan_id, workspace_id, 'f-1', 'CVE-GHSA-minimist', NULL FROM nv_code_scans",
+    )
+    .execute(&mut world.owner)
+    .await?;
+    let known = world.known(&alice, &a).await?;
+    let named: Vec<_> = known.found.iter().filter(|one| one.in_findings).collect();
+    assert_eq!(
+        told(&named.into_iter().cloned().collect::<Vec<_>>()),
+        ["GHSA-minimist 1.2.5 affected advisory"]
+    );
     world.end().await
 }
 
@@ -276,7 +475,8 @@ async fn only_a_whole_inventory_says_that_a_dependency_is_gone() -> Outcome {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
     let mut world = World::new().await?;
-    let (alice, assets) = world.owner_of(7, 2).await?;
+    let (alice, mut assets) = world.owner_of(7, 2).await?;
+    assets.sort();
     let [a, b] = [0, 1].map(|n| assets.get(n).cloned().unwrap_or_default());
     let lodash = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
     let states: [States; 1] = [("lodash", "4.17.20", "lock")];
@@ -292,7 +492,14 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
 
     let mut later = feed(11, &[advisory("GHSA-1odash", 9, "lodash", "0", "1.0.0")])?;
     later.as_of = "2126-12-11T00:00:00Z".to_owned();
-    for (refused, why) in [(feed(9, &[])?, "feed_older"), (later, "feed_ahead")] {
+    // Another file of the same date is not newer: two planes with one each would take turns.
+    let mut other = feed(10, &[])?;
+    other.digest = "f".repeat(64);
+    for (refused, why) in [
+        (feed(9, &[])?, "feed_older"),
+        (other, "feed_older"),
+        (later, "feed_ahead"),
+    ] {
         assert_eq!(world.take(refused).await?, Taken::Refused(why));
         let known = world.known(&alice, &a).await?;
         let stands = known.feed.ok_or("a feed")?;
@@ -326,9 +533,9 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
     sqlx::raw_sql("INSERT INTO nv_advisory_packages VALUES ('npm', 'broken', 'FILL-1')")
         .execute(&mut world.owner)
         .await?;
-    let mut both = vec![a.clone(), b.clone()];
-    both.sort();
-    assert_eq!(world.due().await?, both);
+    // The one that was never judged comes first, though its id is the greater.
+    let waiting = world.store.to_judge(100).await.map_err(fail)?;
+    assert_eq!(waiting, [b.clone(), a.clone()]);
     assert!(world.judge(&a).await.is_err());
     assert_eq!(world.judge(&b).await?, judged(1, 0));
     let known = world.known(&alice, &a).await?;

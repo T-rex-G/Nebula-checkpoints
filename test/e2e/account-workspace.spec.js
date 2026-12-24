@@ -810,7 +810,7 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await expect(repositories).toContainText('files past the budget not read');
   /* What is known of a repository's packages now is beside the result it was scanned to. */
   await expect(repositories).toContainText('1 advisory names a version this repository uses, and 1 more may.');
-  await expect(repositories.getByRole('link', { name: 'See the packages of octo-owner/payments-api' }).filter({ visible: true })).toHaveAttribute('href', '/workspace/security/code/dependencies');
+  await expect(repositories.getByRole('link', { name: 'See the packages of octo-owner/payments-api' }).filter({ visible: true })).toHaveAttribute('href', `/workspace/security/code/dependencies?repo=${fixtures.REPOSITORIES[0].assetId}`);
   await repositories.getByRole('button', { name: 'Show scans: octo-owner/website' }).click();
   await expect(repositories.getByRole('button', { name: 'Shown below: octo-owner/website' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/website' })).toBeVisible();
@@ -1444,6 +1444,55 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   await expect(list.getByRole('listitem')).toHaveCount(3);
   await noGraveViolation(page);
   await shoot(page, info, 'known-advisories');
+});
+
+/* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
+test('a judgement that is due is asked for a few times, and what goes from the page gives its focus on', async ({ page }) => {
+  const [payments, website] = fixtures.REPOSITORIES;
+  const path = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
+  const body = fixtures.answer(`http://fixture.test${path}`).body;
+  const [lodash] = body.known.found;
+  const saying = (current, count) => ({
+    ...body, known: { ...body.known, judged: { ...body.known.judged, current }, found: Array.from({ length: count }, (_, i) => ({ ...lodash, judgementId: `judged-${i}`, advisoryId: `GHSA-made-${i}` })) }
+  });
+  let answer = saying(false, 21);
+  let reads = 0;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === path, async route => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) });
+    reads += 1;
+  });
+  await page.clock.install();
+  await page.goto(`/workspace/security/code/dependencies?repo=${website.assetId}`);
+  const packages = page.getByRole('region', { name: 'Packages and advisories' });
+  await expect(packages.getByRole('region').first(), 'the one the address names comes first').toHaveAccessibleName(website.fullName);
+  const section = packages.getByRole('region', { name: payments.fullName });
+  const due = 'A newer scan or feed has not been judged yet';
+  await expect(section).toContainText(due);
+  expect(reads).toBe(1);
+  for (let read = 2; read <= 6; read += 1) {
+    await page.clock.runFor(6000);
+    await expect.poll(() => reads).toBe(read);
+    await expect(section).toContainText(due);
+  }
+  await page.clock.runFor(60_000);
+  expect(reads, 'and no more').toBe(6);
+  const recorded = {
+    at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: fixtures.SCANS[payments.assetId][0].scanId, eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null
+  };
+  await tell(page, 'activity', { data: { events: [recorded] } });
+  await expect.poll(() => reads, 'told of a result, it begins again').toBe(7);
+  await section.getByRole('button', { name: 'Show all 21' }).click();
+  await expect(section.getByRole('button', { name: 'Show the first 20 only' })).toBeFocused();
+  answer = saying(true, 20);
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(8);
+  await expect(section).not.toContainText(due);
+  await expect(section.getByRole('heading', { name: 'Known advisories' })).toBeFocused();
+  await page.clock.runFor(60_000);
+  expect(reads, 'nothing is due any more').toBe(8);
 });
 
 test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {

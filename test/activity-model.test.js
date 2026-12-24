@@ -304,10 +304,10 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
 {
   const judged = (advisories, reason = 'advisory_changed') => readActivity({ events: [event({ stage: 'advisory', actor: 'service', reason, scanId: SCAN, advisories })], truncated: false })?.events[0];
   assert.equal(meaningOf(judged({ begun: 1, ended: 2 })),
-    '1 advisory came to name a version it uses, or may use. 2 no longer do. The advisories changed; its code was not read again.');
-  assert.equal(meaningOf(judged({ begun: 3, ended: 0 }, 'inventory_changed')), '3 advisories came to name a version it uses, or may use.', 'a scan\'s own inventory');
-  assert.equal(meaningOf(judged({ begun: 0, ended: 1 }, 'inventory_changed')), '1 advisory no longer names a version it uses.');
-  assert.deepEqual(eventLink(judged({ begun: 1, ended: 0 })), { to: '/workspace/security/code/dependencies', text: 'Open the dependencies' });
+    '1 new match between an advisory and a version it uses, or may use. 2 no longer stand. The advisories changed; its code was not read again.');
+  assert.equal(meaningOf(judged({ begun: 3, ended: 0 }, 'inventory_changed')), '3 new matches between an advisory and a version it uses, or may use.', 'a scan\'s own inventory');
+  assert.equal(meaningOf(judged({ begun: 0, ended: 1 }, 'inventory_changed')), '1 match between an advisory and a version it uses, or may use, no longer stands.');
+  assert.deepEqual(eventLink(judged({ begun: 1, ended: 0 })), { to: `/workspace/security/code/dependencies?repo=${ASSET}`, text: 'Open its dependencies' });
   for (const wrong of [{ begun: 1 }, { begun: -1, ended: 0 }, [], 2]) assert.equal(judged(wrong), undefined, `${JSON.stringify(wrong)} is not what the plane writes`);
 }
 

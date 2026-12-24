@@ -38,7 +38,12 @@ pub(crate) fn advisory(
 }
 
 /// What an inventory states: a package's name, its version, and how that is known.
-pub(crate) type States = (&'static str, &'static str, &'static str);
+pub(crate) type States<'a> = (&'a str, &'a str, &'a str);
+
+/// The coverage of a scan that read everything, and inventoried every manifest.
+pub(crate) fn whole_coverage() -> Value {
+    json!({ "complete": true, "treeTruncated": false, "inventoryComplete": true, "limits": [] })
+}
 
 pub(crate) struct World {
     pub(crate) scratch: Scratch,
@@ -124,14 +129,32 @@ impl World {
         Ok((who, assets))
     }
 
-    /// A scan of the asset, finished on that day, whole or not, and the inventory it published.
+    /// A scan of the asset, finished on that day, which read everything or not, and the inventory it published.
     pub(crate) async fn scan(
         &mut self,
         who: &Account,
         asset: &str,
         n: u32,
         whole: bool,
-        states: &[States],
+        states: &[States<'_>],
+    ) -> Outcome {
+        let mut coverage = whole_coverage();
+        if let Some(said) = coverage.get_mut("complete") {
+            *said = whole.into();
+        }
+        self.scan_saying(who, asset, n, &coverage, Some(states.len()), states)
+            .await
+    }
+
+    /// The same, saying this of its coverage and that it listed so many packages, or publishing no inventory.
+    pub(crate) async fn scan_saying(
+        &mut self,
+        who: &Account,
+        asset: &str,
+        n: u32,
+        coverage: &Value,
+        listed: Option<usize>,
+        states: &[States<'_>],
     ) -> Outcome {
         let (names, versions): (Vec<&str>, Vec<&str>) = states
             .iter()
@@ -145,12 +168,12 @@ impl World {
                                          requested_at, started_at, claimed_at, finished_at, coverage, finding_count)
                SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, $2::uuid, 'advisory-' || $3 || '-' || left($1, 8), $4, 'uranus',
                       '3.0.0', 'test', 'succeeded', 'published', 'finished', 1, 3, 10, 1000, 60, $5::timestamptz, $5::timestamptz, $5::timestamptz,
-                      $5::timestamptz, jsonb_build_object('complete', $6, 'treeTruncated', false, 'limits', '[]'::jsonb), 0
+                      $5::timestamptz, $6::jsonb, 0
                  FROM nv_asset_grants g WHERE g.asset_id = $1::uuid AND g.state = 'verified'
                RETURNING scan_id, workspace_id),
              i AS (
                INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
-               SELECT scan_id, workspace_id, 1, cardinality($7::text[]), cardinality($7::text[]) FROM s RETURNING scan_id)
+               SELECT scan_id, workspace_id, 1, $10, cardinality($7::text[]) FROM s WHERE $10::int IS NOT NULL RETURNING scan_id)
              INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, source, direct, dev, path)
              SELECT s.scan_id, s.workspace_id, 1, c.place - 1, 'npm', c.name, c.version, c.source, true, false, 'package-lock.json'
                FROM s JOIN i USING (scan_id), unnest($7::text[], $8::text[], $9::text[]) WITH ORDINALITY AS c(name, version, source, place)",
@@ -160,10 +183,11 @@ impl World {
         .bind(i32::try_from(n)?)
         .bind(format!("{n:040x}"))
         .bind(day(n))
-        .bind(whole)
+        .bind(coverage.to_string())
         .bind(names)
         .bind(versions)
         .bind(sources)
+        .bind(listed.map(i32::try_from).transpose()?)
         .execute(&mut self.owner)
         .await?;
         Ok(())

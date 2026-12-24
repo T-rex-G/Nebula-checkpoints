@@ -8,11 +8,12 @@
 //! A judgement is made once for each state of the feed and each inventory. It
 //! compares what it finds with what stands, ends what no longer does, saying
 //! why, and begins what is new, so making it twice changes nothing. What an
-//! inventory that is not whole leaves out is not taken for gone.
+//! inventory that is not whole leaves out is not taken for gone: it is judged
+//! on as it was last known.
 
 use std::collections::{HashMap, HashSet};
 
-use nv_manifests::advisory::{Advisory, Answer};
+use nv_manifests::advisory::{self, Advisory, Answer};
 use nv_manifests::name_key;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -23,9 +24,12 @@ use crate::StoreError;
 use crate::assets::{AssetStore, Scope};
 use crate::scans::digest;
 
-/// The most that is kept of what names one repository's dependencies, the
-/// gravest first; the rest is counted.
+/// The most that is kept of what names one repository's dependencies: the
+/// gravest, whether they stood before or not. The rest is counted.
 pub const MAX_KEPT: usize = 2000;
+/// How many packages are judged before other work has its turn, and the bound
+/// on a transaction is asked about.
+const JUDGED_AT_ONCE: usize = 64;
 /// The most that is told of what no longer stands, the latest first.
 const MAX_ENDED: i64 = 100;
 /// How long after its own date a feed is said to be old.
@@ -72,7 +76,9 @@ pub enum Taken {
     New { changed: usize, older: i64 },
 }
 
-/// One repository judged again.
+/// One repository judged again: how many matches of an advisory with a version
+/// it states began, and how many there are no longer. One that is only known
+/// another way now has begun, and has not gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Judged {
     pub begun: usize,
@@ -91,12 +97,15 @@ pub struct Known {
     pub ended: Vec<Found>,
 }
 
-/// How many advisories stand of one repository, beside its findings.
+/// How many advisories name a version of one repository, beside its findings:
+/// each once, however many versions it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownCount {
     pub affected: i64,
     pub possible: i64,
+    /// Whether that is by its latest scan and the feed as it is now.
+    pub current: bool,
 }
 
 /// The feed: what was last taken of it, and how reading it goes.
@@ -125,7 +134,9 @@ pub struct Judgement {
     pub judged_at: String,
     /// Whether that is its latest inventory and the feed as it is now.
     pub current: bool,
-    /// Whether the inventory is all the repository declares, as far as its scan can say.
+    /// Whether that inventory is of its latest result, which may have published none.
+    pub of_latest: bool,
+    /// Whether every manifest and lockfile of the repository is in the inventory, as its scan says.
     pub whole: bool,
     pub components: i32,
     pub found: i32,
@@ -164,11 +175,12 @@ pub struct Found {
     /// Whether a finding of the latest scan names it, by this id or another it goes by.
     pub in_findings: bool,
     pub ended_at: Option<String>,
-    /// `withdrawn`, `corrected` or `not_declared`.
+    /// `withdrawn`, `corrected`, `restated`, `not_declared` or `not_kept` (057).
     pub ended_reason: Option<String>,
 }
 
 /// One version a repository states, as its inventory has it.
+#[derive(Clone)]
 struct Stated {
     ecosystem: String,
     name: String,
@@ -177,6 +189,32 @@ struct Stated {
     direct: bool,
     dev: bool,
     path: String,
+    /// The earlier scan that listed it, where the one judged was not read whole and does not.
+    scan: Option<String>,
+}
+
+impl Stated {
+    fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            ecosystem: row.try_get("ecosystem")?,
+            name: row.try_get("name")?,
+            version: row.try_get("version")?,
+            source: row.try_get("source")?,
+            direct: row.try_get("direct")?,
+            dev: row.try_get("dev")?,
+            path: row.try_get("path")?,
+            scan: row.try_get("scan_id")?,
+        })
+    }
+
+    fn version(&self) -> (&str, &str, &str) {
+        (&self.ecosystem, &self.name, &self.version)
+    }
+
+    /// Whether it is what is installed, or only the lowest a range accepts.
+    fn installed(&self) -> bool {
+        self.source != "range"
+    }
 }
 
 /// An advisory that names one of them.
@@ -192,8 +230,8 @@ struct Finding<'a> {
 /// What a judgement is of, however often it is made: the advisory, and the ecosystem, name and version.
 type Key<'a> = (&'a str, &'a str, &'a str, &'a str);
 
-impl Finding<'_> {
-    fn key(&self) -> Key<'_> {
+impl<'a> Finding<'a> {
+    fn key(&self) -> Key<'a> {
         (
             &self.advisory.id,
             &self.of.ecosystem,
@@ -216,7 +254,7 @@ impl Finding<'_> {
         json!({
             "id": id, "advisory_id": self.advisory.id, "revision": self.revision,
             "ecosystem": self.of.ecosystem, "name": self.of.name, "version": self.of.version, "source": self.of.source,
-            "direct": self.of.direct, "dev": self.of.dev, "path": self.of.path,
+            "direct": self.of.direct, "dev": self.of.dev, "path": self.of.path, "scan_id": self.of.scan,
             "state": self.state, "uncertain": self.uncertain, "fixed": self.fixed,
         })
     }
@@ -226,16 +264,45 @@ impl Finding<'_> {
 struct Open {
     id: String,
     advisory: String,
-    ecosystem: String,
-    name: String,
-    version: String,
+    of: Stated,
     state: String,
     uncertain: Option<String>,
+    /// Whether the advisory is another than it was judged by, and whether it is withdrawn.
+    changed: bool,
     withdrawn: bool,
 }
 
-/// Every advisory that names a version these state, the gravest first.
-fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
+impl Open {
+    fn key(&self) -> Key<'_> {
+        let (ecosystem, name, version) = self.of.version();
+        (&self.advisory, ecosystem, name, version)
+    }
+}
+
+/// Adds what is known from before to an inventory that was not read whole:
+/// what it leaves out may only not have been read. A version that was installed
+/// is not undone either by a range that accepts it, for the same reason.
+fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
+    let known: HashSet<_> = stated
+        .iter()
+        .map(|of| (of.version(), of.installed()))
+        .collect();
+    let mut added = HashSet::new();
+    let remembered: Vec<Stated> = open
+        .iter()
+        .map(|one| &one.of)
+        .filter(|of| {
+            !known.contains(&(of.version(), true))
+                && (of.installed() || !known.contains(&(of.version(), false)))
+                && added.insert(of.version())
+        })
+        .cloned()
+        .collect();
+    stated.extend(remembered);
+}
+
+/// Every advisory that names a version these state, each version once and the gravest first.
+async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
     let mut named: HashMap<(&str, &str), Vec<&(Advisory, String)>> = HashMap::new();
     for one in known {
         let packages: HashSet<_> = one
@@ -249,17 +316,21 @@ fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Findi
         }
     }
     let mut found = Vec::new();
-    for of in stated {
+    for (n, of) in stated.iter().enumerate() {
+        if n % JUDGED_AT_ONCE == 0 {
+            tokio::task::yield_now().await;
+        }
         let key = name_key(&of.ecosystem, &of.name);
-        let naming = named.get(&(of.ecosystem.as_str(), key.as_str()));
-        for (advisory, revision) in naming.into_iter().flatten() {
-            let installed = of.source != "range";
-            let (state, uncertain, fixed) =
-                match advisory.judge(&of.ecosystem, &of.name, &of.version, installed) {
-                    Answer::NotAffected => continue,
-                    Answer::Affected { fixed } => ("affected", None, fixed),
-                    Answer::MayBe(why) => ("possible", Some(why.code()), None),
-                };
+        let Some(naming) = named.get(&(of.ecosystem.as_str(), key.as_str())) else {
+            continue;
+        };
+        let asked = advisory::Stated::read(&of.ecosystem, &of.name, &of.version, of.installed());
+        for (advisory, revision) in naming {
+            let (state, uncertain, fixed) = match advisory.judge(&asked) {
+                Answer::NotAffected => continue,
+                Answer::Affected { fixed } => ("affected", None, fixed),
+                Answer::MayBe(why) => ("possible", Some(why.code()), None),
+            };
             found.push(Finding {
                 advisory,
                 revision,
@@ -271,28 +342,54 @@ fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Findi
         }
     }
     found.sort_by(|a, b| a.rank().cmp(&b.rank()));
+    // One version may be stated more than once, installed here and by a range there: the graver answer is the one.
+    let mut seen = HashSet::new();
+    found.retain(|one| seen.insert(one.key()));
     found
 }
+
+/// The latest result of the repository `r` that published an inventory. One
+/// without says nothing of its packages, and does not take the one before it away.
+const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
+              FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
+             WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
+             ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
 
 /// Whose latest inventory was not judged against the feed as it is, the one
 /// longest without a judgement first: all of them, or the one `$1` names. Only
 /// a repository its owner has selected is: what is kept of one let go of stays
-/// as it was.
-const DUE: &str = "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
-            f.as_of::text AS as_of, COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
-            COALESCE(s.coverage -> 'complete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND i.kept = i.listed AS whole
-       FROM nv_advisory_feed f
-       JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
-        AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
-      CROSS JOIN LATERAL (
-            SELECT s.scan_id, s.attempts, s.coverage FROM nv_code_scans s
-             WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
-             ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) s
-       JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
-       LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
-      WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq
-      ORDER BY j.judged_at NULLS FIRST, r.asset_id
-      LIMIT $2";
+/// as it was. An inventory is whole where its scan says so of itself, and one
+/// from before scans did is not.
+fn due() -> String {
+    format!(
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
+                f.as_of::text AS as_of, COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
+                COALESCE(s.coverage -> 'complete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb
+                     AND s.coverage -> 'inventoryComplete' = 'true'::jsonb, false) AND s.all_kept AS whole
+           FROM nv_advisory_feed f
+           JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
+            AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
+          CROSS JOIN LATERAL ({LISTED}) s
+           LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq
+          ORDER BY j.judged_at NULLS FIRST, r.asset_id
+          LIMIT $2"
+    )
+}
+
+/// How many advisories name a version of the repository `r`, whose latest
+/// result is `ss`, as its last judgement left it: the count beside its findings.
+pub(crate) fn counted() -> String {
+    format!(
+        "SELECT n.known_affected, n.known_possible,
+                j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
+           FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f CROSS JOIN LATERAL (
+                SELECT count(*) FILTER (WHERE a.affected) AS known_affected, count(*) FILTER (WHERE NOT a.affected) AS known_possible
+                  FROM (SELECT bool_or(o.state = 'affected') AS affected FROM nv_asset_advisories o
+                         WHERE o.workspace_id = j.workspace_id AND o.asset_id = j.asset_id AND o.ended_at IS NULL GROUP BY o.advisory_id) a) n
+          WHERE j.workspace_id = r.workspace_id AND j.asset_id = r.asset_id"
+    )
+}
 
 impl AssetStore {
     /// Keeps what a feed states: each advisory its database changed since, and
@@ -333,7 +430,7 @@ impl AssetStore {
     pub async fn to_judge(&self, limit: i64) -> Result<Vec<String>, StoreError> {
         self.snapshot(Scope::System, move |c| {
             Box::pin(async move {
-                let due = sqlx::query(DUE)
+                let due = sqlx::query(sqlx::AssertSqlSafe(due()))
                     .bind(None::<String>)
                     .bind(limit)
                     .fetch_all(&mut *c)
@@ -498,7 +595,7 @@ async fn judge_one(
         .bind(asset)
         .execute(&mut *c)
         .await?;
-    let due = sqlx::query(DUE)
+    let due = sqlx::query(sqlx::AssertSqlSafe(due()))
         .bind(asset)
         .bind(1_i64)
         .fetch_optional(&mut *c)
@@ -515,57 +612,66 @@ async fn judge_one(
     } else {
         "inventory"
     };
-    let stated = stated(c, &scan, due.try_get("attempts")?).await?;
+    let mut stated = stated(c, &scan, due.try_get("attempts")?).await?;
+    let (components, open) = (stated.len(), open(c, asset).await?);
+    if !whole {
+        remember(&mut stated, &open);
+    }
     let known = known(c, &stated).await?;
-    let open = open(c, asset).await?;
 
-    let found = judge(&stated, &known);
-    let by_key: HashMap<Key<'_>, &Finding<'_>> = found.iter().map(|one| (one.key(), one)).collect();
-    let declared: HashSet<(&str, &str, &str)> = stated
+    let found = judge(&stated, &known).await;
+    let gravest = found.get(..MAX_KEPT).unwrap_or(&found);
+    let kept: HashMap<Key<'_>, &Finding<'_>> = gravest.iter().map(|one| (one.key(), one)).collect();
+    let named: HashSet<Key<'_>> = found.iter().map(Finding::key).collect();
+    let ways: HashSet<_> = stated
         .iter()
-        .map(|of| (&*of.ecosystem, &*of.name, &*of.version))
+        .map(|of| (of.version(), of.installed()))
         .collect();
-    let (mut ended, mut standing) = (Vec::new(), HashMap::new());
+    let (mut ended, mut gone, mut standing) = (Vec::new(), 0_usize, HashMap::new());
     for one in &open {
-        let key: Key<'_> = (&one.advisory, &one.ecosystem, &one.name, &one.version);
-        let as_before = by_key
-            .get(&key)
-            .is_some_and(|now| now.state == one.state && now.uncertain == one.uncertain.as_deref());
-        let why = if as_before {
+        let (key, now) = (one.key(), kept.get(&one.key()));
+        if now
+            .is_some_and(|now| now.state == one.state && now.uncertain == one.uncertain.as_deref())
+        {
             standing.insert(key, one.id.as_str());
             continue;
-        } else if one.withdrawn {
+        }
+        let (version, installed) = (one.of.version(), one.of.installed());
+        let why = if one.withdrawn {
             "withdrawn"
-        } else if declared.contains(&(&*one.ecosystem, &*one.name, &*one.version)) {
+        } else if now.is_none() && named.contains(&key) {
+            "not_kept"
+        } else if one.changed && ways.contains(&(version, installed)) {
             "corrected"
-        } else if whole {
-            "not_declared"
+        } else if ways.contains(&(version, true)) || ways.contains(&(version, false)) {
+            "restated"
         } else {
-            // It may only not have been read: what was found stays as it was.
-            continue;
+            // Of an inventory that is not whole, what it leaves out was remembered above.
+            "not_declared"
         };
+        gone = gone.saturating_add(usize::from(!named.contains(&key)));
         ended.push(json!({ "id": one.id, "why": why }));
     }
-    // What stands keeps its row, and what is new has one while there is room.
-    let (kept, new): (Vec<&Finding<'_>>, Vec<_>) = found
+    // What stands keeps its row, and what is new has one.
+    let (stand, new): (Vec<&Finding<'_>>, Vec<_>) = gravest
         .iter()
         .partition(|one| standing.contains_key(&one.key()));
-    let kept: Vec<Value> = kept
+    let stand: Vec<Value> = stand
         .iter()
         .map(|one| one.row(standing.get(&one.key())))
         .collect();
-    let begun: Vec<Value> = new
-        .iter()
-        .take(MAX_KEPT.saturating_sub(kept.len()))
-        .map(|one| one.row(None))
-        .collect();
+    let begun: Vec<Value> = new.iter().map(|one| one.row(None)).collect();
     let judged = Judged {
         begun: begun.len(),
-        ended: ended.len(),
+        ended: gone,
     };
     let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
-    let rows = count(kept.len().saturating_add(begun.len()));
-    write(c, [asset, &workspace, &scan, brought], [ended, kept, begun]).await?;
+    write(
+        c,
+        [asset, &workspace, &scan, brought],
+        [ended, stand, begun],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO nv_asset_advisory_judgements(asset_id, workspace_id, scan_id, seq, as_of, whole, components, found, kept)
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::timestamptz, $6, $7, $8, $9)
@@ -578,9 +684,9 @@ async fn judge_one(
     .bind(seq)
     .bind(as_of)
     .bind(whole)
-    .bind(count(stated.len()))
+    .bind(count(components))
     .bind(count(found.len()))
-    .bind(rows)
+    .bind(count(gravest.len()))
     .execute(&mut *c)
     .await?;
     if judged.begun > 0 || judged.ended > 0 {
@@ -608,7 +714,7 @@ async fn stated(
     attempt: i32,
 ) -> Result<Vec<Stated>, sqlx::Error> {
     sqlx::query(
-        "SELECT ecosystem, name, version, source, direct, dev, path FROM nv_code_scan_components
+        "SELECT ecosystem, name, version, source, direct, dev, path, NULL::text AS scan_id FROM nv_code_scan_components
           WHERE scan_id = $1::uuid AND attempt = $2 ORDER BY ordinal",
     )
     .bind(scan)
@@ -616,17 +722,7 @@ async fn stated(
     .fetch_all(&mut *c)
     .await?
     .iter()
-    .map(|row| {
-        Ok(Stated {
-            ecosystem: row.try_get("ecosystem")?,
-            name: row.try_get("name")?,
-            version: row.try_get("version")?,
-            source: row.try_get("source")?,
-            direct: row.try_get("direct")?,
-            dev: row.try_get("dev")?,
-            path: row.try_get("path")?,
-        })
-    })
+    .map(Stated::of)
     .collect()
 }
 
@@ -675,7 +771,8 @@ async fn known(
 
 async fn open(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Open>, sqlx::Error> {
     sqlx::query(
-        "SELECT o.judgement_id::text AS id, o.advisory_id, o.ecosystem, o.name, o.version, o.state, o.uncertain, a.withdrawn IS NOT NULL AS withdrawn
+        "SELECT o.judgement_id::text AS id, o.advisory_id, o.ecosystem, o.name, o.version, o.source, o.direct, o.dev, o.path, o.scan_id::text AS scan_id,
+                o.state, o.uncertain, o.revision <> a.revision AS changed, a.withdrawn IS NOT NULL AS withdrawn
            FROM nv_asset_advisories o JOIN nv_advisories a USING (advisory_id)
           WHERE o.asset_id = $1::uuid AND o.ended_at IS NULL",
     )
@@ -687,11 +784,10 @@ async fn open(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Open>, sqlx
         Ok(Open {
             id: row.try_get("id")?,
             advisory: row.try_get("advisory_id")?,
-            ecosystem: row.try_get("ecosystem")?,
-            name: row.try_get("name")?,
-            version: row.try_get("version")?,
+            of: Stated::of(row)?,
             state: row.try_get("state")?,
             uncertain: row.try_get("uncertain")?,
+            changed: row.try_get("changed")?,
             withdrawn: row.try_get("withdrawn")?,
         })
     })
@@ -717,8 +813,9 @@ async fn write(
     if !kept.is_empty() {
         sqlx::query(
             "UPDATE nv_asset_advisories o
-                SET revision = k.revision, source = k.source, direct = k.direct, dev = k.dev, path = k.path, fixed = k.fixed, scan_id = $2::uuid
-               FROM jsonb_to_recordset($1::jsonb) AS k(id uuid, revision text, source text, direct boolean, dev boolean, path text, fixed text)
+                SET revision = k.revision, source = k.source, direct = k.direct, dev = k.dev, path = k.path, fixed = k.fixed,
+                    scan_id = COALESCE(k.scan_id, $2::uuid)
+               FROM jsonb_to_recordset($1::jsonb) AS k(id uuid, revision text, source text, direct boolean, dev boolean, path text, fixed text, scan_id uuid)
               WHERE o.judgement_id = k.id",
         )
         .bind(Value::from(kept).to_string())
@@ -730,10 +827,10 @@ async fn write(
         sqlx::query(
             "INSERT INTO nv_asset_advisories(judgement_id, workspace_id, asset_id, scan_id, advisory_id, revision, ecosystem, name, version, source,
                                              direct, dev, path, state, uncertain, fixed, brought)
-             SELECT gen_random_uuid(), $2::uuid, $3::uuid, $4::uuid, b.advisory_id, b.revision, b.ecosystem, b.name, b.version, b.source,
+             SELECT gen_random_uuid(), $2::uuid, $3::uuid, COALESCE(b.scan_id, $4::uuid), b.advisory_id, b.revision, b.ecosystem, b.name, b.version, b.source,
                     b.direct, b.dev, b.path, b.state, b.uncertain, b.fixed, $5
                FROM jsonb_to_recordset($1::jsonb) AS b(advisory_id text, revision text, ecosystem text, name text, version text, source text,
-                    direct boolean, dev boolean, path text, state text, uncertain text, fixed text)",
+                    direct boolean, dev boolean, path text, state text, uncertain text, fixed text, scan_id uuid)",
         )
         .bind(Value::from(begun).to_string())
         .bind(workspace)
@@ -767,8 +864,10 @@ pub(crate) async fn known_of(
     .transpose()?;
     let judged = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT j.scan_id::text AS scan_id, to_char(j.as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(j.judged_at AT TIME ZONE 'UTC', {TIME}) AS judged_at,
-                j.seq = f.seq AND j.scan_id = $3::uuid AS current, j.whole, j.components, j.found, j.kept
-           FROM nv_asset_advisory_judgements j, nv_advisory_feed f WHERE j.workspace_id = $1::uuid AND j.asset_id = $2::uuid"
+                j.seq = f.seq AND j.scan_id = s.scan_id AS current, j.scan_id = $3::uuid AS of_latest, j.whole, j.components, j.found, j.kept
+           FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f JOIN nv_asset_repositories r ON r.asset_id = j.asset_id
+          CROSS JOIN LATERAL ({LISTED}) s
+          WHERE j.workspace_id = $1::uuid AND j.asset_id = $2::uuid"
     )))
     .bind(workspace)
     .bind(asset)
@@ -842,6 +941,7 @@ fn judgement_of(row: &PgRow) -> Result<Judgement, sqlx::Error> {
         as_of: row.try_get("as_of")?,
         judged_at: row.try_get("judged_at")?,
         current: row.try_get("current")?,
+        of_latest: row.try_get("of_latest")?,
         whole: row.try_get("whole")?,
         components: row.try_get("components")?,
         found: row.try_get("found")?,

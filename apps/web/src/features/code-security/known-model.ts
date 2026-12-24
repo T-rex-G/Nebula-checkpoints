@@ -14,7 +14,7 @@ const UNCERTAIN = Object.freeze(['declared', 'unread'] as const);
 type Uncertain = (typeof UNCERTAIN)[number];
 const BROUGHT = Object.freeze(['inventory', 'advisory'] as const);
 type Brought = (typeof BROUGHT)[number];
-const ENDINGS = Object.freeze(['withdrawn', 'corrected', 'not_declared'] as const);
+const ENDINGS = Object.freeze(['withdrawn', 'corrected', 'restated', 'not_declared', 'not_kept'] as const);
 type Ending = (typeof ENDINGS)[number];
 
 /* The feed: what was last taken of it, and why the file as it is now was not. */
@@ -23,9 +23,10 @@ export interface Feed {
   /* Whether the service still looks at its file. */
   readonly lookedAt: boolean;
 }
-/* What the repository was last judged by. */
+/* What the repository was last judged by: whether that is its latest inventory and the feed as it is now, and whether that inventory is of its latest result. */
 export interface Judgement {
-  readonly asOf: string; readonly judgedAt: string; readonly current: boolean; readonly whole: boolean; readonly components: number; readonly found: number; readonly kept: number;
+  readonly asOf: string; readonly judgedAt: string; readonly current: boolean; readonly ofLatest: boolean; readonly whole: boolean;
+  readonly components: number; readonly found: number; readonly kept: number;
 }
 /* An advisory that names a version the repository states. */
 export interface KnownAdvisory {
@@ -58,9 +59,9 @@ function readFeed(one: unknown): Feed | null | undefined {
 function readJudgement(one: unknown): Judgement | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
-  const { asOf, judgedAt, current, whole, components, found, kept } = one;
-  if (!isText(asOf) || !isText(judgedAt) || !isBool(current) || !isBool(whole) || !isCount(components) || !isCount(found) || !isCount(kept)) return undefined;
-  return { asOf, judgedAt, current, whole, components, found, kept };
+  const { asOf, judgedAt, current, ofLatest, whole, components, found, kept } = one;
+  if (!isText(asOf) || !isText(judgedAt) || !isBool(current) || !isBool(ofLatest) || !isBool(whole) || !isCount(components) || !isCount(found) || !isCount(kept)) return undefined;
+  return { asOf, judgedAt, current, ofLatest, whole, components, found, kept };
 }
 
 function readEnding(one: Record<string, unknown>): KnownAdvisory['ended'] | undefined {
@@ -101,7 +102,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 const PROBLEMS: Readonly<Record<string, string>> = Object.freeze({
   feed_missing: 'its file is not there, or cannot be opened',
-  feed_unreadable: 'its file holds something that is not an advisory, so none of it was taken',
+  feed_unreadable: 'its file is not in the form this service reads, or holds something that is not an advisory, so none of it was taken',
   feed_too_large: 'it holds more than this service keeps',
   feed_ahead: 'it is dated in the future',
   feed_older: 'it is dated no later than the one taken last'
@@ -113,23 +114,34 @@ export function feedProblem(feed: Feed): string | null {
   return `The feed as it is now was not taken: ${why}. ${feed.asOf ? 'What is said here is by the one taken last.' : 'Nothing has been judged by it yet.'}`;
 }
 
-/* How many stand of a repository, those that affect it and those that may. */
-export interface KnownCount { readonly affected: number; readonly possible: number }
+/* How many advisories name a version of a repository for certain, and how many more may: each once, however many versions it names. */
+interface Counts { readonly affected: number; readonly possible: number }
+/* As the service counts them beside the findings, and whether that is by the latest scan and the feed as it is now. */
+export interface KnownCount extends Counts { readonly current: boolean }
 export function readKnownCount(value: unknown): KnownCount | null | undefined {
   if (value === undefined || value === null) return null;
-  return isRecord(value) && isCount(value.affected) && isCount(value.possible) ? { affected: value.affected, possible: value.possible } : undefined;
+  if (!isRecord(value) || !isCount(value.affected) || !isCount(value.possible) || !isBool(value.current)) return undefined;
+  return { affected: value.affected, possible: value.possible, current: value.current };
 }
 /* Said of them in one sentence; null where there is none, which is not said to be clean. */
-export function countText({ affected, possible }: KnownCount): string | null {
+function countsText({ affected, possible }: Counts): string | null {
   if (affected) return `${plural(affected, 'advisory names', 'advisories name')} a version this repository uses${possible ? `, and ${possible} more may` : ''}.`;
   return possible ? `${plural(possible, 'advisory', 'advisories')} may name a version this repository uses; none does for certain.` : null;
 }
+/* The same beside the repository's result, and what it is by where that is not the result shown. */
+export function countText(count: KnownCount): string | null {
+  const said = countsText(count);
+  return said && !count.current ? `${said} That is as it was last judged, and not by its latest scan and the feed as it is now.` : said;
+}
+
+/* Whether a judgement is still to come, which nothing may tell of: one that changes nothing is not recorded. */
+export const isAwaited = (known: Known | null): boolean => Boolean(known?.feed?.lookedAt && known.feed.asOf && !known.judged?.current);
 
 /* What the feed says of the repository in one sentence, and never that nothing is wrong. */
 export function knownVerdict({ feed, judged, found }: Known): string {
   if (!judged) return feed?.asOf ? 'This repository\'s packages have not been judged by the feed yet.' : 'No feed has been taken yet, so nothing has been judged.';
-  const affected = found.filter(one => one.uncertain === null).length;
-  return countText({ affected, possible: found.length - affected }) ?? `No advisory the feed holds names a version of ${plural(judged.components, 'package', 'packages')} listed. A feed says nothing of what it does not hold, so this is not a clean result.`;
+  const affected = new Set(found.filter(one => one.uncertain === null).map(one => one.advisoryId)).size;
+  return countsText({ affected, possible: new Set(found.map(one => one.advisoryId)).size - affected }) ??`No advisory the feed holds names a version of ${plural(judged.components, 'package', 'packages')} listed. A feed says nothing of what it does not hold, so this is not a clean result.`;
 }
 
 /* What the reader must know beside it. */
@@ -137,12 +149,15 @@ export function knownLimits({ feed, judged, found }: Known): readonly string[] {
   return [
     feed && !feed.lookedAt ? 'The service does not read the feed any more, so a change in it, or a newer scan, is not judged.' : null,
     judged && !judged.current && feed?.lookedAt ? 'A newer scan or feed has not been judged yet: that takes seconds, and what is shown is from before.' : null,
+    judged?.current && !judged.ofLatest ? 'The latest scan listed no packages, so what is shown is of the last one that did.' : null,
     judged && !judged.whole ? 'The inventory is not whole, so an advisory may be missing here, and none is said to be over because it was not read.' : null,
-    judged && judged.kept < judged.found ? `${judged.found} were found, and the gravest are kept.` : null,
+    judged && judged.kept < judged.found ? `${judged.found} were found, and the gravest ${judged.kept} are kept.` : null,
     feed?.old ? 'The feed is more than a week old: what was published since is not in it.' : null,
-    found.some(one => !one.stated) ? 'One marked “not read again” was found in an earlier inventory; the latest does not say that it is gone.' : null
+    found.some(one => !one.stated) ? 'One marked “not read again” is known from an earlier inventory; the latest does not say that it is gone.' : null
   ].filter((line): line is string => line !== null);
 }
+/* What is judged at all: said wherever a judgement is, since what is left out is left out of every one. */
+export const JUDGED_WHAT = 'What is judged is each version that a lockfile installs or a manifest requires exactly, and otherwise the release that a declared range starts at. A range that starts nowhere, such as * or <2.0, is not judged.';
 
 const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonly look: Look }>> = Object.freeze({
   critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross' } },
@@ -153,17 +168,17 @@ const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonl
 const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
 export const advisorySeverity = (one: KnownAdvisory): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
 
-const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'installed', pin: 'required exactly', range: 'the lowest its range accepts' });
+const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'installed', pin: 'required exactly', range: 'where its declared range starts' });
 /* Which version, and how it is known: "4.17.20, installed". */
 export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;
 
 const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
-  declared: 'May be affected: only a range is declared, and it accepts an affected version. A lockfile would say which is installed.',
+  declared: 'May be affected: only a range is declared, and it may accept an affected version. Where it ends is not compared here; a lockfile would say which version is installed.',
   unread: 'May be affected: the version, or the advisory\'s own range, is written in a form that is not compared here.'
 });
 export function stateText(one: KnownAdvisory): string {
   if (one.uncertain) return UNSURE[one.uncertain];
-  return one.fixed ? `Affected. Fixed in ${one.fixed}.` : 'Affected. The advisory names no fixed version.';
+  return one.fixed ? `Affected. Fixed in ${one.fixed}.` : 'Affected. No fixed version is known here.';
 }
 
 /* What brought it, and whether the scan's own findings name it too. */
@@ -175,6 +190,11 @@ export function sinceText(one: KnownAdvisory): string {
 const ENDED: Readonly<Record<Ending, string>> = Object.freeze({
   withdrawn: 'the advisory was withdrawn',
   corrected: 'the advisory was corrected, and no longer says so of this version',
-  not_declared: 'a scan that read everything no longer finds this version declared'
+  restated: 'the repository states this version another way now: a lockfile came where only a range was, or went',
+  not_declared: 'a scan that read everything no longer finds this version declared',
+  not_kept: 'more was found than is kept, and this is not among the gravest'
 });
 export const endedText = (one: KnownAdvisory): string => (one.ended ? ENDED[one.ended.why] : '');
+/* The most the service tells of what ended (MAX_ENDED, advisories.rs). */
+const MOST_ENDED = 100;
+export const endedCount = ({ ended }: Known): string => (ended.length < MOST_ENDED ? String(ended.length) : `the latest ${ended.length}`);

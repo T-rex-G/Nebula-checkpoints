@@ -359,6 +359,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual(none({ declared: 3 }, { inventoryComplete: true, versions: 0 }), ['dependency_advisories_not_checked'], 'declared ranges never asked');
     assert.deepEqual(none({ declared: 0 }, { inventoryComplete: false, versions: 0 }), ['dependency_advisories_not_checked'], 'an inventory not read whole');
     assert.deepEqual(none(undefined, { inventoryComplete: true, versions: 0 }), ['dependency_advisories_not_checked'], 'an audit that does not say');
+    /* A complete scan says apart whether it inventoried every manifest: one past the traced set is read for the rules alone. */
+    const inventoried = advisories => coverageOf({ coverage: { ...whole, ...(advisories && { advisories }) } }, {});
+    assert.deepEqual([{ inventoryComplete: true }, { inventoryComplete: false }, {}, null].map(one => {
+      const { complete, inventoryComplete } = inventoried(one);
+      return [complete, inventoryComplete];
+    }), [[true, true], [true, false], [true, false], [true, undefined]]);
   }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');

@@ -18,7 +18,7 @@ pub const SCHEMA: &str = "057_advisory_feed";
 /// Every migration up to [`SCHEMA`], in order: the SHA-256 of their
 /// `id:checksum` lines, a checksum being the SHA-256 the runner records.
 /// `tests/scan_races.rs` works it out from `db/migrations` again.
-pub const SCHEMA_DIGEST: &str = "1de243f167adf80415f73680db89df773fde68fb6839ea08440c69c709f037b9";
+pub const SCHEMA_DIGEST: &str = "d3c7fae8dc3cff962fdd58969bcd5d57f5f9efe7762b29136ba529fcc4b2eac0";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `migrations.ts`).

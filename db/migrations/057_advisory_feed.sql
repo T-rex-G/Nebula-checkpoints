@@ -54,9 +54,10 @@ CREATE TABLE nv_advisory_packages (
 CREATE INDEX nv_advisory_packages_advisory_idx ON nv_advisory_packages(advisory_id);
 
 -- 3. What each repository was last judged by: which scan's inventory, and which
--- state of the feed. `whole` is whether that inventory is everything the repository
--- declares, as far as its scan can say; where it is not, nothing found says
--- nothing. `found` counts what names it, `kept` how many of those are rows below.
+-- state of the feed. `whole` is whether every manifest and lockfile of the
+-- repository is in that inventory, as its scan says; where not, what it leaves
+-- out is judged on as it was last known. `found` counts what names it, `kept` how
+-- many of those are rows below: the gravest.
 CREATE TABLE nv_asset_advisory_judgements (
   asset_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
@@ -80,7 +81,10 @@ CREATE TABLE nv_asset_advisory_judgements (
 -- `brought` is what changed when it was first judged so: a scan brought another
 -- inventory, or only the advisories changed and the code did not. A judgement
 -- that changes ends one row and begins another, so what was thought when stays
--- readable.
+-- readable. Why it ended: the advisory was `withdrawn`, or `corrected` and says
+-- so no longer; the repository has it another way (`restated`: installed now
+-- where a range was declared, or the reverse), or no longer (`not_declared`); or
+-- more was found than is kept, and graver (`not_kept`).
 CREATE TABLE nv_asset_advisories (
   judgement_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
@@ -98,11 +102,11 @@ CREATE TABLE nv_asset_advisories (
   uncertain text CHECK (uncertain IN ('declared', 'unread')),
   fixed text CHECK (length(fixed) BETWEEN 1 AND 128),
   brought text NOT NULL CHECK (brought IN ('inventory', 'advisory')),
-  -- The scan whose inventory it was last judged in.
+  -- The scan whose inventory last listed that version.
   scan_id uuid NOT NULL,
   since timestamptz NOT NULL DEFAULT clock_timestamp(),
   ended_at timestamptz,
-  ended_reason text CHECK (ended_reason IN ('withdrawn', 'corrected', 'not_declared')),
+  ended_reason text CHECK (ended_reason IN ('withdrawn', 'corrected', 'restated', 'not_declared', 'not_kept')),
   CHECK ((state = 'possible') = (uncertain IS NOT NULL)),
   CHECK ((ended_at IS NULL) = (ended_reason IS NULL)),
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE,

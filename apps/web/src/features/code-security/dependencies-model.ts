@@ -48,6 +48,8 @@ export interface Dependencies {
 }
 
 const BASE = '/api/code-security/v1/assets';
+/* The page with this repository first, whatever its place: it shows only so many. */
+export const dependenciesOf = (assetId: string): string => `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`;
 export const dependenciesPath = (assetId: string): string => `${BASE}/${encodeURIComponent(assetId)}/dependencies`;
 export const sbomPath = (assetId: string): string => `${dependenciesPath(assetId)}/sbom`;
 export const consentPath = (assetId: string): string => `${dependenciesPath(assetId)}/consent`;

@@ -1269,17 +1269,37 @@ test('a repository is scanned on its own only once its owner asks, and what a pu
   /* A read that fails takes nothing from what is shown, is said, and is tried again on its own. */
   silent = true;
   await page.clock.fastForward(15_000);
-  const failed = page.getByRole('alert').filter({ hasText: 'What is shown of automatic scans is from the read before.' });
+  const failed = page.getByRole('alert').filter({ hasText: 'What is shown of automatic scans is what the service last said.' });
   await expect(failed).toBeVisible();
   await expect(own).toContainText('Scanned when main moves, and every day');
   silent = false;
   await page.clock.fastForward(15_000);
   await expect(failed).toHaveCount(0);
+  /* One that ends and one that begins between two reads are both said. */
+  store.push(assetId);
+  await page.clock.fastForward(15_000);
+  await expect(page.locator('.ws-notice')).toHaveText(/at b2d4f6a\w*, after a push: queued\./);
+  store.end(assetId);
+  store.push(assetId);
+  await page.clock.fastForward(15_000);
+  await expect(page.locator('.ws-notice')).toHaveText(/at b2d4f6a\w*, after a push: finished\. .+ at c4e6a8b\w*, after a push: queued\./);
+  /* Turned off elsewhere, a pause is refused; the page says why and reads again how things stand. */
+  refusal = { status: 409, body: { code: 'WATCH_NOT_ON', error: 'This repository\'s automatic scans are off or have ended. Turn them on first.' } };
+  const reads = asked;
+  await own.getByRole('button', { name: 'Pause' }).click();
+  await expect(own.getByRole('alert')).toContainText('off or have ended');
+  await expect.poll(() => asked).toBe(reads + 1);
+  refusal = null;
   /* Paused and resumed by keyboard, focus staying on the button; turned off, its button goes and focus goes to the heading. */
   await own.getByRole('button', { name: 'Pause' }).focus();
   await page.keyboard.press('Enter');
   await expect(own.getByRole('button', { name: 'Resume' })).toBeFocused();
   await expect(own).toContainText('Paused: nothing is scanned on its own until you resume it.');
+  /* The scan under way goes on through the pause, and its end is said. */
+  store.end(assetId);
+  await page.clock.fastForward(15_000);
+  await expect(page.locator('.ws-notice')).toHaveText(/at c4e6a8b\w*, after a push: finished\./);
+  await expect(listed.first()).toContainText('Finished');
   await page.keyboard.press('Enter');
   await expect(own.getByRole('button', { name: 'Pause' })).toBeFocused();
   await own.getByRole('button', { name: 'Turn off' }).click();

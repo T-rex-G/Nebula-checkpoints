@@ -39,8 +39,12 @@ CREATE TABLE nv_asset_watches (
   -- Where the branch was at the last look that was answered. The repository's own
   -- head_sha moves whenever anyone asks, so it cannot say what a look found moved.
   seen_sha text CHECK (seen_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'),
-  -- When a look that failed last had the connection verified: once a day at most.
+  -- When GitHub last answered a look that failed about the connection itself: it
+  -- is asked that once a day at most.
   verified_at timestamptz,
+  -- Since when it has waited for the files its connection's scans may read in an
+  -- hour, and for nothing else: who has waited longest is not passed for ever.
+  files_wait_since timestamptz,
   last_scheduled_at timestamptz,
   last_delivery_at timestamptz,
   UNIQUE (watch_id, workspace_id, asset_id),

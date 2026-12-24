@@ -1015,16 +1015,25 @@ impl AssetStore {
                 // Locked, so a disconnect or an event waits for this record or
                 // lands first; either way the revision says whether what GitHub
                 // answered is still about the connection as it now stands.
-                let current: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT workspace_id::text, revision FROM nv_asset_connections
+                let current: Option<(String, i64, String, String)> = sqlx::query_as(
+                    "SELECT workspace_id::text, revision, state, reason FROM nv_asset_connections
                       WHERE connection_id = $1::uuid AND state <> 'revoked' FOR UPDATE",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *c)
                 .await?;
-                let Some((workspace, revision)) = current else {
+                let Some((workspace, revision, state, reason)) = current else {
                     return Ok(Err(Refused::Unknown));
                 };
+                // A look at each of an installation's repositories learns that it is
+                // still held as it is held already: that is written down once.
+                if who.is_none()
+                    && seen.source == "admission"
+                    && seen.state != ConnectionState::Verified
+                    && (state.as_str(), reason.as_str()) == (seen.state.as_str(), seen.reason)
+                {
+                    return Ok(Ok(Ok(())));
+                }
                 if revision != expected_revision {
                     audit(
                         c,
@@ -1323,10 +1332,12 @@ impl AssetStore {
             Box::pin(async move {
                 let workspace: Option<String> = sqlx::query_scalar(
                     "UPDATE nv_asset_connections SET state = 'stale', reason = $2, epoch = epoch + 1, revision = revision + 1, updated_at = now()
-                      WHERE connection_id = $1::uuid AND state <> 'revoked' RETURNING workspace_id::text",
+                      WHERE connection_id = $1::uuid AND state <> 'revoked' AND ($3 OR state <> 'stale' OR reason <> $2) RETURNING workspace_id::text",
                 )
                 .bind(&id)
                 .bind(reason)
+                // Asked for by nobody, a fence that stands is not written down again.
+                .bind(who.is_some())
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(workspace) = workspace else {

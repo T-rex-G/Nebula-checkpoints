@@ -367,7 +367,7 @@ const RELATIONSHIPS = {
  * scan it brought, queued or, with `state`, already ended; `end` ends the one under way. Null for an address that is
  * not one of these, or a scan no push brought.
  */
-const PUSHED = ['e5a7c9b1d3f5e7a9c1b3d5f7e9a1c3b5d7f9e1a3', 'a1c3e5f7b9d1a3c5e7f9b1d3a5c7e9f1b3d5a7c9'];
+const PUSHED = ['e5a7c9b1d3f5e7a9c1b3d5f7e9a1c3b5d7f9e1a3', 'a1c3e5f7b9d1a3c5e7f9b1d3a5c7e9f1b3d5a7c9', 'b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0', 'c4e6a8b0d2f4c6e8a0b2d4f6c8e0a2b4d6f8c0e2'];
 function watchStore() {
   const held = new Map();
   /* The scans pushes brought to each repository, the latest first. */

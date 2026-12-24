@@ -201,7 +201,7 @@ impl Assets {
     }
 
     /// Whether this deployment looks at what is followed: the operator lets it,
-    /// and there are workers to read what a look finds.
+    /// and it takes scan workers at all. Whether one runs is the queue's to say.
     pub(crate) fn makes_looks(&self) -> bool {
         self.automatic && self.worker_digest.is_some()
     }

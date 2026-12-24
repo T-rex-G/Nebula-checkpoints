@@ -62,10 +62,12 @@ function BranchEvents({ assetId, asOf, send, onOpen }: {
 
 type Action = 'save' | 'pause' | 'end';
 
-export function RepositoryWatch({ assetId, fullName, standing, send, onChanged, onOpen }: {
+export function RepositoryWatch({ assetId, fullName, standing, send, onChanged, onRefused, onOpen }: {
   readonly assetId: string; readonly fullName: string; readonly standing: Watches; readonly send: Send;
   /* What to say, and how everything now stands where the answer says it. */
-  readonly onChanged: (said: string, now: Watches | null) => void; readonly onOpen: (scanId: string) => void;
+  readonly onChanged: (said: string, now: Watches | null) => void;
+  /* Not done, or not known to be: what is shown may be from before what refused it. */
+  readonly onRefused: () => void; readonly onOpen: (scanId: string) => void;
 }): ReactElement {
   const watch = standing.watches.find(one => one.assetId === assetId) ?? null;
   const live = watch && watch.state !== 'ended' ? watch : null;
@@ -79,14 +81,19 @@ export function RepositoryWatch({ assetId, fullName, standing, send, onChanged, 
   const heading = useRef<HTMLHeadingElement>(null);
   const act = async (what: Action, method: 'POST' | 'DELETE', change?: WatchChange): Promise<void> => {
     if (busy) return;
+    const sent = edit;
     setBusy(what);
     setError(null);
     const answer = await send(method, watchPath(assetId), change);
     setBusy(null);
-    if (!answer) { setError(NO_ANSWER); return; }
-    if (!succeeded(answer)) { setError(failureText(answer)); return; }
+    if (!answer || !succeeded(answer)) {
+      setError(answer ? failureText(answer) : NO_ANSWER);
+      onRefused();
+      return;
+    }
     if (what === 'end') heading.current?.focus();
-    if (what === 'save') setEdit({});
+    /* What was chosen while the answer was out is not part of what was saved, and stays chosen. */
+    if (what === 'save') setEdit(now => (now === sent ? {} : now));
     /* Shown from the answer itself: a button read again only later could be pressed for what it no longer does. */
     const now = readWatches(answer.body);
     const one = now?.watches.find(each => each.assetId === assetId) ?? null;

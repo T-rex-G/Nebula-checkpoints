@@ -55,8 +55,9 @@ const LEFT_MICROS: i64 = 3_600 * 1_000_000;
 /// The most parts of what is past its time that are let go of in one go.
 const TIDY_PARTS: usize = 20;
 
-/// The operator's setting `NV_AUTOMATIC_SCANS`: `0` stops every automatic scan
-/// of the deployment, whatever its owners approved, and keeps their approvals.
+/// The operator's setting `NV_AUTOMATIC_SCANS`: `0` has the deployment look at
+/// nothing and queue no automatic scan, whatever its owners approved, and keeps
+/// their approvals. One already queued or running goes on, as after a pause.
 ///
 /// # Errors
 ///
@@ -191,10 +192,12 @@ async fn look(assets: &Assets, due: &Due) {
 /// Where the branch is, and the authority it was asked under. The connection is
 /// verified again first, once and for no one, when its proof is over or nearly,
 /// or when GitHub answers as if the repository were gone, moved or closed to
-/// the app: that reads its name by its id, and ends what GitHub took away. The
-/// second is asked when looks begin to fail and once a day while they go on
-/// (`may_verify`): a branch that stays unreadable is no reason to list a whole
-/// installation at every look. `verified` says that it was, whatever comes next.
+/// the app: that reads its name by its id, and ends what GitHub took away. It is
+/// asked when looks begin to fail, and once a day while they go on
+/// (`may_verify`): a branch that stays unreadable, or an installation that stays
+/// suspended, is no reason to read a whole installation at every look.
+/// `verified` says that GitHub answered it, whatever comes next; a question it
+/// did not answer is asked again with the next look.
 async fn ask(
     assets: &Assets,
     look: &Look,
@@ -218,7 +221,7 @@ async fn ask(
             Some(&found),
         );
         let reason = match allowed {
-            Ok(()) if *verified || !ends_soon(&found.grant) => {
+            Ok(()) if *verified || !look.may_verify || !ends_soon(&found.grant) => {
                 match pin_head(assets, &look.workspace_id, &found).await {
                     Ok((branch, pin)) => return Ok((found, branch, pin)),
                     Err(
@@ -231,7 +234,7 @@ async fn ask(
                 }
             }
             Ok(()) => "proof_stale",
-            Err(reason @ ("proof_stale" | "fenced")) => reason,
+            Err(reason @ ("proof_stale" | "fenced")) if look.may_verify => reason,
             Err(reason) => return Err(reason),
         };
         if *verified {
@@ -246,15 +249,32 @@ async fn ask(
             Ok(Err(refusal)) => return Err(refusal.reason()),
             Err(_) => return Err("store_unavailable"),
         };
-        let recorded = verify_by_system(assets, &connection, "admission", correlation)
-            .await
-            .map_err(ProviderFailure::code)?;
-        if !recorded {
-            return Err(Refused::Changed.reason());
+        match verify_by_system(assets, &connection, "admission", correlation).await {
+            Ok(true) => *verified = true,
+            Ok(false) => return Err(Refused::Changed.reason()),
+            // The installation is gone, or closed to the app, and no event told: fenced
+            // as an owner's own verification fences it. Not for a refusal of the app's
+            // credential, which says nothing of any one installation.
+            Err(ProviderFailure::NotFound | ProviderFailure::Forbidden) => {
+                *verified = true;
+                let fenced = assets
+                    .store
+                    .fence(None, &connection, UNREACHABLE, correlation)
+                    .await;
+                return Err(match fenced {
+                    // Or fenced so already, by a look at another of its repositories.
+                    Ok(Ok(()) | Err(Refused::Unknown)) => UNREACHABLE,
+                    Ok(Err(refusal)) => refusal.reason(),
+                    Err(_) => "store_unavailable",
+                });
+            }
+            Err(error) => return Err(error.code()),
         }
-        *verified = true;
     }
 }
+
+/// Why a connection is fenced whose installation the app cannot reach.
+const UNREACHABLE: &str = "installation_unreachable";
 
 /// Whether a scan queued on this authority now could outlast it.
 fn ends_soon(grant: &GrantRow) -> bool {

@@ -447,13 +447,12 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   const watches = useLoaded(send, repositories.length ? WATCHES_PATH : null, scansAgain + watchesAgain, readWatches, 'Whether this repository is scanned on its own could not be read.', true);
   const watchesRead = watches.loaded.kind === 'ready' ? watches.loaded.value : null;
   const watch = watchesRead?.watches.find(one => one.assetId === chosen) ?? null;
-  const watchState = watch?.state ?? null;
+  const watchPoll = nextWatchPoll({ watch, failed: watches.failed !== null, visible, asking: watches.asking });
   useEffect(() => {
-    const wait = nextWatchPoll({ state: watchState, visible, asking: watches.asking });
-    if (wait === null) return undefined;
-    const timer = window.setTimeout(() => setWatchesAgain(n => n + 1), wait);
+    if (watchPoll === null) return undefined;
+    const timer = window.setTimeout(() => setWatchesAgain(n => n + 1), watchPoll);
     return () => window.clearTimeout(timer);
-  }, [watchState, visible, watches.asking]);
+  }, [watchPoll]);
 
   /* The service has looked, or a scan began or ended, with nobody here asking: the list is read again. A whole scan can pass between two reads, so one in progress is not the only sign. */
   const stirred = useRef<{ readonly assetId: string | null; readonly mark: string } | null>(null);
@@ -464,7 +463,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     stirred.current = { assetId: chosen, mark };
     if (before && before.assetId === chosen && before.mark !== mark) setScansAgain(n => n + 1);
   }, [chosen, mark]);
-  /* A scan the service made on its own since the list was last read is said, wherever it now stands; and said again once it has ended, unless it is the one open, whose end is said above. */
+  /* Each scan the service made on its own since the list was last read is said, wherever it now stands; and said again once it has ended, unless it is the one open, whose end is said above. */
   const known = useRef<{ readonly assetId: string | null; readonly states: ReadonlyMap<string, ScanState> } | null>(null);
   const listed = scans.loaded.kind === 'ready' ? scans.loaded.value : null;
   useEffect(() => {
@@ -472,12 +471,13 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const before = known.current;
     known.current = { assetId: chosen, states: new Map(listed.map(one => [one.scanId, one.state])) };
     if (!before || before.assetId !== chosen) return;
-    const news = listed.find(one => {
+    const news = listed.filter(one => {
       const then = before.states.get(one.scanId);
       return triggerText(one.trigger) && (then === undefined || (isActive(then) && !isActive(one.state) && one.scanId !== was.current?.id));
     });
-    /* With its commit: a notice of the same words as the one before is not said again. */
-    if (news) say(`An automatic scan of ${news.fullName}${news.commit ? ` at ${shortCommit(news.commit)}` : ''}, ${triggerText(news.trigger)}: ${stateLabel(news.state).toLowerCase()}.`);
+    /* The earliest first, each with its commit: a notice of the same words as the one before is not said again. */
+    const said = news.reverse().map(one => `An automatic scan of ${one.fullName}${one.commit ? ` at ${shortCommit(one.commit)}` : ''}, ${triggerText(one.trigger)}: ${stateLabel(one.state).toLowerCase()}.`);
+    if (said.length) say(said.join(' '));
   }, [chosen, listed]);
 
   const start = async (): Promise<void> => {
@@ -551,11 +551,11 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       {watches.loaded.kind === 'failed' ? <Failed said={watches.loaded.said} retry={() => setWatchesAgain(n => n + 1)} /> : null}
-      {watches.failed ? <Callout tone="serious" alert><p className="ws-text">{watches.failed} What is shown of automatic scans is from the read before. It is asked again while this page is open.</p></Callout> : null}
+      {watches.failed ? <Callout tone="serious" alert><p className="ws-text">{watches.failed} What is shown of automatic scans is what the service last said. It is asked again every fifteen seconds.</p></Callout> : null}
       {watchesRead && chosen ? (
         <RepositoryWatch key={chosen} assetId={chosen} fullName={chosenName} standing={watchesRead} send={send}
           onOpen={scanId => { wanted.current = scanId; setOpen(scanId); setDetailAgain(n => n + 1); }}
-          onChanged={(text, now) => { say(text); if (now) watches.put(now); setWatchesAgain(n => n + 1); }} />
+          onChanged={(text, now) => { say(text); if (now) watches.put(now); setWatchesAgain(n => n + 1); }} onRefused={() => setWatchesAgain(n => n + 1)} />
       ) : null}
       <section className="ws-block" aria-labelledby="wsScansTitle">
         <div className="ws-block-head">

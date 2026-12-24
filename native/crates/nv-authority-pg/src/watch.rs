@@ -52,7 +52,8 @@ const ITS_OWN: [&str; 3] = ["budget_exceeded", "engine_error", "publication_inva
 /// a request to GitHub, which allows an installation 5,000 an hour at least, so
 /// half is left to what people ask for. What a scan will read is not known
 /// before it has: it is taken to be what the repository's last one did. One
-/// repository larger than all of it is read when nothing else was in that hour.
+/// repository larger than all of it is read when nothing else was in that hour,
+/// which it is given by holding back the others once it has waited an hour.
 const FILES_PER_HOUR: i64 = 2_500;
 /// What a scan is taken to read of a repository that none has read yet.
 const FILES_UNKNOWN: i64 = 500;
@@ -68,6 +69,8 @@ const CATCH_UP_SECONDS: i64 = 3_600;
 const EVENT_DAYS: i32 = 90;
 /// The most files of dropped listings one call lets go of.
 const FILES_AT_ONCE: u64 = 5_000;
+/// The most events one call lets go of.
+const EVENTS_AT_ONCE: u64 = 500;
 /// The most listings one call begins to drop, and the most approvals it ends.
 const AT_ONCE: u64 = 20;
 /// The most events one read of a repository's gives, the latest first.
@@ -354,16 +357,22 @@ fn backoff(failures: i32) -> i64 {
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
 /// When there is room for one more automatic scan of the repository, if not
-/// now: past the workspace's, the repository's or its connection's bound. Of the
-/// files, what a scan that is queued or running may still read counts too, or
-/// several asked for at once would each find that nothing has been read.
-const ROOM: &str = "WITH read AS (
+/// now: past the workspace's, the repository's or its connection's bound, and
+/// whether the last alone keeps it. Of the files, what a scan that is queued or
+/// running may still read counts too, or several asked for at once would each
+/// find that nothing has been read. One that has waited an hour for them holds
+/// back those that have waited less, or small ones that fit would pass a large
+/// one for ever.
+const ROOM: &str = "WITH mine AS (
+     SELECT r.connection_id, w.files_wait_since
+       FROM nv_asset_repositories r LEFT JOIN nv_asset_watches w ON w.asset_id = r.asset_id AND w.ended_at IS NULL
+      WHERE r.asset_id = $2::uuid AND r.workspace_id = $1::uuid
+   ), read AS (
      SELECT s.asset_id, s.state IN ('queued', 'running') AS live, s.files_served
-       FROM nv_asset_repositories mine
+       FROM mine
        JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id
        JOIN nv_code_scans s ON s.asset_id = r.asset_id AND s.trigger <> 'person' AND s.requested_at > clock_timestamp() - interval '1 day'
-      WHERE mine.asset_id = $2::uuid AND mine.workspace_id = $1::uuid
-        AND (s.state IN ('queued', 'running') OR s.claimed_at > clock_timestamp() - interval '1 hour')
+      WHERE s.state IN ('queued', 'running') OR s.claimed_at > clock_timestamp() - interval '1 hour'
    ), expected AS (
      SELECT a.asset_id, COALESCE((SELECT n.files_served FROM nv_code_scans n WHERE n.asset_id = a.asset_id AND n.state = 'succeeded'
                                    ORDER BY n.finished_at DESC LIMIT 1), $8) AS likely
@@ -372,26 +381,31 @@ const ROOM: &str = "WITH read AS (
      SELECT COALESCE(sum(CASE WHEN read.live THEN GREATEST(read.files_served, e.likely) ELSE read.files_served END), 0) AS charged,
             COALESCE(bool_or(read.live), false) AS live
        FROM read LEFT JOIN expected e ON e.asset_id = read.asset_id
-   )
-   SELECT (extract(epoch FROM GREATEST(
+   ), bounds AS (SELECT k.at, GREATEST(
      CASE WHEN (SELECT count(*) FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.state IN ('queued', 'running') AND s.trigger <> 'person') >= $3
             OR (SELECT count(*) FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.state IN ('queued', 'running')) >= $4
           THEN k.at + interval '1 minute' END,
      (SELECT max(s.requested_at) + $5::int8 * interval '1 second' FROM nv_code_scans s WHERE s.asset_id = $2::uuid AND s.trigger <> 'person'),
      (SELECT s.requested_at + interval '1 day' FROM nv_code_scans s
        WHERE s.asset_id = $2::uuid AND s.trigger <> 'person' AND s.requested_at > k.at - interval '1 day'
-       ORDER BY s.requested_at DESC OFFSET $6 - 1 LIMIT 1),
+       ORDER BY s.requested_at DESC OFFSET $6 - 1 LIMIT 1)) AS others,
      CASE WHEN files.charged > 0 AND files.charged + (SELECT likely FROM expected WHERE asset_id = $2::uuid) > $7
-          THEN k.at + CASE WHEN files.live THEN interval '1 minute' ELSE interval '10 minutes' END END)) * 1000000)::int8 AS until,
-     (extract(epoch FROM k.at) * 1000000)::int8 AS now
-   FROM (SELECT clock_timestamp() AS at) k, files";
+            OR EXISTS (SELECT 1 FROM mine JOIN nv_asset_repositories r ON r.connection_id = mine.connection_id JOIN nv_asset_watches o ON o.asset_id = r.asset_id
+                        WHERE o.asset_id <> $2::uuid AND o.ended_at IS NULL AND o.paused_at IS NULL AND o.expires_at > k.at
+                          AND o.files_wait_since < k.at - interval '1 hour' AND o.files_wait_since < COALESCE(mine.files_wait_since, k.at))
+          THEN k.at + CASE WHEN files.live THEN interval '1 minute' ELSE interval '10 minutes' END END AS files
+   FROM (SELECT clock_timestamp() AS at) k, files)
+   SELECT (extract(epoch FROM GREATEST(others, files)) * 1000000)::int8 AS until, (extract(epoch FROM at) * 1000000)::int8 AS now,
+          files IS NOT NULL AND COALESCE(others <= at, true) AS for_files
+     FROM bounds";
 
-/// The instant [`ROOM`] gives, when it is still to come.
+/// The instant [`ROOM`] gives, when it is still to come, and whether it is the
+/// connection's files alone that are waited for.
 async fn full_until(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: &str,
-) -> Result<Option<Instant>, sqlx::Error> {
+) -> Result<Option<(Instant, bool)>, sqlx::Error> {
     let row = sqlx::query(ROOM)
         .bind(workspace)
         .bind(asset)
@@ -403,8 +417,24 @@ async fn full_until(
         .bind(FILES_UNKNOWN)
         .fetch_one(&mut *c)
         .await?;
-    let now: i64 = row.try_get("now")?;
-    Ok(micros_of(&row, "until")?.filter(|until| until.micros() > now))
+    let (now, for_files): (i64, bool) = (row.try_get("now")?, row.try_get("for_files")?);
+    let until = micros_of(&row, "until")?.filter(|until| until.micros() > now);
+    Ok(until.map(|until| (until, for_files)))
+}
+
+/// Whether the schedule of the watch `w` is owed a scan: its last did not read
+/// its commit, for no reason of the commit's, and none has since. It is made
+/// again so many times a day.
+fn owed() -> String {
+    format!(
+        "(w.every_hours IS NOT NULL
+          AND COALESCE((SELECT s.state IN ('failed', 'fenced') AND s.reason NOT IN ('{}')
+                               AND NOT EXISTS (SELECT 1 FROM nv_code_scans n WHERE n.asset_id = s.asset_id AND n.state = 'succeeded' AND n.requested_at > s.requested_at)
+                          FROM nv_code_scans s WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule' ORDER BY s.requested_at DESC LIMIT 1), false)
+          AND (SELECT count(*) FROM nv_code_scans s WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule'
+                  AND s.requested_at > clock_timestamp() - interval '1 day') < {TRIES_PER_COMMIT})",
+        ITS_OWN.join("', '")
+    )
 }
 
 /// Settles what a watch has pending: all of it, or what was received by `until`.
@@ -579,7 +609,7 @@ async fn rest(c: &mut sqlx::PgConnection, watch: &str, next: &Next<'_>) -> Resul
                 not_before = k.at + $3::int8 * interval '1 second',
                 last_scheduled_at = CASE WHEN $5 THEN k.at ELSE w.last_scheduled_at END,
                 next_look_at = GREATEST(k.at + $3::int8 * interval '1 second', LEAST(
-                  CASE WHEN $4 OR EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') THEN k.at END,
+                  CASE WHEN $4 OR w.on_push AND EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') THEN k.at END,
                   -- A tenth either way, so that what was approved together is not asked together for ever.
                   CASE WHEN w.on_push OR $5 THEN k.at + $6::int8 * (0.9 + 0.2 * k.r) * interval '1 second' END,
                   CASE WHEN w.every_hours IS NOT NULL
@@ -902,13 +932,16 @@ impl AssetStore {
                 if row.try_get::<bool, _>("paused")? == paused {
                     return Ok(Ok(()));
                 }
-                // A look under way settles nothing from here on, and is not charged for it.
+                // A look under way settles nothing from here on, and is not charged for
+                // it: what it was to wait out is as if it had not begun.
                 sqlx::query(
-                    "UPDATE nv_asset_watches
-                        SET paused_at = CASE WHEN $2 THEN clock_timestamp() END, look_digest = NULL, look_until = NULL,
-                            failures = GREATEST(failures - CASE WHEN look_digest IS NULL THEN 0 ELSE 1 END, 0),
-                            next_look_at = GREATEST(clock_timestamp(), not_before, last_look_at + $3::int8 * interval '1 second')
-                      WHERE watch_id = $1::uuid",
+                    "UPDATE nv_asset_watches w
+                        SET paused_at = CASE WHEN $2 THEN clock_timestamp() END, look_digest = NULL, look_until = NULL, files_wait_since = NULL,
+                            failures = GREATEST(w.failures - CASE WHEN w.look_digest IS NULL THEN 0 ELSE 1 END, 0),
+                            not_before = k.wait, next_look_at = GREATEST(clock_timestamp(), k.wait)
+                       FROM (SELECT CASE WHEN look_digest IS NULL THEN not_before ELSE last_look_at + $3::int8 * interval '1 second' END AS wait
+                               FROM nv_asset_watches WHERE watch_id = $1::uuid) k
+                      WHERE w.watch_id = $1::uuid",
                 )
                 .bind(row.try_get::<String, _>("watch_id")?)
                 .bind(paused)
@@ -982,10 +1015,14 @@ impl AssetStore {
                             to_char(CASE WHEN w.ended_at IS NULL AND w.expires_at <= now() THEN w.expires_at ELSE w.ended_at END AT TIME ZONE 'UTC', {TIME}) AS ended_text,
                             to_char(w.approved_at AT TIME ZONE 'UTC', {TIME}) AS approved_text,
                             to_char(w.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
-                            to_char(w.settled_at AT TIME ZONE 'UTC', {TIME}) AS looked_text, w.last_outcome,
-                            w.failures - CASE WHEN w.look_digest IS NULL THEN 0 ELSE 1 END AS failures,
-                            to_char(CASE WHEN w.ended_at IS NULL AND w.expires_at > now() AND w.paused_at IS NULL AND live.scan_id IS NULL
-                                         THEN w.next_look_at END AT TIME ZONE 'UTC', {TIME}) AS next_text,
+                            -- One still held after its time was lost with its plane; one under way has said nothing yet.
+                            to_char(CASE WHEN w.look_until <= now() THEN w.look_until ELSE w.settled_at END AT TIME ZONE 'UTC', {TIME}) AS looked_text,
+                            CASE WHEN w.look_until <= now() THEN 'look_lost' ELSE w.last_outcome END AS last_outcome,
+                            w.failures - CASE WHEN w.look_until > now() THEN 1 ELSE 0 END AS failures,
+                            -- On a schedule alone, the hour after a scan only asks whether it is owed again.
+                            to_char(CASE WHEN w.ended_at IS NOT NULL OR w.expires_at <= now() OR w.paused_at IS NOT NULL OR live.scan_id IS NOT NULL THEN NULL
+                                         WHEN w.on_push OR w.last_scheduled_at IS NULL OR {owed} THEN w.next_look_at
+                                         ELSE GREATEST(w.next_look_at, w.last_scheduled_at + w.every_hours * interval '1 hour') END AT TIME ZONE 'UTC', {TIME}) AS next_text,
                             to_char(w.last_delivery_at AT TIME ZONE 'UTC', {TIME}) AS delivered_text,
                             (SELECT count(*) FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') AS pending,
                             live.scan_id::text AS live_scan
@@ -993,7 +1030,8 @@ impl AssetStore {
                               ORDER BY asset_id, ended_at IS NULL DESC, approved_at DESC) w
                        JOIN nv_asset_repositories r ON r.asset_id = w.asset_id AND r.workspace_id = w.workspace_id
                        LEFT JOIN nv_code_scans live ON live.asset_id = w.asset_id AND live.state IN ('queued', 'running')
-                      ORDER BY r.full_name, w.asset_id"
+                      ORDER BY r.full_name, w.asset_id",
+                    owed = owed()
                 )))
                 .bind(&w)
                 .fetch_all(&mut *c)
@@ -1150,9 +1188,11 @@ impl AssetStore {
     }
 
     /// At most `limit` repositories whose branch is to be looked at now, one
-    /// for each workspace that has no look under way, the longest unseen
-    /// first. A repository whose scan is queued or running waits for it. A
-    /// suggestion, read under no lock: [`Self::begin_look`] decides.
+    /// for each workspace that has no look under way, the one due longest
+    /// first: what is put off goes behind what waits already, so nobody's
+    /// waiting keeps another from being looked at. A repository whose scan is
+    /// queued or running waits for it. A suggestion, read under no lock:
+    /// [`Self::begin_look`] decides.
     ///
     /// # Errors
     ///
@@ -1162,13 +1202,13 @@ impl AssetStore {
             Box::pin(async move {
                 let rows = sqlx::query(
                     "SELECT d.watch_id::text, d.workspace_id::text, d.asset_id::text FROM (
-                       SELECT DISTINCT ON (w.workspace_id) w.watch_id, w.workspace_id, w.asset_id, w.last_look_at, w.next_look_at
+                       SELECT DISTINCT ON (w.workspace_id) w.watch_id, w.workspace_id, w.asset_id, w.next_look_at
                          FROM nv_asset_watches w
                         WHERE w.ended_at IS NULL AND w.paused_at IS NULL AND w.next_look_at <= now()
                           AND NOT EXISTS (SELECT 1 FROM nv_asset_watches o WHERE o.workspace_id = w.workspace_id AND o.look_until > now())
                           AND NOT EXISTS (SELECT 1 FROM nv_code_scans s WHERE s.asset_id = w.asset_id AND s.state IN ('queued', 'running'))
-                        ORDER BY w.workspace_id, w.last_look_at NULLS FIRST, w.next_look_at, w.watch_id) d
-                      ORDER BY d.last_look_at NULLS FIRST, d.next_look_at, d.watch_id
+                        ORDER BY w.workspace_id, w.next_look_at, w.watch_id) d
+                      ORDER BY d.next_look_at, d.watch_id
                       LIMIT $1",
                 )
                 .bind(limit)
@@ -1243,51 +1283,48 @@ impl AssetStore {
                     return Ok(Ok(None));
                 }
                 // Read once the row is held: a push it waited for has been written down.
-                let why = sqlx::query(
+                let why = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT on_push, EXISTS (SELECT 1 FROM nv_asset_events e WHERE e.watch_id = w.watch_id AND e.state = 'pending') AS pushed,
                             COALESCE(every_hours IS NOT NULL
                                      AND (last_scheduled_at IS NULL OR last_scheduled_at + every_hours * interval '1 hour' <= clock_timestamp()), false) AS scheduled,
-                            -- The schedule's scan did not read its commit, for no reason of the commit's, and none has since: it is owed still.
-                            COALESCE((SELECT s.state IN ('failed', 'fenced') AND s.reason <> ALL ($2)
-                                             AND NOT EXISTS (SELECT 1 FROM nv_code_scans n WHERE n.asset_id = s.asset_id AND n.state = 'succeeded'
-                                                                AND n.requested_at > s.requested_at)
-                                        FROM nv_code_scans s
-                                       WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule' ORDER BY s.requested_at DESC LIMIT 1), false)
-                              AND every_hours IS NOT NULL
-                              AND (SELECT count(*) FROM nv_code_scans s WHERE s.asset_id = w.asset_id AND s.trigger = 'schedule'
-                                      AND s.requested_at > clock_timestamp() - interval '1 day') < $3 AS owed,
+                            {} AS owed,
                             failures = 0 OR verified_at IS NULL OR verified_at < clock_timestamp() - interval '1 day' AS may_verify
                        FROM nv_asset_watches w WHERE watch_id = $1::uuid",
-                )
+                    owed()
+                )))
                 .bind(&due.watch_id)
-                .bind(ITS_OWN.as_slice())
-                .bind(TRIES_PER_COMMIT)
                 .fetch_one(&mut *c)
                 .await?;
                 // A schedule first: its scan answers what was pushed too.
                 let trigger = if why.try_get::<bool, _>("scheduled")? || why.try_get::<bool, _>("owed")? {
                     Trigger::Schedule
+                } else if !why.try_get::<bool, _>("on_push")? {
+                    // Followed on a schedule alone: the branch may move, or may have been
+                    // pushed to while pushes counted, and that is no reason now.
+                    sqlx::query(
+                        "UPDATE nv_asset_watches SET next_look_at = last_scheduled_at + every_hours * interval '1 hour', look_digest = NULL, look_until = NULL
+                          WHERE watch_id = $1::uuid",
+                    )
+                    .bind(&due.watch_id)
+                    .execute(&mut *c)
+                    .await?;
+                    return Ok(Ok(None));
                 } else if why.try_get::<bool, _>("pushed")? {
                     Trigger::Push
-                } else if why.try_get::<bool, _>("on_push")? {
-                    Trigger::CatchUp
                 } else {
-                    // Followed on a schedule alone: the branch may move, and that is no reason.
-                    sqlx::query("UPDATE nv_asset_watches SET next_look_at = last_scheduled_at + every_hours * interval '1 hour' WHERE watch_id = $1::uuid")
-                        .bind(&due.watch_id)
-                        .execute(&mut *c)
-                        .await?;
-                    return Ok(Ok(None));
+                    Trigger::CatchUp
                 };
-                if let Some(until) = full_until(c, w, a).await? {
+                if let Some((until, for_files)) = full_until(c, w, a).await? {
                     sqlx::query(
-                        "UPDATE nv_asset_watches SET last_outcome = 'no_room',
+                        "UPDATE nv_asset_watches SET last_outcome = 'no_room', settled_at = COALESCE(look_until, settled_at), look_digest = NULL, look_until = NULL,
+                                files_wait_since = CASE WHEN $3 THEN COALESCE(files_wait_since, clock_timestamp()) END,
                                 not_before = timestamptz 'epoch' + $2::int8 * interval '1 microsecond',
                                 next_look_at = timestamptz 'epoch' + $2::int8 * interval '1 microsecond'
                           WHERE watch_id = $1::uuid",
                     )
                     .bind(&due.watch_id)
                     .bind(until.micros())
+                    .bind(for_files)
                     .execute(&mut *c)
                     .await?;
                     return Ok(Ok(None));
@@ -1295,7 +1332,8 @@ impl AssetStore {
                 let failures = row.try_get::<i32, _>("failures")?.saturating_add(1);
                 let covers: i64 = sqlx::query_scalar(
                     "UPDATE nv_asset_watches w
-                        SET -- One still held here was lost with its plane, and is told of as that.
+                        SET files_wait_since = NULL,
+                            -- One still held here was lost with its plane, and is told of as that.
                             last_outcome = CASE WHEN w.look_digest IS NULL THEN w.last_outcome ELSE 'look_lost' END,
                             settled_at = CASE WHEN w.look_digest IS NULL THEN w.settled_at ELSE w.look_until END,
                             look_digest = $2, look_until = k.at + $3::int8 * interval '1 second', last_look_at = k.at, failures = $4,
@@ -1508,9 +1546,10 @@ impl AssetStore {
                 }
                 let events = sqlx::query(
                     "DELETE FROM nv_asset_events WHERE event_id IN (
-                       SELECT event_id FROM nv_asset_events WHERE received_at < now() - $1::int4 * interval '1 day' ORDER BY received_at LIMIT 500)",
+                       SELECT event_id FROM nv_asset_events WHERE received_at < now() - $1::int4 * interval '1 day' ORDER BY received_at LIMIT $2)",
                 )
                 .bind(EVENT_DAYS)
+                .bind(i64::try_from(EVENTS_AT_ONCE).unwrap_or(i64::MAX))
                 .execute(&mut *c)
                 .await?
                 .rows_affected();
@@ -1548,7 +1587,7 @@ impl AssetStore {
                 .await?;
                 Ok(Ok(Tidied {
                     gone: events.saturating_add(files),
-                    more: files >= FILES_AT_ONCE || begun >= AT_ONCE || u64::try_from(over.len()).is_ok_and(|n| n >= AT_ONCE),
+                    more: events >= EVENTS_AT_ONCE || files >= FILES_AT_ONCE || begun >= AT_ONCE || u64::try_from(over.len()).is_ok_and(|n| n >= AT_ONCE),
                 }))
             })
         })

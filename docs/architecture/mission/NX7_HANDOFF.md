@@ -14,8 +14,8 @@ here is a dependency, a permission to reach a target, or a feature of this relea
 **Scans by a push or a schedule** ([ADR-123](../ARCHITECTURE_DECISIONS.md), migration 056). An owner
 turns them on for one selected repository, for ninety days at most. A signed push brings a look at
 the branch, and the look decides; a push that never came is found by the look made about once an
-hour. Nothing is on by default, an operator can stop all of it (`NV_AUTOMATIC_SCANS=0` on the control
-plane), and nothing of it is deployed.
+hour. Nothing is on by default, an operator can switch it off for a whole deployment
+(`NV_AUTOMATIC_SCANS=0` on the control plane; scans already queued finish), and nothing of it is deployed.
 
 **Shown locally**, against the simulator and with the processes a deployment runs
 (`node native/slice/vertical-slice.cjs`): a push delivered twice and an earlier one delivered last bring

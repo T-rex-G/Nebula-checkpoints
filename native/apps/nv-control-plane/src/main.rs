@@ -36,8 +36,8 @@
 //! characters, not the worker's secret), when set, has every scan look for
 //! committed credentials under fingerprints keyed by it (ADR-120). Keep that
 //! file as long as the database: another key makes every credential another
-//! finding. `NV_AUTOMATIC_SCANS=0` stops every automatic scan of the
-//! deployment, whatever owners turned on (ADR-123); unset, or `1`, is on.
+//! finding. With `NV_AUTOMATIC_SCANS=0` the deployment queues no automatic
+//! scan, whatever owners turned on (ADR-123); unset, or `1`, it does.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios

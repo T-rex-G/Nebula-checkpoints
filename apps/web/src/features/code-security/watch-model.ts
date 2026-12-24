@@ -118,9 +118,14 @@ export function readBranchEvents(body: unknown): readonly BranchEvent[] | null {
 
 /* Slower than a scan's own reads: this only says that something new began. */
 export const WATCH_POLL_MS = 15_000;
-/* How long until the page asks again, or null for not at all: only while the page is visible and the repository shown is scanned on its own. */
-export function nextWatchPoll(at: { readonly state: WatchState | null; readonly visible: boolean; readonly asking: boolean }): number | null {
-  return at.state === 'active' && at.visible && !at.asking ? WATCH_POLL_MS : null;
+/*
+ * How long until the page asks again, or null for not at all: only while the page is visible, and only while something
+ * of the repository shown can change with nobody here asking. That is an approval that stands, paused or not; a scan
+ * that goes on after the approval was paused or ended; or an answer that did not come.
+ */
+export function nextWatchPoll(at: { readonly watch: Pick<Watch, 'state' | 'liveScanId'> | null; readonly failed: boolean; readonly visible: boolean; readonly asking: boolean }): number | null {
+  const moves = at.failed || (at.watch !== null && (at.watch.state !== 'ended' || at.watch.liveScanId !== null));
+  return moves && at.visible && !at.asking ? WATCH_POLL_MS : null;
 }
 
 /* ---- Words ---------------------------------------------------------------------- */
@@ -187,7 +192,7 @@ const OUTCOMES: Readonly<Record<string, string>> = Object.freeze({
   tried_too_often: 'its commit was tried three times in a day with no result, so it is tried again later',
   scan_under_way: 'a scan was under way, so it looks again once that ends',
   look_lost: 'the service stopped before it was answered',
-  no_room: 'scans started on their own take half of the workspace\'s places at most, with time between them'
+  no_room: 'automatic scans may take half of the workspace\'s places, come five minutes apart and 24 times a day for one repository, and share what is read from GitHub in an hour'
 });
 export const outcomeText = (outcome: string): string => OUTCOMES[outcome] ?? reasonLabel(outcome);
 
@@ -196,13 +201,16 @@ export function lookText(watch: Watch, { looks, queue }: Service, time: (at: str
   if (watch.state !== 'active') return null;
   if (queue && !queue.workers) return 'No scanner is set up for this service, so nothing is looked at until its operator sets one up.';
   if (!looks) return 'This service\'s operator has switched automatic scans off, so nothing is looked at until they are switched on again.';
-  if (watch.liveScanId) return `A scan is under way. ${watch.branch} is looked at again once it ends.`;
+  /* On a schedule alone the branch is looked at when it is time, whatever scan ends before that. */
+  if (watch.liveScanId) return `A scan is under way.${watch.onPush ? ` ${watch.branch} is looked at again once it ends.` : ''}`;
   const next = watch.nextLookAt ? ` Next look: ${time(watch.nextLookAt)}.` : '';
-  if (watch.lastOutcome === 'no_room') return `Waiting for room before ${watch.branch} is looked at: ${outcomeText(watch.lastOutcome)}.${next}`;
-  if (!watch.lastLookAt || !watch.lastOutcome) return `${watch.branch} has not been looked at yet.${next}`;
-  if (watch.failures > 0) {
-    return `${watch.failures === 1 ? 'The last look' : `The last ${watch.failures} looks`} did not get through: ${outcomeText(watch.lastOutcome)}.${next}`;
+  const failed = watch.failures === 1 ? 'The last look did not get through' : `The last ${watch.failures} looks did not get through`;
+  if (watch.lastOutcome === 'no_room') {
+    const waits = watch.failures > 0 ? `${failed}, and the next waits` : `${watch.branch} waits to be looked at`;
+    return `${waits}, for want of room: ${outcomeText(watch.lastOutcome)}.${next}`;
   }
+  if (!watch.lastLookAt || !watch.lastOutcome) return `${watch.branch} has not been looked at yet.${next}`;
+  if (watch.failures > 0) return `${failed}: ${outcomeText(watch.lastOutcome)}.${next}`;
   return `Last look at ${watch.branch}, ${time(watch.lastLookAt)}: ${outcomeText(watch.lastOutcome)}.${next}`;
 }
 

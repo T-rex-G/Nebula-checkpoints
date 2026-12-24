@@ -3738,6 +3738,116 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
     gate.scratch.drop().await
 }
 
+/// An app that is suspended or uninstalled, and no event tells: the next look
+/// notices, and holds back what stood on it. However many repositories are
+/// followed and however often they are looked at, that is written down once,
+/// and GitHub is asked about the installation once a day for each; and what is
+/// given back is found again.
+#[allow(clippy::too_many_lines)] // one installation's story, in the order it happens
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_notices_an_installation_that_is_suspended_or_gone() -> Outcome {
+    let (gate, _alice, cookie, _bob, _bob_cookie) = start().await?;
+    let setup = gate.to_setup(&cookie).await?;
+    let callback = gate.to_callback(&setup, &cookie).await?;
+    gate.plane("GET", &callback, Some(&cookie)).await?;
+    let overview = gate.overview(&cookie).await?;
+    let followed: Vec<String> = at(&overview, &["repositories"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|one| at(one, &["assetId"]).as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(followed.len(), 2, "{overview}");
+    for asset in &followed {
+        let select = format!("/api/assets/v1/repositories/{asset}/select");
+        let answer = gate.plane("POST", &select, Some(&cookie)).await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        let watch = format!("/api/code-security/v1/assets/{asset}/watch");
+        let json = [("Content-Type", "application/json")];
+        let body = r#"{"onPush":true,"every":null}"#;
+        let answer = http(gate.plane, "POST", &watch, Some(&cookie), &json, body).await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+    }
+    // Each is looked at once more, its waits over; what the look found, in words.
+    let looks = async |days: i32| -> Result<String, Failure> {
+        let mut owner = gate.scratch.owner().await?;
+        sqlx::query(
+            "UPDATE nv_asset_watches SET next_look_at = now() - interval '1 second', not_before = now(), verified_at = verified_at - $1::int4 * interval '1 day'",
+        )
+        .bind(days)
+        .execute(&mut owner)
+        .await?;
+        for _ in &followed {
+            assert_eq!(nv_control_plane::repo_watch::turn(&gate.assets).await, 1);
+        }
+        let found = sqlx::query_scalar(
+            "SELECT (SELECT state || ' ' || reason FROM nv_asset_connections)
+                    || ', told ' || (SELECT count(*) FROM nv_asset_audit a WHERE a.stage = 'verify' AND a.decision = 'deny')
+                    || ', proofs ' || (SELECT count(*) FROM nv_asset_proofs)
+                    || ', scans ' || (SELECT count(*) FROM nv_code_scans WHERE state = 'queued')",
+        )
+        .fetch_one(&mut owner)
+        .await?;
+        owner.close().await?;
+        Ok(found)
+    };
+    let asked = || {
+        gate.sim
+            .requests()
+            .iter()
+            .filter(|one| one.path == "/app/installations/7")
+            .count()
+    };
+
+    gate.sim
+        .update_installation(7, &json!({ "suspended": true }))?;
+    let before = asked();
+    let suspended = "failed installation_suspended, told 1, proofs 2, scans 0";
+    for (days, more) in [(0, 2), (0, 2), (1, 4)] {
+        assert_eq!(looks(days).await?, suspended);
+        assert_eq!(asked(), before + more);
+    }
+    gate.sim
+        .update_installation(7, &json!({ "suspended": false }))?;
+    assert_eq!(
+        looks(1).await?,
+        "verified verified, told 1, proofs 3, scans 2"
+    );
+
+    // Uninstalled: GitHub knows no such installation.
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'failed', reason = 'worker_failed', stage = 'finished', finished_at = now(), requested_at = requested_at - interval '10 minutes'",
+    )
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    gate.sim
+        .update_installation(7, &json!({ "deleted": true }))?;
+    let before = asked();
+    let gone = "stale installation_unreachable, told 2, proofs 3, scans 0";
+    for more in [2, 2] {
+        assert_eq!(looks(0).await?, gone);
+        assert_eq!(asked(), before + more);
+    }
+    let answer = gate
+        .plane("GET", "/api/code-security/v1/watches", Some(&cookie))
+        .await?;
+    for one in at(&answer.body, &["watches"])
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        assert_eq!(
+            (at(one, &["state"]), at(one, &["failures"])),
+            (&json!("active"), &json!(2)),
+            "its owner is told that nothing gets through"
+        );
+    }
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
 /// A scan's credentials are named under a key lent for its asset alone
 /// (ADR-120). The master is in no answer; another asset is lent another key,
 /// the same asset the same one again; and what is published of credentials

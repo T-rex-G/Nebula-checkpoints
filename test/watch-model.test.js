@@ -99,10 +99,18 @@ assert.match(lookText(one({ liveScanId: SCAN, nextLookAt: null }), service, time
 assert.equal(lookText(one({ failures: 1, lastOutcome: 'provider_timeout' }), service, time), 'The last look did not get through: GitHub did not answer in time. Next look: <2026-12-20T11:00:00Z>.');
 assert.match(lookText(one({ failures: 3, lastOutcome: 'provider_forbidden' }), service, time), /^The last 3 looks did not get through: GitHub refused access\./);
 assert.match(lookText(one({ failures: 1, lastOutcome: 'look_lost' }), service, time), /^The last look did not get through: the service stopped before it was answered\./);
-/* Waiting for a place is that, whether or not it was ever looked at and whatever failed before. */
-for (const over of [{}, { lastLookAt: null }, { failures: 2 }]) {
-  assert.match(lookText(one({ lastOutcome: 'no_room', ...over }), service, time), /^Waiting for room before main is looked at: .+\. Next look: </, JSON.stringify(over));
+/* Waiting for room is that, whether or not it was ever looked at; and what failed before it waited is not hidden by it, as the mark beside it says too. */
+for (const [over, label, said] of [
+  [{}, 'On', /^main waits to be looked at, for want of room: /], [{ lastLookAt: null }, 'On', /^main waits to be looked at, for want of room: /],
+  [{ failures: 2 }, 'On, not getting through', /^The last 2 looks did not get through, and the next waits, for want of room: /]
+]) {
+  const waiting = one({ lastOutcome: 'no_room', ...over });
+  assert.match(lookText(waiting, service, time), said, JSON.stringify(over));
+  assert.match(lookText(waiting, service, time), /half of the workspace's places.*five minutes apart.*24 times a day.*in an hour\. Next look: </, 'every bound that may hold it is named');
+  assert.equal(watchLabel(waiting, service), label);
 }
+/* On a schedule alone, the end of a scan brings no look. */
+assert.equal(lookText(one({ onPush: false, liveScanId: SCAN, nextLookAt: null }), service, time), 'A scan is under way.');
 for (const state of ['paused', 'ended']) assert.equal(lookText(one({ state, endedReason: state === 'ended' ? 'owner' : null }), service, time), null);
 
 /* Whether pushes arrive: one told of is never said to be scanned. */
@@ -148,8 +156,13 @@ assert.match(meaningOf(record()), /tried again/, 'a look that failed is not said
 assert.match(meaningOf(record({ decision: 'record', reason: 'watch_access_ended' })), /does not turn automatic scans back on/);
 
 /* Asked again only while it is seen, scanned on its own, and not already being asked. */
-const at = over => nextWatchPoll({ state: 'active', visible: true, asking: false, ...over });
-assert.equal(at(), model.WATCH_POLL_MS);
-for (const over of [{ visible: false }, { asking: true }, { state: 'paused' }, { state: 'ended' }, { state: null }]) assert.equal(at(over), null, JSON.stringify(over));
+const at = over => nextWatchPoll({ watch: { state: 'active', liveScanId: null }, failed: false, visible: true, asking: false, ...over });
+/* Whatever may change unasked: what stands, paused too; a scan that outlasts its approval; and an answer that did not come. */
+for (const over of [{}, { watch: { state: 'paused', liveScanId: null } }, { watch: { state: 'ended', liveScanId: SCAN } }, { watch: null, failed: true }]) {
+  assert.equal(at(over), model.WATCH_POLL_MS, JSON.stringify(over));
+}
+for (const over of [{ visible: false }, { asking: true }, { watch: { state: 'ended', liveScanId: null } }, { watch: null }, { failed: true, visible: false }, { failed: true, asking: true }]) {
+  assert.equal(at(over), null, JSON.stringify(over));
+}
 
 console.log('watch-model.test: ok');

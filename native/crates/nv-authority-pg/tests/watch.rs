@@ -735,21 +735,35 @@ async fn a_commit_is_tried_again_unless_the_reason_is_its_own() -> Outcome {
         assert_eq!(settled, Settled::Nothing(left), "{reason}");
     }
     // The next engine reads what this one could not, and what this one had tried
-    // too often, and says for itself when it has.
-    for (ticket, letter) in [(9, 'd'), (11, 'b')] {
-        for (step, read) in [(0, false), (1, true)] {
-            let offer = Offer {
-                engine_version: "3.1.0",
-                ..world.offer(asset).await?
-            };
-            let look = world.look(asset, ticket + step).await?;
-            let settled = world.settle_on(look, letter, offer).await?.map_err(fail)?;
-            if read {
-                assert_eq!(settled, Settled::Nothing("no_new_commit"), "{letter}");
-            } else {
-                assert!(matches!(settled, Settled::Scan(_)), "{letter}: {settled:?}");
-                world.scan_ends(asset, "succeeded", "published").await?;
-            }
+    // too often, counts its own tries, and says for itself when it has read it;
+    // and other rules are another reading.
+    let (next, rules) = ("3.1.0", "uranus-3.1.0");
+    for (ticket, letter, engine_version, ruleset, ends) in [
+        (9, 'd', next, rules, Some(("succeeded", "published"))),
+        (10, 'b', next, rules, Some(("failed", "worker_failed"))),
+        (11, 'b', next, rules, Some(("succeeded", "published"))),
+        (12, 'b', next, rules, None),
+        (
+            13,
+            'b',
+            next,
+            "uranus-3.1.1",
+            Some(("succeeded", "published")),
+        ),
+        (14, 'b', "3.1.1", rules, Some(("succeeded", "published"))),
+    ] {
+        let offer = Offer {
+            engine_version,
+            ruleset,
+            ..world.offer(asset).await?
+        };
+        let look = world.look(asset, ticket).await?;
+        let settled = world.settle_on(look, letter, offer).await?.map_err(fail)?;
+        if let Some((state, reason)) = ends {
+            assert!(matches!(settled, Settled::Scan(_)), "{ticket}: {settled:?}");
+            world.scan_ends(asset, state, reason).await?;
+        } else {
+            assert_eq!(settled, Settled::Nothing("no_new_commit"), "{ticket}");
         }
     }
     world.scratch.drop().await
@@ -765,6 +779,11 @@ async fn a_schedule_scans_when_it_is_time_and_not_before() -> Outcome {
     world.follow(asset, DAILY).await?.map_err(fail)?;
     world.scans(asset, 1, 'a').await?;
     world.scan_ends(asset, "succeeded", "published").await?;
+    // What is told of the next is when it is time, and not the hour in which the
+    // service asks itself whether that scan has to be made again.
+    let due = "SELECT to_char((w.last_scheduled_at + interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM nv_asset_watches w WHERE w.asset_id = q.asset";
+    let told = world.view(asset).await?.next_look_at;
+    assert_eq!(told, Some(world.text(due, asset).await?));
     assert_eq!(world.put_off(asset, 2).await?, "1440");
     world.sql(A_DAY_ON, asset).await?;
     world.scans(asset, 3, 'a').await?;
@@ -780,6 +799,12 @@ async fn a_schedule_scans_when_it_is_time_and_not_before() -> Outcome {
     world.follow(asset, weekly).await?.map_err(fail)?;
     assert_eq!(world.put_off(asset, 5).await?, "10080");
 
+    // What was pushed while pushes counted is no reason once they do not: it
+    // waits for the schedule too.
+    world.follow(asset, BOTH).await?.map_err(fail)?;
+    world.push(101, "d-0", 'a', 'b').await?;
+    world.follow(asset, DAILY).await?.map_err(fail)?;
+    assert_eq!(world.put_off(asset, 5).await?, "1440");
     // With pushes too, the schedule's scan is made when it is time, and answers
     // what was pushed: a branch that never rests does not put it off for ever.
     world.follow(asset, BOTH).await?.map_err(fail)?;
@@ -799,6 +824,7 @@ async fn a_schedule_scans_when_it_is_time_and_not_before() -> Outcome {
         world.events(asset).await?,
         [
             "delivery:a>b=settled/scan_queued",
+            "delivery:a>b=settled/scan_queued",
             "delivery:b>c=settled/scan_queued"
         ]
     );
@@ -817,6 +843,10 @@ async fn a_schedules_scan_that_was_lost_is_made_again() -> Outcome {
         world.scans(asset, ticket, 'a').await?;
         world.scan_ends(asset, "failed", "worker_failed").await?;
         assert_eq!(world.text(within, asset).await?, "1");
+        // Its owner is told so while it is owed, and after the third the next day's.
+        let told = world.view(asset).await?.next_look_at;
+        let hour = "SELECT to_char(w.next_look_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM nv_asset_watches w WHERE w.asset_id = q.asset";
+        assert_eq!(told == Some(world.text(hour, asset).await?), ticket < 3);
     }
     assert_eq!(world.put_off(asset, 4).await?, "1440");
     // One that its commit is the reason of is not made again, nor one that a scan since has read.
@@ -884,7 +914,12 @@ async fn a_look_that_is_lost_is_made_again_and_settles_nothing_late() -> Outcome
             asset,
         )
         .await?;
-    // Waited out like one that failed, and no longer in the other's way.
+    // Waited out like one that failed, told of as lost, and no longer in the other's way.
+    let view = world.view(asset).await?;
+    assert_eq!(
+        (view.failures, view.last_outcome.as_deref()),
+        (1, Some("look_lost"))
+    );
     assert_eq!(world.due(asset).await?, None);
     assert!(world.due(other).await?.is_some());
     world.unfollow(other).await?.map_err(fail)?;
@@ -960,6 +995,12 @@ async fn a_look_that_fails_waits_longer_and_says_so_once() -> Outcome {
     ] {
         world.verify(by, source).await?;
         assert_eq!(world.view(asset).await?.failures, failures, "{source}");
+        let kept = "SELECT w.failures || ' ' || (w.look_digest IS NULL) FROM nv_asset_watches w WHERE w.asset_id = q.asset";
+        assert_eq!(
+            world.text(kept, asset).await?,
+            format!("{failures} true"),
+            "{source}"
+        );
         assert_eq!(
             world.text(soon, asset).await?,
             (failures == 0).to_string(),
@@ -1151,13 +1192,66 @@ async fn one_connections_scans_read_so_many_files_an_hour() -> Outcome {
         }
     }
     world.scan_ends(small, "succeeded", "published").await?;
+    // Larger than the whole bound, it is read when nothing else was in the hour.
+    // Others that fit are read meanwhile, but not for ever: it waits an hour at
+    // most before they wait for it.
+    let hours_ago = "UPDATE nv_code_scans SET claimed_at = now() - interval '2 hours', started_at = now() - interval '2 hours' WHERE asset_id = $1::uuid AND started_at IS NOT NULL";
+    let reads_400 = "UPDATE nv_code_scans SET files_served = 400, claimed_at = now(), started_at = now() WHERE asset_id = $1::uuid";
     world
         .sql(
-            "UPDATE nv_code_scans SET files_served = 4000, claimed_at = now() - interval '2 hours' WHERE asset_id = $1::uuid AND started_at IS NOT NULL",
+            "UPDATE nv_code_scans SET files_served = 4000 WHERE asset_id = $1::uuid AND started_at IS NOT NULL",
             large,
         )
         .await?;
-    world.scans(large, 6, 'c').await?;
+    world.sql(hours_ago, large).await?;
+    world.sql(reads_400, small).await?;
+    assert_eq!(world.put_off(large, 6).await?, "10");
+    world.scans(small, 7, 'b').await?;
+    world.scan_ends(small, "succeeded", "published").await?;
+    world.sql(reads_400, small).await?;
+    assert_eq!(world.put_off(large, 8).await?, "10");
+    world
+        .sql(
+            "UPDATE nv_asset_watches SET files_wait_since = files_wait_since - interval '61 minutes' WHERE asset_id = $1::uuid AND files_wait_since IS NOT NULL",
+            large,
+        )
+        .await?;
+    assert_eq!(world.put_off(small, 9).await?, "10");
+    world.sql(hours_ago, small).await?;
+    assert_eq!(
+        world.put_off(small, 10).await?,
+        "10",
+        "it has waited for less long"
+    );
+    world.scans(large, 11, 'c').await?;
+    world.scan_ends(large, "succeeded", "published").await?;
+    world.scans(small, 12, 'c').await?;
+    world.scratch.drop().await
+}
+
+/// Who has been due longest is looked at first, in a workspace as between
+/// them: one put off goes behind those that wait, whoever was never seen.
+#[tokio::test]
+async fn who_is_put_off_goes_behind_who_waits() -> Outcome {
+    let world = World::new(&[101, 102]).await?;
+    let (never_seen, waits) = (world.asset(0)?, world.asset(1)?);
+    world.select(waits).await?;
+    world.follow(never_seen, PUSHES).await?.map_err(fail)?;
+    world.follow(waits, PUSHES).await?.map_err(fail)?;
+    for (statement, asset) in [
+        (
+            "UPDATE nv_asset_watches SET next_look_at = now() - interval '1 second' WHERE asset_id = $1::uuid",
+            never_seen,
+        ),
+        (
+            "UPDATE nv_asset_watches SET next_look_at = now() - interval '1 minute', last_look_at = now() - interval '1 hour' WHERE asset_id = $1::uuid",
+            waits,
+        ),
+    ] {
+        world.sql(statement, asset).await?;
+    }
+    assert!(world.due(waits).await?.is_some());
+    assert!(world.due(never_seen).await?.is_none());
     world.scratch.drop().await
 }
 
@@ -1282,12 +1376,17 @@ async fn an_approval_is_its_owners_and_does_not_outlast_them() -> Outcome {
         world.due(asset).await?.is_some(),
         "resumed, it is looked at"
     );
-    // Paused while a look is under way: that look settles nothing, and is held against nobody.
+    // Paused while a look is under way: that look settles nothing, and is held
+    // against nobody, nor the hour it would have waited out after six that failed.
+    let six = "UPDATE nv_asset_watches SET failures = 6 WHERE asset_id = $1::uuid";
+    world.sql(six, asset).await?;
     let look = world.look(asset, 9).await?;
     world.pause(asset, true).await?.map_err(fail)?;
     assert_eq!(world.settle(look, asset, 'b').await?, Err(Refused::Changed));
-    assert_eq!(world.view(asset).await?.failures, 0);
+    assert_eq!(world.view(asset).await?.failures, 6);
     world.pause(asset, false).await?.map_err(fail)?;
+    let wait = "SELECT round(extract(epoch FROM w.next_look_at - w.last_look_at))::int FROM nv_asset_watches w WHERE w.asset_id = q.asset";
+    assert_eq!(world.text(wait, asset).await?, "60");
     for _ in 0..2 {
         assert_eq!(world.unfollow(asset).await?, Ok(()));
     }
@@ -1799,6 +1898,19 @@ async fn what_is_past_its_time_is_let_go_of() -> Outcome {
     ] {
         assert_eq!(world.tidy().await?, Tidied { gone, more });
         assert_eq!(world.text(listing, asset).await?, says);
+    }
+    world
+        .sql(
+            "INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source, kind, branch,
+                                         after_sha, received_at, state, outcome, settled_at)
+             SELECT gen_random_uuid(), 1, e.workspace_id, e.asset_id, e.watch_id, e.authority_id, e.authority_epoch, e.issuer_id, 'look', e.kind, e.branch,
+                    e.after_sha, now() - interval '91 days', 'settled', e.outcome, now()
+               FROM (SELECT * FROM nv_asset_events WHERE asset_id = $1::uuid LIMIT 1) e, generate_series(1, 501)",
+            asset,
+        )
+        .await?;
+    for (gone, more) in [(500, true), (1, false)] {
+        assert_eq!(world.tidy().await?, Tidied { gone, more });
     }
     let kept = "SELECT string_agg(left(s.commit_sha, 1) || ':' || s.listing || ':' || (SELECT count(*) FROM nv_code_scan_files f WHERE f.scan_id = s.scan_id), ' ' ORDER BY s.commit_sha)
                   FROM nv_code_scans s WHERE s.asset_id = q.asset";

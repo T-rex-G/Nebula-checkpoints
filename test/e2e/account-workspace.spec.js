@@ -1261,8 +1261,12 @@ test('activity is told as it is recorded, each record once, and the page says wh
 });
 
 test('what interrupts a page that follows takes nothing from it, and what it cannot follow it says', async ({ page }) => {
+  /* It draws a thousand records at its end, which a busy machine takes long over. */
+  test.slow();
   let reads = 0;
   let down = false;
+  /* What a read waits for before it is answered: a state that lasts only until the answer can then be looked at. */
+  let held = Promise.resolve();
   const cursor = nth => `17662260001234${String(nth).padStart(2, '0')}_00000000-0000-0000-0000-000000000000`;
   const [payments] = fixtures.REPOSITORIES;
   const nth = n => ({
@@ -1271,9 +1275,10 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   });
   await followable(page);
   await openPopulated(page, '/workspace');
-  await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
+  await page.route(url => url.pathname === '/api/assets/v1/activity', async route => {
     const older = route.request().url().includes('before=');
     reads += older ? 0 : 1;
+    await held;
     if (down) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) });
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pagedActivity(route.request().url()), ...(!older && { liveCursor: cursor(reads) }) }) });
   });
@@ -1324,10 +1329,13 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   await expect(card.getByRole('alert')).toHaveCount(0);
   await expect.poll(last).toBe(`${FOLLOWING}&after=${cursor(reads)}`);
 
-  /* Its session over, it says so, aloud as well, and asks again in its time. */
+  /* Its session over, it says so, aloud as well, until it has read again and follows from there. */
   await tell(page, 'open');
+  let answer;
+  held = new Promise(resolve => { answer = resolve; });
   await tell(page, 'ended');
   await expect(card.locator('[aria-live="polite"]')).toHaveText('New records do not appear on their own. Read again to see them.');
+  answer();
   await expect.poll(last, 'it has read again, and has another place to go on from').toBe(`${FOLLOWING}&after=${cursor(reads)}`);
   await tell(page, 'open');
   await expect(card.locator('[aria-live="polite"]')).toHaveText('New records appear here as they are written, within seconds.');

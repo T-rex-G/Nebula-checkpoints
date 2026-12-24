@@ -65,9 +65,20 @@ function stage({ patch = PATCH } = {}) {
   }
 }
 
+/* Writes down what a patch makes: its own checksum, the engine it says it is and is, and what it is of. */
+function writeRecord({ patch = PATCH, recordAt = RECORD } = {}) {
+  const tree = stage({ patch });
+  try {
+    const candidate = identityOf(tree.root);
+    if (candidate.ruleset !== tree.digest) throw new Error(`The patch names the ruleset ${candidate.ruleset}, and what it makes is ${tree.digest}`);
+    const record = { ...candidate, patchSha256: sha256(fs.readFileSync(patch)), base: { commit: git(ROOT, 'rev-parse', 'HEAD').trim(), ...identityOf(ROOT) } };
+    fs.writeFileSync(recordAt, `${JSON.stringify(record, null, 2)}\n`);
+  } finally { tree.dispose(); }
+}
+
 /* A staged candidate that is the one recorded, or a refusal that says what differs. */
-function staged({ patch = PATCH } = {}) {
-  const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
+function staged({ patch = PATCH, recordAt = RECORD } = {}) {
+  const record = JSON.parse(fs.readFileSync(recordAt, 'utf8'));
   const found = sha256(fs.readFileSync(patch));
   if (found !== record.patchSha256) throw new Error(`The patch is not the one recorded: sha256 ${found}`);
   const tree = stage({ patch });
@@ -237,13 +248,7 @@ async function main([command, checkout, flag, ...extra]) {
     const release = identityOf(ROOT);
     console.log(`Uranus candidate ${record.version} ${record.ruleset}: the patch applies and is the one recorded. The release runs ${release.version} ${release.ruleset}.`);
   } else if (command === 'record' && !checkout) {
-    const tree = stage();
-    try {
-      const candidate = identityOf(tree.root);
-      if (candidate.ruleset !== tree.digest) throw new Error(`The patch names the ruleset ${candidate.ruleset}, and what it makes is ${tree.digest}`);
-      const record = { ...candidate, patchSha256: sha256(fs.readFileSync(PATCH)), base: { commit: git(ROOT, 'rev-parse', 'HEAD').trim(), ...identityOf(ROOT) } };
-      fs.writeFileSync(RECORD, `${JSON.stringify(record, null, 2)}\n`);
-    } finally { tree.dispose(); }
+    writeRecord();
   } else if (command === 'compare' && checkout && !extra.length && (flag === undefined || flag === '--write')) {
     const result = await compare(checkout);
     const text = `${JSON.stringify(result, null, 2)}\n`;
@@ -255,4 +260,4 @@ async function main([command, checkout, flag, ...extra]) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { stage, staged, compareFindings, regressionsOf, judgeCases, PATCH, RECORD, RESULTS };
+module.exports = { stage, staged, writeRecord, identityOf, engineAt, compareFindings, compareTree, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };

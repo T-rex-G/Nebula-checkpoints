@@ -368,8 +368,8 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     }), [[true, true], [true, false], [true, false], [true, undefined]]);
 
     /* A lockfile the engine has no reader for, or gets nothing out of, is one that it does not know it missed (ADR-125). */
-    const row = (path, source = 'range', ecosystem = 'npm') => ({ ecosystem, name: 'a', version: '1.0.0', source, path });
-    for (const [why, paths, components, unread] of [
+    const row = (path, source = 'range', ecosystem = 'npm') => ({ ecosystem, name: 'a', version: '1.0.0', source, path, direct: !/lock/.test(path) });
+    for (const [why, paths, components, unread, declared = components.length] of [
       ['no lockfile at all', ['package.json'], [row('package.json')], false],
       ['one that was read', ['package.json', 'package-lock.json'], [row('package.json', 'lock'), row('package-lock.json', 'lock')], false],
       ['one that names most, and not a package that is optional', ['package.json', 'package-lock.json'], [row('package.json', 'lock'), row('package.json')], false],
@@ -378,25 +378,31 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       ['one that was broken', ['package.json', 'package-lock.json'], [row('package.json')], true],
       ['one for a workspace below it', ['yarn.lock', 'packages/a/package.json'], [row('packages/a/package.json', 'pin')], true],
       ['one with nothing to say', ['package.json', 'package-lock.json'], [], false],
+      ['one that should speak for packages named without a version', ['package.json', 'package-lock.json'], [], true, 2],
+      ['one that does, but for one of them', ['package.json', 'package-lock.json'], [row('package.json', 'lock')], false, 2],
+      ['one of several of Python\'s own', ['pyproject.toml', 'pylock.dev.toml'], [], true],
+      ['a file that is only called like one', ['pyproject.toml', 'my-pylock.dev.toml', 'pylock.toml.orig'], [], false],
       ['one of another ecosystem', ['Cargo.lock', 'package.json'], [row('package.json')], false],
       ['a broken one beside a good one further down', ['package-lock.json', 'package.json', 'b/yarn.lock', 'b/package.json'], [row('package.json'), row('b/package.json', 'lock')], true],
       ['one of somebody else\'s, and one of a test', ['vendor/a/bun.lock', 'test/fixtures/bun.lock', 'package.json'], [row('package.json')], false]
-    ]) assert.equal(lockUnread({ components }, paths), unread, why);
+    ]) assert.equal(lockUnread({ components, coverage: { packages: { declared } } }, paths), unread, why);
     assert.equal(lockUnread(null, ['package-lock.json']), false, 'no audit names nothing');
     const beside = coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 1, checked: 1 } }, components: [row('package.json')] }, {}, advised(1, 0), ['package.json', 'bun.lock']);
     assert.deepEqual([beside.complete, beside.inventoryComplete, beside.limits], [true, false, ['dependency_advisories_incomplete']]);
 
     /* The same through the engine itself, which calls each of these read. */
     const lodash = JSON.stringify({ name: 'fixture', dependencies: { lodash: '^4.17.0' } });
+    const anyLodash = JSON.stringify({ name: 'fixture', dependencies: { lodash: '*' } });
     const lock = JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: { '': { dependencies: { lodash: '^4.17.0' } }, 'node_modules/lodash': { version: '4.17.20' } } }, null, 2);
-    const wholeWith = async (name, text) => {
-      const files = { ...FILES, [sha(2)]: { path: 'package.json', text: lodash }, [sha(4)]: { path: name, text } };
+    const wholeWith = async (name, text, manifest = lodash) => {
+      const files = { ...FILES, [sha(2)]: { path: 'package.json', text: manifest }, [sha(4)]: { path: name, text } };
       const one = broker({ files });
       assert.equal(await runOnce({ broker: one, worker: 'test-worker', log: () => {} }), 'published');
       return [one.calls.find(call => call.path.endsWith('/publish')).body.coverage.inventoryComplete, one.calls.find(call => call.path.endsWith('/components')).body.components.map(({ version, source }) => `${version} ${source}`)];
     };
     assert.deepEqual(await wholeWith('package-lock.json', lock), [true, ['4.17.20 lock']]);
     assert.deepEqual(await wholeWith('package-lock.json', `<<<<<<< ours\n${lock}`), [false, ['4.17.0 range']], 'a merge left unfinished');
+    assert.deepEqual(await wholeWith('package-lock.json', `<<<<<<< ours\n${lock}`, anyLodash), [false, []], 'and beside a manifest that names no version');
     assert.deepEqual(await wholeWith('bun.lock', '{ "lockfileVersion": 1 }'), [false, ['4.17.0 range']], 'a lockfile it has no reader for');
   }
   const held = boundPublication(rows, cover, 300);

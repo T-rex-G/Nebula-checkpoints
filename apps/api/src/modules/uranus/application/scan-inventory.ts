@@ -65,8 +65,15 @@ export function componentInventory(audit: unknown, released: ReadonlySet<string>
   return { listed, components };
 }
 
-/* Lockfiles the engine has no reader for: the two of Bun it knows by name, uv's, PDM's, Deno's, and Python's own (PEP 751). */
-const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES.filter(name => !LOCK_PARSERS[name]), 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml']);
+/*
+ * Lockfiles the engine has no reader for: of those it knows by name, uv's, PDM's, Deno's and Python's own (PEP 751) what
+ * it does not read, which an engine that reads more has less of. Of the last a project may have one for each purpose by a
+ * name of its own, `pylock.dev.toml`, and no engine reads those.
+ */
+const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES, 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml'].filter(name => !LOCK_PARSERS[name]));
+/* One of several, named for what it is for: "pylock.dev.toml"; not "pylock.toml", "pylock.toml.orig" or "my-pylock.dev.toml". */
+const NAMED_PYLOCK = /^pylock\.[^.]+\.toml$/;
+const isUnread = (path: string): boolean => UNREAD_LOCKS.has(baseName(path)) || NAMED_PYLOCK.test(baseName(path));
 /* The directory of a path, and each one above it: "a/b/c.json" gives "a/b", "a" and "". */
 function directoriesOf(path: string): string[] {
   const parts = path.split('/').slice(0, -1);
@@ -78,11 +85,12 @@ function directoriesOf(path: string): string[] {
  * a lockfile as read when it held its text. It has no reader for some, and gets nothing out of one that is broken, by an
  * unfinished merge for instance; both leave only the ranges that the manifests declare. So one is unread where it is of
  * the first kind, or where every package it should speak for, being the nearest lockfile of its ecosystem to the manifest
- * that names it, is known from the manifest alone.
+ * that names it, is known from the manifest alone. A package that a manifest names without a version is in no inventory
+ * but by its lockfile: so one that speaks for nothing is unread too, where more is declared than the inventory has.
  */
 export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
-  const locks = paths.filter(path => (UNREAD_LOCKS.has(baseName(path)) || LOCK_PARSERS[baseName(path)]) && !EXCLUDED_DIR.test(path) && !isFixturePath(path));
-  if (locks.some(path => UNREAD_LOCKS.has(baseName(path)))) return true;
+  const locks = paths.filter(path => (isUnread(path) || LOCK_PARSERS[baseName(path)]) && !EXCLUDED_DIR.test(path) && !isFixturePath(path));
+  if (locks.some(isUnread)) return true;
   /* A lockfile's place is its ecosystem and its directory. */
   const placesAbove = (ecosystem: unknown, path: string): string[] => directoriesOf(path).map(directory => `${String(ecosystem)}\0${directory}`);
   const places = new Set(locks.flatMap(path => placesAbove(LOCK_PARSERS[baseName(path)]?.[0], path).slice(0, 1)));
@@ -94,5 +102,9 @@ export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
     return place === undefined ? [] : [{ place, installed: row.source === 'lock' }];
   });
   const answered = new Set(spoken.filter(one => one.installed).map(one => one.place));
-  return spoken.some(one => !answered.has(one.place));
+  if (spoken.some(one => !answered.has(one.place))) return true;
+  const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
+  const declared = isObject(coverage.packages) ? countOf(coverage.packages.declared) : 0;
+  const known = new Set(listed.flatMap(row => (isObject(row) && row.direct === true ? [`${String(row.ecosystem)}\0${String(row.name)}`] : [])));
+  return declared > known.size && [...places].some(place => !answered.has(place));
 }

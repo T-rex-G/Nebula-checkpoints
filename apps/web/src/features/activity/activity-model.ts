@@ -39,7 +39,10 @@ export interface ActivityEvent {
   readonly commit: string | null;
   /* For a published result: what it changed. Null for one published before that was kept. */
   readonly change: ResultChange | null;
+  /* For a repository judged again by the feed of advisories: how many came to name a version it uses, and how many no longer do. */
+  readonly advisories: AdvisoryCounts | null;
 }
+export interface AdvisoryCounts { readonly begun: number; readonly ended: number }
 
 /* What a published result holds, and how it differs from the repository's result before it. */
 export interface ResultChange {
@@ -102,6 +105,12 @@ function readChange(value: unknown): ResultChange | null | undefined {
   return Object.freeze({ findings, complete, since, added, gone, alike });
 }
 
+function readAdvisories(value: unknown): AdvisoryCounts | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value) || !isCount(value.begun) || !isCount(value.ended)) return undefined;
+  return Object.freeze({ begun: value.begun, ended: value.ended });
+}
+
 function readEvent(value: unknown): ActivityEvent | null {
   if (!isRecord(value)) return null;
   const { at, stage, decision, reason, actor } = value;
@@ -117,8 +126,11 @@ function readEvent(value: unknown): ActivityEvent | null {
   const change = readChange(value.change);
   const { eventId } = value;
   if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;
-  if (commit === undefined || change === undefined || typeof eventId !== 'string' || !ID.test(eventId)) return null;
-  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId, commit, change });
+  const advisories = readAdvisories(value.advisories);
+  if (commit === undefined || change === undefined || advisories === undefined || typeof eventId !== 'string' || !ID.test(eventId)) return null;
+  return Object.freeze({
+    at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId, commit, change, advisories
+  });
 }
 
 /* Every event of a list, or null when any is not what the plane writes. */
@@ -219,6 +231,7 @@ const STAGES: Readonly<Record<string, string>> = Object.freeze({
   cancel: 'Scan cancellation',
   triage: 'Finding decision',
   watch: 'Automatic scans',
+  advisory: 'Dependencies judged',
   site: 'Domain or site'
 });
 /* The stages a filter offers, in the order a repository meets them. */
@@ -241,6 +254,8 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   watch_access_ended: 'ended with the repository\'s access',
   watch_expired: 'ended after its ninety days',
   watch_approver_not_owner: 'ended: whoever turned them on is no longer the owner',
+  advisory_changed: 'the advisories changed',
+  inventory_changed: 'a scan listed its packages',
   watches_full: 'as many repositories have them as a workspace may',
   not_watched: 'it has no automatic scans to pause, resume or turn off',
   not_selected: 'the repository is not selected',
@@ -549,7 +564,19 @@ export function changeText({ findings, complete, since, added, gone, alike }: Re
   return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null, since === commit ? 'It is the same commit, so this is no change in the code.' : why]);
 }
 
+/* What a judgement by the feed of advisories changed, and that the code is not what did. */
+export function advisoriesText({ begun, ended }: AdvisoryCounts, reason: string): string {
+  const names = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+  const over = begun ? names(ended, 'no longer does.', 'no longer do.') : `${names(ended, 'advisory no longer names', 'advisories no longer name')} a version it uses.`;
+  const counts = [
+    begun ? `${names(begun, 'advisory came', 'advisories came')} to name a version it uses, or may use.` : null,
+    ended ? over : null
+  ].filter(Boolean).join(' ');
+  return reason === 'advisory_changed' ? `${counts} The advisories changed; its code was not read again.` : counts;
+}
+
 export function meaningOf(event: ActivityEvent): string | null {
+  if (event.advisories) return advisoriesText(event.advisories, event.reason);
   if (event.change) return `The scan finished and its result was published. ${changeText(event.change, event.commit)}`;
   if (event.stage === 'watch' && event.decision === 'deny' && event.actor === 'service') return 'The repository could not be looked at. It is tried again, less often while that goes on, and is told here again only if the reason changes.';
   const said = own(MEANINGS, event.reason);
@@ -570,6 +597,7 @@ export function eventLink(event: ActivityEvent): { readonly to: string; readonly
   if (event.assetId && event.stage === 'triage' && event.findingId) {
     return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
   }
+  if (event.stage === 'advisory') return { to: '/workspace/security/code/dependencies', text: 'Open the dependencies' };
   if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
   if (asset && event.stage === 'triage') return { to: `${FINDINGS_PAGE}?repo=${asset}&status=all`, text: 'Open its findings' };
   if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };

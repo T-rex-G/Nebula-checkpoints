@@ -21,6 +21,7 @@
 //! request, and they have an empty body: hyper answers a head it cannot
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
 
+pub mod advisory_feed;
 pub mod assets;
 pub mod authority;
 pub mod changes;

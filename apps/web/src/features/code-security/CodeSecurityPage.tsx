@@ -19,6 +19,7 @@ import {
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
+import { countText } from './known-model.ts';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
@@ -226,7 +227,14 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
  * one shows its scans below.
  */
 const REPOSITORIES_ID = 'wsCodeReposTitle';
-function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void }): ReactElement {
+function RepositorySummary({ rows, chosen, onChoose, link }: {
+  readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void; readonly link: PageLinkOf;
+}): ReactElement {
+  /* What is known of its packages now, which may have changed since the result was made (ADR-125). */
+  const knownOf = (row: RepositoryRow): ReactElement | null => {
+    const text = row.known ? countText(row.known) : null;
+    return text ? <span className="ws-row-meta">{text} {link('/workspace/security/code/dependencies', 'See its packages', `See the packages of ${row.fullName}`)}</span> : null;
+  };
   const engineOf = (row: RepositoryRow): ReactElement | string => {
     const scan = row.result ?? row.latest;
     if (!scan) return 'Not scanned';
@@ -244,6 +252,7 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
       <span className="ws-cell-stack">
         <span>{coverage.read.toLocaleString()} of {coverage.eligible.toLocaleString()} eligible files<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></span>
         {coverage.limits.length ? <span className="ws-row-meta">Limits: {coverage.limits.map(limitShort).join(', ')}</span> : null}
+        {knownOf(row)}
       </span>
     );
   };
@@ -552,7 +561,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
       {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} /> : null}
       <NotReadAgain said={assessment.failed} of={REPOSITORIES_ID} retry={readAgain} />
       {summaryRows && summaryRows.length ? (
-        <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
+        <RepositorySummary rows={summaryRows} chosen={chosen} link={link} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
       ) : null}
       <section className="ws-block" aria-labelledby="wsScanStartTitle">
         <h2 className="ws-sr" id="wsScanStartTitle">Start a scan</h2>

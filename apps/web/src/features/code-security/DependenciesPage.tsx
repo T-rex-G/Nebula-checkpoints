@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
+import type { ActivityEvent } from '../activity/activity-model.ts';
+import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
@@ -21,6 +23,7 @@ import {
 import type { Check, CheckKind, Component, Consent, Dependencies, Source } from './dependencies-model.ts';
 import { FindingsPage, download } from './FindingsPage.tsx';
 import type { FindingsScope } from './FindingsPage.tsx';
+import { KnownAdvisories } from './KnownAdvisories.tsx';
 import { shortCommit } from './scan-model.ts';
 import { findingsPath, readStanding } from './standing-model.ts';
 
@@ -192,10 +195,11 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
 }
 
 /*
- * One repository's dependencies, read when the page opens and again after its consent changes; what is shown stays
- * until the next answer, and a read again that fails is said above it, with a way to ask again.
+ * One repository's dependencies, read when the page opens and again after its consent changes or the page is `told` that
+ * something of it was recorded; what is shown stays until the next answer, and a read again that fails is said above
+ * it, with a way to ask again.
  */
-function RepositoryDependencies({ send, row }: { readonly send: Send; readonly row: RepositoryRow }): ReactElement {
+function RepositoryDependencies({ send, row, told }: { readonly send: Send; readonly row: RepositoryRow; readonly told: number }): ReactElement {
   const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
   const [stale, setStale] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -210,7 +214,7 @@ function RepositoryDependencies({ send, row }: { readonly send: Send; readonly r
       setStale(read.kind === 'failed' ? read.said : null);
     })();
     return () => { live = false; };
-  }, [send, row.assetId, attempt]);
+  }, [send, row.assetId, attempt, told]);
   return (
     /* Named by the repository as written: the heading's parts may wrap apart. */
     <section className="ws-block" aria-label={row.fullName}>
@@ -221,6 +225,7 @@ function RepositoryDependencies({ send, row }: { readonly send: Send; readonly r
         <>
           {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}
           <ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} />
+          <KnownAdvisories known={state.value.known} fullName={row.fullName} />
           <Inventory send={send} d={state.value} />
         </>
       ) : null}
@@ -228,10 +233,21 @@ function RepositoryDependencies({ send, row }: { readonly send: Send; readonly r
   );
 }
 
-function Repositories({ deps }: { readonly deps: PageDeps }): ReactElement {
+/* What a record changes of a repository's packages: a result published, or its packages judged again by the feed. */
+const changesPackages = (event: ActivityEvent): boolean => event.stage === 'advisory' || event.reason === 'published';
+
+function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
   const [rows, setRows] = useState<Loaded<readonly RepositoryRow[]>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  /* How often each repository was told of; under '' how often all are to be read again. */
+  const [told, setTold] = useState<Readonly<Record<string, number>>>({});
+  const tell = useCallback((ids: readonly string[]) => setTold(now => ids.reduce((all, id) => ({ ...all, [id]: (all[id] ?? 0) + 1 }), now)), []);
+  const all = (): void => tell(['']);
+  useLiveActivity(rows.kind === 'ready' && rows.value.length ? workspaceId : null, null, {
+    onOpen: all, onStale: all,
+    onEvents: events => tell(events.filter(changesPackages).flatMap(event => event.assetId ?? []))
+  });
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -249,12 +265,14 @@ function Repositories({ deps }: { readonly deps: PageDeps }): ReactElement {
       {rows.value.length > shown.length ? (
         <Callout tone="info"><p className="ws-text">Showing the first {shown.length} of {rows.value.length} repositories; the others are not shown here.</p></Callout>
       ) : null}
-      {shown.map(row => <RepositoryDependencies key={row.assetId} send={send} row={row} />)}
+      {shown.map(row => <RepositoryDependencies key={row.assetId} send={send} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} />)}
     </>
   );
 }
 
-export function DependenciesPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope: FindingsScope }): ReactElement {
+export function DependenciesPage({ deps, link, scope, workspaceId }: {
+  readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope: FindingsScope; readonly workspaceId: string;
+}): ReactElement {
   return (
     <>
       <section className="ws-card" aria-labelledby="wsDependenciesTitle">
@@ -263,7 +281,7 @@ export function DependenciesPage({ deps, link, scope }: { readonly deps: PageDep
           The packages each repository&apos;s latest successful scan listed from its manifests and lockfiles, and what the sources its owner allowed said
           about them. A package counts as checked only where the source answered; anything less is said as it is, never as clean.
         </p>
-        <Repositories deps={deps} />
+        <Repositories deps={deps} workspaceId={workspaceId} />
       </section>
       <FindingsPage deps={deps} link={link} scope={scope} />
     </>

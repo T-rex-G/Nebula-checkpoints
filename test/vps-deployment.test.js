@@ -275,8 +275,8 @@ assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh
 
 /* The worker's rules hold the host's uid and port, and end by refusing whatever the one accept did not let through; and the host starts no worker without them. */
 assert.equal(environment.NV_HOST_REQUIRE_WORKER_EGRESS, '1');
-/* What waits for the owner's approval is on in no committed file: the keyed credential pass (ADR-120), the advisory lookups (ADR-114). Its key may lie ready. */
-for (const name of ['NV_SCAN_SECRET_KEY_FILE', 'NV_DEPENDENCY_LOOKUPS']) {
+/* What waits for the owner's approval is on in no committed file: the keyed credential pass (ADR-120), the advisory lookups (ADR-114), an advisory feed (ADR-125). Its key may lie ready. */
+for (const name of ['NV_SCAN_SECRET_KEY_FILE', 'NV_DEPENDENCY_LOOKUPS', 'NV_ADVISORY_FEED_FILE']) {
   assert.equal(environment[name], undefined, `${name} waits for the owner's approval`);
   assert(!new RegExp(`^${name}=`, 'm').test(read('app.env.example')), `and app.env.example does not set ${name}`);
 }

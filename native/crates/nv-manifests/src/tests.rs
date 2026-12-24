@@ -1,7 +1,292 @@
 //! Each format on a small file of its own; the engine's reading of the same
 //! files and many more is held by `tests/golden.rs`.
 
+use serde_json::{Value, json};
+
+use super::advisory::{Advisory, Answer, Unsure};
 use super::{declared, exact, floor, is_manifest, name_key, version_key};
+
+/// A record of one package, with these ranges and listed versions.
+fn advisory(ecosystem: &str, name: &str, ranges: &Value, versions: &Value) -> Option<Advisory> {
+    Advisory::read(&json!({
+        "id": "GHSA-0000-0000-0001", "modified": "2026-12-24T10:00:00.5Z", "aliases": ["CVE-2026-0001", 7, "x"],
+        "summary": "A\u{7}made one", "database_specific": { "severity": "MODERATE" },
+        "affected": [
+            { "package": { "ecosystem": "Linux", "name": name }, "versions": ["1.0.0"] },
+            { "package": { "ecosystem": ecosystem, "name": name }, "ranges": ranges, "versions": versions }
+        ]
+    }))
+}
+
+fn semver(events: &Value) -> Value {
+    json!([{ "type": "SEMVER", "events": events }])
+}
+
+fn affected(fixed: Option<&str>) -> Answer {
+    Answer::Affected {
+        fixed: fixed.map(str::to_owned),
+    }
+}
+
+const DECLARED: Answer = Answer::MayBe(Unsure::Declared);
+const UNREAD: Answer = Answer::MayBe(Unsure::Unread);
+const NOT: Answer = Answer::NotAffected;
+
+#[test]
+fn an_installed_version_is_judged_as_the_schema_judges_it() -> Result<(), &'static str> {
+    // The schema's own examples: [1.0.0, 1.0.2) and [3.0.0, 3.2.5), written out of order.
+    let two = semver(&json!([
+        { "fixed": "3.2.5" }, { "introduced": "1.0.0" }, { "introduced": "3.0.0" }, { "fixed": "1.0.2" }
+    ]));
+    let one = advisory("npm", "Left-Pad", &two, &json!([])).ok_or("a record")?;
+    assert_eq!(
+        (
+            one.id.as_str(),
+            one.summary.as_str(),
+            one.severity,
+            one.aliases.as_slice()
+        ),
+        (
+            "GHSA-0000-0000-0001",
+            "Amade one",
+            Some("moderate"),
+            ["CVE-2026-0001".to_owned()].as_slice()
+        )
+    );
+    for (version, answer) in [
+        ("0.9.9", NOT),
+        ("1.0.0-rc.1", NOT),
+        ("1.0.0", affected(Some("1.0.2"))),
+        ("1.0.1+build.7", affected(Some("1.0.2"))),
+        ("1.0.2-beta", affected(Some("1.0.2"))),
+        ("1.0.2", NOT),
+        ("2.9.0", NOT),
+        ("3.2.4", affected(Some("3.2.5"))),
+        ("3.2.5", NOT),
+        ("10.0.0", NOT),
+        // What is no version is not one that is safe.
+        ("latest", UNREAD),
+        ("1.0", UNREAD),
+        ("0", UNREAD),
+    ] {
+        assert_eq!(
+            one.judge("npm", "left-pad", version, true),
+            answer,
+            "{version}"
+        );
+    }
+    assert_eq!(one.judge("npm", "left-pad-2", "1.0.0", true), NOT);
+    assert_eq!(
+        one.judge("pypi", "left-pad", "1.0.0", true),
+        NOT,
+        "another registry's package"
+    );
+
+    // No fix, a last affected version, and a version that is affected alone.
+    for (events, version, answer) in [
+        (json!([{ "introduced": "0" }]), "0.0.1", affected(None)),
+        (
+            json!([{ "introduced": "0" }, { "last_affected": "2.0.0" }]),
+            "2.0.0",
+            affected(None),
+        ),
+        (
+            json!([{ "introduced": "0" }, { "last_affected": "2.0.0" }]),
+            "2.0.1",
+            NOT,
+        ),
+        (
+            json!([{ "introduced": "1.0.0" }, { "last_affected": "1.0.0" }]),
+            "1.0.0",
+            affected(None),
+        ),
+        (
+            json!([{ "introduced": "0" }, { "fixed": "1.0.0" }, { "introduced": "1.0.0" }]),
+            "1.0.0",
+            affected(None),
+        ),
+    ] {
+        let one = advisory("npm", "a", &semver(&events), &json!([])).ok_or("a record")?;
+        assert_eq!(
+            one.judge("npm", "a", version, true),
+            answer,
+            "{version} of {events}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_version_is_read_by_its_own_ecosystems_order_or_not_at_all() -> Result<(), &'static str> {
+    let ranges = |fixed: &str| json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": fixed }] }]);
+    for (ecosystem, name, inventory, fixed, version, answer) in [
+        (
+            "PyPI",
+            "Flask_Cors",
+            "pypi",
+            "4.0.1",
+            "4.0",
+            affected(Some("4.0.1")),
+        ),
+        ("PyPI", "flask-cors", "pypi", "4.0", "4.0.0", NOT),
+        ("PyPI", "flask-cors", "pypi", "4.0.1", "4.0.1rc1", UNREAD),
+        ("PyPI", "flask-cors", "pypi", "4.0.1rc1", "3.0", UNREAD),
+        // For Maven a build after 1.2.3, for npm one before it.
+        ("Maven", "g:a", "maven", "1.2.3", "1.2.3-jre", UNREAD),
+        (
+            "npm",
+            "a",
+            "npm",
+            "1.2.3",
+            "1.2.3-jre",
+            affected(Some("1.2.3")),
+        ),
+        (
+            "Maven:https://repo.example.test",
+            "g:a",
+            "maven",
+            "1.10",
+            "1.9",
+            affected(Some("1.10")),
+        ),
+        (
+            "Go",
+            "a.test/b",
+            "go",
+            "1.2.0",
+            "v1.1.9",
+            affected(Some("1.2.0")),
+        ),
+        (
+            "RubyGems",
+            "rack",
+            "rubygems",
+            "2.2.10",
+            "2.2.9",
+            affected(Some("2.2.10")),
+        ),
+        ("crates.io", "a", "cargo", "0.2.0", "0.2.0", NOT),
+    ] {
+        let one = advisory(ecosystem, name, &ranges(fixed), &json!([])).ok_or("a record")?;
+        let asked = if name == "Flask_Cors" {
+            "flask.cors"
+        } else {
+            name
+        };
+        assert_eq!(
+            one.judge(inventory, asked, version, true),
+            answer,
+            "{ecosystem} {version}"
+        );
+    }
+    // A listed version needs no order, and one not listed is safe only where the ranges say so.
+    let listed =
+        advisory("PyPI", "a", &ranges("2.0rc1"), &json!(["1.0", "1.0.post1"])).ok_or("a record")?;
+    assert_eq!(listed.judge("pypi", "a", "1.0.post1", true), affected(None));
+    assert_eq!(
+        listed.judge("pypi", "a", "1.0.0", true),
+        affected(None),
+        "the same version, spelt otherwise"
+    );
+    assert_eq!(listed.judge("pypi", "a", "1.1", true), UNREAD);
+    let alone = advisory("PyPI", "a", &json!([]), &json!(["1.0"])).ok_or("a record")?;
+    assert_eq!(alone.judge("pypi", "a", "1.1", true), NOT);
+
+    // Ranges this does not read say so, and commits say nothing beside something that does.
+    for ranges in [
+        json!([]),
+        json!([{ "type": "GIT", "events": [{ "introduced": "0" }] }]),
+        json!([{ "type": "SEMVER", "events": [{ "introduced": "0", "fixed": "2.0.0" }] }]),
+        json!([{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "limit": "2.0.0" }] }]),
+        json!([{ "type": "SEMVER", "events": [{ "fixed": "2.0.0" }] }]),
+        json!([{ "type": "NEWER", "events": [{ "introduced": "0" }] }]),
+        json!([{ "events": [{ "introduced": "0" }] }]),
+        json!(["2.0.0"]),
+    ] {
+        let one = advisory("npm", "a", &ranges, &json!([])).ok_or("a record")?;
+        assert_eq!(one.judge("npm", "a", "9.0.0", true), UNREAD, "{ranges}");
+        assert_eq!(one.judge("npm", "a", "9.0.0", false), UNREAD, "{ranges}");
+    }
+    let beside = json!([
+        { "type": "GIT", "events": [{ "introduced": "0" }] },
+        { "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "2.0.0" }] }
+    ]);
+    let one = advisory("npm", "a", &beside, &json!([])).ok_or("a record")?;
+    assert_eq!(one.judge("npm", "a", "9.0.0", true), NOT);
+    Ok(())
+}
+
+#[test]
+fn a_declared_range_may_reach_what_its_lowest_version_does_not() -> Result<(), &'static str> {
+    let one = advisory(
+        "npm",
+        "a",
+        &semver(&json!([{ "introduced": "2.0.0" }, { "fixed": "2.4.0" }])),
+        &json!(["1.5.0"]),
+    )
+    .ok_or("a record")?;
+    for (floor, answer) in [
+        ("1.0.0", DECLARED), // It accepts 2.0.0 too, or may: the range's end is not known here.
+        ("2.3.0", DECLARED),
+        ("2.4.0", NOT),
+        ("3.0.0", NOT),
+        ("next", UNREAD),
+    ] {
+        assert_eq!(one.judge("npm", "a", floor, false), answer, "from {floor}");
+    }
+    assert_eq!(
+        one.judge("npm", "a", "1.0.0", true),
+        NOT,
+        "installed, it is known"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_record_that_is_not_one_is_refused_and_a_withdrawn_one_affects_nothing() {
+    let good = json!({ "id": "OSV-2026-1", "modified": "2026-12-24T10:00:00Z",
+        "affected": [{ "package": { "ecosystem": "npm", "name": "a" }, "versions": ["1.0.0"] }] });
+    let with = |key: &str, value: Value| {
+        let mut record = good.clone();
+        if let Some(fields) = record.as_object_mut() {
+            fields.insert(key.to_owned(), value);
+        }
+        Advisory::read(&record)
+    };
+    assert!(Advisory::read(&good).is_some());
+    let withdrawn = with("withdrawn", json!("2026-12-24T11:00:00Z"));
+    assert_eq!(
+        withdrawn.map(|one| one.judge("npm", "a", "1.0.0", true)),
+        Some(NOT)
+    );
+    for (key, value) in [
+        ("id", json!("no spaces allowed")),
+        ("id", json!(7)),
+        ("modified", json!("yesterday")),
+        ("modified", json!("2026-12-24T10:00:00+02:00")),
+        ("modified", Value::Null),
+        ("modified", json!("2026-02-29T10:00:00Z")),
+        ("modified", json!("2026-13-01T10:00:00Z")),
+        ("modified", json!("2026-12-24T24:00:00Z")),
+        ("modified", json!("2026-12-24T10:60:00Z")),
+        ("withdrawn", json!(true)),
+        ("withdrawn", json!("2026-06-31T10:00:00Z")),
+    ] {
+        assert_eq!(with(key, value.clone()), None, "{key} {value}");
+    }
+    assert!(with("modified", json!("2028-02-29T23:59:59.123456Z")).is_some());
+    assert_eq!(Advisory::read(&json!([])), None);
+    // What it holds more of than is kept is left out, and a package no registry could have is no package.
+    let many: Vec<String> = (0..99).map(|n| format!("CVE-2026-{n:04}")).collect();
+    let kept = with("aliases", json!(many)).map(|one| one.aliases.len());
+    assert_eq!(kept, Some(64));
+    for name in [String::new(), "a\u{0}".to_owned(), "a".repeat(257)] {
+        let package =
+            json!([{ "package": { "ecosystem": "npm", "name": name }, "versions": ["1.0.0"] }]);
+        let named = with("affected", package).map(|one| one.affected.len());
+        assert_eq!(named, Some(0), "{name}");
+    }
+}
 
 /// The versions `text` states as a file at `path`, sorted.
 fn versions(path: &str, text: &str) -> Vec<String> {

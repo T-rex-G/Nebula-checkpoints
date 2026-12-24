@@ -16,6 +16,8 @@
  * Neither carries source text, because the answer holds none.
  */
 import type { Look } from '../assets/assets-model.ts';
+import { readKnownCount } from './known-model.ts';
+import type { KnownCount } from './known-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
 import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, setsAside, severityLabel, shortCommit } from './scan-model.ts';
 
@@ -153,6 +155,8 @@ export interface AssetAssessment {
   /* Null when nobody asked yet. */
   readonly head: Head | null;
   readonly latestScan: ScanRecord | null; readonly latestSucceeded: SucceededScan | null;
+  /* What the deployment's feed of advisories says of its packages; null where none judged it. */
+  readonly known: KnownCount | null;
 }
 
 export interface Standing {
@@ -320,10 +324,11 @@ function readAssessment(one: unknown): AssetAssessment | null {
   const coverage = isRecord(one.latestSucceeded) ? readCoverageSummary(one.latestSucceeded.coverage) : null;
   if (one.latestSucceeded !== null && (succeeded === null || coverage === null)) return null;
   const head = readHead(one.head);
-  if (head === undefined) return null;
+  const known = readKnownCount(one.known);
+  if (head === undefined || known === undefined) return null;
   return {
     assetId: one.assetId, fullName: one.fullName, defaultBranch: one.defaultBranch, presence: one.presence, selected: one.selected,
-    authorityCurrent: one.authorityCurrent, head,
+    authorityCurrent: one.authorityCurrent, head, known,
     latestScan, latestSucceeded: succeeded && coverage ? { ...succeeded, coverage } : null
   };
 }

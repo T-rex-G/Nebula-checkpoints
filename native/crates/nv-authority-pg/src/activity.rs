@@ -67,6 +67,16 @@ pub struct Event {
     /// For a published result: what it changed. None for one published
     /// before that was kept.
     pub change: Option<Change>,
+    /// For a repository judged again by advisories (057): how many came to
+    /// name a version it states, and how many no longer do.
+    pub advisories: Option<Advisories>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Advisories {
+    pub begun: i32,
+    pub ended: i32,
 }
 
 /// What a published result holds, and how it differs from the asset's result
@@ -197,6 +207,10 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
         change: row
             .try_get::<Option<String>, _>("change")?
             .and_then(|text| serde_json::from_str(&text).ok()),
+        advisories: row
+            .try_get::<Option<i32>, _>("advisories_begun")?
+            .zip(row.try_get("advisories_ended")?)
+            .map(|(begun, ended)| Advisories { begun, ended }),
     })
 }
 
@@ -210,7 +224,7 @@ fn events() -> String {
                      ELSE '{member}' END AS actor,
                 a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
-                CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change,
+                CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change, a.advisories_begun, a.advisories_ended,
                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
            FROM nv_asset_audit a
            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid

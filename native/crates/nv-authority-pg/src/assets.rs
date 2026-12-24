@@ -161,6 +161,34 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: &[Write::Insert, Write::Delete],
             row_security: true,
         },
+        // The operator's feed of advisories, which is nobody's in particular,
+        // and what it says of each repository (057, advisories.rs).
+        TableGrant {
+            table: "nv_advisory_feed",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_advisories",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_advisory_packages",
+            // DELETE: what an advisory named before it was changed.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_asset_advisory_judgements",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_advisories",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
         // A workspace's sites, their challenges, monitoring policies and
         // observations (048, sites.rs). DELETE: what is past its retention.
         TableGrant {

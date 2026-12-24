@@ -9,6 +9,8 @@
  */
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
+import { readKnown } from './known-model.ts';
+import type { Known } from './known-model.ts';
 import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
@@ -41,6 +43,8 @@ export interface DependencyCoverage { readonly counts: Readonly<Partial<Record<C
 export interface Dependencies {
   readonly assetId: string; readonly fullName: string; readonly consent: Consent | null; readonly scan: InventoryScan | null;
   readonly components: readonly Component[]; readonly coverage: DependencyCoverage; readonly lookups: readonly (Lookup | null)[];
+  /* What the deployment's own feed of advisories says of them; null where there is none to say it. */
+  readonly known: Known | null;
 }
 
 const BASE = '/api/code-security/v1/assets';
@@ -123,7 +127,9 @@ export function readDependencies(body: unknown): Dependencies | null {
   const read = lookups.filter((one): one is Lookup | null => one !== undefined);
   if (kept.length !== components.length || read.length !== lookups.length) return null;
   if (!scan && kept.length) return null;
-  return { assetId: body.assetId, fullName: body.fullName, consent, scan, components: kept, coverage, lookups: read };
+  const known = readKnown(body.known);
+  if (known === undefined) return null;
+  return { assetId: body.assetId, fullName: body.fullName, consent, scan, components: kept, coverage, lookups: read, known };
 }
 
 /* ---- Saying it ---- */
@@ -163,7 +169,7 @@ export function checkLook(check: Check | null): Look {
 /* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
 export const advisoryLook = (component: Component): Look => (component.advisories.length ? FOUND : checkLook(component.advisory));
 
-export const kindLabel = (component: Component): string => `${component.direct ? 'Direct' : 'Indirect'}${component.dev ? ', development only' : ''}`;
+export const kindLabel = (component: Pick<Component, 'direct' | 'dev'>): string => `${component.direct ? 'Direct' : 'Indirect'}${component.dev ? ', development only' : ''}`;
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 const packages = (count: number): string => plural(count, 'package', 'packages');

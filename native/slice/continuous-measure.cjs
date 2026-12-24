@@ -12,6 +12,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { MEASURED_PACKAGES } = require('./advisory-change.cjs');
 
 const PUSHES = 3;
 const AT_ONCE = 8;
@@ -21,9 +22,10 @@ const TICK_MS = 10;
 /* The fields of /proc/<pid>/stat after the name, which may hold a space: user and system time are the 14th and 15th of the whole. */
 const USER_TIME = 11;
 
+const filesOf = answer => [{ path: 'src/app.js', content: `export const answer = ${answer};\n` }, ...MEASURED_PACKAGES];
 const measuredRepositories = count => Array.from({ length: count }, (_, n) => ({
   id: 201 + n, full_name: `octo-owner/measured-${n}`, default_branch: 'main', private: true,
-  files: [{ path: 'src/app.js', content: `export const answer = ${n};\n` }]
+  files: filesOf(n)
 }));
 const numberOf = one => Number(/\d+$/.exec(one.fullName)[0]);
 
@@ -72,7 +74,7 @@ async function measure({ count, ask, cookie, deliver, change, timePasses, query,
   const idle = spent();
 
   /* Every branch moves, and each move is told by three pushes, every one of them delivered twice. */
-  for (const one of ours) await change(201 + numberOf(one), [{ path: 'src/app.js', content: `export const answer = ${numberOf(one) + 1000};\n` }]);
+  for (const one of ours) await change(201 + numberOf(one), filesOf(numberOf(one) + 1000));
   await timePasses('an hour off');
   const [{ bytes: before }] = await query("SELECT pg_total_relation_size('nv_asset_events')::int8 AS bytes");
   const work = ours.flatMap(one => Array.from({ length: PUSHES }, () => ({ one, id: crypto.randomUUID(), before: crypto.randomBytes(20).toString('hex'), after: crypto.randomBytes(20).toString('hex') })));
@@ -109,6 +111,7 @@ async function measure({ count, ask, cookie, deliver, change, timePasses, query,
   assert.equal(kept.events, taken.size, 'each push taken is kept, and once');
   assert.deepEqual([kept.events - kept.moves, kept.unanswered], [0, 0], 'none twice, and none unanswered');
   assert.equal(lag.length, count, 'one scan for each repository, however many pushes told of it');
+  return { spent };
 }
 
 module.exports = { measure, measuredRepositories, spread };

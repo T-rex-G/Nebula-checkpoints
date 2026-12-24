@@ -362,6 +362,7 @@ mod tests {
             ],
             coverage: [("checked", 2), ("incomplete", 1)].into_iter().collect(),
             lookups: Vec::new(),
+            known: None,
         };
         let expected: Value = serde_json::from_str(include_str!(
             "../../../../test/fixtures/sbom/cyclonedx-1.5.json"

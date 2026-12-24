@@ -10,6 +10,7 @@
 //! one this crate finds. What is not recognised is left out, so a question
 //! about it is not asked and reads as not checked.
 
+pub mod advisory;
 mod npm;
 mod others;
 mod python;

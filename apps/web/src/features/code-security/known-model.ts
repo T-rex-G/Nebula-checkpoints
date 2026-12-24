@@ -1,0 +1,180 @@
+/*
+ * What this deployment's own feed of advisories says of a repository's packages (ADR-125): judged against the inventory
+ * of its latest scan when that changes, and again whenever the feed does, without its code being read. Read strictly, as
+ * dependencies-model.ts reads the rest of the same answer. What is said keeps three things apart: a version that is
+ * affected, one that may be and why that is not known, and that a feed says nothing of what it does not hold.
+ */
+import type { Look } from '../assets/assets-model.ts';
+
+const SEVERITIES = Object.freeze(['critical', 'high', 'moderate', 'low'] as const);
+type Severity = (typeof SEVERITIES)[number];
+const HOW = Object.freeze(['lock', 'pin', 'range'] as const);
+type How = (typeof HOW)[number];
+const UNCERTAIN = Object.freeze(['declared', 'unread'] as const);
+type Uncertain = (typeof UNCERTAIN)[number];
+const BROUGHT = Object.freeze(['inventory', 'advisory'] as const);
+type Brought = (typeof BROUGHT)[number];
+const ENDINGS = Object.freeze(['withdrawn', 'corrected', 'not_declared'] as const);
+type Ending = (typeof ENDINGS)[number];
+
+/* The feed: what was last taken of it, and why the file as it is now was not. */
+export interface Feed {
+  readonly name: string | null; readonly asOf: string | null; readonly takenAt: string | null; readonly checkedAt: string; readonly problem: string | null; readonly old: boolean;
+  /* Whether the service still looks at its file. */
+  readonly lookedAt: boolean;
+}
+/* What the repository was last judged by. */
+export interface Judgement {
+  readonly asOf: string; readonly judgedAt: string; readonly current: boolean; readonly whole: boolean; readonly components: number; readonly found: number; readonly kept: number;
+}
+/* An advisory that names a version the repository states. */
+export interface KnownAdvisory {
+  readonly judgementId: string; readonly advisoryId: string; readonly aliases: readonly string[]; readonly severity: Severity | null; readonly summary: string;
+  readonly ecosystem: string; readonly name: string; readonly version: string; readonly source: How; readonly direct: boolean; readonly dev: boolean; readonly path: string;
+  /* Why it is not known whether it is affected; null where it is. */
+  readonly uncertain: Uncertain | null;
+  readonly fixed: string | null; readonly brought: Brought; readonly stated: boolean; readonly inFindings: boolean; readonly since: string;
+  readonly ended: { readonly at: string; readonly why: Ending } | null;
+}
+export interface Known { readonly feed: Feed | null; readonly judged: Judgement | null; readonly found: readonly KnownAdvisory[]; readonly ended: readonly KnownAdvisory[] }
+
+/* ---- Reading: undefined is not what the plane writes, and refuses the whole answer ---- */
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
+const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
+const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
+
+function readFeed(one: unknown): Feed | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { name, asOf, takenAt, checkedAt, problem, old, lookedAt } = one;
+  if (!textOrNull(name) || !textOrNull(asOf) || !textOrNull(takenAt) || !isText(checkedAt) || !textOrNull(problem) || !isBool(old) || !isBool(lookedAt)) return undefined;
+  return { name, asOf, takenAt, checkedAt, problem, old, lookedAt };
+}
+
+function readJudgement(one: unknown): Judgement | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { asOf, judgedAt, current, whole, components, found, kept } = one;
+  if (!isText(asOf) || !isText(judgedAt) || !isBool(current) || !isBool(whole) || !isCount(components) || !isCount(found) || !isCount(kept)) return undefined;
+  return { asOf, judgedAt, current, whole, components, found, kept };
+}
+
+function readEnding(one: Record<string, unknown>): KnownAdvisory['ended'] | undefined {
+  if (one.endedAt === null && one.endedReason === null) return null;
+  return isText(one.endedAt) && oneOf(ENDINGS, one.endedReason) ? { at: one.endedAt, why: one.endedReason } : undefined;
+}
+
+function readAdvisory(one: unknown): KnownAdvisory | undefined {
+  if (!isRecord(one)) return undefined;
+  const { judgementId, advisoryId, aliases, severity, summary, ecosystem, name, version, source, direct, dev, path, state, uncertain, fixed, brought, stated, inFindings, since } = one;
+  if (!isText(judgementId) || !isText(advisoryId) || !Array.isArray(aliases) || !aliases.every(isText) || typeof summary !== 'string') return undefined;
+  if (!(severity === null || oneOf(SEVERITIES, severity)) || !isText(ecosystem) || !isText(name) || !isText(version) || !oneOf(HOW, source) || !isText(path)) return undefined;
+  if (!isBool(direct) || !isBool(dev) || !textOrNull(fixed) || !oneOf(BROUGHT, brought) || !isBool(stated) || !isBool(inFindings) || !isText(since)) return undefined;
+  if (!(uncertain === null || oneOf(UNCERTAIN, uncertain)) || state !== (uncertain === null ? 'affected' : 'possible')) return undefined;
+  const ended = readEnding(one);
+  if (ended === undefined) return undefined;
+  return { judgementId, advisoryId, aliases: [...aliases], severity, summary, ecosystem, name, version, source, direct, dev, path, uncertain, fixed, brought, stated, inFindings, since, ended };
+}
+
+const readAll = (list: readonly unknown[]): readonly KnownAdvisory[] | undefined => {
+  const read = list.map(readAdvisory);
+  return read.every((one): one is KnownAdvisory => one !== undefined) ? read : undefined;
+};
+
+/* None said, by a plane of before there was a feed or where no scan succeeded, is null. */
+export function readKnown(value: unknown): Known | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value) || !Array.isArray(value.found) || !Array.isArray(value.ended)) return undefined;
+  const [feed, judged, found, ended] = [readFeed(value.feed), readJudgement(value.judged), readAll(value.found), readAll(value.ended)];
+  if (feed === undefined || judged === undefined || !found || !ended) return undefined;
+  if (found.some(one => one.ended) || ended.some(one => !one.ended)) return undefined;
+  return { feed, judged, found, ended };
+}
+
+/* ---- Saying it ---- */
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+const PROBLEMS: Readonly<Record<string, string>> = Object.freeze({
+  feed_missing: 'its file is not there, or cannot be opened',
+  feed_unreadable: 'its file holds something that is not an advisory, so none of it was taken',
+  feed_too_large: 'it holds more than this service keeps',
+  feed_ahead: 'it is dated in the future',
+  feed_older: 'it is dated no later than the one taken last'
+});
+/* Why the file as it is now was not taken, and what that leaves; null where nothing is wrong. */
+export function feedProblem(feed: Feed): string | null {
+  if (!feed.problem) return null;
+  const why = PROBLEMS[feed.problem] ?? feed.problem.replaceAll('_', ' ');
+  return `The feed as it is now was not taken: ${why}. ${feed.asOf ? 'What is said here is by the one taken last.' : 'Nothing has been judged by it yet.'}`;
+}
+
+/* How many stand of a repository, those that affect it and those that may. */
+export interface KnownCount { readonly affected: number; readonly possible: number }
+export function readKnownCount(value: unknown): KnownCount | null | undefined {
+  if (value === undefined || value === null) return null;
+  return isRecord(value) && isCount(value.affected) && isCount(value.possible) ? { affected: value.affected, possible: value.possible } : undefined;
+}
+/* Said of them in one sentence; null where there is none, which is not said to be clean. */
+export function countText({ affected, possible }: KnownCount): string | null {
+  if (affected) return `${plural(affected, 'advisory names', 'advisories name')} a version this repository uses${possible ? `, and ${possible} more may` : ''}.`;
+  return possible ? `${plural(possible, 'advisory', 'advisories')} may name a version this repository uses; none does for certain.` : null;
+}
+
+/* What the feed says of the repository in one sentence, and never that nothing is wrong. */
+export function knownVerdict({ feed, judged, found }: Known): string {
+  if (!judged) return feed?.asOf ? 'This repository\'s packages have not been judged by the feed yet.' : 'No feed has been taken yet, so nothing has been judged.';
+  const affected = found.filter(one => one.uncertain === null).length;
+  return countText({ affected, possible: found.length - affected }) ?? `No advisory the feed holds names a version of ${plural(judged.components, 'package', 'packages')} listed. A feed says nothing of what it does not hold, so this is not a clean result.`;
+}
+
+/* What the reader must know beside it. */
+export function knownLimits({ feed, judged, found }: Known): readonly string[] {
+  return [
+    feed && !feed.lookedAt ? 'The service does not read the feed any more, so a change in it, or a newer scan, is not judged.' : null,
+    judged && !judged.current && feed?.lookedAt ? 'A newer scan or feed has not been judged yet: that takes seconds, and what is shown is from before.' : null,
+    judged && !judged.whole ? 'The inventory is not whole, so an advisory may be missing here, and none is said to be over because it was not read.' : null,
+    judged && judged.kept < judged.found ? `${judged.found} were found, and the gravest are kept.` : null,
+    feed?.old ? 'The feed is more than a week old: what was published since is not in it.' : null,
+    found.some(one => !one.stated) ? 'One marked “not read again” was found in an earlier inventory; the latest does not say that it is gone.' : null
+  ].filter((line): line is string => line !== null);
+}
+
+const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonly look: Look }>> = Object.freeze({
+  critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross' } },
+  high: { label: 'High', look: { tone: 'serious', glyph: 'alert' } },
+  moderate: { label: 'Moderate', look: { tone: 'warning', glyph: 'alert' } },
+  low: { label: 'Low', look: { tone: 'neutral', glyph: 'dot' } }
+});
+const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
+export const advisorySeverity = (one: KnownAdvisory): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
+
+const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'installed', pin: 'required exactly', range: 'the lowest its range accepts' });
+/* Which version, and how it is known: "4.17.20, installed". */
+export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;
+
+const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
+  declared: 'May be affected: only a range is declared, and it accepts an affected version. A lockfile would say which is installed.',
+  unread: 'May be affected: the version, or the advisory\'s own range, is written in a form that is not compared here.'
+});
+export function stateText(one: KnownAdvisory): string {
+  if (one.uncertain) return UNSURE[one.uncertain];
+  return one.fixed ? `Affected. Fixed in ${one.fixed}.` : 'Affected. The advisory names no fixed version.';
+}
+
+/* What brought it, and whether the scan's own findings name it too. */
+export function sinceText(one: KnownAdvisory): string {
+  const brought = one.brought === 'advisory' ? 'when the advisories changed, and the code did not' : 'when the scan\'s inventory was judged';
+  return `${brought}${one.inFindings ? '; the scan\'s findings name it too' : ''}`;
+}
+
+const ENDED: Readonly<Record<Ending, string>> = Object.freeze({
+  withdrawn: 'the advisory was withdrawn',
+  corrected: 'the advisory was corrected, and no longer says so of this version',
+  not_declared: 'a scan that read everything no longer finds this version declared'
+});
+export const endedText = (one: KnownAdvisory): string => (one.ended ? ENDED[one.ended.why] : '');

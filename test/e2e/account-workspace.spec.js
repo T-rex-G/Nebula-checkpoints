@@ -1186,11 +1186,15 @@ const inView = (page, visible) => page.evaluate(state => {
   document.dispatchEvent(new Event('visibilitychange'));
 }, visible ? 'visible' : 'hidden');
 
+/* Leaves the page that is open with whatever it still asks for, so that what a test counts from here is asked by the next one. */
+const leave = page => page.goto('about:blank');
+
 test('activity is told as it is recorded, each record once, and the page says whether it is being told', async ({ page }, info) => {
   let reads = 0;
   const cursor = nth => `176622600012345${nth}_00000000-0000-0000-0000-000000000000`;
   await followable(page);
   await openPopulated(page, '/workspace');
+  await leave(page);
   await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
     reads += 1;
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pagedActivity(route.request().url()), liveCursor: cursor(reads) }) });
@@ -1275,6 +1279,7 @@ test('what interrupts a page that follows takes nothing from it, and what it can
   });
   await followable(page);
   await openPopulated(page, '/workspace');
+  await leave(page);
   await page.route(url => url.pathname === '/api/assets/v1/activity', async route => {
     const older = route.request().url().includes('before=');
     reads += older ? 0 : 1;
@@ -1391,6 +1396,7 @@ test('a scan that begins elsewhere is shown at once, without asking', async ({ p
   let down = false;
   await followable(page);
   await openPopulated(page, '/workspace');
+  await leave(page);
   await page.route(url => url.pathname === '/api/code-security/v1/scans', async route => {
     const answer = down ? { status: 503, body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) } : { status: 200, body: JSON.stringify({ scans }) };
     await route.fulfill({ contentType: 'application/json', ...answer });

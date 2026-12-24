@@ -32,6 +32,7 @@ import { assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, r
 import type { AssetAssessment } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import { RepositoryWatch } from './RepositoryWatch.tsx';
+import { useAskAgain } from './use-ask-again.ts';
 import { WATCHES_PATH, nextWatchPoll, readWatches, triggerText } from './watch-model.ts';
 import { repositoryInNeural } from '../neural/neural-address.ts';
 import { repositoryRows } from '../overview/workspace-overview.ts';
@@ -409,8 +410,10 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
   const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read.', true);
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
   /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The rest of the page works without it. */
-  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read.', true);
+  const [assessedAgain, setAssessedAgain] = useState(0);
+  const assessment = useLoaded(send, findingsPath(), scansAgain + assessedAgain, readStanding, 'The summary of every repository could not be read.', true);
   const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
+  useAskAgain(!assessment.asking && Boolean(summaryRows?.some(row => row.known && !row.known.current)), scansAgain, () => setAssessedAgain(n => n + 1));
   const chosenAsset = assessment.loaded.kind === 'ready' ? assessment.loaded.value.assets.find(one => one.assetId === chosen) ?? null : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
 

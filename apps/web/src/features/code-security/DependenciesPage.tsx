@@ -27,11 +27,9 @@ import { KnownAdvisories } from './KnownAdvisories.tsx';
 import { isAwaited } from './known-model.ts';
 import { shortCommit } from './scan-model.ts';
 import { findingsPath, readStanding } from './standing-model.ts';
+import { useAskAgain } from './use-ask-again.ts';
 
 export const DEPENDENCY_REPOSITORIES = 12;
-/* How soon the page asks whether a judgement that is due was made, a little after the service makes them, and how often. */
-const ASK_AGAIN_MS = 6000;
-const ASKED_MOST = 5;
 /* The BOM is saved to be read by a person as well as a tool. */
 const JSON_INDENT = 2;
 const UNREADABLE = 'The answer about this repository\'s dependencies could not be read.';
@@ -206,28 +204,23 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
 function RepositoryDependencies({ send, row, told }: { readonly send: Send; readonly row: RepositoryRow; readonly told: number }): ReactElement {
   const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
   const [stale, setStale] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const reload = useCallback(() => setAttempt(n => n + 1), []);
   useEffect(() => {
     let live = true;
+    setAsking(true);
     void (async () => {
       const answer = await send('GET', dependenciesPath(row.assetId));
       if (!live) return;
       const read = loaded(answer, readDependencies, UNREADABLE);
       setState(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
       setStale(read.kind === 'failed' ? read.said : null);
+      setAsking(false);
     })();
     return () => { live = false; };
   }, [send, row.assetId, attempt, told]);
-  /* A judgement that changes nothing is not recorded, so nobody tells the page of it: while one is awaited it asks, a few times and no more. */
-  const asked = useRef(0);
-  useEffect(() => { asked.current = 0; }, [told]);
-  const awaited = state.kind === 'ready' && isAwaited(state.value.known);
-  useEffect(() => {
-    if (!awaited || asked.current === ASKED_MOST) return undefined;
-    const timer = setTimeout(() => { asked.current += 1; reload(); }, ASK_AGAIN_MS);
-    return () => clearTimeout(timer);
-  }, [awaited, state, reload]);
+  useAskAgain(!asking && state.kind === 'ready' && isAwaited(state.value.known), told, reload);
   return (
     /* Named by the repository as written: the heading's parts may wrap apart. */
     <section className="ws-block" aria-label={row.fullName}>
@@ -251,6 +244,8 @@ const changesPackages = (event: ActivityEvent): boolean => event.stage === 'advi
 
 function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
+  /* The one the address named when the page opened comes first, so it is among those shown whatever its place; the findings below change the address. */
+  const [named] = useState(() => new URLSearchParams(window.location.search).get('repo'));
   const [rows, setRows] = useState<Loaded<readonly RepositoryRow[]>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   /* How often each repository was told of; under '' how often all are to be read again. */
@@ -272,8 +267,6 @@ function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly
   if (rows.kind === 'loading') return <Reading what="Reading the workspace's repositories…" />;
   if (rows.kind === 'failed') return <Failed said={rows.said} retry={() => setAttempt(n => n + 1)} />;
   if (!rows.value.length) return <p className="ws-text ws-muted">No repository is selected, so no package has been listed or checked.</p>;
-  /* The one the address names comes first, so it is among those shown whatever its place. */
-  const named = new URLSearchParams(window.location.search).get('repo');
   const shown = [...rows.value.filter(row => row.assetId === named), ...rows.value.filter(row => row.assetId !== named)].slice(0, DEPENDENCY_REPOSITORIES);
   return (
     <>

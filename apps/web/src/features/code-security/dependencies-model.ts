@@ -198,6 +198,8 @@ export function coverageLines(coverage: DependencyCoverage, allowed: boolean): r
   return lines;
 }
 
+/* The scan's word that its check of advisories left something out, a lockfile it could not inventory among that (scan-worker.ts, coverageOf). */
+const CHECK_INCOMPLETE = 'dependency_advisories_incomplete';
 /* Why the inventory may not hold every package: the scan's own limits, and packages it listed but did not keep. */
 export function scopeLines(scan: InventoryScan): readonly string[] {
   const lines: string[] = [];
@@ -205,6 +207,7 @@ export function scopeLines(scan: InventoryScan): readonly string[] {
     const limits = scan.coverageLimits.filter(limit => !setsAside([limit])).map(limitShort);
     lines.push(`The scan did not read the whole repository${limits.length ? ` (${limits.join(', ')})` : ''}, so packages may be missing.`);
   }
+  if (scan.coverageLimits.includes(CHECK_INCOMPLETE)) lines.push('The scan\'s own check of advisories was incomplete: a version may not have been asked about, or a manifest or lockfile may not be in this list.');
   if (scan.kept < scan.listed) lines.push(`The scan listed ${packages(scan.listed)} and kept ${scan.kept}; the rest are not shown or checked.`);
   return lines;
 }
@@ -222,7 +225,7 @@ export function advisoryVerdict(d: Dependencies): string {
   const { scan } = d;
   if (!scan) return 'No scan of this repository has succeeded yet, so there is no package inventory and nothing has been checked.';
   if (!scan.inventory) return 'The latest successful scan published no package inventory, so nothing has been checked.';
-  const whole = scan.coverageComplete && scan.kept === scan.listed;
+  const whole = scan.coverageComplete && scan.kept === scan.listed && !scan.coverageLimits.includes(CHECK_INCOMPLETE);
   if (!d.components.length) return whole ? 'The scan found no packages in the manifests and lockfiles it read.' : 'The scan kept no packages, and it did not read or keep everything, so this is not a clean result.';
   const found = d.components.filter(one => one.advisories.length).length;
   const all = everyChecked(d) && whole;

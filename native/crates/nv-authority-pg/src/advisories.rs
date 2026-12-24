@@ -106,6 +106,8 @@ pub struct KnownCount {
     pub possible: i64,
     /// Whether that is by its latest scan and the feed as it is now.
     pub current: bool,
+    /// Whether every match found is kept, and so counted.
+    pub all: bool,
 }
 
 /// The feed: what was last taken of it, and how reading it goes.
@@ -183,7 +185,9 @@ pub struct Found {
 #[derive(Clone)]
 struct Stated {
     ecosystem: String,
+    /// As it is written there, and the key that every spelling of it shares.
     name: String,
+    key: String,
     version: String,
     source: String,
     direct: bool,
@@ -195,9 +199,11 @@ struct Stated {
 
 impl Stated {
     fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let (ecosystem, name): (String, String) = (row.try_get("ecosystem")?, row.try_get("name")?);
         Ok(Self {
-            ecosystem: row.try_get("ecosystem")?,
-            name: row.try_get("name")?,
+            key: name_key(&ecosystem, &name),
+            ecosystem,
+            name,
             version: row.try_get("version")?,
             source: row.try_get("source")?,
             direct: row.try_get("direct")?,
@@ -208,7 +214,7 @@ impl Stated {
     }
 
     fn version(&self) -> (&str, &str, &str) {
-        (&self.ecosystem, &self.name, &self.version)
+        (&self.ecosystem, &self.key, &self.version)
     }
 
     /// Whether it is what is installed, or only the lowest a range accepts.
@@ -232,12 +238,8 @@ type Key<'a> = (&'a str, &'a str, &'a str, &'a str);
 
 impl<'a> Finding<'a> {
     fn key(&self) -> Key<'a> {
-        (
-            &self.advisory.id,
-            &self.of.ecosystem,
-            &self.of.name,
-            &self.of.version,
-        )
+        let (ecosystem, name, version) = self.of.version();
+        (&self.advisory.id, ecosystem, name, version)
     }
 
     /// The gravest first, and in one order whatever order they were read in.
@@ -294,7 +296,7 @@ fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
         .filter(|of| {
             !known.contains(&(of.version(), true))
                 && (of.installed() || !known.contains(&(of.version(), false)))
-                && added.insert(of.version())
+                && added.insert((of.version(), of.installed()))
         })
         .cloned()
         .collect();
@@ -320,8 +322,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
         if n % JUDGED_AT_ONCE == 0 {
             tokio::task::yield_now().await;
         }
-        let key = name_key(&of.ecosystem, &of.name);
-        let Some(naming) = named.get(&(of.ecosystem.as_str(), key.as_str())) else {
+        let Some(naming) = named.get(&(of.ecosystem.as_str(), of.key.as_str())) else {
             continue;
         };
         let asked = advisory::Stated::read(&of.ecosystem, &of.name, &of.version, of.installed());
@@ -358,14 +359,13 @@ const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.liste
 /// Whose latest inventory was not judged against the feed as it is, the one
 /// longest without a judgement first: all of them, or the one `$1` names. Only
 /// a repository its owner has selected is: what is kept of one let go of stays
-/// as it was. An inventory is whole where its scan says so of itself, and one
-/// from before scans did is not.
+/// as it was. An inventory is whole where its scan says so of it, whatever else
+/// that scan did not read, and one from before scans did is not.
 fn due() -> String {
     format!(
         "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
                 f.as_of::text AS as_of, COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
-                COALESCE(s.coverage -> 'complete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb
-                     AND s.coverage -> 'inventoryComplete' = 'true'::jsonb, false) AND s.all_kept AS whole
+                COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.all_kept AS whole
            FROM nv_advisory_feed f
            JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
             AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
@@ -381,7 +381,7 @@ fn due() -> String {
 /// result is `ss`, as its last judgement left it: the count beside its findings.
 pub(crate) fn counted() -> String {
     format!(
-        "SELECT n.known_affected, n.known_possible,
+        "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all,
                 j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
            FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f CROSS JOIN LATERAL (
                 SELECT count(*) FILTER (WHERE a.affected) AS known_affected, count(*) FILTER (WHERE NOT a.affected) AS known_possible
@@ -590,6 +590,10 @@ async fn judge_one(
     asset: &str,
     correlation: &str,
 ) -> Result<Option<Judged>, sqlx::Error> {
+    // One feed for the whole of it: another plane that takes a newer one waits.
+    sqlx::query("SELECT 1 FROM nv_advisory_feed FOR SHARE")
+        .execute(&mut *c)
+        .await?;
     // Waited for, and only then asked whether it is still to be judged.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.advisory-judgement'), hashtext($1))")
         .bind(asset)
@@ -731,11 +735,11 @@ async fn known(
     c: &mut sqlx::PgConnection,
     stated: &[Stated],
 ) -> Result<Vec<(Advisory, String)>, sqlx::Error> {
-    let packages: HashSet<(&str, String)> = stated
+    let packages: HashSet<(&str, &str)> = stated
         .iter()
-        .map(|of| (of.ecosystem.as_str(), name_key(&of.ecosystem, &of.name)))
+        .map(|of| (of.ecosystem.as_str(), of.key.as_str()))
         .collect();
-    let (ecosystems, names): (Vec<&str>, Vec<String>) = packages.into_iter().unzip();
+    let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.into_iter().unzip();
     let (mut known, mut after): (Vec<(Advisory, String)>, String) = (Vec::new(), String::new());
     loop {
         // A part at a time: a record is far larger than what is read of it.
@@ -813,9 +817,9 @@ async fn write(
     if !kept.is_empty() {
         sqlx::query(
             "UPDATE nv_asset_advisories o
-                SET revision = k.revision, source = k.source, direct = k.direct, dev = k.dev, path = k.path, fixed = k.fixed,
+                SET revision = k.revision, name = k.name, source = k.source, direct = k.direct, dev = k.dev, path = k.path, fixed = k.fixed,
                     scan_id = COALESCE(k.scan_id, $2::uuid)
-               FROM jsonb_to_recordset($1::jsonb) AS k(id uuid, revision text, source text, direct boolean, dev boolean, path text, fixed text, scan_id uuid)
+               FROM jsonb_to_recordset($1::jsonb) AS k(id uuid, revision text, name text, source text, direct boolean, dev boolean, path text, fixed text, scan_id uuid)
               WHERE o.judgement_id = k.id",
         )
         .bind(Value::from(kept).to_string())

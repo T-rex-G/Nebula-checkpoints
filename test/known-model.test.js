@@ -58,10 +58,12 @@ assert.match(knownVerdict(read({ judged: null, found: [] })), /have not been jud
 assert.match(knownVerdict(read({ feed: { ...FEED, name: null, asOf: null, takenAt: null, problem: 'feed_missing' }, judged: null, found: [] })), /^No feed has been taken yet/);
 
 /* The same, from how many there are alone. */
-const two = { affected: 2, possible: 0, current: true };
-assert.deepEqual([undefined, null, two, { affected: 2, current: true }, { affected: 2, possible: 0 }, 3].map(readKnownCount), [null, null, two, undefined, undefined, undefined]);
-for (const current of [true, false]) assert.equal(countText({ affected: 0, possible: 0, current }), null, 'none is not said to be clean');
-assert.equal(countText({ affected: 1, possible: 2, current: true }), '1 advisory names a version this repository uses, and 2 more may.');
+const two = { affected: 2, possible: 0, current: true, all: true };
+const without = key => Object.fromEntries(Object.entries(two).filter(([name]) => name !== key));
+assert.deepEqual([undefined, null, two, ...Object.keys(two).map(without), 3].map(readKnownCount), [null, null, two, undefined, undefined, undefined, undefined, undefined]);
+for (const current of [true, false]) assert.equal(countText({ ...two, affected: 0, current }), null, 'none is not said to be clean');
+assert.equal(countText({ ...two, affected: 1, possible: 2 }), '1 advisory names a version this repository uses, and 2 more may.');
+assert.equal(countText({ ...two, all: false }), 'At least 2 advisories name a version this repository uses.', 'more was found than is kept');
 assert.match(countText({ ...two, current: false }), /^2 advisories name a version this repository uses\. That is as it was last judged, and not by its latest scan and the feed/);
 
 /* A judgement is awaited where a feed was taken and is still looked at, and the last one is not by it: nobody tells of one that changes nothing. */
@@ -73,8 +75,8 @@ assert.equal(awaited({ feed: { ...FEED, name: null, asOf: null, takenAt: null, p
 
 assert.deepEqual(knownLimits(read()), []);
 const limits = knownLimits(read({ feed: { ...FEED, old: true }, judged: { ...JUDGED, current: false, whole: false, found: 9, kept: 8 }, found: [{ ...FOUND, stated: false }] }));
-assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 were found,', 'The feed is', 'One marked “not']);
-assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, ofLatest: false } })), ['The latest scan listed no packages, so what is shown is of the last one that did.']);
+assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 matches of', 'The feed is', 'One marked “not']);
+assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, ofLatest: false } })), ['The latest scan published no list of packages, so what is shown is of the last one that did.']);
 
 const stopped = knownLimits(read({ feed: { ...FEED, lookedAt: false }, judged: { ...JUDGED, current: false } }));
 assert.deepEqual(stopped, ['The service does not read the feed any more, so a change in it, or a newer scan, is not judged.'], 'and it is not said to be a matter of seconds');
@@ -94,7 +96,8 @@ assert.equal(sinceText(one), 'when the scan\'s inventory was judged');
 assert.equal(sinceText({ ...maybe, inFindings: true }), 'when the advisories changed, and the code did not; the scan\'s findings name it too');
 const why = endedReason => endedText(read({ ended: [{ ...OVER, endedReason }] }).ended[0]);
 assert.equal(why('withdrawn'), 'the advisory was withdrawn');
-assert.match(why('restated'), /^the repository states this version another way now/, 'which is no word of the advisory');
+assert.match(why('restated'), /^the repository states this version another way now: exactly where only a range was, or the reverse$/, 'which is no word of the advisory, nor of a lockfile');
+assert.match(why('corrected'), /says something else of this version now, or nothing$/, 'one that may name it may come to name it for certain');
 assert.equal(new Set(['withdrawn', 'corrected', 'restated', 'not_declared', 'not_kept'].map(why)).size, 5);
 const over = n => endedCount(read({ ended: Array.from({ length: n }, (_, i) => ({ ...OVER, judgementId: `over-${i}` })) }));
 assert.deepEqual([over(3), over(100)], ['3', 'the latest 100'], 'the service tells of no more than a hundred');

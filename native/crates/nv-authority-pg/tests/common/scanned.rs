@@ -129,7 +129,7 @@ impl World {
         Ok((who, assets))
     }
 
-    /// A scan of the asset, finished on that day, which read everything or not, and the inventory it published.
+    /// A scan of the asset, finished on that day, and the inventory it published, with every manifest in it or not.
     pub(crate) async fn scan(
         &mut self,
         who: &Account,
@@ -139,7 +139,7 @@ impl World {
         states: &[States<'_>],
     ) -> Outcome {
         let mut coverage = whole_coverage();
-        if let Some(said) = coverage.get_mut("complete") {
+        if let Some(said) = coverage.get_mut("inventoryComplete") {
             *said = whole.into();
         }
         self.scan_saying(who, asset, n, &coverage, Some(states.len()), states)

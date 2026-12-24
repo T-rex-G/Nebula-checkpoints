@@ -45,6 +45,7 @@ const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount
         affected,
         possible,
         current,
+        all: true,
     })
 }
 
@@ -154,6 +155,8 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
     assert_eq!(world.take(third).await?, new(2, 0));
     let by = world.known(&alice, &a).await?.judged.ok_or("judged")?;
     assert!(!by.current);
+    let counted = world.counted(&alice).await?;
+    assert_eq!(counted, [count(1, 0, false)], "not by the feed as it is");
     assert_eq!(world.judge(&a).await?, judged(2, 0));
     assert_eq!(
         told(&world.known(&alice, &a).await?.found),
@@ -262,7 +265,6 @@ async fn only_a_whole_inventory_says_that_a_dependency_is_gone() -> Outcome {
         coverage
     };
     for (n, coverage, listed) in [
-        (2, said("complete", false.into()), 1),
         (3, said("treeTruncated", true.into()), 1),
         (4, said("inventoryComplete", false.into()), 1),
         (5, said("inventoryComplete", Value::Null), 1),
@@ -307,9 +309,18 @@ async fn only_a_whole_inventory_says_that_a_dependency_is_gone() -> Outcome {
         )
     );
 
-    // Read whole: one is upgraded past its fix, and the other no longer declared.
+    // With every manifest in it, whatever else its scan did not read: one is upgraded past its fix, and the other no
+    // longer declared. That their advisories were edited meanwhile is not why.
     let upgraded: States<'_> = ("lodash", "4.17.21", "lock");
-    world.scan(&alice, &a, 7, true, &[upgraded]).await?;
+    let elsewhere = said("complete", false.into());
+    world
+        .scan_saying(&alice, &a, 7, &elsewhere, Some(1), &[upgraded])
+        .await?;
+    let edited = [
+        advisory("GHSA-1odash", 3, "lodash", "0", "4.17.21"),
+        advisory("GHSA-another1", 3, "minimist", "0", "1.2.7"),
+    ];
+    assert_eq!(world.take(feed(3, &edited)?).await?, new(2, 0));
     assert_eq!(world.judge(&a).await?, judged(0, 2));
     let known = world.known(&alice, &a).await?;
     assert_eq!(told(&known.found), Vec::<String>::new());
@@ -350,7 +361,13 @@ async fn a_version_known_another_way_is_not_an_advisory_corrected() -> Outcome {
     assert_eq!(world.judge(&a).await?, judged(2, 0));
     assert_eq!(told(&world.known(&alice, &a).await?.found), both);
 
+    // The advisories are edited as well, and say the same: it is the lockfile that changed it.
     world.scan(&alice, &a, 2, true, &[lock]).await?;
+    let edited = [
+        advisory("GHSA-1odash", 2, "lodash", "0", "4.17.21"),
+        advisory("GHSA-later1", 2, "lodash", "4.18.0", "4.18.1"),
+    ];
+    assert_eq!(world.take(feed(2, &edited)?).await?, new(2, 0));
     assert_eq!(world.judge(&a).await?, judged(1, 1));
     let known = world.known(&alice, &a).await?;
     let installed = [format!("{named} affected inventory")];
@@ -388,6 +405,27 @@ async fn a_version_known_another_way_is_not_an_advisory_corrected() -> Outcome {
         told(&known.found),
         [as_installed, format!("{may} possible declared inventory")]
     );
+    // And both ways are remembered where neither is read again.
+    world.scan(&alice, &a, 6, false, &[]).await?;
+    assert_eq!(world.judge(&a).await?, judged(0, 0));
+    let known = world.known(&alice, &a).await?;
+    assert_eq!(
+        told(&known.found),
+        [
+            format!("{named} affected inventory unread"),
+            format!("{may} possible declared inventory unread"),
+        ]
+    );
+    // Another spelling of the name is the same package, and is shown as it is written now.
+    let spelt = [
+        ("Lodash", "4.17.20", "range"),
+        ("LODASH", "4.17.20", "lock"),
+    ];
+    world.scan(&alice, &a, 7, true, &spelt).await?;
+    assert_eq!(world.judge(&a).await?, judged(0, 0));
+    let known = world.known(&alice, &a).await?;
+    let as_written: Vec<_> = known.found.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(as_written, ["LODASH", "Lodash"]);
     let restated = |one: &Found| one.ended_reason.as_deref() == Some("restated");
     assert!(known.ended.len() == 4 && known.ended.iter().all(restated));
     world.end().await
@@ -447,7 +485,8 @@ async fn what_is_new_and_graver_takes_the_place_of_what_stood() -> Outcome {
     assert_eq!(ended, [&Some("not_kept".to_owned())]);
     let by = known.judged.ok_or("judged")?;
     assert_eq!((by.found, by.kept), (2002, 2000));
-    assert_eq!(world.counted(&alice).await?, [count(2, 0, true)]);
+    let short = count(2, 0, true).map(|one| KnownCount { all: false, ..one });
+    assert_eq!(world.counted(&alice).await?, [short], "and it says so");
 
     // Told of by a finding of the scan too, by another name it goes by.
     sqlx::raw_sql(
@@ -515,6 +554,9 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
         .await?;
     let stands = world.known(&alice, &a).await?.feed.ok_or("a feed")?;
     assert!(!stands.looked_at, "no plane has the file any more");
+    let mut counted = world.counted(&alice).await?;
+    counted.sort_by_key(Option::is_none);
+    assert_eq!(counted, [count(1, 0, false), None], "nor by any it has");
 
     // As many as may be kept are there already.
     sqlx::query(
@@ -571,6 +613,13 @@ async fn two_planes_judge_it_once() -> Outcome {
     let mut taken = [one?, other?].map(|taken| taken == Taken::Same);
     taken.sort_unstable();
     assert_eq!(taken, [false, true]);
+    // One feed for the whole of a judgement: while another plane takes one, it waits.
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM nv_advisory_feed FOR UPDATE")
+        .execute(&mut world.owner)
+        .await?;
+    let soon = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(soon, world.judge(&a)).await.is_err());
+    sqlx::raw_sql("ROLLBACK").execute(&mut world.owner).await?;
     let (one, other) = tokio::join!(world.judge(&a), world.judge(&a));
     let begun = |one: Option<Judged>| one.map_or(0, |one| one.begun);
     assert_eq!(begun(one?).max(begun(other?)), 1);

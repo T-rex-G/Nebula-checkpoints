@@ -371,6 +371,7 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
                 affected,
                 possible,
                 current: row.try_get::<Option<bool>, _>("known_current")? == Some(true),
+                all: row.try_get::<Option<bool>, _>("known_all")? == Some(true),
             }),
             _ => None,
         },
@@ -639,7 +640,7 @@ async fn assessed(
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
                 (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
                 ss.coverage -> 'sla' ->> 'source' AS sla_source,
-                k.known_affected, k.known_possible, k.known_current
+                k.known_affected, k.known_possible, k.known_current, k.known_all
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id

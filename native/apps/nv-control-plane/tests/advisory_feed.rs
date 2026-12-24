@@ -120,7 +120,8 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
     ];
     std::fs::write(&path, feed(2, &records))?;
     // Asked for one at a time, so that the one that fails is all there is at first.
-    let mut seen = Seen::paced(1, Duration::from_secs(60));
+    let minute = Duration::from_secs(60);
+    let mut seen = Seen::paced(1, minute, minute);
     look(&world.store, &path, &mut seen).await;
     std::fs::remove_file(&path)?;
     let spoil = "UPDATE nv_advisories SET record = $1 WHERE advisory_id = 'GHSA-broken'";
@@ -129,6 +130,13 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
         .execute(&mut world.owner)
         .await?;
 
+    // A round whose time is up leaves the rest for after the next look at the file.
+    let mut late = Seen::paced(100, minute, Duration::ZERO);
+    let nothing_yet = Round {
+        judged: 0,
+        more: true,
+    };
+    assert_eq!(judge(&world.store, &mut late).await, nothing_yet);
     let mut judged = Vec::new();
     loop {
         let round = judge(&world.store, &mut seen).await;
@@ -146,7 +154,7 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
         judged,
         more: false,
     });
-    let mut soon = Seen::paced(100, Duration::ZERO);
+    let mut soon = Seen::paced(100, Duration::ZERO, minute);
     assert_eq!(judge(&world.store, &mut soon).await, none);
     let [_, record] = &records;
     sqlx::query(spoil)

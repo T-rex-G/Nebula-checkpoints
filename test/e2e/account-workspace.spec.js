@@ -1447,9 +1447,40 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
 });
 
 /* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
+const FINDINGS_PATH = '/api/code-security/v1/findings';
+const answered = path => fixtures.answer(`http://fixture.test${path}`).body;
+test('Code Security asks again for a count that is not by the latest scan yet', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const standing = answered(FINDINGS_PATH);
+  let current = false;
+  let reads = 0;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, async route => {
+    const assets = standing.assets.map(one => (one.known ? { ...one, known: { ...one.known, current } } : one));
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets }) });
+    reads += 1;
+  });
+  await page.clock.install();
+  await page.goto('/workspace/security/code');
+  const count = page.getByText('1 advisory names a version this repository uses, and 1 more may.', { exact: false }).filter({ visible: true });
+  await expect(count, payments.fullName).toContainText('That is as it was last judged, and not by its latest scan');
+  const before = reads;
+  current = true;
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(before + 1);
+  await expect(count).not.toContainText('That is as it was last judged');
+  await page.clock.runFor(60_000);
+  expect(reads, 'and no more').toBe(before + 1);
+});
 test('a judgement that is due is asked for a few times, and what goes from the page gives its focus on', async ({ page }) => {
-  const [payments, website] = fixtures.REPOSITORIES;
+  const [payments] = fixtures.REPOSITORIES;
   const path = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
+  /* More repositories than the page shows, none with an open finding, and the address names the last of them. */
+  const standing = answered(FINDINGS_PATH);
+  const [asset] = standing.assets;
+  const others = Array.from({ length: 13 }, (_, n) => ({ ...asset, assetId: `5a1b2c3d-0000-4000-8000-0000000009${10 + n}`, fullName: `octo-owner/zz-${10 + n}`, known: null }));
+  const last = others.at(-1);
   const body = fixtures.answer(`http://fixture.test${path}`).body;
   const [lodash] = body.known.found;
   const saying = (current, count) => ({
@@ -1457,42 +1488,50 @@ test('a judgement that is due is asked for a few times, and what goes from the p
   });
   let answer = saying(false, 21);
   let reads = 0;
+  let down = false;
   await followable(page);
   await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets: [...standing.assets, ...others] }) }));
   await page.route(url => url.pathname === path, async route => {
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) });
+    const failed = { status: 503, body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) };
+    await route.fulfill({ contentType: 'application/json', ...(down ? failed : { body: JSON.stringify(answer) }) });
     reads += 1;
   });
   await page.clock.install();
-  await page.goto(`/workspace/security/code/dependencies?repo=${website.assetId}`);
+  await page.goto(`/workspace/security/code/dependencies?repo=${last.assetId}`);
   const packages = page.getByRole('region', { name: 'Packages and advisories' });
-  await expect(packages.getByRole('region').first(), 'the one the address names comes first').toHaveAccessibleName(website.fullName);
+  await expect(packages.getByRole('region').first(), 'the one the address names comes first').toHaveAccessibleName(last.fullName);
   const section = packages.getByRole('region', { name: payments.fullName });
   const due = 'A newer scan or feed has not been judged yet';
   await expect(section).toContainText(due);
   expect(reads).toBe(1);
-  for (let read = 2; read <= 6; read += 1) {
-    await page.clock.runFor(6000);
-    await expect.poll(() => reads).toBe(read);
+  /* Each wait is twice the last, past the minute after which the service tries again itself; a read that fails ends none of it. */
+  for (const [nth, wait] of [6000, 12_000, 24_000, 48_000].entries()) {
+    down = nth === 1;
+    await page.clock.runFor(wait - 1000);
+    expect(reads).toBe(nth + 1);
+    await page.clock.runFor(1000);
+    await expect.poll(() => reads).toBe(nth + 2);
     await expect(section).toContainText(due);
+    await expect(section.getByText('What is shown below is from the earlier read.')).toHaveCount(down ? 1 : 0);
   }
-  await page.clock.runFor(60_000);
-  expect(reads, 'and no more').toBe(6);
+  await page.clock.runFor(200_000);
+  expect(reads, 'and no more').toBe(5);
   const recorded = {
     at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
     scanId: fixtures.SCANS[payments.assetId][0].scanId, eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null
   };
   await tell(page, 'activity', { data: { events: [recorded] } });
-  await expect.poll(() => reads, 'told of a result, it begins again').toBe(7);
+  await expect.poll(() => reads, 'told of a result, it begins again').toBe(6);
   await section.getByRole('button', { name: 'Show all 21' }).click();
   await expect(section.getByRole('button', { name: 'Show the first 20 only' })).toBeFocused();
   answer = saying(true, 20);
   await page.clock.runFor(6000);
-  await expect.poll(() => reads).toBe(8);
+  await expect.poll(() => reads).toBe(7);
   await expect(section).not.toContainText(due);
   await expect(section.getByRole('heading', { name: 'Known advisories' })).toBeFocused();
   await page.clock.runFor(60_000);
-  expect(reads, 'nothing is due any more').toBe(8);
+  expect(reads, 'nothing is due any more').toBe(7);
 });
 
 test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {

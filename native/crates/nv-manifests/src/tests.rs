@@ -86,6 +86,18 @@ fn an_installed_version_is_judged_as_the_schema_judges_it() -> Result<(), &'stat
         "another registry's package"
     );
 
+    // A version that one range is fixed in and another holds is no fix.
+    let mut over = semver(&json!([{ "introduced": "0" }, { "fixed": "1.5.0" }]));
+    let held = semver(&json!([{ "introduced": "1.4.0" }, { "fixed": "2.0.0" }]));
+    if let (Some(over), Some(held)) = (over.as_array_mut(), held.as_array()) {
+        over.extend(held.iter().cloned());
+    }
+    let one = advisory("npm", "a", &over, &json!([])).ok_or("a record")?;
+    assert_eq!(
+        judge(&one, "npm", "a", "1.4.5", true),
+        affected(Some("2.0.0"))
+    );
+
     // No fix, a last affected version, and a version that is affected alone.
     for (events, version, answer) in [
         (json!([{ "introduced": "0" }]), "0.0.1", affected(None)),
@@ -239,8 +251,9 @@ fn a_listed_version_needs_no_order_and_one_not_listed_is_safe_only_where_somethi
         advisory("PyPI", "a", &ranges("3.2.4"), &json!(["3.0", "3.2rc1"])).ok_or("a record")?;
     assert_eq!(judge(&beside, "pypi", "a", "4.2.0", false), NOT);
     assert_eq!(judge(&beside, "pypi", "a", "3.1", false), DECLARED);
-    // More than one fix that has no place is none to tell of, and a fix is a plain word.
+    // More than one fix that has no place is none to tell of, nor is one that it begins again after, and a fix is a plain word.
     for ranges in [
+        json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "0.9rc1" }, { "introduced": "1.0" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }, { "introduced": "3.0" }, { "fixed": "3.1rc1" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0 or later" }] }]),
         json!([{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0rc1" }] }, { "type": "NEWER", "events": [] }]),

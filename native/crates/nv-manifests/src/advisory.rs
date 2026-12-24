@@ -285,9 +285,13 @@ impl Range {
             begins.then_some(Self::Read(order, events))
         });
         read.unwrap_or_else(|| {
-            let mut fixes = list(value, "events").filter_map(|event| event.get("fixed")?.as_str());
-            let only = fixes.next().filter(|_| fixes.next().is_none());
-            Self::Unread(only.filter(|text| plain(text)).map(str::to_owned))
+            // The one fix there is, where nothing begins again after it.
+            let said = |edge: &'static str| {
+                list(value, "events").filter_map(move |event| event.get(edge)?.as_str())
+            };
+            let one = said("fixed").count() == 1 && said("introduced").count() == 1;
+            let fix = said("fixed").find(|text| one && plain(text));
+            Self::Unread(fix.map(str::to_owned))
         })
     }
 
@@ -540,7 +544,7 @@ impl Affected {
         };
         match (within || listed == Some(true), stated.installed) {
             (true, true) => Answer::Affected {
-                fixed: self.fix(stated).map(str::to_owned),
+                fixed: self.fix(stated),
             },
             (true, false) => Answer::MayBe(Unsure::Declared),
             (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),
@@ -579,14 +583,18 @@ impl Affected {
     }
 
     /// The version it is fixed in: by the range that holds it, or, where that
-    /// range is not read, the one fix it names.
-    fn fix(&self, stated: &Stated) -> Option<&str> {
+    /// range is not read, the one fix it names. A fix that another range holds
+    /// is none: that one's own is asked for then, which comes after it.
+    fn fix(&self, stated: &Stated) -> Option<String> {
         if let [Range::Unread(fix)] = self.ranges.as_slice() {
-            return fix.as_deref();
+            return fix.clone();
         }
-        self.ranges
-            .iter()
-            .filter(|range| range.holds(stated) == Some(true))
-            .find_map(|range| range.fix(stated))
+        let (mut at, mut fixed) = (stated.clone(), None);
+        while let Some(range) = self.ranges.iter().find(|one| one.holds(&at) == Some(true)) {
+            let next = range.fix(&at)?.to_owned();
+            at = Stated::read(self.ecosystem, &self.name, &next, true);
+            fixed = Some(next);
+        }
+        fixed
     }
 }

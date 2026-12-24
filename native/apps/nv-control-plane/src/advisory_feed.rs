@@ -60,24 +60,27 @@ pub struct Seen {
     failed: HashMap<String, Instant>,
     at_once: i64,
     again: Duration,
+    round: Duration,
 }
 
 impl Default for Seen {
     fn default() -> Self {
-        Self::paced(AT_ONCE, AGAIN)
+        Self::paced(AT_ONCE, AGAIN, LOOK)
     }
 }
 
 impl Seen {
-    /// Nothing seen yet; so many repositories are asked for at once, and one
-    /// that could not be judged is left for so long.
+    /// Nothing seen yet; so many repositories are asked for at once, one that
+    /// could not be judged is left for so long, and a round takes no longer
+    /// than that before it lets the next look have its turn.
     #[must_use]
-    pub fn paced(at_once: i64, again: Duration) -> Self {
+    pub fn paced(at_once: i64, again: Duration, round: Duration) -> Self {
         Self {
             file: None,
             failed: HashMap::new(),
             at_once,
             again,
+            round,
         }
     }
 }
@@ -182,7 +185,7 @@ pub async fn judge(store: &AssetStore, seen: &mut Seen) -> Round {
     };
     let listed = i64::try_from(due.len()).unwrap_or(i64::MAX);
     for asset in due {
-        if begun.elapsed() >= LOOK {
+        if begun.elapsed() >= seen.round {
             round.more = true;
             return round;
         }

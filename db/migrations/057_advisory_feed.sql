@@ -82,8 +82,8 @@ CREATE TABLE nv_asset_advisory_judgements (
 -- inventory, or only the advisories changed and the code did not. A judgement
 -- that changes ends one row and begins another, so what was thought when stays
 -- readable. Why it ended: the advisory was `withdrawn`, or `corrected` and says
--- so no longer; the repository has it another way (`restated`: installed now
--- where a range was declared, or the reverse), or no longer (`not_declared`); or
+-- so no longer; the repository has it another way (`restated`: exactly where
+-- only a range was, or the reverse), or no longer (`not_declared`); or
 -- more was found than is kept, and graver (`not_kept`).
 CREATE TABLE nv_asset_advisories (
   judgement_id uuid PRIMARY KEY,

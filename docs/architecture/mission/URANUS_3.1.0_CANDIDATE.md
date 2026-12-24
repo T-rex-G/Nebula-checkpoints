@@ -40,3 +40,33 @@ one that it does not list.
 **What will not be claimed.** Projects made up for a test are not a sample of real repositories: the numbers say whether a
 format is read rightly, not how often it is met or how many advisories it brings. What a package manager lists is what its
 lockfile holds, not what anybody installed.
+
+## 2. The first blind run
+
+24 December 2026, 23:01 UTC. The readers were committed at 22:56, before any of the projects was locked, and were not
+changed for it. Two of the four authors' manifests for Python had passed under the author of the readers' eyes by then,
+as manifests; no lockfile of theirs had. One project could not be locked by PDM, and two of uv's own kind were not given
+to it.
+
+| Format | Projects | 3.0.0 finds | The candidate finds | Of what the candidate lists, right | Held to |
+|---|---|---|---|---|---|
+| `uv.lock` | 16 | 22 of 571 | 571 of 571 | 571 of 574, 99 of 100 | holds |
+| `pylock.toml` | 16 | 22 of 571 | 571 of 571 | 571 of 574, 99 of 100 | holds |
+| `pdm.lock` | 13 | 22 of 523 | 523 of 523 | 523 of 524, 99 of 100 | holds |
+| `bun.lock` | 16 | 61 of 562 | 549 of 562, 97 of 100 | 549 of 559, 98 of 100 | **does not hold** |
+
+*What the candidate lists and the lockfile does not.* But for Bun's aliases, packages that a manifest declares and nobody
+installs: one whose marker is never true, two of a local library's own development group, and two optional peers. 3.0.0 lists
+them too, at the start of their range and marked so. The readers are not what brings them.
+
+*Why Bun's does not hold.* Bun lists a package under its alias: `old-lodash@3.10.1` for what is `lodash` 3.10.1. The reader names
+the package that is there, which is the name an advisory uses. So the truth of section 1 was the wrong one for this format.
+That is not a reason to call the run a success. Bun's reader is not proposed on this run.
+
+## 3. Decided before the second blind run, for Bun alone
+
+Two other authors, who are told nothing of the reader or of this page, write 16 more projects, aliases among them. The reader stays as
+it was committed. The truth is again what Bun lists, each package named as the registry names it: the package and version whose
+published checksum, asked of the registry, is the one that the lockfile holds for it. Bun's own parser reads the lockfile for
+that. The bar is that of section 1: 98 of 100 found, 99 of 100 right, where what only a manifest declares (`source: range` or `pin`) is
+counted apart, since no reader of a lockfile brings it. If it does not hold, Bun is left out of the candidate.

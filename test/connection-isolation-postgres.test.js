@@ -226,7 +226,8 @@ async function main() {
       /* A migration that succeeds and sets something for its session: no request is given that session. */
       fs.rmSync(path.join(broken, '999_a4_broken.sql'));
       fs.writeFileSync(path.join(broken, '999_a4_session.sql'), "SET nv.a4_marker = 'migration-session';\nCREATE TABLE a4_made(x int);\n");
-      const applied = onePool(proxy.url);
+      /* This one is to succeed, so it has as long as a server gives a question: a disk that is slow for a moment is no failure. */
+      const applied = onePool(proxy.url, { query_timeout: 12_000 });
       pools.push(applied);
       const succeeded = createDatabaseLifecycle({
         databaseUrl: proxy.url, migrationMode: 'apply', migrationsDirectory: broken, productName: 'A4 fixture',

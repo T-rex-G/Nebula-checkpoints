@@ -55,6 +55,7 @@ pub mod scans;
 pub mod schema;
 pub mod site_findings;
 pub mod sites;
+pub mod watch;
 
 pub use role::{RoleProblem, RoleProfile, RoleRefused, TableGrant, Write};
 

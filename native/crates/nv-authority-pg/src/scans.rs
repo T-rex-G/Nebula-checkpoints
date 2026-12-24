@@ -53,6 +53,24 @@ pub struct Admitted<'a> {
     pub budget: Budget,
 }
 
+/// A scan to record, and why: a person's request, or the watch it is made for.
+pub(crate) struct NewScan<'a> {
+    pub workspace: &'a str,
+    pub asset: &'a str,
+    pub authority: &'a str,
+    pub epoch: u64,
+    /// Whose standing it runs under: who asked for it, or approved the watch.
+    pub requested_by: &'a str,
+    pub key: &'a str,
+    pub commit: &'a str,
+    pub engine_version: &'a str,
+    pub ruleset: &'a str,
+    pub budget: Budget,
+    /// `person`, or what the watch acted on (`crate::watch::Trigger`).
+    pub trigger: &'a str,
+    pub watch: Option<&'a str>,
+}
+
 /// How long a lapsed attempt waits, per attempt made, before the scan may be
 /// claimed again: after its lease ends plus `attempts` times this, so a
 /// failure that repeats is not retried at once by the same starved worker.
@@ -127,6 +145,8 @@ pub struct ScanView {
     pub ruleset: String,
     pub state: String,
     pub reason: String,
+    /// Why it was made: `person`, or a watch's `push`, `schedule` or `catch_up` (056).
+    pub trigger: String,
     pub requested_at: String,
     /// When its first attempt was claimed; none while it has only queued.
     pub started_at: Option<String>,
@@ -614,7 +634,7 @@ fn budget_of(row: &PgRow) -> Result<Budget, sqlx::Error> {
 /// again, so it has none. Once a lease lapsed, `failed_stage` is the stage that attempt
 /// reached, which the next claim or sweep records. `queued_ahead` counts one
 /// workspace's queue, which admission holds to [`LIVE_SCANS_PER_WORKSPACE`].
-const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.commit_sha, s.engine, s.engine_version, s.ruleset, s.state, s.reason,
+const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.commit_sha, s.engine, s.engine_version, s.ruleset, s.state, s.reason, s.trigger,
        to_char(s.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_text,
        to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_text,
        to_char(s.listed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS listed_text,
@@ -649,6 +669,7 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
         ruleset: row.try_get("ruleset")?,
         state: row.try_get("state")?,
         reason: row.try_get("reason")?,
+        trigger: row.try_get("trigger")?,
         requested_at: row.try_get("requested_text")?,
         started_at: row.try_get("started_text")?,
         listed_at: row.try_get("listed_text")?,
@@ -744,7 +765,7 @@ impl AssetStore {
             workspace.to_owned(),
             admitted.asset_id.to_owned(),
             admitted.authority_id.to_owned(),
-            as_i64(admitted.authority_epoch).map_err(|_| StoreError::Configuration)?,
+            admitted.authority_epoch,
             admitted.idempotency_key.to_owned(),
             admitted.commit_sha.to_owned(),
             admitted.engine_version.to_owned(),
@@ -755,14 +776,9 @@ impl AssetStore {
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (p, w, a, authority, epoch, key, commit, version, ruleset, budget, k) = owned;
-                // One workspace's admissions follow one another from here, so
-                // two at once cannot both find room under the bound; a request
-                // that waited reads an earlier one's scan below, and a retry is
-                // answered with its scan whatever the count.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.scan-admission'), hashtext($1))")
-                    .bind(&w)
-                    .execute(&mut *c)
-                    .await?;
+                // A request that waited reads an earlier one's scan below, and a
+                // retry is answered with its scan whatever the count.
+                admission(c, &w).await?;
                 let existing = earlier(c, &w, &key, &a).await?;
                 let scan = if let Some((scan, asset)) = existing {
                     if asset != a {
@@ -821,29 +837,21 @@ impl AssetStore {
                         .await?;
                         return Ok(Ok(Err(Refused::AuthorityChanged)));
                     }
-                    let inserted: Option<String> = sqlx::query_scalar(
-                        "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key,
-                                                   commit_sha, engine, engine_version, ruleset, state, reason, max_attempts,
-                                                   budget_files, budget_bytes, budget_seconds)
-                         VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, 'uranus', $8, $9, 'queued', 'admitted', $10, $11, $12, $13)
-                         ON CONFLICT DO NOTHING
-                         RETURNING scan_id::text",
-                    )
-                    .bind(&w)
-                    .bind(&a)
-                    .bind(&authority)
-                    .bind(epoch)
-                    .bind(&p)
-                    .bind(&key)
-                    .bind(&commit)
-                    .bind(&version)
-                    .bind(&ruleset)
-                    .bind(i32::from(budget.attempts))
-                    .bind(as_i64(budget.files)?)
-                    .bind(as_i64(budget.bytes)?)
-                    .bind(as_i64(budget.seconds)?)
-                    .fetch_optional(&mut *c)
-                    .await?;
+                    let new = NewScan {
+                        workspace: &w,
+                        asset: &a,
+                        authority: &authority,
+                        epoch,
+                        requested_by: &p,
+                        key: &key,
+                        commit: &commit,
+                        engine_version: &version,
+                        ruleset: &ruleset,
+                        budget,
+                        trigger: "person",
+                        watch: None,
+                    };
+                    let inserted = insert_scan(c, &new).await?;
                     // The requester's standing, held, read after the insert: a
                     // suspension or removal that committed first refuses (and
                     // the insert is undone); one that comes later waits. After
@@ -1712,6 +1720,51 @@ async fn contradiction(
     Ok(None)
 }
 
+/// One workspace's admissions follow one another from here until the
+/// transaction ends, so two at once cannot both find room under a bound.
+pub(crate) async fn admission(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.scan-admission'), hashtext($1))")
+        .bind(workspace)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
+/// Records an admitted scan. None when its workspace has one by its key, or its asset has a live one.
+pub(crate) async fn insert_scan(
+    c: &mut sqlx::PgConnection,
+    new: &NewScan<'_>,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key,
+                                   commit_sha, engine, engine_version, ruleset, state, reason, max_attempts,
+                                   budget_files, budget_bytes, budget_seconds, trigger, watch_id)
+         VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, 'uranus', $8, $9, 'queued', 'admitted', $10, $11, $12, $13, $14, $15::uuid)
+         ON CONFLICT DO NOTHING
+         RETURNING scan_id::text",
+    )
+    .bind(new.workspace)
+    .bind(new.asset)
+    .bind(new.authority)
+    .bind(as_i64(new.epoch)?)
+    .bind(new.requested_by)
+    .bind(new.key)
+    .bind(new.commit)
+    .bind(new.engine_version)
+    .bind(new.ruleset)
+    .bind(i32::from(new.budget.attempts))
+    .bind(as_i64(new.budget.files)?)
+    .bind(as_i64(new.budget.bytes)?)
+    .bind(as_i64(new.budget.seconds)?)
+    .bind(new.trigger)
+    .bind(new.watch)
+    .fetch_optional(&mut *c)
+    .await
+}
+
 /// Holds an asset's authority still until the transaction ends: its
 /// connection, then its live grants, in the order every change of them
 /// takes them (connection, repository, grant; a deselection takes the grant
@@ -1728,7 +1781,7 @@ async fn contradiction(
 /// scans therefore follow one another, each for milliseconds; and as every
 /// step holds the connection before it shares a grant, those share locks
 /// never overlap and cannot hold off a deselection either.
-async fn hold_authority(
+pub(crate) async fn hold_authority(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: &str,

@@ -23,6 +23,7 @@ const WEBHOOK_SECRET: &str = "sim-webhook-secret-fixture";
 const READ: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
 const ALPHA: &str = "octo-owner/alpha";
 const BETA: &str = "octo-owner/beta";
+const GAMMA: &str = "octo-owner/gamma";
 const APP_JS: &str = "console.log('alpha');\n";
 
 type Outcome = Result<(), String>;
@@ -578,15 +579,59 @@ async fn scenario_changes_reach_live_tokens() -> Outcome {
 
     harness
         .sim
-        .update_repository(101, &json!({ "full_name": "octo-owner/gamma" }))?;
+        .update_repository(101, &json!({ "full_name": GAMMA }))?;
+    // A name it had is redirected, and no redirect is followed.
     assert_eq!(
         github.commit(&token, ALPHA, "main").await,
-        Err(GithubError::NotFound)
+        Err(GithubError::Unavailable)
     );
     assert_eq!(
-        github.commit(&token, "octo-owner/gamma", "main").await,
-        Ok(sha)
+        github.repository(&token, ALPHA).await,
+        Err(GithubError::NotFound)
     );
+    let named = github
+        .repository(&token, GAMMA)
+        .await
+        .or_fail("repository")?;
+    assert_eq!((named.id, named.default_branch.as_str()), (101, "main"));
+
+    // Its branch moves on: where it is now is another commit, and the one it left is still read.
+    harness.sim.update_repository(
+        101,
+        &json!({ "files": [{ "path": "README.md", "content": "moved\n" }] }),
+    )?;
+    let moved = github
+        .commit(&token, GAMMA, "main")
+        .await
+        .or_fail("commit")?;
+    assert_ne!(moved, sha);
+    let left = github
+        .tree(&token, GAMMA, &sha)
+        .await
+        .or_fail("the tree it left")?;
+    assert!(left.entries.iter().any(|entry| entry.path == "src/app.js"));
+
+    // The name is given to a public repository that is not the token's: it is
+    // described, as GitHub does, under its own id, and nothing of it is read.
+    harness
+        .sim
+        .update_repository(102, &json!({ "full_name": ALPHA, "private": false }))?;
+    let only_101 = github
+        .installation_token(7, READ, Some(&[101]))
+        .await
+        .or_fail("token for 101")?;
+    let theirs = github
+        .repository(&only_101, ALPHA)
+        .await
+        .or_fail("repository")?;
+    assert_eq!(theirs.id, 102);
+    assert_eq!(
+        github.commit(&only_101, ALPHA, "trunk").await,
+        Err(GithubError::NotFound)
+    );
+    harness
+        .sim
+        .update_repository(102, &json!({ "full_name": BETA }))?;
 
     harness
         .sim

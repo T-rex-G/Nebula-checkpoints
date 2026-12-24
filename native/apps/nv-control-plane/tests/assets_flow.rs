@@ -3418,6 +3418,269 @@ async fn a_branch_that_moved_is_told_when_its_owner_asks() -> Outcome {
     gate.scratch.drop().await
 }
 
+/// The whole of it, as GitHub, an owner and a worker meet it (NX-7, ADR-123):
+/// a repository is followed only once its owner asks; a signed push that comes
+/// twice brings one scan, of the commit the branch is at; a scan under way
+/// goes on reading the commit it was queued for while the branch moves; what no
+/// push told is found, a new name and another default branch among it; and an
+/// access that ends, by its owner or at GitHub without a word, ends all of it.
+#[allow(clippy::too_many_lines)] // one repository's story, in the order it happens
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may() -> Outcome {
+    let (gate, _alice, cookie, _bob, bob_cookie) = start().await?;
+    let setup = gate.to_setup(&cookie).await?;
+    let callback = gate.to_callback(&setup, &cookie).await?;
+    gate.plane("GET", &callback, Some(&cookie)).await?;
+    let overview = gate.overview(&cookie).await?;
+    let asset = at(&overview, &["repositories"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|one| at(one, &["fullName"]) == "octo-owner/alpha")
+        .and_then(|one| at(one, &["assetId"]).as_str())
+        .ok_or("alpha")?
+        .to_owned();
+    let watch = format!("/api/code-security/v1/assets/{asset}/watch");
+    let follow = async |cookie: Option<&str>, body: &Value| -> Result<Answer, Failure> {
+        let json = [("Content-Type", "application/json")];
+        http(gate.plane, "POST", &watch, cookie, &json, &body.to_string()).await
+    };
+    let pushes = json!({ "onPush": true, "every": null, "paused": false });
+    let select = format!("/api/assets/v1/repositories/{asset}/select");
+    let selected = async || -> Outcome {
+        let answer = gate.plane("POST", &select, Some(&cookie)).await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        let answer = follow(Some(&cookie), &pushes).await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        Ok(())
+    };
+    // What the page says of it: its state, what the last look came to, and how many failed.
+    let said = async || -> Result<(String, String, i64), Failure> {
+        let answer = gate
+            .plane("GET", "/api/code-security/v1/watches", Some(&cookie))
+            .await?;
+        let one = at(&answer.body, &["watches"])
+            .as_array()
+            .and_then(|all| all.first())
+            .cloned()
+            .ok_or("a watch")?;
+        let text = |key: &str| at(&one, &[key]).as_str().unwrap_or("-").to_owned();
+        let ended = text("endedReason");
+        Ok((
+            if ended == "-" { text("state") } else { ended },
+            text("lastOutcome"),
+            at(&one, &["failures"]).as_i64().ok_or("failures")?,
+        ))
+    };
+    // A turn of the plane's own loop, its waits over.
+    let turn = async || -> Result<usize, Failure> {
+        let mut owner = gate.scratch.owner().await?;
+        for passed in [
+            "UPDATE nv_asset_watches SET next_look_at = now() - interval '1 second', not_before = now() - interval '1 second' WHERE ended_at IS NULL",
+            "UPDATE nv_code_scans SET requested_at = requested_at - interval '10 minutes' WHERE finished_at IS NOT NULL",
+        ] {
+            sqlx::query(passed).execute(&mut owner).await?;
+        }
+        owner.close().await?;
+        Ok(nv_control_plane::repo_watch::turn(&gate.assets).await)
+    };
+    let push = |before: &str, after: &str| {
+        json!({
+            "ref": "refs/heads/main", "before": before, "after": after, "installation": { "id": 7 },
+            "repository": { "id": 101, "full_name": "octo-owner/alpha", "pushed_at": 1_766_534_400 }
+        })
+    };
+    let latest = async || -> Result<Value, Failure> {
+        let scans = format!("/api/code-security/v1/scans?assetId={asset}");
+        let answer = gate.plane("GET", &scans, Some(&cookie)).await?;
+        at(&answer.body, &["scans"])
+            .as_array()
+            .and_then(|all| all.first())
+            .cloned()
+            .ok_or_else(|| "a scan".into())
+    };
+    let claimed = async || -> Result<(String, String), Failure> {
+        let answer = gate
+            .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+            .await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        let text = |key: &str| at(&answer.body, &[key]).as_str().map(str::to_owned);
+        Ok((
+            text("scanId").ok_or("a scan")?,
+            text("leaseToken").ok_or("a lease")?,
+        ))
+    };
+    let tree = async |scan: &str, lease: &str| -> Result<Answer, Failure> {
+        let path = format!("/internal/scans/v1/{scan}/tree");
+        gate.worker("GET", &path, Some(lease), "").await
+    };
+
+    // Nobody is followed who did not ask, and only a selected repository of one's own is.
+    assert_eq!(turn().await?, 0);
+    for (who, body, status, code) in [
+        (None, &pushes, 401, "ACCOUNT_SIGNED_OUT"),
+        (Some(&cookie), &pushes, 409, "WATCH_NOT_SELECTED"),
+        (Some(&bob_cookie), &pushes, 409, "WATCH_NOT_SELECTED"),
+        (
+            Some(&cookie),
+            &json!({ "onPush": false, "every": null, "paused": false }),
+            400,
+            "WATCH_INVALID",
+        ),
+    ] {
+        let answer = follow(who.map(String::as_str), body).await?;
+        assert_eq!(
+            (answer.status, at(&answer.body, &["code"])),
+            (status, &json!(code))
+        );
+    }
+    selected().await?;
+    assert_eq!(said().await?, ("active".to_owned(), "-".to_owned(), 0));
+
+    // The first look: the branch has not been read, and nobody pushed.
+    assert_eq!(turn().await?, 1);
+    let first = latest().await?;
+    assert_eq!(at(&first, &["trigger"]), &json!("catch_up"));
+    let before = at(&first, &["commit"])
+        .as_str()
+        .ok_or("a commit")?
+        .to_owned();
+
+    // It is claimed; the branch moves on; it reads what it was queued for.
+    let (scan, lease) = claimed().await?;
+    gate.sim.update_repository(
+        101,
+        &json!({ "files": [{ "path": "moved.js", "content": "1\n" }] }),
+    )?;
+    let after = "b".repeat(40);
+    let changed = push(&before, &after);
+    for (delivery, signed, status) in [
+        ("push-1", false, 401),
+        ("push-1", true, 202),
+        ("push-1", true, 202),
+        ("push-2", true, 202),
+    ] {
+        let answer = gate.webhook("push", delivery, &changed, signed).await?;
+        assert_eq!(answer.status, status, "{delivery}");
+    }
+    let listed = tree(&scan, &lease).await?;
+    let paths: Vec<&str> = at(&listed.body, &["entries"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| at(entry, &["path"]).as_str())
+        .collect();
+    assert!(
+        paths.contains(&"src/app.js") && !paths.contains(&"moved.js"),
+        "{paths:?}"
+    );
+    assert_eq!(turn().await?, 0, "one scan of a repository at a time");
+    let published = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan}/publish"),
+            Some(&lease),
+            &json!({
+                "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [],
+                "coverage": { "filesInTree": 4, "eligible": 2, "read": 0, "unreadable": 0, "skipped": {}, "treeTruncated": false,
+                              "complete": false, "limits": [] }
+            })
+            .to_string(),
+        )
+        .await?;
+    assert_eq!(published.status, 200, "{:?}", published.body);
+
+    // The push is one event, and brings one scan: of where the branch is, and
+    // not of the commit the delivery named.
+    assert_eq!(turn().await?, 1);
+    let second = latest().await?;
+    assert_eq!(at(&second, &["trigger"]), &json!("push"));
+    let now = at(&second, &["commit"])
+        .as_str()
+        .ok_or("a commit")?
+        .to_owned();
+    assert!(now != before && now != after, "{now}");
+    let events = gate.plane("GET", &watch, Some(&cookie)).await?;
+    let events = at(&events.body, &["events"]).as_array().cloned();
+    let [event] = events.as_deref().unwrap_or_default() else {
+        return Err(format!("one event: {events:?}").into());
+    };
+    for (key, value) in [
+        ("source", json!("delivery")),
+        ("before", json!(before)),
+        ("after", json!(after)),
+        ("occurredAt", json!("2025-12-24T00:00:00Z")),
+        ("state", json!("settled")),
+        ("outcome", json!("scan_queued")),
+        ("scanId", at(&second, &["scanId"]).clone()),
+    ] {
+        assert_eq!(at(event, &[key]), &value, "{key}");
+    }
+    let strangers = gate.plane("GET", &watch, Some(&bob_cookie)).await?;
+    assert_eq!(at(&strangers.body, &["events"]), &json!([]));
+
+    // Its owner deselects it while a worker reads: no step of that scan is let
+    // through, nothing more is looked at, and a push is no reason to.
+    let (scan, lease) = claimed().await?;
+    let deselect = format!("/api/assets/v1/repositories/{asset}/deselect");
+    let answer = gate.plane("POST", &deselect, Some(&cookie)).await?;
+    assert_eq!(answer.status, 200);
+    assert_eq!(tree(&scan, &lease).await?.status, 409);
+    assert_eq!(at(&latest().await?, &["state"]), &json!("fenced"));
+    assert_eq!(said().await?.0, "access_ended");
+    let answer = gate
+        .webhook("push", "push-3", &push(&after, &before), true)
+        .await?;
+    assert_eq!((answer.status, turn().await?), (202, 0));
+
+    // Selected and followed again. GitHub does not answer; then it does, and the
+    // repository has another name and another default branch, of which nothing told.
+    selected().await?;
+    gate.sim
+        .set_fault("/repos/octo-owner/alpha", Fault::Status(503), 1);
+    assert_eq!(turn().await?, 1);
+    let failed = ("active".to_owned(), "provider_unavailable".to_owned(), 1);
+    assert_eq!(said().await?, failed);
+    gate.sim.update_repository(
+        101,
+        &json!({ "full_name": "octo-owner/alpha-two", "default_branch": "trunk",
+                 "files": [{ "path": "third.js", "content": "3\n" }] }),
+    )?;
+    assert_eq!(turn().await?, 1);
+    let third = latest().await?;
+    assert_eq!(
+        (at(&third, &["trigger"]), at(&third, &["fullName"])),
+        (&json!("catch_up"), &json!("octo-owner/alpha-two"))
+    );
+    assert_eq!(said().await?.2, 0);
+    let (scan, lease) = claimed().await?;
+    assert_eq!(tree(&scan, &lease).await?.status, 200);
+    let ended = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan}/end"),
+            Some(&lease),
+            r#"{"reason":"worker_failed"}"#,
+        )
+        .await?;
+    assert_eq!(ended.status, 200);
+
+    // The account takes the repository from the app, and that word is lost too:
+    // the next look finds it, ends the authority, and queues nothing.
+    gate.sim
+        .update_installation(7, &json!({ "repositories": [102] }))?;
+    let mut owner = gate.scratch.owner().await?;
+    let count = "SELECT count(*) FROM nv_code_scans";
+    let queued: i64 = sqlx::query_scalar(count).fetch_one(&mut owner).await?;
+    assert_eq!(turn().await?, 1);
+    assert_eq!(said().await?.0, "access_ended");
+    let since: i64 = sqlx::query_scalar(count).fetch_one(&mut owner).await?;
+    assert_eq!(since, queued);
+    owner.close().await?;
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
 /// A scan's credentials are named under a key lent for its asset alone
 /// (ADR-120). The master is in no answer; another asset is lent another key,
 /// the same asset the same one again; and what is published of credentials
@@ -3812,7 +4075,7 @@ const SITE_ROUTES: [&str; 10] = [
     "GET /api/assets/v1/sites/ID/observations",
 ];
 /// The repository half's, as the browser or GitHub does.
-const REPOSITORY_ROUTES: [&str; 23] = [
+const REPOSITORY_ROUTES: [&str; 27] = [
     "GET /api/assets/v1/overview",
     "POST /api/assets/v1/connections/github/start",
     "GET /api/assets/v1/connections/github/setup",
@@ -3835,6 +4098,10 @@ const REPOSITORY_ROUTES: [&str; 23] = [
     "DELETE /api/code-security/v1/assets/ID/dependencies/consent",
     "GET /api/code-security/v1/assets/ID/changes",
     "POST /api/code-security/v1/assets/ID/head",
+    "GET /api/code-security/v1/watches",
+    "GET /api/code-security/v1/assets/ID/watch",
+    "POST /api/code-security/v1/assets/ID/watch",
+    "DELETE /api/code-security/v1/assets/ID/watch",
     "GET /api/code-security/v1/assets/ID/relationships",
 ];
 /// The repository half's, as a scan worker does.
@@ -3886,6 +4153,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             include_str!("../src/dependencies.rs"),
             include_str!("../src/changes.rs"),
             include_str!("../src/head.rs"),
+            include_str!("../src/repo_watch.rs"),
             include_str!("../src/relationships.rs"),
         ])
     );

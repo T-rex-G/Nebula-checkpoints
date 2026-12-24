@@ -4745,11 +4745,17 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
          SELECT gen_random_uuid(), workspace_id, '{site}', '{policy}', 'tls_certificate', 2, repeat('c', 64), 'recorded', now(), '{{}}'
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_site_suspensions(workspace_id, target, reason)
-         SELECT workspace_id, 'rls.example.com', 'a report of abuse' FROM nv_code_scans WHERE scan_id = '{scan}';",
+         SELECT workspace_id, 'rls.example.com', 'a report of abuse' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_watches(watch_id, workspace_id, asset_id, approved_by, on_push, expires_at)
+         SELECT '{watch}', workspace_id, asset_id, requested_by, true, now() + interval '90 days' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source, kind, branch, state)
+         SELECT '{watch}', 1, workspace_id, asset_id, '{watch}', authority_id, 1, '{issuer}', 'look', 'branch_moved', 'main', 'pending'
+           FROM nv_code_scans WHERE scan_id = '{scan}';",
         scan = alpha.scan,
         principal = alice.principal,
         site = "5e5e5e5e-0000-4000-8000-000000000048",
         policy = "5e5e5e5e-0000-4000-8000-000000000049",
+        watch = "5e5e5e5e-0000-4000-8000-000000000056",
     )))
     .execute(&mut owner)
     .await?;
@@ -4874,6 +4880,15 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
             "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest, state, observed_at, result)
              VALUES (gen_random_uuid(), '{hers}', '{site}', '{policy}', 'tls_certificate', 2, repeat('d', 64), 'recorded', now(), '{{}}')"
         ),
+        format!(
+            "INSERT INTO nv_asset_watches(watch_id, workspace_id, asset_id, approved_by, on_push, expires_at)
+             VALUES (gen_random_uuid(), '{hers}', '{asset}', '{his}', true, now() + interval '1 day')"
+        ),
+        format!(
+            "INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source, kind, branch, state)
+             VALUES (gen_random_uuid(), 1, '{hers}', '{asset}', '5e5e5e5e-0000-4000-8000-000000000056', gen_random_uuid(), 1, '{issuer}', 'look',
+                     'branch_moved', 'main', 'pending')"
+        ),
         // An operator's stop is the tables' owner's to write: the plane's role may not, in any workspace.
         format!(
             "INSERT INTO nv_asset_site_suspensions(workspace_id, target, reason) VALUES ('{hers}', 'forged.example.com', 'x')"
@@ -4894,6 +4909,11 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         format!(
             "UPDATE nv_code_scan_lookups SET status = 'unavailable' WHERE workspace_id = '{hers}'"
         ),
+        format!(
+            "UPDATE nv_asset_watches SET ended_at = now(), ended_reason = 'owner' WHERE workspace_id = '{hers}'"
+        ),
+        format!("DELETE FROM nv_asset_events WHERE workspace_id = '{hers}'"),
+        format!("DELETE FROM nv_code_scan_files WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_asset_site_observations WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_code_scan_manifests WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_dependency_lookup_cache WHERE workspace_id = '{hers}'"),

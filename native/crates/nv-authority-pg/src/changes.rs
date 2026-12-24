@@ -144,9 +144,11 @@ async fn read(
     // not a succeeded scan of this asset, or is the latest itself, finds no
     // earlier one and is unknown.
     let latest = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT scan_id::text AS scan_id, commit_sha, tree_truncated,
+        "SELECT scan_id::text AS scan_id, commit_sha,
+                -- A listing no longer kept (056) is none, wherever its scan is named.
+                CASE WHEN listing = 'kept' THEN tree_truncated END AS tree_truncated,
                 to_char(finished_at AT TIME ZONE 'UTC', {TIME}) AS finished_text,
-                to_char(listed_at AT TIME ZONE 'UTC', {TIME}) AS listed_text
+                to_char(CASE WHEN listing = 'kept' THEN listed_at END AT TIME ZONE 'UTC', {TIME}) AS listed_text
            FROM (SELECT *, row_number() OVER (ORDER BY finished_at DESC, scan_id) AS n
                    FROM nv_code_scans
                   WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state = 'succeeded') s

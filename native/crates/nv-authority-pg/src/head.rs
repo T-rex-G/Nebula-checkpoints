@@ -3,8 +3,9 @@
 //!
 //! An answer at a time, kept so that every page says the same of it: whether
 //! the branch had moved past the commit a scan read. It is written only while
-//! the authority the question was asked under still stands, and only about the
-//! branch that is still the default. Nothing is scanned because of it.
+//! the authority the question was asked under still stands. Nothing is scanned
+//! because an owner asked; what a followed repository's look finds is kept
+//! here too (`crate::watch`).
 
 use serde::Serialize;
 use sqlx::Row;
@@ -76,13 +77,13 @@ impl AssetStore {
         .await
     }
 
-    /// Keeps what GitHub answered about `branch`, while the authority it was
-    /// asked under stands at the epoch it was asked at and the branch is
-    /// still the default.
+    /// Keeps what GitHub answered: which branch is the default one, and the
+    /// commit it is at. Only while the authority it was asked under stands at
+    /// the epoch it was asked at.
     ///
     /// # Errors
     ///
-    /// [`Refused::Changed`] when either moved; any [`crate::StoreError`].
+    /// [`Refused::Changed`] when that moved; any [`crate::StoreError`].
     pub async fn record_head(
         &self,
         principal: &str,
@@ -109,8 +110,9 @@ impl AssetStore {
                         sqlx::Error::Decode("an epoch fits PostgreSQL's bigint".into())
                     })?;
                     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "UPDATE nv_asset_repositories r SET head_branch = $3, head_sha = $4, head_checked_at = clock_timestamp()
-                          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid AND r.default_branch = $3
+                        "UPDATE nv_asset_repositories r
+                            SET default_branch = $3, head_branch = $3, head_sha = $4, head_checked_at = clock_timestamp()
+                          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
                             AND EXISTS (SELECT 1 FROM nv_asset_grants g
                                          WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id
                                            AND g.authority_id = $5::uuid AND g.epoch = $6 AND g.state = 'verified')

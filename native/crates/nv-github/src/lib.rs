@@ -372,6 +372,25 @@ fn repository_of(value: &Value) -> Result<Repository, GithubError> {
     })
 }
 
+/// An answer's document, or the error its status is.
+fn answered(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Result<Value, GithubError> {
+    if !status.is_success() {
+        let exhausted = headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|value| value.as_bytes() == b"0")
+            || headers.contains_key("retry-after");
+        return Err(match status.as_u16() {
+            401 => GithubError::Unauthorized,
+            403 | 429 if exhausted || status.as_u16() == 429 => GithubError::RateLimited,
+            403 => GithubError::Forbidden,
+            404 => GithubError::NotFound,
+            409 | 422 => GithubError::Rejected,
+            _ => GithubError::Unavailable,
+        });
+    }
+    serde_json::from_slice(body).map_err(|_| GithubError::Malformed)
+}
+
 type Https = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
 /// The adapter: the app's configuration and one HTTP client.
@@ -471,21 +490,7 @@ impl Github {
 
     async fn json(&self, call: Call<'_>) -> Result<Value, GithubError> {
         let (status, headers, body) = self.send(call).await?;
-        if !status.is_success() {
-            let exhausted = headers
-                .get("x-ratelimit-remaining")
-                .is_some_and(|value| value.as_bytes() == b"0")
-                || headers.contains_key("retry-after");
-            return Err(match status.as_u16() {
-                401 => GithubError::Unauthorized,
-                403 | 429 if exhausted || status.as_u16() == 429 => GithubError::RateLimited,
-                403 => GithubError::Forbidden,
-                404 => GithubError::NotFound,
-                409 | 422 => GithubError::Rejected,
-                _ => GithubError::Unavailable,
-            });
-        }
-        serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)
+        answered(status, &headers, &body)
     }
 
     fn app_authorization(&self) -> Result<String, GithubError> {
@@ -714,6 +719,30 @@ impl Github {
             }
         }
         Err(GithubError::TooLarge)
+    }
+
+    /// The repository `full_name` names now. A name GitHub redirects is no
+    /// longer a repository's own ([`GithubError::NotFound`]): the caller asks
+    /// for the names again, by id, and is sent nowhere.
+    ///
+    /// # Errors
+    ///
+    /// As [`Github::commit`].
+    pub async fn repository(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+    ) -> Result<Repository, GithubError> {
+        if !is_full_name(full_name) {
+            return Err(GithubError::Configuration);
+        }
+        let (status, headers, body) = self
+            .send(self.installation_call(token, &format!("/repos/{full_name}")))
+            .await?;
+        if status.is_redirection() {
+            return Err(GithubError::NotFound);
+        }
+        repository_of(&answered(status, &headers, &body)?)
     }
 
     /// The commit a reference names in `full_name`.

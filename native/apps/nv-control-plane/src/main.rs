@@ -426,10 +426,14 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
-    // What policies have read on their own, for as long as the service runs.
-    let schedule = sites
-        .clone()
-        .map(|sites| tokio::spawn(nv_control_plane::site_schedule::run(sites)));
+    // What owners approved to be read on its own, for as long as the service runs.
+    let mut unasked = tokio::task::JoinSet::new();
+    if let Some(sites) = sites.clone() {
+        unasked.spawn(nv_control_plane::site_schedule::run(sites));
+    }
+    if let Some(assets) = repositories.clone() {
+        unasked.spawn(nv_control_plane::repo_watch::run(assets));
+    }
     Box::pin(nv_control_plane::serve(
         listener,
         nv_control_plane::router_for(authority, repositories, sites),
@@ -437,9 +441,7 @@ async fn main() -> ExitCode {
         stop,
     ))
     .await;
-    if let Some(schedule) = schedule {
-        schedule.abort();
-    }
+    drop(unasked);
     // Exit failed, so the orchestrator starts the plane again into the
     // start's refusal, which says how the schema differs.
     if moved.load(Ordering::Relaxed) {

@@ -2,9 +2,10 @@
 //! by its owner (NX-6, B1).
 //!
 //! `POST .../assets/{asset}/head`: admitted as a scan is, then the default
-//! branch's commit read with a token for that repository alone and kept with
-//! the time it was asked. An answer under a minute old is given again without
-//! asking. It never queues a scan (ADR-113 section 8): the owner decides.
+//! branch and its commit read with a token for that repository alone and kept
+//! with the time it was asked. An answer under a minute old is given again
+//! without asking. It never queues a scan: the owner decides, there or by
+//! having the repository followed ([`crate::repo_watch`]).
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -18,7 +19,7 @@ use serde_json::json;
 
 use crate::assets::{Assets, caller, finish, refused, unavailable};
 use crate::mint_correlation_id;
-use crate::scans::{PREFIX, admission_unavailable, admitted, pin_head};
+use crate::scans::{PREFIX, admitted, pinned};
 
 fn answer(asset: &str, head: &Head, correlation: &str) -> Response {
     finish(
@@ -54,11 +55,9 @@ async fn check(
         Ok(Err(refusal)) => return refused(refusal, &correlation),
         Err(_) => return unavailable(&correlation),
     }
-    let pin = match pin_head(&assets, &who.workspace, &found).await {
-        Ok(pin) => pin,
-        Err(error) => {
-            return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
-        }
+    let (found, branch, pin) = match pinned(&assets, &who, &asset, found, &correlation).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
     };
     match assets
         .store
@@ -67,7 +66,7 @@ async fn check(
             &who.workspace,
             &asset,
             (&found.grant.authority_id, found.grant.epoch),
-            (&found.default_branch, pin.revision()),
+            (&branch, pin.revision()),
         )
         .await
     {

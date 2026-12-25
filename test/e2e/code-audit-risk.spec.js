@@ -91,10 +91,10 @@ test('vulnerable packages are ranked by exploitation and reach, and the grade is
   await expect(tool.locator('.audit-kev')).toBeVisible();
   await expect(tool.locator('.audit-kev')).not.toHaveAttribute('data-beam', 'on');
   await expect(tool).toContainText('Dev only');
-  /* A production dependency only a test imports is still installed, never "unused". */
+  /* A production dependency only a test imports is still listed as one, never "unused", and nobody saw it installed. */
   const lodash = rows.filter({ hasText: 'lodash' });
-  await expect(lodash).toContainText('Installed');
-  await expect(lodash).toContainText('Installed for production; only tests import it');
+  await expect(lodash).toContainText('Listed for production; only tests import it');
+  await expect(lodash).not.toContainText('nstalled');
   await expect(risk.locator('.audit-risk-stats')).toContainText('1 exploited in the wild');
   await expect(risk.locator('.audit-risk-note')).toContainText('CISA’s Known Exploited Vulnerabilities catalog 2026.09.27 (1,728 CVEs)');
 

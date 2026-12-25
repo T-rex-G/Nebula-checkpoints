@@ -432,7 +432,7 @@ export function LicencesCard({ licences, reveal }: { readonly licences: Licences
                 </span>
                 <span className="audit-licence-tags">
                   <ChipView chip={{ tone: row.familyTone, word: row.familyWord, className: 'audit-licence-family' }} />
-                  {row.kind === 'development' ? <ChipView chip={{ tone: 'neutral', word: 'Development', title: 'Installed for development only; it does not ship' }} /> : null}
+                  {row.kind === 'development' ? <ChipView chip={{ tone: 'neutral', word: 'Development', title: 'Listed for development only; it does not ship' }} /> : null}
                   {row.kind === 'transitive' ? <ChipView chip={{ tone: 'neutral', word: 'Transitive', title: 'Came with another dependency' }} /> : null}
                 </span>
               </>

@@ -399,13 +399,16 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     };
     assert.deepEqual(Object.keys(namesNone).sort(), Object.keys(LOCK_PARSERS).sort(), 'every kind it reads');
     for (const [name, text] of Object.entries(namesNone)) {
-      assert.deepEqual(await Promise.all([text, '404: Not Found', `<<<<<<< HEAD\n${text}`, ''].map(one => lostOf([[name, one]]))), [[], [name], [name], name === 'go.mod' ? [] : [name]], name);
+      assert.deepEqual(await Promise.all([text, '404: Not Found', '{"message":"Not Found"}', `<<<<<<< HEAD\n${text}`, ''].map(one => lostOf([[name, one]]))), [[], [name], [name], [name], name === 'go.mod' ? [] : [name]], name);
     }
     /* Whole too: what a project has of its own code alone. */
     for (const [name, text] of [
       ['package-lock.json', '{"lockfileVersion":3,"packages":{"":{"workspaces":["a"]},"a":{"version":"1.0.0"},"node_modules/a":{"resolved":"a","link":true}}}'],
       ['yarn.lock', '__metadata:\n  version: 8\n\n"a@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "a@workspace:."\n'],
       ['packages.lock.json', '{"version":1,"dependencies":{"net9.0":{"lib":{"type":"Project"}}}}'], ['go.mod', '// keeps this directory out of the module\n'],
+      ['go.mod', 'module example.test/a\n\ngo 1.22\n\nrequire example.test/lib v0.0.0\n\nreplace example.test/lib => ../lib\n'],
+      ['go.mod', 'module example.test/a\n\ngo 1.22\n\nrequire (\n\texample.test/lib v0.0.0 // indirect\n)\n\nreplace (\n\texample.test/lib v0.0.0 => ./lib\n)\n'],
+      ['pnpm-lock.yaml', "lockfileVersion: '9.0'\n\npackages:\n\n  lib@file:../lib:\n    resolution: {directory: ../lib, type: directory}\n"],
       ['Gemfile.lock', 'PATH\n  remote: .\n  specs:\n    own (0.1.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n']
     ]) assert.deepEqual(await lostOf([[name, text]]), [], `${name}: ${text.slice(0, 60)}`);
     /* One that the reader gives a package of, and leaves another out or names it wrongly; and beside each its like that is read. */
@@ -413,6 +416,9 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       ['an alias of Yarn\'s', 'yarn.lock', '__metadata:\n  version: 8\n\n"a-cjs@npm:a@^4.2.0, a@npm:^4.1.0":\n  version: 4.2.3\n  resolution: "a@npm:4.2.3"\n', '__metadata:\n  version: 8\n\n"@b/a@npm:^4.2.0, @b/a@npm:^4.1.0":\n  version: 4.2.3\n  resolution: "@b/a@npm:4.2.3"\n'],
       ['a key of Yarn\'s that is very long', 'yarn.lock', 'ms@^2.0.0:\n  version "2.1.3"\n? "a@npm:^7.0.0"\n:\n  version: 7.22.5\n', 'ms@^2.0.0:\n  version "2.1.3"\n'],
       ['a key of pnpm\'s with a registry\'s host', 'pnpm-lock.yaml', 'lockfileVersion: 5.3\npackages:\n  /ms/2.1.3:\n    resolution: {integrity: x}\n  registry.example.test/a/4.17.20:\n    resolution: {integrity: y}\n', 'lockfileVersion: 5.3\npackages:\n  /ms/2.1.3:\n    resolution: {integrity: x}\n'],
+      ['one of version 6, beside one of a commit', 'pnpm-lock.yaml', "lockfileVersion: '6.0'\npackages:\n  /ms@2.1.3:\n    resolution: {integrity: x}\n  registry.example.test/@a/b@7.21.4:\n    resolution: {integrity: y}\n", 'lockfileVersion: 5.4\npackages:\n  /ms/2.1.3:\n    resolution: {integrity: x}\n  github.com/a/b/1d7e288222b53a0cab90a331f1865220ec29560c:\n    resolution: {tarball: https://codeload.example.test/a/b/tar.gz/1d7e288}\n'],
+      ['an alias, beside a patch of a package with a scope', 'yarn.lock', '__metadata:\n  version: 6\n\n"c@npm:@a/b@1.0.0":\n  version: 1.0.0\n  resolution: "@a/b@npm:1.0.0"\n', '__metadata:\n  version: 6\n\n"@a/b@npm:1.0.0":\n  version: 1.0.0\n\n"@a/b@patch:@a/b@npm:1.0.0#.yarn/patches/@a-b-npm-1.0.0-0a1b2c3d4e.patch::locator=demo%40workspace%3A.":\n  version: 1.0.0\n'],
+      ['a module that does not say of which Go', 'go.mod', 'module example.test/a\n\nrequire example.test/b v1.6.3\n', 'module example.test/a\n\ngo 1.22.1\n\nrequire example.test/b v1.6.3\n'],
       ['one with peers', 'pnpm-lock.yaml', 'lockfileVersion: 5.4\npackages:\n  /a/17.0.2_b@17.0.2:\n    resolution: {integrity: x}\n', "lockfileVersion: '9.0'\npackages:\n  a_b@17.0.2(b@17.0.2):\n    resolution: {integrity: x}\n"],
       ['an alias of npm 6', 'package-lock.json', '{"lockfileVersion":1,"dependencies":{"ms":{"version":"2.1.3"},"b":{"version":"npm:a@16.1.2"}}}', '{"lockfileVersion":2,"packages":{"node_modules/b":{"name":"a","version":"16.1.2"}},"dependencies":{"b":{"version":"npm:a@16.1.2"}}}'],
       ['a category of Pipenv\'s', 'Pipfile.lock', '{"_meta":{},"default":{"idna":{"version":"==3.4"}},"docs":{"sphinx":{"version":"==5.0.0"}}}', '{"_meta":{},"default":{"idna":{"version":"==3.4"}},"develop":{"sphinx":{"version":"==5.0.0"}}}'],
@@ -420,8 +426,8 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     ]) assert.deepEqual([await lostOf([[name, text]]), await lostOf([[name, read]])], [[name], []], why);
     /* And it takes no time to speak of over text made to hold it up: a pattern that starts again at each blank line would take minutes. */
     const began = performance.now();
-    for (const name of Object.keys(namesNone)) for (const one of ['\n', '\r\n', ' ', '\t\n', '@npm:a', '/1a', '  a.b/c\n', 'a:', 'GEM\n', '<<<<<<\n']) await lostOf([[name, one.repeat(Math.floor(512 * 1024 / one.length))]]);
-    assert.ok(performance.now() - began < 60_000, `the watch took ${Math.round(performance.now() - began)} ms`);
+    for (const name of Object.keys(namesNone)) for (const one of ['\n', '\r\n', ' ', '\t\n', '@npm:a', '/1a', '  a.b/c\n', 'a:', 'GEM\n', '<<<<<<\n']) await lostOf([[name, one.repeat(Math.floor(128 * 1024 / one.length))]]);
+    assert.ok(performance.now() - began < 10_000, `the watch took ${Math.round(performance.now() - began)} ms`);
     const both = 'ms@^2.0.0:\n  version "2.0.0"\n<<<<<<< HEAD\nms@^2.1.0:\n  version "2.1.3"\n=======\nms@^2.1.1:\n  version "2.1.2"\n>>>>>>> theirs\n';
     assert.deepEqual(await lostOf([['yarn.lock', both]]), ['yarn.lock'], 'and one that gives the packages of both sides of a merge');
     assert.deepEqual(await lostOf([['a/yarn.lock', ''], ['a/Pipfile.lock', ''], ['b/yarn.lock', ''], ['vendor/a/yarn.lock', ''], ['test/fixtures/yarn.lock', ''], ['notes.txt', '']]),

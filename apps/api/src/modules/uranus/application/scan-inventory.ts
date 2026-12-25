@@ -85,44 +85,52 @@ function jsonPackages(text: string, packagesOf: (lock: Record<string, unknown>) 
     return isObject(lock) ? packagesOf(lock) : null;
   } catch { return null; }
 }
-const namesNoneOf = (packagesOf: (lock: Record<string, unknown>) => unknown[]) => (text: string): boolean => jsonPackages(text, packagesOf)?.length === 0;
+/* Of a kind whose files have `mark` at the top, as an answer of a server ("{"message":"Not Found"}") has not. */
+const namesNoneOf = (mark: string, packagesOf: (lock: Record<string, unknown>) => unknown[]) => (text: string): boolean => jsonPackages(text, lock => (mark in lock ? packagesOf(lock) : [lock]))?.length === 0;
 /* npm's own code: a workspace's member is a link, and in version 1 a file. */
 const isOwn = (one: unknown): boolean => isObject(one) && (one.link === true || /^(?:file|link):/.test(String(one.version)));
-const npmNamesNone = namesNoneOf(lock => [
+const npmNamesNone = namesNoneOf('lockfileVersion', lock => [
   ...Object.entries(isObject(lock.packages) ? lock.packages : {}).filter(([key]) => key.includes('node_modules/')).map(([, one]) => one), ...valuesOf(lock.dependencies)
 ].filter(one => !isOwn(one)));
 /* The section of a Gemfile's lock that names packages of a registry: "GEM", then "    rack (3.1.8)". */
 const gemsNameNone = (text: string): boolean => /^(?:GEM|PATH|GIT|PLATFORMS)\r?$/m.test(text) && !text.split(/^(?=[A-Z])/m).some(part => part.startsWith('GEM') && /^ {4}\S/m.test(part));
 /* A line of a go.mod that asks for a module, or opens a list of them: "require (", "\trequire a.example/b v1.0.0". Of blank lines, each is looked at once. */
 const GO_REQUIRES = /^[ \t]*require\b/m;
+/* Whether a go.mod asks for a module, "a.example/b v1.0.0", that it does not take from a directory beside it: "replace a.example/b => ../b". */
+function goAsksElsewhere(text: string): boolean {
+  const beside = new Set([...text.matchAll(/^[ \t]*(?:replace[ \t]+)?(\S+)(?:[ \t]+v\S+)?[ \t]+=>[ \t]+\.{0,2}\//gm)].map(([, name]) => name));
+  return [...text.matchAll(/^[ \t]*(?:require[ \t]+)?([^\s()/]\S*)[ \t]+v\d/gm)].some(([, name]) => !beside.has(name));
+}
 /*
  * Whether a lockfile that gave no package is whole and names none of a registry, by kind: it has the mark of its kind
- * ("# yarn lockfile v1", "lockfileVersion: '9.0'", "[metadata]"), and no sign of a package. An empty go.mod keeps a
- * directory out of a module. "404: Not Found" is none of them.
+ * ("# yarn lockfile v1", "lockfileVersion: '9.0'", "[metadata]"), and no sign of a package: for pnpm's, one with a
+ * registry's checksum. An empty go.mod keeps a directory out of a module. "404: Not Found" is none of them.
  */
 const NAMES_NONE: Readonly<Record<string, (text: string) => boolean>> = Object.freeze({
   'package-lock.json': npmNamesNone, 'npm-shrinkwrap.json': npmNamesNone, 'gems.locked': gemsNameNone, 'Gemfile.lock': gemsNameNone,
   'yarn.lock': text => /^(?:# yarn lockfile v\d|__metadata:)/m.test(text) && !/^ {2}version:? (?!0\.0\.0-use\.local|\d+\r?$)/m.test(text),
-  'pnpm-lock.yaml': text => /^lockfileVersion:/m.test(text) && !/^ {4}resolution:/m.test(text),
+  'pnpm-lock.yaml': text => /^lockfileVersion:/m.test(text) && !/^ {4}resolution:(?: \{[^}\n]*integrity:|\r?$)/m.test(text),
   'poetry.lock': text => /^\[metadata\]/m.test(text) && !/^\[\[package\]\]/m.test(text),
   'Cargo.lock': text => /^(?:version = \d|\[\[package\]\])/m.test(text) && !/^source = "(?:registry|sparse)\+/m.test(text),
-  'go.mod': text => !GO_REQUIRES.test(text) && (/^module\s/m.test(text) || text.split('\n').every(line => /^(?:\/\/|$)/.test(line.trim()))),
+  'go.mod': text => !goAsksElsewhere(text) && (/^module\s/m.test(text) || text.split('\n').every(line => /^(?:\/\/|$)/.test(line.trim()))),
   'gradle.lockfile': text => /^empty=/m.test(text) && !/^[^#\s:]+:[^\s:]+:/m.test(text),
-  'Pipfile.lock': namesNoneOf(lock => Object.entries(lock).flatMap(([key, one]) => (key === '_meta' ? [] : valuesOf(one)))),
-  'composer.lock': namesNoneOf(lock => [...valuesOf(lock.packages), ...valuesOf(lock['packages-dev'])]),
-  'packages.lock.json': namesNoneOf(lock => valuesOf(lock.dependencies).flatMap(valuesOf).filter(one => !(isObject(one) && one.type === 'Project')))
+  'Pipfile.lock': namesNoneOf('_meta', lock => Object.entries(lock).flatMap(([key, one]) => (key === '_meta' ? [] : valuesOf(one)))),
+  'composer.lock': namesNoneOf('packages', lock => [...valuesOf(lock.packages), ...valuesOf(lock['packages-dev'])]),
+  'packages.lock.json': namesNoneOf('dependencies', lock => valuesOf(lock.dependencies).flatMap(valuesOf).filter(one => !(isObject(one) && one.type === 'Project')))
 });
 /*
  * Forms that the engine's readers are known to leave a package out of, or to name it wrongly, until a version reads them:
- * Yarn's aliases ("a-cjs@npm:a@^4.2.0") and its keys past 1,024 characters ("? "); pnpm's keys with a registry's host
- * ("registry.example.com/a/1.0.0:"), and those of before version 6 with peers ("/a/1.0.0_b@2.0.0:"); a category of
- * Pipenv's by a name of its own; and a go.mod of before Go 1.17, which names only what is asked for directly.
+ * Yarn's aliases ("a-cjs@npm:a@^4.2.0", not a patch's "@npm:1.0.0#.yarn/patches/@a-b.patch") and its keys past 1,024
+ * characters ("? "); pnpm's keys with a registry's host ("registry.example.com/a/1.0.0:" or "/a@1.0.0:", not a commit's
+ * "github.com/a/b/1d7e288"), and those of before version 6 with peers ("/a/1.0.0_b@2.0.0:"); a category of Pipenv's by a
+ * name of its own; and a go.mod of before Go 1.17, or without a line that says of which, which names only what is asked
+ * for directly.
  */
 const LEAVES_OUT: Readonly<Record<string, (text: string) => boolean>> = Object.freeze({
-  'yarn.lock': text => /@npm:@?[^\s@",]+@/.test(text) || /^\? "/m.test(text),
-  'pnpm-lock.yaml': text => /^ {2}[\w-]+(?:\.[\w-]+)+(?::\d+)?\/\S*\/\d/m.test(text) || /^ {2}\/\S+\/\d[\da-zA-Z.+-]*_/m.test(text),
+  'yarn.lock': text => /@npm:(?:@[\w.~-]+\/)?[\w.~-]+@/.test(text) || /^\? "/m.test(text),
+  'pnpm-lock.yaml': text => /^ {2}[\w-]+(?:\.[\w-]+)+(?::\d+)?\/\S*[@/]\d+\.\d/m.test(text) || /^ {2}\/\S+\/\d[\da-zA-Z.+-]*_/m.test(text),
   'Pipfile.lock': text => Boolean(jsonPackages(text, lock => Object.entries(lock).flatMap(([key, one]) => (['_meta', 'default', 'develop'].includes(key) ? [] : valuesOf(one))))?.length),
-  'go.mod': text => GO_REQUIRES.test(text) && /^go 1\.(?:\d|1[0-6])(?:\.\d+)?[ \t\r]*$/m.test(text)
+  'go.mod': text => GO_REQUIRES.test(text) && (/^go 1\.(?:\d|1[0-6])(?:\.\d+)?[ \t\r]*$/m.test(text) || !/^[ \t]*go[ \t]/m.test(text))
 });
 
 /* A line that a merge leaves until somebody ends it: "<<<<<<< HEAD", ">>>>>>> theirs"; not "=======", which is an underline elsewhere. */

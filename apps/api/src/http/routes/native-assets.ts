@@ -144,6 +144,8 @@ function bridge(deps: NativeAssetRouteDeps) {
 /* The browser's routes also say which halves they are of: a half the deployment does not serve has no route here. */
 export interface NativeAssetHalvesDeps extends NativeAssetRouteDeps {
   readonly serves: AssetHalves;
+  /* Follows the activity as it is recorded: Pulsar's stream, which asks the same plane with the same cookie, and is no single answer to relay. */
+  readonly follow: (req: Request, res: Response) => Promise<void>;
 }
 
 /* The browser's routes, registered after the account's own where the deployment names a plane. */
@@ -172,6 +174,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
 
   if (deps.serves.repositories || deps.serves.sites) {
     app.get('/api/assets/v1/activity', relay);
+    app.get('/api/assets/v1/activity/stream', deps.follow);
   }
   if (deps.serves.sites) {
     app.get('/api/assets/v1/sites', relay);

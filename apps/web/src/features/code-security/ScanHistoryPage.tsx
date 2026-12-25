@@ -18,12 +18,11 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import type { Repository } from '../assets/assets-model.ts';
-import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import { CHANGE_KINDS, PREVIEW_NOTE, changesPath, kindLabel, kindMeaning, moreText, notableText, previewLines, readChanges, reasonText } from './changes-model.ts';
 import type { Changes, Side } from './changes-model.ts';
-import { useVisible } from './CodeSecurityPage.tsx';
 import {
   SCANS_PATH, aheadText, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queueText, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord

@@ -558,6 +558,23 @@ impl AssetStore {
         self.transact_as(Mode::Read, scope, work).await
     }
 
+    /// When the oldest transaction still writing to this database under the
+    /// store's role began, in microseconds. The store gives a transaction up
+    /// after its bound, and the server may still be committing it. Asked
+    /// before a snapshot is taken: a writer that ends between the two is in
+    /// the snapshot.
+    pub(crate) async fn writing(&self) -> Result<Option<i64>, StoreError> {
+        let oldest = sqlx::query_scalar(
+            "SELECT (extract(epoch FROM min(xact_start)) * 1000000)::int8
+               FROM pg_stat_activity WHERE datname = current_database() AND backend_xid IS NOT NULL",
+        )
+        .fetch_one(&self.pool);
+        tokio::time::timeout(self.limits.read, oldest)
+            .await
+            .map_err(|_| StoreError::TimedOut)?
+            .map_err(|e| classify(&e))
+    }
+
     async fn transact_as<T, F>(&self, mode: Mode, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(

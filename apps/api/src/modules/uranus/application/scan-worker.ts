@@ -30,7 +30,7 @@ import { auditRepository, type AuditProgress, type AuditReader } from './audit-r
 import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
 import type { AuditTransport } from '../client/advisory-lookup.ts';
 import { createIntelCache } from '../client/exploit-intel.ts';
-import { lookupTransport, type AdvisoryTally } from './scan-lookups.ts';
+import { lookupTransport, type AnswerTally, type SourceTallies } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { componentInventory } from './scan-inventory.ts';
 import { LIMITS, type AuditLimits } from '../domain/audit-files.ts';
@@ -173,7 +173,12 @@ function tracedOf(audit: unknown): { readonly counts: AnalysisCounts; readonly l
   return { counts, limit: typeof traced.limit === 'string' && Object.hasOwn(ANALYSIS_LIMITS, traced.limit) ? ANALYSIS_LIMITS[traced.limit] ?? null : null };
 }
 
-export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, advisories?: Readonly<AdvisoryTally>): ScanCoverage {
+/* The limit of a source that was asked and answered nothing, or not everything, or was not asked of all there was: what it would have said is not known. */
+const unanswered = (source: 'licences' | 'registry', tally: AnswerTally | undefined, left: number): readonly string[] =>
+  (tally && (tally.missed || (tally.answered && left)) ? [`dependency_${source}_${tally.answered ? 'incomplete' : 'not_checked'}`] : []);
+
+export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, sources: Partial<SourceTallies> = {}): ScanCoverage {
+  const { advisories } = sources;
   const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
   const trace = tracedOf(audit);
   const skipped: Record<string, number> = {};
@@ -198,6 +203,9 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   const nothingToAsk = !!engine && !!packages && engine.inventoryComplete !== false && countOf(engine.versions) === 0 && countOf(packages.declared) === 0;
   if (!nothingToAsk && !advisories?.answered) limits.push('dependency_advisories_not_checked');
   else if (!nothingToAsk && (advisories?.missed || engineGap)) limits.push('dependency_advisories_incomplete');
+  /* What the engine left past its own bound on questions is not known either. */
+  const licences = isObject(audit) && isObject(audit.licences) && isObject(audit.licences.status) ? audit.licences.status : {};
+  limits.push(...unanswered('licences', sources.licences, countOf(licences.notAsked)), ...unanswered('registry', sources.registry, countOf(packages?.notChecked)));
   return {
     filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,
@@ -639,7 +647,7 @@ export async function runOnce(deps: {
   try {
     /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3), until the analysis' time. */
     const lookupsUntil = ends - analysisReserveMs(deps.thread?.budget);
-    const { transport: lookups, advisories } = lookupTransport(broker, scanId, lease, () => now() >= lookupsUntil);
+    const { transport: lookups, sources } = lookupTransport(broker, scanId, lease, () => now() >= lookupsUntil);
     const reader = brokerReader(broker, scanId, lease, commit, notFollowed, observed, window);
     const audit = await (deps.audit || auditRepository)({
       reader: pass ? pass.watch(reader) : reader, scope: scanId, ref: commit, token: null, limits, signal,
@@ -653,7 +661,7 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories);
+    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, sources);
     const covered = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
     const findings = Array.isArray(audit.findings) ? audit.findings : [];
     const bounded = boundPublication(findingRows(pass ? pass.merge(findings) : findings), pass ? pass.account(covered) : covered);

@@ -287,6 +287,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-page>.ws-block,.ws-investigate>.ws-block{padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);
   box-shadow:var(--shadow-raised);--ws-ground:var(--surface-raised)}
 @media (max-width:479.98px){.ws-page>.ws-block,.ws-investigate>.ws-block{padding:var(--space-4)}}
+/* A box that is there for the page's own sake and lays nothing out. */
+.ws-contents{display:contents}
 .ws-block-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .ws-block-head .ws-row-meta{flex-basis:100%}
 /* Actions on what a block holds sit at the end of its heading's row, and wrap under it on a narrow screen. */

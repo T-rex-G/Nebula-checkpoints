@@ -224,7 +224,7 @@ export function Posture({ standing, link, see = seeDueThrough(link) }: { readonl
   const tracked = `of ${standing.tracked.length} tracked`;
   const lapsed = summary.lapsed ? `; ${summary.lapsed} lapsed, counted open` : '';
   const notFixed = [
-    summary.notSeen ? `${summary.notSeen} more not seen by an incomplete scan` : null, summary.rulesChanged ? `${summary.rulesChanged} more not reported by the rules now` : null
+    summary.notSeen ? `${summary.notSeen} more not seen by the latest scan` : null, summary.rulesChanged ? `${summary.rulesChanged} more not reported by the rules now` : null
   ].filter(Boolean).join('; ');
   const cut = standing.trackedTruncated;
   return (

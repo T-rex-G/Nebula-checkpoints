@@ -14,9 +14,10 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
-  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend
+  Callout, Failed, LeavesFocus, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
@@ -33,16 +34,6 @@ import { WATCHES_PATH, nextWatchPoll, readWatches, triggerText } from './watch-m
 import { repositoryInNeural } from '../neural/neural-address.ts';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
-
-export function useVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
-  useEffect(() => {
-    const changed = (): void => setVisible(document.visibilityState === 'visible');
-    document.addEventListener('visibilitychange', changed);
-    return () => document.removeEventListener('visibilitychange', changed);
-  }, []);
-  return visible;
-}
 
 function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   if (!commit) return <>Not fixed yet</>;
@@ -234,6 +225,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
  * how much was read and the limits it recorded, and the engine and ruleset that result was published under. Choosing
  * one shows its scans below.
  */
+const REPOSITORIES_ID = 'wsCodeReposTitle';
 function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void }): ReactElement {
   const engineOf = (row: RepositoryRow): ReactElement | string => {
     const scan = row.result ?? row.latest;
@@ -269,9 +261,9 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
       aria-label={`${showWord(row.assetId === chosen)}: ${row.fullName}`}>{showWord(row.assetId === chosen)}</button>
   );
   return (
-    <section className="ws-block" aria-labelledby="wsCodeReposTitle">
+    <section className="ws-block" aria-labelledby={REPOSITORIES_ID}>
       <div className="ws-block-head">
-        <h2 className="ws-section-title" id="wsCodeReposTitle">Repositories</h2>
+        <h2 className="ws-section-title" id={REPOSITORIES_ID} tabIndex={-1}>Repositories</h2>
         <p className="ws-row-meta">Each one's latest scan, and the result its findings are counted from</p>
       </div>
       <table className="ws-table ws-only-wide">
@@ -356,6 +348,7 @@ function useLoaded<T>(send: Send, path: string | null, again: number, read: (bod
   return { ...(standing.path === path ? standing : { loaded: { kind: 'loading' } as const, failed: null }), asking, put };
 }
 
+const SCANS_ID = 'wsScansTitle';
 /* A repository's or scan's id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" and "ABC" do not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
 const MINTED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -365,9 +358,21 @@ const named = (name: 'asset' | 'scan'): string | null => {
   return value && MINTED.test(value) ? value : null;
 };
 
-export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+/* What the page read again by itself and could not: what is shown stays, said to be from before, with a way to ask once more. It goes once that is answered, and focus in it to the heading it speaks for. */
+function NotReadAgain({ said, of, retry }: { readonly said: string | null; readonly of: string; readonly retry: () => void }): ReactElement | null {
+  if (!said) return null;
+  return (
+    <LeavesFocus to={() => document.getElementById(of)?.focus()}>
+      <Callout tone="serious" alert>
+        <p className="ws-text">{said} What is shown is from the earlier read. <button type="button" className="ws-link-button" onClick={retry}>Read it again</button></p>
+      </Callout>
+    </LeavesFocus>
+  );
+}
+
+export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
-  const { standing: overview, reload: reloadOverview } = useOverview(send);
+  const { standing: overview, reload: reloadOverview } = useOverview(send, true);
   const [said, say] = useState('');
   const [chosen, choose] = useState<string | null>(() => named('asset'));
   const [open, setOpen] = useState<string | null>(() => named('scan'));
@@ -391,10 +396,10 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
 
   const repositories = overview.kind === 'ready' ? selectedRepositories(overview.value) : [];
   const ids = repositories.map(one => one.assetId).join(' ');
-  const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
+  const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read.', true);
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
   /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The rest of the page works without it. */
-  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read, so it is not shown.');
+  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read.', true);
   const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
   const chosenAsset = assessment.loaded.kind === 'ready' ? assessment.loaded.value.assets.find(one => one.assetId === chosen) ?? null : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
@@ -453,6 +458,22 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const timer = window.setTimeout(() => setWatchesAgain(n => n + 1), watchPoll);
     return () => window.clearTimeout(timer);
   }, [watchPoll]);
+
+  /*
+   * And at once when the service records something of a repository: a scan asked for, begun or ended by anyone, or its
+   * approval changed. The stream says that something happened; what is shown is what is read then. What nothing is
+   * recorded of, such as a look that found nothing new, is what the reads above are for.
+   */
+  const readAgain = (): void => setScansAgain(n => n + 1);
+  /* Which repositories are selected is read again too, except for what is recorded of a scan, which selects none. */
+  const readAll = (): void => { readAgain(); reloadOverview(); };
+  useLiveActivity(repositories.length ? workspaceId : null, null, {
+    onOpen: readAll, onStale: readAll,
+    onEvents: events => {
+      if (events.some(event => event.scanId === null)) readAll();
+      else readAgain();
+    }
+  });
 
   /* The service has looked, or a scan began or ended, with nobody here asking: the list is read again. A whole scan can pass between two reads, so one in progress is not the only sign. */
   const stirred = useRef<{ readonly assetId: string | null; readonly mark: string } | null>(null);
@@ -528,7 +549,8 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     <>
       <Outcome said={said} />
       {assessment.loaded.kind === 'loading' ? <Reading what="Reading the summary of every repository…" /> : null}
-      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
+      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} /> : null}
+      <NotReadAgain said={assessment.failed} of={REPOSITORIES_ID} retry={readAgain} />
       {summaryRows && summaryRows.length ? (
         <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
       ) : null}
@@ -557,13 +579,14 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           onOpen={scanId => { wanted.current = scanId; setOpen(scanId); setDetailAgain(n => n + 1); }}
           onChanged={(text, now) => { say(text); if (now) watches.put(now); setWatchesAgain(n => n + 1); }} onRefused={() => setWatchesAgain(n => n + 1)} />
       ) : null}
-      <section className="ws-block" aria-labelledby="wsScansTitle">
+      <section className="ws-block" aria-labelledby={SCANS_ID}>
         <div className="ws-block-head">
-          <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
+          <h2 className="ws-section-title" id={SCANS_ID} tabIndex={-1}>Scans of {chosenName}</h2>
           <div className="ws-actions">{history}{chosen ? link(repositoryInNeural(chosen), 'See how it relates', `See how it relates: ${chosenName}`) : null}</div>
         </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
-        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
+        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={readAgain} /> : null}
+        <NotReadAgain said={scans.failed} of={SCANS_ID} retry={readAgain} />
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length > 0 ? (
           <ul className="ws-rows">

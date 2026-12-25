@@ -113,6 +113,13 @@ const INTENDED_CHANGES = Object.freeze({
         'and a fixed allow-list of headers, behind its own same-origin, rate and route-policy steps; the delivery stands outside /api ' +
         'and /hooks and before the JSON parser, read raw. Registered only with NV_IDENTITY_PROVIDER=clerk and NV_NATIVE_ASSETS_URL.'
     })])),
+    'GET /api/assets/v1/activity/stream': Object.freeze({
+      guards: Object.freeze([]), publicByPosition: false, heldBy: 'test/activity-stream.test.js',
+      reason: 'A workspace owner follows the workspace\'s activity as it is recorded (NX-7, ADR-124). This server asks the native control ' +
+        'plane what came after the reader\'s cursor, again and again, with that reader\'s own cookie, and writes the answers as one event ' +
+        'stream: the plane judges the session each time, and one that ended is told and closed within a step. The streams of an account and ' +
+        'of the process are bounded. Registered with the routes above.'
+    }),
     'GET /api/workspaces/current/contract': Object.freeze({
       guards: Object.freeze(['workspaceContext']), publicByPosition: false, heldBy: 'test/account-route-policy-server.test.js',
       reason: 'The workspace contract (NX-2 N2.2): what the signed-in workspace may show, built from the session\'s own row and the ' +
@@ -129,6 +136,14 @@ const INTENDED_CHANGES = Object.freeze({
    * (no staging credential is configured and no database is), so its own
    * refusals are held by the test named with it.
    */
+  /* A setting made of the application since the record, once, with its reason. */
+  addedSettings: Object.freeze({
+    'set(\'query parser\', \'simple\')': Object.freeze({
+      heldBy: 'test/composition.test.js',
+      reason: 'A query is read as text or a list of texts. Read as nested objects, a value could throw where a handler made it a string, ' +
+        'and a rejection no handler catches ends the process (NX-7).'
+    })
+  }),
   addedMiddleware: Object.freeze({
     'staging-access': Object.freeze({
       mount: '/', after: 'security-headers', heldBy: 'test/staging-access-server.test.js',

@@ -43,13 +43,15 @@ export interface LiveHub {
   closeSessions(sessionIds: readonly unknown[] | null | undefined, reason?: string): number;
   /* Closes one stream whose alpha access has ended, saying so. */
   closeAlpha(key: string, client: LiveClient): void;
-  /* Tells every reader the instance is going, closes them, and forgets them all. */
+  /* Tells every reader the instance is going, closes them, forgets them all, and admits no more. */
   shutdown(signal: string): void;
 }
 
 export function createLiveHub({ maxTotal, maxPerKey }: LiveHubLimits): LiveHub {
   const streams = new Map<string, Set<LiveClient>>();
   const sessionOf = new WeakMap<LiveClient, unknown>();
+  /* A stream still being opened when the instance goes would keep it from going. */
+  let stopping = false;
 
   const count = (): number => {
     let total = 0;
@@ -64,7 +66,7 @@ export function createLiveHub({ maxTotal, maxPerKey }: LiveHubLimits): LiveHub {
     count,
     admits(key: string): boolean {
       const scoped = streams.get(key);
-      return canAcceptLiveClient(count(), scoped ? scoped.size : 0, maxTotal, maxPerKey);
+      return !stopping && canAcceptLiveClient(count(), scoped ? scoped.size : 0, maxTotal, maxPerKey);
     },
     add(key: string, client: LiveClient, sessionId: unknown): void {
       sessionOf.set(client, sessionId);
@@ -124,6 +126,7 @@ export function createLiveHub({ maxTotal, maxPerKey }: LiveHubLimits): LiveHub {
       try { client.end(); } catch { /* the reader is gone */ }
     },
     shutdown(signal: string): void {
+      stopping = true;
       for (const clients of streams.values()) {
         for (const client of clients) {
           try { client.write(`event: shutdown\ndata: ${JSON.stringify({ signal, at: new Date().toISOString() })}\n\n`); } catch { /* the reader is gone */ }

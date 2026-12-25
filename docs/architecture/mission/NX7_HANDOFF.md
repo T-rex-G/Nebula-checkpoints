@@ -48,8 +48,22 @@ workspace that is pushed to all day waits for the five minutes, the 24 scans and
 subscribe the App to GitHub's **Push** event ([NX0_RECONCILIATION](NX0_RECONCILIATION.md) 12.6). It adds no permission. Without
 it the hourly look does the same work later.
 
-**Not built yet:** a live stream (the page asks every fifteen seconds), a second provider in the
-simulator, and advisories judged again when they change.
+**Activity as it is recorded** ([ADR-124](../ARCHITECTURE_DECISIONS.md), no migration). The Activity page
+follows what the control plane records, and Code Security reads again as soon as something of a repository
+is. A published result says how many findings are new and how many are no longer found since the
+result before it, or that the two scans did not look at the same things. The same run has both accounts
+follow through the server while the plane is killed, and the server with it, confirms one session while it
+follows, and then compares them with the database. Of 138 records, those of the measured burst among them,
+none was lost, none of another workspace was told, and none came twice. A record reached the page after 1.3 s
+at the middle, 2.9 s at the 95th of a hundred and 6.8 s at the most. With four pages following, the control
+plane took 40 ms of processor time in ten idle seconds.
+
+**One loop, either provider.** The journey from an authority to a move told twice and one told late, a scan
+pinned while its branch moves on, and access that ends is written once, in the provider contract's own words
+(`native/apps/nv-control-plane/tests/synthetic_provider.rs`). It runs over GitHub's adapter against its
+simulator and over a synthetic provider. That shows the contract carries over. It is no support for any real second provider.
+
+**Not built yet:** advisories judged again when they change.
 
 ## Research register
 

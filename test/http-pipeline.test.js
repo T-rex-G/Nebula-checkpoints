@@ -24,6 +24,7 @@ function response() {
     statusCode: 200,
     calls,
     header: name => headers.get(name.toLowerCase()),
+    getHeader: name => headers.get(name.toLowerCase()),
     setHeader(name, value) { calls.push(['setHeader', name]); headers.set(name.toLowerCase(), value); },
     removeHeader(name) { calls.push(['removeHeader', name]); headers.delete(name.toLowerCase()); },
     clearCookie(name, options) { calls.push(['clearCookie', name, options]); },
@@ -106,6 +107,13 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
   unbound.statusCode = 200;
   unbound.writeHead();
   assert.strictEqual(unbound.header('Cache-Control'), 'no-store');
+
+  /* An event stream is not to be held back by a proxy that would compress it. */
+  const stream = step(apiNoStore(() => null), request()).res;
+  stream.setHeader('Content-Type', 'text/event-stream');
+  stream.setHeader('Cache-Control', 'no-cache');
+  stream.writeHead(200);
+  assert.strictEqual(stream.header('Cache-Control'), 'no-store, no-transform');
 }
 
 /* Unsafe API calls must be intentional and same-origin. */

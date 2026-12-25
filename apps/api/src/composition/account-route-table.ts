@@ -57,6 +57,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/workspaces/current/contract', 'allow'],
   ['GET', '/api/workspaces/:workspaceId', 'allow'],
   ['GET', '/api/assets/v1/activity', 'allow'],
+  ['GET', '/api/assets/v1/activity/stream', 'allow'],
   ['GET', '/api/assets/v1/sites', 'allow'],
   ['POST', '/api/assets/v1/sites', 'allow'],
   ['GET', '/api/assets/v1/sites/:assetId', 'allow'],

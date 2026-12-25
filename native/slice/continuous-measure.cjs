@@ -111,4 +111,4 @@ async function measure({ count, ask, cookie, deliver, change, timePasses, query,
   assert.equal(lag.length, count, 'one scan for each repository, however many pushes told of it');
 }
 
-module.exports = { measure, measuredRepositories };
+module.exports = { measure, measuredRepositories, spread };

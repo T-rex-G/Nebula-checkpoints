@@ -8,7 +8,7 @@
  * reader sees; a client branches on the code alone.
  */
 
-export const CODES_CONTRACT_VERSION = 15;
+export const CODES_CONTRACT_VERSION = 16;
 
 export const CODES = Object.freeze([
   'ACCESS_INVENTORY_PARTIAL',
@@ -19,6 +19,10 @@ export const CODES = Object.freeze([
   'ACCOUNT_SUSPENDED',
   'ACCOUNT_TOKEN_REQUIRED',
   'ACCOUNT_TOKEN_USED',
+  'ACTIVITY_OTHER_WORKSPACE',
+  'ACTIVITY_REQUEST_INVALID',
+  'ACTIVITY_STREAMS_FULL',
+  'ACTIVITY_UNAVAILABLE',
   'AGGREGATE_EXPECTED_HEAD_REQUIRED',
   'ALPHA_ACCESS_REQUIRED',
   'ALPHA_ACCESS_REVOKED',

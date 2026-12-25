@@ -84,6 +84,7 @@ assert.strictEqual(policy.isFresh(Date.now() - policy.TTL_MS - 1000, Date.now())
   const headers = new Map();
   const res = {
     statusCode: 200,
+    getHeader: name => headers.get(name.toLowerCase()),
     setHeader(name, value) { headers.set(name.toLowerCase(), value); },
     removeHeader(name) { headers.delete(name.toLowerCase()); },
     vary() {},

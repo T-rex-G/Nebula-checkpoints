@@ -73,7 +73,9 @@ async function bridgeTo(target, deps = {}) {
   const app = express();
   registerNativeAssetWebhook(app, { target: new URL(target), ...deps });
   app.use(express.json({ limit: '1mb' }));
-  registerNativeAssetRoutes(app, { target: new URL(target), serves: { repositories: true, sites: true }, ...deps });
+  /* The stream of activity is no single answer to relay: it is Pulsar's (test/activity-stream.test.js), and only its place is held here. */
+  const follow = async (req, res) => { res.json({ followed: req.originalUrl }); };
+  registerNativeAssetRoutes(app, { target: new URL(target), serves: { repositories: true, sites: true }, follow, ...deps });
   const served = await listen(app);
   const ask = async (route, { method = 'GET', headers = {}, body } = {}) => {
     const response = await fetch(`${served.origin}${route}`, { method, headers, body, redirect: 'manual' });
@@ -142,6 +144,9 @@ const BROWSER = {
   assert.throws(() => halvesOf({ NV_NATIVE_ASSETS_SERVES: 'sites' }), /none are connected/);
 
   const native = await plane();
+  const neither = await bridgeTo(native.origin, { serves: { repositories: false, sites: false } });
+  assert.equal((await neither.ask('/api/assets/v1/activity/stream')).status, 404, 'and with neither there is nothing to follow');
+  await neither.close();
   /* A half that is not served has no route here: the plane is asked nothing of it, whatever the path or its spelling. */
   for (const [serves, absent, present] of [
     [{ repositories: false, sites: true }, /connections|repositories|overview|code-security/i, /sites|activity/],
@@ -156,6 +161,7 @@ const BROWSER = {
         assert.deepEqual([status, reached], absent.test(route) ? [404, 0] : [200, 1], `${method} ${route} under ${JSON.stringify(serves)}`);
         assert(absent.test(route) !== present.test(route), `${route} is of one half or the other`);
       }
+      assert.deepEqual((await half.ask('/api/assets/v1/activity/stream?after=1')).body, { followed: '/api/assets/v1/activity/stream?after=1' }, 'activity is followed with either half');
     } finally {
       await half.close();
     }

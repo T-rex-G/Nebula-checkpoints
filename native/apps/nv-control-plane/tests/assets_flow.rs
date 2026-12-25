@@ -2660,7 +2660,60 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
                 && at(event, &["stage"]) == &json!("scan")
                 && at(event, &["scanStage"]).is_string())
     );
+    // Followed instead: from the first, the oldest first, and then from where
+    // each answer says; a published result says its commit and what it changed.
+    let start = "0_00000000-0000-0000-0000-000000000000";
+    let followed = gate
+        .plane(
+            "GET",
+            &format!("/api/assets/v1/activity?after={start}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(followed.status, 200, "{:?}", followed.body);
+    let forward = at(&followed.body, &["events"]).as_array().ok_or("events")?;
+    assert_eq!(
+        forward
+            .iter()
+            .rev()
+            .map(|event| at(event, &["eventId"]).clone())
+            .collect::<Vec<_>>(),
+        all_ids,
+        "the same events, the other way round"
+    );
+    let published = forward
+        .iter()
+        .find(|event| at(event, &["reason"]) == &json!("published"))
+        .ok_or("a published result")?;
+    assert_eq!(at(published, &["change", "since"]), &json!(null));
+    assert!(
+        at(published, &["change", "findings"]).is_u64() && at(published, &["commit"]).is_string()
+    );
+    for cursor in [
+        at(&followed.body, &["cursor"]),
+        at(&everything.body, &["liveCursor"]),
+    ] {
+        let cursor = cursor.as_str().ok_or("where to go on from")?;
+        let next = gate
+            .plane(
+                "GET",
+                &format!("/api/assets/v1/activity?after={cursor}"),
+                Some(&alice_cookie),
+            )
+            .await?;
+        assert_eq!(next.status, 200, "{:?}", next.body);
+        assert!(
+            at(&next.body, &["events"])
+                .as_array()
+                .is_some_and(|events| events
+                    .iter()
+                    .all(|event| all_ids.contains(at(event, &["eventId"])))),
+            "nothing but the youngest again"
+        );
+    }
     for query in [
+        "after=yesterday",
+        "after=0_00000000-0000-0000-0000-000000000000&limit=2",
         "limit=0",
         "limit=201",
         "limit=two",

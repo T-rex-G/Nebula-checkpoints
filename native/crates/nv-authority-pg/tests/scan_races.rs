@@ -4029,7 +4029,7 @@ async fn scanned(
         "INSERT INTO nv_code_scans
          SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
                    'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
-                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb)
+                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb)
                                || CASE WHEN $7::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('secrets', jsonb_build_object('scheme', $7::text)) END,
                    'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
            FROM nv_code_scans s WHERE scan_id = $1::uuid",
@@ -4056,6 +4056,141 @@ async fn scanned(
     .execute(&mut *owner)
     .await?;
     Ok(())
+}
+
+/// What a source says of a dependency is compared only between scans that
+/// heard it: where OSV, deps.dev or a registry was not asked, or left a
+/// question unanswered, nothing it would have shown is gone, and what it shows
+/// next is not new. What is read in the code is compared as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dependency_is_compared_only_with_a_scan_that_asked_its_source() -> Outcome {
+    const SOURCES: [&str; 3] = [
+        "dependency_advisories_not_checked",
+        "dependency_licences_incomplete",
+        "dependency_registry_not_checked",
+    ];
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2712).await?;
+    let (mut owner, mut older) = (scratch.owner().await?, scratch.owner().await?);
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = '2026-01-01T00:00:00Z', finding_count = 0,
+                stage = 'finished', lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, ruleset_digest = $2,
+                coverage = '{\"complete\": true, \"limits\": []}'::jsonb
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .bind(RULESET)
+    .execute(&mut owner)
+    .await?;
+    let mut scan = async |n: u32, limits: &[&str], ids: &[&str]| -> Outcome {
+        scanned(&mut owner, &first.scan, n, true, (RULESET, None), ids).await?;
+        sqlx::query("UPDATE nv_code_scans SET coverage = jsonb_set(coverage, '{limits}', to_jsonb($2::text[])) WHERE scan_id = $1::uuid")
+            .bind(format!("00000000-0000-4000-8000-0000000002{n:02}"))
+            .bind(limits)
+            .execute(&mut owner)
+            .await?;
+        sqlx::query(
+            "UPDATE nv_code_scan_findings SET rule_id = CASE left(finding_id, 3) WHEN 'osv' THEN 'DEP-003' WHEN 'lic' THEN 'LIC-002' WHEN 'reg' THEN 'DEP-001' ELSE rule_id END
+              WHERE workspace_id = $1::uuid",
+        )
+        .bind(&first.owner.workspace)
+        .execute(&mut owner)
+        .await?;
+        Ok(())
+    };
+    let read = async || {
+        let standing = store
+            .findings(
+                &first.owner.principal,
+                &first.owner.workspace,
+                Some(&first.asset),
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let mut said: Vec<String> = standing
+            .tracked
+            .iter()
+            .map(|one| format!("{} {}", one.finding.finding_id, one.trend))
+            .chain(standing.resolved.iter().map(|one| {
+                let hour = one.not_found_at.as_deref().and_then(|at| at.get(11..13));
+                format!(
+                    "{} {} {}",
+                    one.finding_id,
+                    one.state,
+                    hour.unwrap_or("never")
+                )
+            }))
+            .collect();
+        said.sort();
+        Ok::<_, Failure>(said)
+    };
+    // A result of a release that could not say whether licences and registries were asked: nothing is made of it.
+    scan(1, &[], &["code0", "lic0", "osv0", "reg0"]).await?;
+    scan(2, &[], &[]).await?;
+    sqlx::query(
+        "UPDATE nv_code_scans SET coverage = coverage - 'change' WHERE workspace_id = $1::uuid",
+    )
+    .bind(&first.owner.workspace)
+    .execute(&mut older)
+    .await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code0 no_longer_found 02",
+            "lic0 not_seen never",
+            "osv0 no_longer_found 02",
+            "reg0 not_seen never"
+        ]
+    );
+    sqlx::query("DELETE FROM nv_code_scans WHERE workspace_id = $1::uuid AND scan_id <> $2::uuid")
+        .bind(&first.owner.workspace)
+        .bind(&first.scan)
+        .execute(&mut older)
+        .await?;
+    scan(1, &[], &["code1", "lic1", "osv1", "reg1"]).await?;
+    scan(2, &SOURCES, &[]).await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code1 no_longer_found 02",
+            "lic1 not_seen never",
+            "osv1 not_seen never",
+            "reg1 not_seen never"
+        ]
+    );
+    scan(3, &[], &["code2", "lic2", "osv2", "reg2"]).await?;
+    assert_eq!(
+        read().await?,
+        [
+            "code1 no_longer_found 02",
+            "code2 new",
+            "lic1 no_longer_found 03",
+            "lic2 first_reported",
+            "osv1 no_longer_found 03",
+            "osv2 first_reported",
+            "reg1 no_longer_found 03",
+            "reg2 first_reported"
+        ],
+        "gone since the first scan that heard the source"
+    );
+    scan(4, &[], &["lic3", "osv3", "reg3"]).await?;
+    let last = read().await?;
+    assert!(
+        [
+            "lic3 new",
+            "osv3 new",
+            "reg3 new",
+            "osv2 no_longer_found 04"
+        ]
+        .iter()
+        .all(|one| last.contains(&(*one).to_owned())),
+        "{last:?}"
+    );
+    older.close().await?;
+    owner.close().await?;
+    scratch.drop().await
 }
 
 /// A credential's id is made under the scan's scheme (ADR-120): a scan under

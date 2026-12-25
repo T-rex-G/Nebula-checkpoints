@@ -1426,12 +1426,43 @@ impl AssetStore {
                 .bind(i32::try_from(count).unwrap_or(i32::MAX))
                 .execute(&mut *c)
                 .await?;
+                sqlx::query(CHANGE).bind(&id).execute(&mut *c).await?;
                 Ok(Ok(Verdict::Go))
             })
         })
         .await
     }
 }
+
+/// Keeps beside a result's coverage what it changed ([`crate::activity::Change`]),
+/// once the scan has succeeded: against the asset's result before it, chosen as
+/// findings.rs chooses the previous one. The worker has no say in it. A result
+/// without one is of a release whose worker could not say which sources were
+/// asked, and nothing is alike to it.
+const CHANGE: &str = "WITH this AS (
+        SELECT * FROM nv_code_scans WHERE scan_id = $1::uuid
+     ), before AS (
+        SELECT s.* FROM nv_code_scans s JOIN this ON this.workspace_id = s.workspace_id AND this.asset_id = s.asset_id
+         WHERE s.state = 'succeeded' AND s.scan_id <> this.scan_id AND s.finished_at <= this.finished_at
+         ORDER BY s.finished_at DESC, s.scan_id LIMIT 1
+     )
+     UPDATE nv_code_scans n SET coverage = n.coverage || jsonb_build_object('change', jsonb_build_object(
+              'findings', this.finding_count,
+              'complete', COALESCE((this.coverage ->> 'complete')::boolean, false),
+              'since', before.commit_sha,
+              'added', (SELECT count(*) FROM nv_code_scan_findings f WHERE before.scan_id IS NOT NULL AND f.scan_id = this.scan_id
+                           AND NOT EXISTS (SELECT 1 FROM nv_code_scan_findings o WHERE o.scan_id = before.scan_id AND o.finding_id = f.finding_id)),
+              'gone', (SELECT count(*) FROM nv_code_scan_findings o WHERE o.scan_id = before.scan_id
+                          AND NOT EXISTS (SELECT 1 FROM nv_code_scan_findings f WHERE f.scan_id = this.scan_id AND f.finding_id = o.finding_id)),
+              'alike', COALESCE((this.coverage ->> 'complete')::boolean AND (before.coverage ->> 'complete')::boolean
+                          AND this.ruleset_digest = before.ruleset_digest AND before.coverage ? 'change'
+                          AND (this.coverage -> 'secrets' ->> 'scheme') IS NOT DISTINCT FROM (before.coverage -> 'secrets' ->> 'scheme')
+                          AND NOT EXISTS (
+                             SELECT 1 FROM unnest(ARRAY['advisories', 'licences', 'registry']) AS source
+                              WHERE this.coverage -> 'limits' ? ('dependency_' || source || '_incomplete') OR before.coverage -> 'limits' ? ('dependency_' || source || '_incomplete')
+                                 OR (this.coverage -> 'limits' ? ('dependency_' || source || '_not_checked')) <> (before.coverage -> 'limits' ? ('dependency_' || source || '_not_checked'))), false)))
+       FROM this LEFT JOIN before ON true
+      WHERE n.scan_id = this.scan_id";
 
 /// The scan an idempotency key names in the workspace, or else the one live
 /// for the asset: its id and its asset.

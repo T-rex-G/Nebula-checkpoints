@@ -59,6 +59,11 @@ function admitAll(hub, key, limit = 1000) {
       }
       assert.equal(total, 11, 'all the streams together admit as many readers as NV_LIVE_CLIENTS_TOTAL allows');
       assert.equal(hub.count(), 11);
+      hub.shutdown('SIGTERM');
+      assert(!hub.admits('github:acme/late'), 'and none once the process is going');
+      /* A query's value is text, or a list of texts: never an object a handler could fail to make a string of. */
+      const read = application.app.get('query parser fn')('ref[toString]=x&ref[a]=1&path=a&path=b');
+      assert.deepEqual({ ...read }, { 'ref[toString]': 'x', 'ref[a]': '1', path: ['a', 'b'] });
     } finally {
       await application.close();
     }

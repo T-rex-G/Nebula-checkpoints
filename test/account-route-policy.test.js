@@ -64,7 +64,7 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     'DELETE /api/account/session', 'DELETE /api/assets/v1/sites/:assetId', 'DELETE /api/assets/v1/sites/:assetId/policy',
     'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent', 'DELETE /api/code-security/v1/assets/:assetId/watch',
     'GET /api/account', 'GET /api/account/keys',
-    'GET /api/alpha/status', 'GET /api/assets/v1/activity', 'GET /api/assets/v1/connections/github/callback',
+    'GET /api/alpha/status', 'GET /api/assets/v1/activity', 'GET /api/assets/v1/activity/stream', 'GET /api/assets/v1/connections/github/callback',
     'GET /api/assets/v1/connections/github/setup', 'GET /api/assets/v1/overview', 'GET /api/assets/v1/sites',
     'GET /api/assets/v1/sites/:assetId', 'GET /api/assets/v1/sites/:assetId/observations', 'GET /api/capabilities',
     'GET /api/code-security/v1/assets/:assetId/changes', 'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',

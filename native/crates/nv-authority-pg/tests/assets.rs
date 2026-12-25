@@ -15,7 +15,7 @@ use nv_authority::asset::{
 };
 use nv_authority::connection::{ConnectionState, ProviderEvent, authority, effect, issuer_id};
 use nv_authority::session::Instant;
-use nv_authority_pg::activity::{MAX_EVENTS, TRIAGE, actor};
+use nv_authority_pg::activity::{Change, Cursor, Event, MAX_EVENTS, Page, TRIAGE, actor};
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
@@ -2007,6 +2007,131 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             .err(),
         Some(Refused::NotOwner)
     );
+
+    // What each result changed is kept as it is published, in the plane's
+    // count and never the worker's, and says whether the two can be compared.
+    let (unchecked, unanswered) = (
+        "dependency_advisories_not_checked",
+        "dependency_advisories_incomplete",
+    );
+    for (key, found, limit) in [
+        ("change-0001", ["trend-kept", "change-a"], unchecked),
+        ("change-0002", ["trend-kept", "change-b"], unchecked),
+        ("change-0003", ["trend-kept", "change-b"], unanswered),
+        ("change-0004", ["trend-kept", "change-c"], unchecked),
+        // Another source than the advisories' is held to the same.
+        (
+            "change-0005",
+            ["trend-kept", "change-d"],
+            "dependency_licences_not_checked",
+        ),
+        (
+            "change-0006",
+            ["trend-kept", "change-e"],
+            "dependency_licences_not_checked",
+        ),
+        (
+            "change-0007",
+            ["trend-kept", "change-f"],
+            "dependency_registry_incomplete",
+        ),
+        ("change-0008", ["trend-kept", "change-g"], unchecked),
+        ("change-0009", ["trend-kept", "change-h"], unchecked),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        // The one before as an earlier release left it: it never said what it had asked of licences and registries.
+        if key == "change-0009" {
+            let mut owner = scratch.owner().await?;
+            sqlx::query("UPDATE nv_code_scans SET coverage = coverage - 'change' WHERE idempotency_key = 'change-0008'")
+                .execute(&mut owner)
+                .await?;
+            owner.close().await?;
+        }
+        let alone = Listing {
+            files: vec![blob("a.js", &a_sha)],
+            truncated: false,
+        };
+        store
+            .record_tree(&scan, &lease, 60, Some(alone), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert!(
+            take(
+                scan.clone(),
+                lease.clone(),
+                a_sha.clone(),
+                Delivered::Text(6, 2)
+            )
+            .await?
+        );
+        let claim = serde_json::json!({
+            "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+            "limits": [limit], "change": { "findings": 99, "added": 99 }
+        });
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                RULESET,
+                found.map(|id| named(id, 1)).to_vec(),
+                claim,
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(verdict, Verdict::Go, "{key}");
+    }
+    let changes: Vec<(Option<String>, Change)> = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .events
+        .into_iter()
+        .filter(|event| event.reason == "published" && event.decision == "allow")
+        .filter_map(|event| event.change.map(|change| (event.commit, change)))
+        .collect();
+    let of = |findings, complete, added, gone, alike| Change {
+        findings,
+        complete,
+        since: Some(COMMIT.to_owned()),
+        added,
+        gone,
+        alike,
+    };
+    assert_eq!(
+        changes
+            .iter()
+            .take(9)
+            .map(|(_, change)| change.clone())
+            .collect::<Vec<_>>(),
+        [
+            of(2, true, 1, 1, false), // The one before does not say what it asked.
+            of(2, true, 1, 1, false), // Registries left a question unanswered.
+            of(2, true, 1, 1, true),  // Neither asked for licences.
+            of(2, true, 1, 1, false), // This one did not, and the one before did.
+            of(2, true, 1, 1, false), // The one before left lookups unanswered.
+            of(2, true, 0, 0, false), // This one did.
+            of(2, true, 1, 1, true),
+            of(2, true, 1, 1, false), // The one before did not read everything.
+            of(2, false, 1, 1, false),
+        ]
+    );
+    let (commit, first) = changes.last().ok_or("the first result")?;
+    assert_eq!(
+        (
+            commit.as_deref(),
+            first.since.as_deref(),
+            first.added,
+            first.gone,
+            first.alike
+        ),
+        (Some(COMMIT), None, 0, 0, false),
+        "the first has nothing before it"
+    );
     scratch.drop().await
 }
 
@@ -2083,6 +2208,230 @@ async fn activity_reads_the_newest_events_up_to_its_bound() -> Outcome {
             .all(|(newer, older)| newer.at >= older.at),
         "newest first"
     );
+    scratch.drop().await
+}
+
+/// What is recorded is followed from a cursor and none of it is lost: not
+/// what is more than one answer holds, and not what commits after something
+/// recorded later. It is the workspace's own owner's to follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activity_followed_from_a_cursor_loses_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let (mut owner, mut slow) = (scratch.owner().await?, scratch.owner().await?);
+    let alice = account(&mut owner).await?;
+    let stranger = account(&mut owner).await?;
+    let record = "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+                  VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), 'connect', 'record', 'verified', 'follow') RETURNING audit_id::text";
+    let since = |cursor: String, who: &Account| {
+        let (store, p, w) = (
+            store.clone(),
+            who.principal.clone(),
+            alice.workspace.clone(),
+        );
+        async move {
+            let after = Cursor::parse(&cursor).ok_or("a cursor the store reads back")?;
+            store.activity_since(&p, &w, after).await.map_err(fail)
+        }
+    };
+    let ids = |events: &[Event]| {
+        events
+            .iter()
+            .map(|event| event.event_id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // An hour ago, five more than one answer holds.
+    sqlx::query(
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+         SELECT gen_random_uuid(), $1::uuid, now() - interval '1 hour' + g * interval '1 second', 'connect', 'record', 'verified', 'old-' || g
+           FROM generate_series(1, $2::bigint) g",
+    )
+    .bind(&alice.workspace)
+    .bind(MAX_EVENTS + 5)
+    .execute(&mut owner)
+    .await?;
+    let start = "0_00000000-0000-0000-0000-000000000000".to_owned();
+    let first = since(start.clone(), &alice).await?.map_err(fail)?;
+    assert_eq!(
+        (first.events.len(), first.truncated),
+        (usize::try_from(MAX_EVENTS)?, true)
+    );
+    assert!(
+        first
+            .cursor
+            .ends_with(&ids(&first.events).pop().unwrap_or_default()),
+        "it goes on from the last it gave"
+    );
+    let rest = since(first.cursor.clone(), &alice).await?.map_err(fail)?;
+    assert_eq!((rest.events.len(), rest.truncated), (5, false));
+    assert!(
+        first
+            .events
+            .iter()
+            .chain(&rest.events)
+            .zip(first.events.iter().chain(&rest.events).skip(1))
+            .all(|(older, newer)| older.at < newer.at),
+        "the oldest first, each once"
+    );
+    let quiet = since(rest.cursor.clone(), &alice).await?.map_err(fail)?;
+    assert!(quiet.events.is_empty() && !quiet.truncated);
+
+    // The newest page says where to follow from; an older one does not.
+    let newest = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let older = store
+        .activity_page(
+            &alice.principal,
+            &alice.workspace,
+            Page {
+                before: newest.next_cursor.as_deref().and_then(Cursor::parse),
+                ..Page::default()
+            },
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!((older.events.len(), older.live_cursor), (5, None));
+    let live = newest.live_cursor.ok_or("where to follow from")?;
+
+    // One is recorded and does not commit; another, later, does. What is given is what has committed, and
+    // the cursor stays where the first can still be seen from.
+    sqlx::raw_sql("BEGIN").execute(&mut slow).await?;
+    let late: String = sqlx::query_scalar(record)
+        .bind(&alice.workspace)
+        .fetch_one(&mut slow)
+        .await?;
+    let soon: String = sqlx::query_scalar(record)
+        .bind(&alice.workspace)
+        .fetch_one(&mut owner)
+        .await?;
+    let one = since(live, &alice).await?.map_err(fail)?;
+    assert_eq!(ids(&one.events), [soon.as_str()]);
+    sqlx::raw_sql("COMMIT").execute(&mut slow).await?;
+    let both = since(one.cursor, &alice).await?.map_err(fail)?;
+    assert_eq!(
+        ids(&both.events),
+        [late.as_str(), soon.as_str()],
+        "the one that came late, and the young one again"
+    );
+
+    // More at once than one answer holds, all of it young: the answer says so, and the cursor waits.
+    sqlx::query(
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+         SELECT gen_random_uuid(), $1::uuid, clock_timestamp(), 'connect', 'record', 'verified', 'burst-' || g FROM generate_series(1, $2::bigint) g",
+    )
+    .bind(&alice.workspace)
+    .bind(MAX_EVENTS)
+    .execute(&mut owner)
+    .await?;
+    let burst = since(both.cursor.clone(), &alice).await?.map_err(fail)?;
+    assert_eq!(
+        (burst.events.len(), burst.truncated, &burst.cursor),
+        (usize::try_from(MAX_EVENTS)?, true, &both.cursor),
+        "nothing left out is stepped over"
+    );
+    sqlx::query("UPDATE nv_asset_audit SET at = at - interval '10 seconds' WHERE workspace_id = $1::uuid AND at > now() - interval '1 minute'")
+        .bind(&alice.workspace)
+        .execute(&mut owner)
+        .await?;
+    let mut cursor = first.cursor;
+    let mut given = Vec::new();
+    loop {
+        let page = since(cursor, &alice).await?.map_err(fail)?;
+        given.extend(ids(&page.events));
+        cursor = page.cursor;
+        if !page.truncated {
+            break;
+        }
+    }
+    given.sort();
+    given.dedup();
+    assert_eq!(
+        given.len(),
+        usize::try_from(MAX_EVENTS)? + 2 + 5,
+        "all of it, once it has settled"
+    );
+
+    assert_eq!(
+        since(start, &stranger).await?.err(),
+        Some(Refused::NotOwner),
+        "another account follows nothing of this workspace"
+    );
+    slow.close().await?;
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A record is given however long its transaction took to end: the store gives
+/// one up after three seconds, and the server may still be committing it. And a
+/// cursor of a clock that has been set back since loses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let address = scratch.role(&WRITES).await?;
+    let store = AssetStore::connect_lazy_in(&address, "public", Limits::DEFAULT).map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let alice = account(&mut owner).await?;
+    let record = "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+                  VALUES (gen_random_uuid(), $1::uuid, now(), 'connect', 'record', 'verified', 'late')";
+    let since = async |cursor: &str| {
+        let after = Cursor::parse(cursor).ok_or("a cursor the store reads back")?;
+        store
+            .activity_since(&alice.principal, &alice.workspace, after)
+            .await
+            .map_err(fail)?
+            .map_err(fail)
+    };
+    let mut own = sqlx::PgConnection::connect(&address).await?;
+    sqlx::raw_sql("BEGIN; SELECT set_config('nv.asset_scope', 'system', true)")
+        .execute(&mut own)
+        .await?;
+    sqlx::query(record)
+        .bind(&alice.workspace)
+        .execute(&mut own)
+        .await?;
+    // Past the time after which nothing is expected any more.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    let newest = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(newest.events.is_empty(), "it is not recorded yet");
+    let live = newest.live_cursor.ok_or("where to follow from")?;
+    let quiet = since(&live).await?;
+    assert_eq!(quiet.events, []);
+    sqlx::raw_sql("COMMIT").execute(&mut own).await?;
+    assert_eq!(since(&live).await?.events.len(), 1);
+    let given = since(&quiet.cursor).await?;
+    assert_eq!(given.events.len(), 1, "and neither cursor was past it");
+    assert!(
+        since(&given.cursor).await?.events.is_empty(),
+        "it has settled, and is given once"
+    );
+
+    // An hour ahead: what is recorded now comes before such a cursor.
+    let ahead: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM now() + interval '1 hour') * 1000000)::int8",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    sqlx::query(record)
+        .bind(&alice.workspace)
+        .execute(&mut owner)
+        .await?;
+    let back = since(&format!("{ahead}_00000000-0000-0000-0000-000000000000")).await?;
+    assert_eq!(back.events.len(), 1);
+    assert!(
+        Cursor::parse(&back.cursor).is_some_and(|cursor| cursor.micros < ahead),
+        "and it goes on from the clock there is"
+    );
+    own.close().await?;
+    owner.close().await?;
     scratch.drop().await
 }
 

@@ -30,6 +30,7 @@ const WRITE = process.argv.includes('--write');
 function withoutAdded(policy) {
   const sequence = policy.sequence.filter(entry =>
     !(entry.kind === 'route' && INTENDED_CHANGES.addedRoutes[`${entry.method} ${entry.path}`]) &&
+    !(entry.kind === 'setting' && INTENDED_CHANGES.addedSettings[entry.call]) &&
     !(entry.kind === 'middleware' && INTENDED_CHANGES.addedMiddleware[entry.label]));
   return { ...policy, routes: sequence.filter(entry => entry.kind === 'route').length, sequence };
 }
@@ -55,6 +56,10 @@ process.exitCode = 1;
     assert.deepStrictEqual({ guards: found[0].guards, publicByPosition: found[0].publicByPosition }, { guards: [...added.guards], publicByPosition: added.publicByPosition },
       `${route} keeps the guard chain and place it was added with`);
     assert(fs.existsSync(path.join(root, added.heldBy)), `${route} names the test that holds its refusals`);
+  }
+  for (const [call, added] of Object.entries(INTENDED_CHANGES.addedSettings)) {
+    assert.equal(current.sequence.filter(entry => entry.kind === 'setting' && entry.call === call).length, 1, `${call} is made once`);
+    assert(fs.existsSync(path.join(root, added.heldBy)), `${call} names the test that holds it`);
   }
   for (const [label, added] of Object.entries(INTENDED_CHANGES.addedMiddleware)) {
     const at = current.sequence.flatMap((entry, index) => (entry.kind === 'middleware' && entry.label === label ? [index] : []));

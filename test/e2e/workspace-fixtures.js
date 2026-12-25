@@ -512,12 +512,12 @@ function assuranceStore() {
     const known = one => (due && one.state === 'current' ? { ...one, state: null, since: null } : one);
     const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known(all ? one : { ...one, restsOn: [], changes: [] }));
     return {
-      assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), recorded: true, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
+      assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
     };
   };
   const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
-    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), recorded: false, parts: [], truncated: false, partsTruncated: false,
+    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
     claims: [{
       claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
       outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',

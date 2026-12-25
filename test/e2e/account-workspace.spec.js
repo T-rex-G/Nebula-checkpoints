@@ -1816,8 +1816,8 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
   await expect(server).toContainText('It is its author\'s word: this service did not check it.');
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
-  await expect(deployed).toContainText('Nobody observed node, deployed. The record says: nobody looked at what is deployed');
-  await expect(deployed).toContainText('What to do: Look at node, deployed, and add a record that says what is there.');
+  await expect(deployed).toContainText('node, deployed, was not observed when this was checked. The record says: nobody looked at what is deployed');
+  await expect(deployed).toContainText('What to do: Look at node, deployed, check again, and add the new record here.');
   await expect(server.getByText('What to do')).toHaveCount(0);
   /* What it rests on is read when it is asked for, and once for the whole card. */
   await server.getByText('What it rests on', { exact: true }).click();
@@ -1923,7 +1923,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   const third = fixtures.qualification('2026-12-20T10:00:00Z', '26.15.1', 3);
   await choose({ ...third, claims: third.claims.filter(one => one.key === 'server.tests').map(one => ({ ...one, outcome: 'fail' })) });
   await comesTo('Failed as stated');
-  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 failed');
+  await expect(card.locator('.ws-card-head .ws-chip'), 'by the record\'s word alone').toHaveText('1 failed as stated');
   await expect(server).toContainText('The record says that it failed on');
   await expect(server.getByText('What to do')).toHaveCount(0);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' })).toHaveCount(2);
@@ -1974,9 +1974,15 @@ test('a repository that one answer leaves out is not said to be unchecked, and a
   await page.clock.setFixedTime(new Date(POPULATED_AT.getTime() + 450_000));
   await passes(40);
   await expect(card).toContainText('for minutes the service has not been able to ask about them again. Until it has, none is said to hold.');
+  /* A feed that nobody has compared its packages with yet has no result to say so: the repository does, and is not marked as well. */
+  since = { asked: true, reviewedAt: '2026-12-20T10:30:00Z', uncompared: true };
+  await passes(40);
+  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 holds, packages not compared yet');
+  await expect(card).toContainText('have not been compared with the feed of advisories as it is now');
   since = { asked: true, reviewedAt: '2026-12-20T10:30:00Z' };
   await passes(40);
-  await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('It holds');
+  await expect(card.locator('.ws-card-head .ws-chip'), 'the page asked again by itself').toHaveText('It holds');
+  await expect(card).not.toContainText('have not been compared');
   await expect(card).not.toContainText('has not been able to ask');
   since = {};
 

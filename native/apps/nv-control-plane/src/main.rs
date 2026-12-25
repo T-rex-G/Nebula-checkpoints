@@ -32,11 +32,12 @@
 //! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
 //! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
 //! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
-//! that declares that Uranus ruleset; `NV_SCAN_SECRET_KEY_FILE` (32+
-//! characters, not the worker's secret), when set, has every scan look for
-//! committed credentials under fingerprints keyed by it (ADR-120). Keep that
-//! file as long as the database: another key makes every credential another
-//! finding. With `NV_AUTOMATIC_SCANS=0` the deployment queues no automatic
+//! that declares that Uranus ruleset, and is the one that every plane of the
+//! deployment says is in force (ADR-127), with a worker's secret or without;
+//! `NV_SCAN_SECRET_KEY_FILE` (32+ characters, not the worker's secret), when
+//! set, has every scan look for committed credentials under fingerprints keyed
+//! by it (ADR-120). Keep that file as long as the database: another key makes
+//! every credential another finding. With `NV_AUTOMATIC_SCANS=0` the deployment queues no automatic
 //! scan, whatever owners turned on (ADR-123); unset, or `1`, it does.
 //! `NV_ADVISORY_FEED_FILE`, when set, is the absolute path of a local file of
 //! advisories in the OSV schema, by which the inventory of each connected
@@ -289,7 +290,7 @@ async fn repositories(core: Core) -> Result<Assets, String> {
     };
     let automatic =
         nv_control_plane::repo_watch::allowed(variable("NV_AUTOMATIC_SCANS")?.as_deref())?;
-    broker(assets.with_automatic_scans(automatic))
+    broker(pinned(assets.with_automatic_scans(automatic))?)
 }
 
 /// What the deployment configured, each part verified: the sessions' store,
@@ -332,27 +333,9 @@ async fn configured() -> Result<Configured, String> {
     })
 }
 
-/// The scan broker's worker routes, which exist only when a worker secret is
-/// mounted (ADR-113), and what the deployment holds their scans to.
-fn broker(assets: Assets) -> Result<Assets, String> {
-    if variable("NV_SCAN_WORKER_SECRET_FILE")?.is_none() {
-        return Ok(assets);
-    }
-    let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
-    if secret.len() < 32 {
-        return Err("the scan worker's secret must be at least 32 characters".to_owned());
-    }
-    let assets = assets.with_worker_secret(&secret);
-    let assets = match variable("NV_SCAN_SECRET_KEY_FILE")? {
-        Some(_) => {
-            let key = secret_file("NV_SCAN_SECRET_KEY_FILE")?;
-            if key.len() < 32 || key == secret {
-                return Err("NV_SCAN_SECRET_KEY_FILE must hold at least 32 characters, and not the worker's secret".to_owned());
-            }
-            assets.with_scan_secret_key(&key)
-        }
-        None => assets,
-    };
+/// The rules that the deployment holds its scans to, whether or not this plane
+/// takes any: each says which are in force (ADR-127).
+fn pinned(assets: Assets) -> Result<Assets, String> {
     match variable("NV_SCAN_RULESET_DIGEST")? {
         Some(pin)
             if pin.len() == 64
@@ -364,6 +347,29 @@ fn broker(assets: Assets) -> Result<Assets, String> {
         }
         Some(_) => {
             Err("NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters".to_owned())
+        }
+        None => Ok(assets),
+    }
+}
+
+/// The scan broker's worker routes, which exist only when a worker secret is
+/// mounted (ADR-113).
+fn broker(assets: Assets) -> Result<Assets, String> {
+    if variable("NV_SCAN_WORKER_SECRET_FILE")?.is_none() {
+        return Ok(assets);
+    }
+    let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
+    if secret.len() < 32 {
+        return Err("the scan worker's secret must be at least 32 characters".to_owned());
+    }
+    let assets = assets.with_worker_secret(&secret);
+    match variable("NV_SCAN_SECRET_KEY_FILE")? {
+        Some(_) => {
+            let key = secret_file("NV_SCAN_SECRET_KEY_FILE")?;
+            if key.len() < 32 || key == secret {
+                return Err("NV_SCAN_SECRET_KEY_FILE must hold at least 32 characters, and not the worker's secret".to_owned());
+            }
+            Ok(assets.with_scan_secret_key(&key))
         }
         None => Ok(assets),
     }

@@ -945,11 +945,9 @@ async fn the_newest_scan_says_where_the_branch_is_before_it_is_judged() -> Outco
         reviewed(0, 2),
         "what it found itself"
     );
-    let moved = |to: u32| {
-        let (from, to) = (if to == 2 { 1 } else { 2 }, to);
-        format!("scan.dependencies pass stale revision_moved({from:040x} {to:040x})")
-    };
-    assert_eq!(world.stands(&alice, a).await?, [code.to_owned(), moved(2)]);
+    // Its packages are still to be compared, and that is not mended by one more scan: so the older one is not said to need one.
+    let waits = "scan.dependencies pass unasked";
+    assert_eq!(world.stands(&alice, a).await?, [code, waits]);
     world.store.judge(a, CORRELATION).await.map_err(fail)?;
     assert_eq!(world.review(a).await?, reviewed(0, 1));
     assert_eq!(world.stands(&alice, a).await?, [code, known]);
@@ -961,7 +959,11 @@ async fn the_newest_scan_says_where_the_branch_is_before_it_is_judged() -> Outco
                 UPDATE nv_advisory_feed SET taken_at = now() - interval '6 minutes'";
     world.run(late, a).await?;
     world.review(a).await?;
-    assert_eq!(world.stands(&alice, a).await?, [code.to_owned(), moved(3)]);
+    let moved = format!(
+        "scan.dependencies pass stale revision_moved({:040x} {:040x})",
+        2, 3
+    );
+    assert_eq!(world.stands(&alice, a).await?, [code, &moved]);
     world.end().await
 }
 
@@ -1042,11 +1044,49 @@ async fn the_rules_are_those_of_a_plane_that_runs() -> Outcome {
     world.plane_says(1, true, "3.0.0", one).await?;
     world.plane_says(2, false, "3.0.0", other).await?;
     assert_eq!(world.text(force).await?, RULES);
+    // A turn or two that were missed are no silence.
+    let late =
+        "UPDATE nv_assurance_rules SET said_at = now() - interval '2 minutes' WHERE $1 <> ''";
+    world.run(late, "it").await?;
+    world.plane_says(2, false, "3.0.0", other).await?;
+    assert_eq!(world.text(force).await?, RULES);
     let gone =
         "UPDATE nv_assurance_rules SET said_at = now() - interval '6 minutes' WHERE $1 <> ''";
     world.run(gone, "it").await?;
     world.plane_says(2, false, "3.0.0", other).await?;
     assert_eq!(world.text(force).await?, OTHERS);
+    world.end().await
+}
+
+/// A plane that runs on speaks for the one that is gone before what that said
+/// last counts as said by nobody. It tries once a minute: so a minute before
+/// that, it is let to, and no pass is recalled and given back in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plane_that_runs_on_speaks_before_the_rules_are_unsaid() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    world
+        .scanned(&alice, a, 1, 5, &whole_coverage(), false)
+        .await?;
+    world.plane_says(2, true, "3.0.0", Some(RULES)).await?;
+    world.plane_says(1, true, "3.0.0", Some(RULES)).await?;
+    world.review(a).await?;
+    let stands = ["scan.code pass current"];
+    assert_eq!(world.stands(&alice, a).await?, stands);
+
+    let gone =
+        "UPDATE nv_assurance_rules SET said_at = now() - interval '4 minutes' WHERE $1 <> ''";
+    world.run(gone, "it").await?;
+    world.plane_says(2, false, "3.0.0", Some(RULES)).await?;
+    let now = "SELECT (said_at > now() - interval '1 minute')::text FROM nv_assurance_rules";
+    assert_eq!(
+        world.text(now).await?,
+        "true",
+        "the one that runs on says it"
+    );
+    assert_eq!(world.review(a).await?, None, "nothing changed");
+    assert_eq!(world.stands(&alice, a).await?, stands);
     world.end().await
 }
 
@@ -1173,8 +1213,169 @@ async fn a_pass_does_not_stand_while_a_newer_feed_is_still_to_be_compared() -> O
     world.end().await
 }
 
+/// While the packages wait for the feed that came last, nothing that was said of
+/// them before is told as what is so: neither a failure that a newer scan took
+/// the place of, nor a reason that is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_said_before_is_told_while_a_newer_feed_is_still_to_be_compared() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let lodash = |modified, fixed| advisory("GHSA-1odash", modified, "lodash", "0", fixed);
+    let code = "scan.code pass current";
+    let stands = [code, "scan.dependencies pass current"];
+    world.rules("3.0.0", Some(RULES)).await?;
+    world.feed(1, &[lodash(1, "4.17.21")]).await?;
+    world
+        .scanned(&alice, a, 1, 5, &whole_coverage(), false)
+        .await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let failed = [code, "scan.dependencies fail current"];
+    assert_eq!(world.stands(&alice, a).await?, failed);
+
+    // That no advisory names it any more is the word of one feed, and the next may name it again. What failed and stands is told.
+    world.feed(2, &[lodash(2, "4.17.20")]).await?;
+    world.review(a).await?;
+    assert_eq!(world.stands(&alice, a).await?, failed);
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let gone = [code, "scan.dependencies fail stale advisory_gone"];
+    assert_eq!(world.stands(&alice, a).await?, gone);
+    world.feed(3, &[lodash(3, "4.17.21")]).await?;
+    world.review(a).await?;
+    let asked = [code, "scan.dependencies fail unasked"];
+    assert_eq!(world.stands(&alice, a).await?, asked);
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    assert_eq!(world.stands(&alice, a).await?, failed);
+
+    // The next scan passes by a corrected feed, and before anybody asks there is a newer one.
+    world.feed(4, &[lodash(4, "4.17.20")]).await?;
+    world
+        .scanned(&alice, a, 2, 3, &whole_coverage(), false)
+        .await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.feed(5, &[]).await?;
+    world.review(a).await?;
+    let waits = [
+        code,
+        "scan.dependencies fail unasked",
+        "scan.dependencies pass unasked",
+    ];
+    assert_eq!(world.stands(&alice, a).await?, waits);
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    assert_eq!(world.stands(&alice, a).await?, stands);
+
+    // The feed grows old, and then a new one is there: that it is old is over.
+    let old = "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days' WHERE $1 <> ''";
+    world.run(old, "it").await?;
+    world.review(a).await?;
+    let aged = [code, "scan.dependencies pass unknown source_old"];
+    assert_eq!(world.stands(&alice, a).await?, aged);
+    world.feed(6, &[]).await?;
+    world.review(a).await?;
+    let asked = [code, "scan.dependencies pass unasked"];
+    assert_eq!(world.stands(&alice, a).await?, asked);
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(0, 1));
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    world.end().await
+}
+
+/// Where the packages of a repository were never compared with the feed, there
+/// is no result to say so: the repository itself does, for as long as it is
+/// so. A list with nothing in it needs no comparing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packages_that_were_never_compared_are_told_of_the_repository() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 2).await?;
+    let [a, bare] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let uncompared = async |world: &World, asset: &str| {
+        let of = serde_json::to_value(world.of(&alice, asset).await?)?;
+        Ok::<_, Failure>(of.get("uncompared").and_then(Value::as_bool))
+    };
+    world.rules("3.0.0", Some(RULES)).await?;
+    world
+        .scanned(&alice, a, 1, 5, &whole_coverage(), false)
+        .await?;
+    world.review(a).await?;
+    let code = "scan.code pass current";
+    assert_eq!(world.stands(&alice, a).await?, [code]);
+    assert_eq!(uncompared(&world, a).await?, Some(false), "with no feed");
+
+    world.feed(1, &[]).await?;
+    world.review(a).await?;
+    assert_eq!(world.stands(&alice, a).await?, [code]);
+    assert_eq!(uncompared(&world, a).await?, Some(true));
+    // For minutes, and whoever reads all repositories at once is told the same.
+    let minutes = "UPDATE nv_assurance_reviews SET waits_since = waits_since - interval '6 minutes' WHERE asset_id = $1::uuid";
+    world.run(minutes, a).await?;
+    world.review(a).await?;
+    let all = serde_json::to_value(world.read(&alice, None).await?)?;
+    assert_eq!(all.pointer("/assets/0/uncompared"), Some(&json!(true)));
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let stands = [code, "scan.dependencies pass current"];
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    assert_eq!(uncompared(&world, a).await?, Some(false));
+
+    world
+        .scan_saying(&alice, bare, 2, &whole_coverage(), Some(0), &[])
+        .await?;
+    let lately = "UPDATE nv_code_scans SET finished_at = now() - interval '1 hour' WHERE asset_id = $1::uuid";
+    world.run(lately, bare).await?;
+    world.store.judge(bare, CORRELATION).await.map_err(fail)?;
+    world.review(bare).await?;
+    let nothing = "scan.dependencies pass current";
+    let last = async |world: &World| Ok::<_, Failure>(world.stands(&alice, bare).await?.pop());
+    assert_eq!(last(&world).await?.as_deref(), Some(nothing));
+    world.feed(2, &[]).await?;
+    for _ in 0..2 {
+        world.review(bare).await?;
+        assert_eq!(last(&world).await?.as_deref(), Some(nothing));
+        assert_eq!(uncompared(&world, bare).await?, Some(false));
+        world.run(minutes, bare).await?;
+    }
+
+    // The same commit is scanned again, and that finds packages: the empty list says nothing of them, now or in minutes.
+    world.store.judge(bare, CORRELATION).await.map_err(fail)?;
+    world
+        .scan_saying(
+            &alice,
+            bare,
+            3,
+            &whole_coverage(),
+            Some(1),
+            &[("lodash", "4.17.20", "lock")],
+        )
+        .await?;
+    let same = "WITH s AS (UPDATE nv_code_scans SET commit_sha = lpad('2', 40, '0'), finished_at = now() - interval '6 minutes'
+                                 WHERE asset_id = $1::uuid AND commit_sha = lpad('3', 40, '0')),
+                     f AS (UPDATE nv_advisory_feed SET taken_at = now() - interval '1 hour')
+                UPDATE nv_asset_repositories SET head_sha = lpad('2', 40, '0') WHERE asset_id = $1::uuid";
+    world.run(same, bare).await?;
+    world.review(bare).await?;
+    let unread = "scan.dependencies pass unknown source_unread";
+    assert_eq!(last(&world).await?.as_deref(), Some(unread));
+    let lately =
+        "UPDATE nv_code_scans SET finished_at = clock_timestamp() WHERE asset_id = $1::uuid";
+    let again = "UPDATE nv_assurance_reviews SET judged = '', facts = '' WHERE asset_id = $1::uuid";
+    world.run(lately, bare).await?;
+    world.run(again, bare).await?;
+    world.review(bare).await?;
+    let waits = "scan.dependencies pass unasked";
+    assert_eq!(last(&world).await?.as_deref(), Some(waits));
+    assert_eq!(uncompared(&world, bare).await?, Some(true));
+    world.end().await
+}
+
 /// What was read of a lockfile is what it was resolved to, and what a manifest
-/// requires is declared. Nobody saw either installed, and neither is said to be.
+/// requires is declared, at that version or from it on. Nobody saw either
+/// installed, and neither is said to be.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_version_is_said_of_the_place_it_was_read_in() -> Outcome {
     let mut world = World::new().await?;
@@ -1207,14 +1408,17 @@ async fn a_version_is_said_of_the_place_it_was_read_in() -> Outcome {
         .flatten()
         .filter_map(|one| {
             let of = |key: &str| one.get(key).and_then(Value::as_str);
-            Some(format!("{} {}", of("name")?, of("layer")?))
+            let from = one.get("ranged").map_or("", |_| " from there on");
+            Some(format!("{} {}{from}", of("name")?, of("layer")?))
         })
         .collect();
     layers.sort();
-    assert_eq!(
-        layers,
-        ["a-lock resolved", "a-pin declared", "a-range declared"]
-    );
+    let read = [
+        "a-lock resolved",
+        "a-pin declared",
+        "a-range declared from there on",
+    ];
+    assert_eq!(layers, read);
     world.end().await
 }
 

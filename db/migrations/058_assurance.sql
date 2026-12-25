@@ -156,7 +156,10 @@ CREATE INDEX nv_assurance_changes_newer_idx ON nv_assurance_changes(replaced_by)
 -- about again. `aged_at` is when the first of its claims stops being fresh.
 -- `judged` names the feed's judgement of the asset that was there, and
 -- `waits_since` since when it is not of the latest inventory and feed: a feed
--- that goes on changing starts no wait anew.
+-- that goes on changing starts no wait anew. `withheld` is whether what
+-- would be said of its packages is the word of a feed or an inventory that
+-- another has followed. Until those are compared nothing is written of them,
+-- and what was written before is not told as what is so.
 CREATE TABLE nv_assurance_reviews (
   asset_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
@@ -164,6 +167,7 @@ CREATE TABLE nv_assurance_reviews (
   aged_at timestamptz,
   judged text NOT NULL CHECK (length(judged) <= 80),
   waits_since timestamptz,
+  withheld boolean NOT NULL DEFAULT false,
   reviewed_at timestamptz NOT NULL,
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_repositories(asset_id, workspace_id) ON DELETE CASCADE
 );

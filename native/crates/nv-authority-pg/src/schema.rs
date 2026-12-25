@@ -21,8 +21,8 @@ pub const SCHEMA: &str = "058_assurance";
 /// `id:checksum` lines in order, a checksum being the SHA-256 the runner
 /// records. `tests/scan_races.rs` works both out from `db/migrations` again.
 pub const SCHEMA_DIGESTS: [&str; 2] = [
-    "b52bcc36cbc309d099948f2a316f3a093d49fffe95cf5b74585f5de2017c3ff0",
-    "2ff79b2088562fd1360664e23b52986ec33d96cf0454acda6b464e765f01f1a2",
+    "aa8ddc90f052bafbb639038904765f99ca1eb9ae6d4f7753aaa4314ca4eb7604",
+    "ecb335ed3c6ee6e717b9a8ecda58a6508ec9e7ac14e6ce4e6b19d066d97da34f",
 ];
 
 /// The lock the migration runner holds while it applies migrations

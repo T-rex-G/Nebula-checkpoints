@@ -24,7 +24,7 @@ import {
 import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, advisoryText, asOf, assetAssurancePath, cameText, inOrder, isCut, isHistoryCut, isOpen, nextStep,
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, cameText, inOrder, isCut, isHistoryCut, isOpen, nextStep,
   overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, tallyVerdict, verdictOf
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part } from './assurance-model.ts';
@@ -325,6 +325,7 @@ function RepositoryCard({ repository, assurance, readAt, came = false, send, lin
         ? <ul className="ws-rows ws-cards ws-claims" aria-label={`Results of ${repository.fullName}`}>{claims.map(claim => <ClaimItem key={claim.claimId} claim={claim} repository={repository} advisories={assurance.advisories} detail={detail} link={link} />)}</ul>
         : <p className="ws-text ws-muted">{asked ? 'Nothing was checked yet. A scan of it, or a record added here, is a first result.' : 'It was checked, and what that came to is being written down.'}</p>}
       {isCut(repository) ? <p className="ws-text ws-muted">More was claimed of it than is listed here.</p> : null}
+      {repository.uncompared ? <p className="ws-text ws-muted">{UNCOMPARED}</p> : null}
       {repository.recorded ? <OnOpening summary="What the build is made of" detail={detail}>{own => <BuildParts repository={own} />}</OnOpening> : null}
       {repository.claims.length ? <OnOpening summary="What became of each result" detail={detail}>{own => <Becoming repository={own} link={link} />}</OnOpening> : null}
       <OwnersSay repository={repository} send={send} onDone={onDone} onGone={() => heading.current?.focus()} />
@@ -334,7 +335,7 @@ function RepositoryCard({ repository, assurance, readAt, came = false, send, lin
 
 /* A repository that nothing was checked of. */
 const unchecked = (assetId: string, fullName: string): AssuredRepository =>
-  ({ assetId, fullName, access: true, asked: true, reviewedAt: null, recorded: false, claims: [], parts: [], truncated: false, partsTruncated: false });
+  ({ assetId, fullName, access: true, asked: true, reviewedAt: null, recorded: false, uncompared: false, claims: [], parts: [], truncated: false, partsTruncated: false });
 
 /* A repository beyond those one answer lists: nothing is said of it until its own are read, which the owner asks for. From then on it is read again whenever the page is. */
 function UnlistedCard({ assetId, fullName, page, send, link, onDone }: {
@@ -345,7 +346,7 @@ function UnlistedCard({ assetId, fullName, page, send, link, onDone }: {
   const { held: { read, busy, at }, again } = own;
   const card = useRef<HTMLDivElement>(null);
   const repository = read.kind === 'ready' ? read.value.assets[0] ?? unchecked(assetId, fullName) : null;
-  const anew = useAsking(repository !== null && isOpen(repository), busy, again);
+  const anew = useAsking(read.kind === 'ready' && repository !== null && isOpen(repository, read.value.feed), busy, again);
   if (read.kind === 'ready' && repository) {
     return (
       <div ref={card} className="ws-contents">
@@ -384,7 +385,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   const whole = useCallback(() => { again(); reload(); }, [again, reload]);
   useReturn(held, whole);
   const assurance = held.read.kind === 'ready' ? held.read.value : null;
-  const anew = useAsking(assurance?.assets.some(isOpen) ?? false, held.busy, again);
+  const anew = useAsking(assurance?.assets.some(one => isOpen(one, assurance.feed)) ?? false, held.busy, again);
   useLiveActivity(assurance ? workspaceId : null, null, {
     onOpen: again, onStale: again,
     onEvents: events => { if (events.some(changesResults)) { anew(); again(); } }

@@ -1,8 +1,11 @@
 # NX-7 handoff: research kept, backlog, and what NX-6 leaves ready
 
-Status: notes only. NX-7 has not started. It starts on the owner's word after NX-6 is merged
-([NX6 §16.9](NX6_GENESIS.md)), with a scope and a safety qualification of its own. What NX-6 has
-not shown where it is hosted stays open until each is shown as its §16.11 says: neither the merge
+Status: NX-6 is merged (pull request #92, `0cc9b7b2`), and the owner opened NX-7 on 24 December 2026.
+Its order is in the [roadmap](../../current/ROADMAP.md): a bounded consolidation, the continuous loop
+for repositories, a measured engine candidate, and Assurance Recall. That order replaces the one of
+this page's backlog, where items 8 and 9 came before anything else: what of them the loop does not
+need waits. What NX-6 has
+not shown where it is hosted stays open until each is shown as its [§16.11](NX6_GENESIS.md) says: neither the merge
 nor the start of NX-7 closes it. Nothing
 here is a dependency, a permission to reach a target, or a feature of this release.
 

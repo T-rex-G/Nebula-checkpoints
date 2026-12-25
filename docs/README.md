@@ -7,10 +7,11 @@ below according to the decision you need to make.
 
 The golden qualification (alpha.17) is GitHub-only, and it stays the immutable
 qualified baseline. Development main has moved on: where an identity provider is
-named, accounts sign in to a workspace of their own (ADR-107, ADR-108); the
-GitHub profile is kept read-only, with what is retired retired in every profile
-(ADR-110); and a native authority reads the workspace contract as a shadow that
-decides nothing for the product (ADR-111). Older development records and history
+named, accounts sign in to a workspace of their own (ADR-107, ADR-108), and a
+native plane holds the authority over what they connect: repositories, scans,
+findings, domains and sites (ADR-112 on). The GitHub profile is
+[the earlier one](reference/EARLIER_PROFILE.md): kept read-only, with what is
+retired retired in every profile (ADR-110). Older development records and history
 may mention retired providers; they are not active support contracts. The
 [beta qualification plan](superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
 keeps launch blocked until exact-candidate gates pass; the generated project
@@ -57,6 +58,7 @@ Vision describes intent; it never proves delivery or qualification.
 
 ## Reference, history, and development records
 
+- [The earlier profile](reference/EARLIER_PROFILE.md) — the GitHub workbench: its settings, delivery history and limits
 - [Neural Command Center reference](reference/NEURAL_COMMAND_CENTER.md)
 - [Phase 1 historical roadmap](history/phase-1/ROADMAP.md)
 - [Approved public-alpha plans](history/public-alpha/approved-plans/2026-07-29-public-alpha-master-sequence.md)

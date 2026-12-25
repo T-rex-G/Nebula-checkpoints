@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const env = read('.env.example');
 const render = read('render.yaml');
-const readme = read('README.md');
+const readme = read('docs/reference/EARLIER_PROFILE.md'); /* The README until NX-7: governance is the earlier profile's. */
 const deploy = read('docs/operations/DEPLOY_RENDER_NEON.md');
 const security = read('docs/operations/SECURITY_DEPLOYMENT.md');
 assert(env.includes('NV_GOVERNANCE_RUNTIME_FAILURE_MODE=warn'), '.env.example must declare the backward-compatible runtime failure mode');

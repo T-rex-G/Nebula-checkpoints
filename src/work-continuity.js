@@ -384,13 +384,25 @@ function failedQualificationRunLines(state) {
   );
 }
 
+/* What a new session reads, first to last: the record, then the last milestone and the open one, then what does not change by the week. */
+const READ_ORDER = Object.freeze([
+  'WORK_CONTINUITY.json',
+  'docs/current/PROJECT_STATE.md',
+  'docs/architecture/mission/NX6_GENESIS.md',
+  'docs/architecture/mission/NX7_HANDOFF.md',
+  'docs/current/ROADMAP.md',
+  'docs/release/RELEASE_SECURITY_GATES.md',
+  'docs/release/EVIDENCE_INDEX.md',
+  'docs/architecture/ARCHITECTURE_DECISIONS.md'
+].map((file, index) => `${index + 1}. \`${file}\``));
+
 function renderProjectState(state) {
   const { loadCapabilityDocument, projectCapabilities, withdrawCapabilities } = require('./capability-registry');
   const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
   validateContinuity(state);
   const baseline = state.recordedBaseline;
   const automated = state.gates.automated;
-  /* What every deployment serves: the release registry with the features the product no longer offers withdrawn (NX-2 closure). */
+  /* What the earlier profile serves: the release registry with the features the product no longer offers withdrawn (NX-2 closure). */
   const registry = withdrawCapabilities(loadCapabilityDocument(path.join(__dirname, '..', 'config/public-alpha-capabilities.json')), WITHDRAWN_CAPABILITIES);
   const capabilityRows = Object.keys(registry.providers).sort().map(provider => {
     const features = Object.values(projectCapabilities(registry, { provider, deployment: 'hosted-alpha' }).features);
@@ -441,7 +453,7 @@ function renderProjectState(state) {
     '',
     '## Capability registry summary',
     '',
-    'Generated from the document every deployment serves: the release registry with the features the product no longer offers withdrawn. Evidence maturity is not current-candidate qualification.',
+    'Generated from the document the earlier profile serves: the release registry with the features the product no longer offers withdrawn. Where accounts sign in, none of these is offered. Evidence maturity is not current-candidate qualification.',
     '',
     '| Provider | Supported | Experimental | Unavailable | Provider-verified evidence |',
     '|---|---:|---:|---:|---:|',
@@ -456,12 +468,7 @@ function renderProjectState(state) {
     '',
     '## Canonical read order',
     '',
-    '1. `WORK_CONTINUITY.json`',
-    '2. `docs/current/PROJECT_STATE.md`',
-    '3. `docs/current/ROADMAP.md`',
-    '4. `docs/release/RELEASE_SECURITY_GATES.md`',
-    '5. `docs/release/EVIDENCE_INDEX.md`',
-    '6. `docs/architecture/ARCHITECTURE_DECISIONS.md`',
+    ...READ_ORDER,
     ''
   ].join('\n');
 }
@@ -502,12 +509,7 @@ function renderContinuationPrompt(state) {
     '',
     'Read in order:',
     '',
-    '1. `WORK_CONTINUITY.json`',
-    '2. `docs/current/PROJECT_STATE.md`',
-    '3. `docs/current/ROADMAP.md`',
-    '4. `docs/release/RELEASE_SECURITY_GATES.md`',
-    '5. `docs/release/EVIDENCE_INDEX.md`',
-    '6. `docs/architecture/ARCHITECTURE_DECISIONS.md`',
+    ...READ_ORDER,
     '',
     'Next authorized action:',
     '',

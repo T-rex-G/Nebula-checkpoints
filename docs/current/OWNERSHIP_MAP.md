@@ -2,7 +2,7 @@
 
 What each part of the repository is for, what it may depend on, which data it
 writes, and the test that holds each rule. It describes development main as of
-NX-3. It is not the historical inventory: `scripts/architecture-inventory.js`
+NX-6 (24 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
 keeps reproducing the classification of `3bf017a8`, and is left as it is.
 `test/current-ownership-map.test.js` checks that every path named here exists,
 and that every tracked top-level area, server module and native crate is named.
@@ -11,10 +11,10 @@ and that every tracked top-level area, server module and native crate is named.
 
 | Area | Paths | Role | May depend on | Held by |
 |---|---|---|---|---|
-| Server | `apps/api/` | The only authority: sessions, workspaces, providers, audits, recovery | `packages/`, the platform below its modules | `test/module-boundaries.test.js`, `eslint.config.js` |
+| Server | `apps/api/` | Accounts, sessions and workspaces, the pages, the way to the native plane, and the engine with its scan worker; and the whole earlier profile | `packages/`, the platform below its modules | `test/module-boundaries.test.js`, `eslint.config.js` |
 | Page | `apps/web/` | The browser application, the account page and the older workbench | `packages/` only, never the server | `test/module-boundaries.test.js`, `eslint.config.js` |
 | Shared contracts | `packages/` | Contracts both sides read: capabilities, envelopes, workspace contract, CODEOWNERS | nothing in `apps/` | `eslint.config.js` (`nebulavisory/contracts-boundary`) |
-| Native | `native/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml` | Shadow implementations earned by differential proof (ADR-106, ADR-111) | as below | `ci/native-dependency-policy.js`, `test/native-ci-contract.test.js` |
+| Native | `native/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml` | The authority over connected assets, scans, findings and sites, with the provider's credentials (ADR-112 on); and a shadow of the workspace contract, held to the server's by differential proof (ADR-106, ADR-111) | as below | `ci/native-dependency-policy.js`, `test/native-ci-contract.test.js` |
 | Database | `db/` | One migration history, applied by the server's runner | none | `test/migrations-postgres.test.js`, `test/continuity-contract.test.js` |
 | Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
@@ -89,10 +89,9 @@ through the server's runner. Two identity families exist, and the connected asse
 
 | Family | Migrations | Tables | Status |
 |---|---|---|---|
-| Personal workspaces | `db/migrations/016_personal_workspaces.sql` | `nv_principals`, `nv_login_identities`, `nv_workspaces`, `nv_workspace_bootstrap`, `nv_workspace_connections`, `nv_workspace_sessions` | Dormant: no current code reads or writes them; kept, as migrations are never removed |
+| Personal workspaces | `db/migrations/016_personal_workspaces.sql` | `nv_principals`, `nv_login_identities`, `nv_workspaces`, `nv_workspace_bootstrap`, `nv_workspace_connections`, `nv_workspace_sessions` | Gone: `db/migrations/018_remove_retired_identity_tables.sql` drops them. The files that made them stay, as an applied migration is never removed |
 | Identity directory and accounts | `db/migrations/034_identity_directory.sql`, `db/migrations/036_account_workspaces.sql`, `db/migrations/037_account_session_lineage.sql` | `nv_identity_principals`, `nv_external_identities`, `nv_identity_scopes`, `nv_identity_scope_claims`, `nv_identity_events`, `nv_account_workspaces`, `nv_account_workspace_members`, `nv_account_sessions` | Current: identity and access writes them; a workspace is `personal` and its member the `owner`, nothing else |
-
-| Connected assets | `db/migrations/038_asset_connections.sql` | `nv_asset_issuers`, `nv_asset_connections`, `nv_asset_proofs`, `nv_asset_repositories`, `nv_asset_grants`, `nv_asset_connect_states`, `nv_asset_webhook_deliveries`, `nv_asset_audit` | Current (NX-4, ADR-112): the native asset store writes them under its own role; the server's runtime role holds nothing on them |
+| Connected assets | `db/migrations/038_asset_connections.sql` | `nv_asset_issuers`, `nv_asset_connections`, `nv_asset_proofs`, `nv_asset_repositories`, `nv_asset_grants`, `nv_asset_connect_states`, `nv_asset_webhook_deliveries`, `nv_asset_audit` | Current (NX-4, ADR-112): the native asset store writes them under its own role; the server's runtime role holds nothing on them. So with scans and findings (039, 042), dependencies (044, 051) and sites (048, 055) |
 
 The two identity families share no table and no key. A personal workspace of 016 is not
 an account workspace of 036, and nothing maps one to the other.
@@ -103,7 +102,8 @@ an account workspace of 036, and nothing maps one to the other.
 |---|---|---|
 | Owner | the schema and every table; applies migrations; the only one an owner-only decision accepts (035) | the deployment |
 | Server runtime | connect, schema usage, and read and change on every table but those a migration restricts; no owner-only function | `apps/api/src/platform/persistence/role-grants.ts`, checked by `scripts/db-role-grants.js` |
-| Native reader | `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces`, `nv_account_workspace_members`; nothing else | refused at start by `AuthorityStore::verify_role` otherwise (ADR-111); created by the operator, not a migration |
+| Native reader | `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces`, `nv_account_workspace_members` and the migration record; nothing else | refused at start by `AuthorityStore::verify_role` otherwise (ADR-111); created by the operator, not a migration |
+| Native writer | the asset, scan, dependency and site tables, each with what `NATIVE_WRITER_TABLES` names; it reads who owns a workspace, the migration record and an operator's suspensions | the same file as the runtime's; refused at start by `AssetStore::verify_role` otherwise (ADR-112) |
 
 Row security on the account workspace tables reads the request principal a
 transaction sets (`nv_request_principal()`); it is a second wall, and every

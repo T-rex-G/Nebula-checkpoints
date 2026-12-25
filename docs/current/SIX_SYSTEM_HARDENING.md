@@ -5,7 +5,8 @@ Scope: the six named product systems, their server routes, browser lifecycle,
 worker cancellation, durable evidence and policy enforcement. GitHub remains
 the only supported repository provider and golden qualification target.
 
-This is a code and regression review for an **open, unmerged PR**, not an
+This is a code and regression review of PR #81, which was open when it was
+written and merged on 18 October 2026. It is not an
 enterprise certification or release approval. The product remains public-alpha
 NO-GO until candidate-bound live, hosted, accessibility and release gates pass.
 

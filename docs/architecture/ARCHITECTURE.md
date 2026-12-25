@@ -1,9 +1,38 @@
 # Nebulavisory Architecture
 
-## Current implemented foundation
+## The present product
 
-Nebulavisory is one Node.js web service with browser-delivered workspaces and
-a GitHub repository integration. PostgreSQL is optional for
+Where an identity provider is named, three processes serve one origin beside
+PostgreSQL, which is required. `scripts/genesis-host.js` runs them as one
+service, each with only the settings and secrets it needs.
+
+- **The server** (`apps/api`, Node.js) owns accounts, sessions and the pages.
+  It passes what concerns a connected asset to the plane with the caller's
+  session cookie, and passes GitHub's deliveries on as the bytes that arrived.
+  It holds no provider credential and no right on the asset tables.
+- **The control plane** (`native/apps/nv-control-plane`, Rust, on loopback)
+  decides who may do what with an asset (ADR-111, ADR-112). It holds the
+  GitHub App's key, checks each delivery's signature, reads source from GitHub,
+  and admits, leases and publishes scans (ADR-113). It writes under a database
+  role of its own.
+- **The scan worker** (`apps/api/src/modules/uranus/application/scan-worker.ts`)
+  runs the engine on the text the plane hands it, under a lease. It holds no
+  provider credential, no database role and no route out, and it never runs
+  what it reads.
+
+PostgreSQL is the authority for state, jobs and the order of events. There is
+no message broker. A scan names the authority and the epoch it was admitted
+under, and every later step is held to both, so access that ends at GitHub or
+here ends the work that stood on it. Row security keeps workspaces apart behind
+the queries, which name the workspace themselves.
+
+The sections below describe the whole server, the earlier profile included
+([what that is](../reference/EARLIER_PROFILE.md)).
+
+## The server's foundation
+
+In the earlier profile Nebulavisory is one Node.js web service with
+browser-delivered workspaces and a GitHub repository integration. PostgreSQL is optional for
 basic repository work and required for durable sessions, verified events,
 governance, and invitation access when invite mode is enabled. Durable state belongs in
 Neon or the provider; Render local storage is disposable.

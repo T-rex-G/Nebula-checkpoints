@@ -185,7 +185,7 @@ test('a version declared in two places is one row that says two, however often t
   const rows = pane.locator('.audit-risk-row');
   await expect(rows).toHaveCount(4);
   const places = rows.filter({ hasText: 'jquery' }).locator('.audit-risk-places');
-  const said = 'Declared in 2 places; the finding below each one says where.';
+  const said = 'Found in 2 places; the finding below each one says where.';
   await expect(places).toHaveText(said);
   await expect(rows.filter({ hasText: 'lodash' }).locator('.audit-risk-places')).toHaveCount(0);
   const toggle = pane.locator('.audit-risk-stats').getByRole('button', { name: /exploited in the wild/ });

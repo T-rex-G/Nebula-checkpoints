@@ -288,7 +288,7 @@ export function RiskCard({ risk, handlers, reveal, showFindings }: { readonly ri
                   {row.fixed ? <><Icon path={ICON.arrow} className="audit-ico audit-risk-arrow" /><span className="audit-risk-fix">{row.fixed}</span></> : null}
                 </span>
                 <span className="audit-risk-sub" title={row.subTitle ?? undefined}>{row.sub}</span>
-                {row.places > 1 ? <span className="audit-risk-places">{`Declared in ${row.places} places; the finding below each one says where.`}</span> : null}
+                {row.places > 1 ? <span className="audit-risk-places">{`Found in ${row.places} places; the finding below each one says where.`}</span> : null}
               </span>
               <span className="audit-risk-tags">{row.tags.map((chip, at) => <ChipView key={`${chip.word}:${at}`} chip={chip} />)}</span>
               <Icon path={ICON.arrow} className="audit-ico audit-risk-go" />

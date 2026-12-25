@@ -1,7 +1,7 @@
 {
  "about": {
-  "what": "Lockfiles made by hand, whole and broken. The readers of docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md were committed before them, and not changed for them.",
-  "truth": "What another parser finds in the file, or null where that refuses it: tomllib of Python for the three in TOML, and Bun 1.5.0 for its own."
+  "what": "Lockfiles made by hand, whole and broken. 63 were made after the readers of the first run were committed. The others were added on 25 December 2026 from what a review found (docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md, section 4), and the readers were changed for them.",
+  "truth": "What another parser finds in the file, or null where that refuses it: tomllib of Python for the three in TOML, and for Bun's both its JSON reader and its own reader of lockfiles (Bun 1.5.0). `lacks`: the file names a package of a registry without a version, or with one that is no text."
  },
  "files": [
   {
@@ -122,6 +122,74 @@
    "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n"
   },
   {
+   "format": "uv.lock",
+   "what": "tables below the last of a list",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[[package.artifacts]]\nurl = \"a\"\n[package.artifacts.hashes]\nsha256 = \"00\"\n[[package.artifacts]]\nurl = \"b\"\n[package.artifacts.hashes]\nsha256 = \"01\"\n[package.more]\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a list of tables on one line",
+   "truth": [
+    "idna@3.10"
+   ],
+   "text": "package = [{ name = \"idna\", version = \"3.10\", source = { registry = \"https://pypi.org/simple\" } }]\nversion = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a text that ends in a quote, and signs that are written out",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"\"\"say \"hi\"\"\"\"\ntitle = \"\\u00e9\\t\\\"\\\\ \t\"\n\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a version that lost its quotes and is a number",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = 3.10\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a package without a version",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a table that is opened twice",
+   "truth": null,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[tool.demo]\na = \"b\"\n[tool.demo]\nc = \"d\"\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a sign that may not be written out",
+   "truth": null,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"a\\/b\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a key over many lines",
+   "truth": null,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\n\"\"\"summary\"\"\" = \"a\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a month that there is not",
+   "truth": null,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nuploaded = 2026-13-01\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
    "format": "pdm.lock",
    "what": "whole",
    "truth": [
@@ -237,6 +305,74 @@
    "what": "no package at all",
    "truth": [],
    "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "tables below the last of a list",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n\n[[package.artifacts]]\nurl = \"a\"\n[package.artifacts.hashes]\nsha256 = \"00\"\n[[package.artifacts]]\nurl = \"b\"\n[package.artifacts.hashes]\nsha256 = \"01\"\n[package.more]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a list of tables on one line",
+   "truth": [
+    "idna@3.10"
+   ],
+   "text": "package = [{ name = \"idna\", version = \"3.10\", source = { registry = \"https://pypi.org/simple\" } }]\n\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n\n[metadata]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a text that ends in a quote, and signs that are written out",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"\"\"say \"hi\"\"\"\"\ntitle = \"\\u00e9\\t\\\"\\\\ \t\"\n\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a version that lost its quotes and is a number",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = 3.10\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a package without a version",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a table that is opened twice",
+   "truth": null,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n\n[tool.demo]\na = \"b\"\n[tool.demo]\nc = \"d\"\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a sign that may not be written out",
+   "truth": null,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"a\\/b\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a key over many lines",
+   "truth": null,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\n\"\"\"summary\"\"\" = \"a\"\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
+  },
+  {
+   "format": "pdm.lock",
+   "what": "a month that there is not",
+   "truth": null,
+   "text": "[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nrequires_python = \">=3.6\"\nsummary = \"Internationalized Domain Names\"\ngroups = [\"default\"]\nfiles = [\n    {file = \"idna-3.10-py3-none-any.whl\", hash = \"sha256:00\"},\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nuploaded = 2026-13-01\ngroups = [\"default\"]\ndependencies = [\"idna>=3\"]\n"
   },
   {
    "format": "pylock.toml",
@@ -356,6 +492,74 @@
    "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n"
   },
   {
+   "format": "pylock.toml",
+   "what": "tables below the last of a list",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nindex = \"https://pypi.org/simple\"\n\n[[packages.artifacts]]\nurl = \"a\"\n[packages.artifacts.hashes]\nsha256 = \"00\"\n[[packages.artifacts]]\nurl = \"b\"\n[packages.artifacts.hashes]\nsha256 = \"01\"\n[packages.more]\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a list of tables on one line",
+   "truth": [
+    "idna@3.10"
+   ],
+   "text": "packages = [{ name = \"idna\", version = \"3.10\", source = { registry = \"https://pypi.org/simple\" } }]\nlock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a text that ends in a quote, and signs that are written out",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"\"\"say \"hi\"\"\"\"\ntitle = \"\\u00e9\\t\\\"\\\\ \t\"\n\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a version that lost its quotes and is a number",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = 3.10\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a package without a version",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a table that is opened twice",
+   "truth": null,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nindex = \"https://pypi.org/simple\"\n\n[tool.demo]\na = \"b\"\n[tool.demo]\nc = \"d\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a sign that may not be written out",
+   "truth": null,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsummary = \"a\\/b\"\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a key over many lines",
+   "truth": null,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\n\"\"\"summary\"\"\" = \"a\"\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
+   "format": "pylock.toml",
+   "what": "a month that there is not",
+   "truth": null,
+   "text": "lock-version = \"1.0\"\ncreated-by = \"uv\"\nrequires-python = \">=3.11\"\n\n[[packages]]\nname = \"idna\"\nversion = \"3.10\"\nindex = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://files.example/idna-3.10-py3-none-any.whl\", hashes = { sha256 = \"00\" } }]\n\n[[packages]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nuploaded = 2026-13-01\nindex = \"https://pypi.org/simple\"\n"
+  },
+  {
    "format": "bun.lock",
    "what": "whole",
    "truth": [
@@ -435,8 +639,35 @@
   },
   {
    "format": "bun.lock",
+   "what": "one place twice",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"debug\": [\"debug@4.4.0\", \"\", { \"dependencies\": { \"ms\": \"^2.1.3\" } }, \"sha512-00==\"],\n\n    \"ms\": [\"ms@2.0.0\", \"\", {}, \"sha512-02==\"],\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-01==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a package that is no list",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"debug\": [\"debug@4.4.0\", \"\", { \"dependencies\": { \"ms\": \"^2.1.3\" } }, \"sha512-00==\"],\n\n    \"ms\": \"ms@2.1.3\",\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a package without a version",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"debug\": [\"debug@4.4.0\", \"\", { \"dependencies\": { \"ms\": \"^2.1.3\" } }, \"sha512-00==\"],\n\n    \"ms\": [\"ms\", \"\", {}, \"sha512-01==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "an archive in a folder whose name begins with a digit",
+   "truth": [
+    "debug@4.4.0",
+    "ms@2.1.3"
+   ],
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"debug\": [\"debug@4.4.0\", \"\", { \"dependencies\": { \"ms\": \"^2.1.3\" } }, \"sha512-00==\"],\n\n    \"here\": [\"here@3rdparty/here-1.0.0.tgz\", {}, \"sha512-03==\"],\n\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-01==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
    "what": "no package at all",
-   "truth": [],
+   "truth": null,
    "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \n\n    \n  }\n}\n"
   }
  ]

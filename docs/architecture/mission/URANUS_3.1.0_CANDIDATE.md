@@ -70,3 +70,43 @@ it was committed. The truth is again what Bun lists, each package named as the r
 published checksum, asked of the registry, is the one that the lockfile holds for it. Bun's own parser reads the lockfile for
 that. The bar is that of section 1: 98 of 100 found, 99 of 100 right, where what only a manifest declares (`source: range` or `pin`) is
 counted apart, since no reader of a lockfile brings it. If it does not hold, Bun is left out of the candidate.
+
+*The run.* 24 December 2026, 23:08 UTC, with the readers as committed: 709 of 709 found, 709 of 709 right, and one package
+that a manifest alone declares. 3.0.0 finds 47. The checksum of the registry proved 741 names. That holds.
+
+## 4. What a review found, and what is decided before the third blind run
+
+Two readers who had not written it went over the readers and the measure on 25 December, and two others tried to refute
+what they found. Of 22 findings 21 stood and one stayed open. None is left as it was. The three that matter most:
+
+- **Criterion 2 did not hold, and the tool said that it did.** It had handed the scan's rule a number that the engine never
+  gives. In a real scan a broken `uv.lock`, `pdm.lock` or `pylock.toml` beside a `pyproject.toml` that names no versions, or
+  alone, passed for an inventory that is whole. The release has the same gap for the lockfiles it reads.
+- **`pylock.toml` in the form that pip may write it**, with a heading for each download, was refused whole. Every one in
+  the first run was made by uv, so the measure could not see it.
+- **Bun's reader took a file that Bun refuses**: with one place twice, which a merge leaves, it kept the last and said nothing.
+
+*What changed.* The scan now watches each lockfile's text on its way to the engine, and says itself which one gives nothing
+whole, whatever stands beside it. That is the worker's, so it is there for 3.0.0 as well. In the candidate the tables of TOML
+follow its own rules. Each reader says whether it read the file whole. What the project needs through a package from git or a
+path is no longer called development's. Of two lockfiles side by side, the one that gave something is taken. The list of what
+each package needs is made once for each name, where it was made once for each version.
+
+*So the first two sets decide nothing any more.* The readers changed after they were seen. They stay as a check that nothing
+is lost.
+
+**The third set decides, for all four formats.** Four new authors, told nothing of the readers or of this page, eight
+projects each. uv, PDM and Bun lock them as before, and pip as a second maker of `pylock.toml`, whose truth is pip's own
+report of what it would install. Bun's truth is that of section 3. The readers are committed before any of these projects is
+locked. Parts of some of the Python manifests passed under the eyes of the author of the readers before that, when the
+authors' answer was announced; the readers were not changed for them.
+
+The bars are those of section 1, and these are added or made exact:
+
+1. Found, and right, count only what the reader brings. What a manifest alone declares is told apart, and counts for nobody.
+2. **Every** lockfile of the set is said to be whole by a scan of it, and every broken file, or one that has a registry's
+   package without a version, is said not to be: by the engine and the worker together, with nothing handed to them.
+3. **No** package that the project itself needs is called development's, where the package manager tells the two apart (uv).
+   A finding for a development package weighs less, so that mistake would hide something.
+4. The analysis of each text of criterion 4 takes at most one second longer than 3.0.0 takes for the same text.
+5. A format for which one of these was not measured has not passed.

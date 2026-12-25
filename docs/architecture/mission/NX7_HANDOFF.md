@@ -312,7 +312,9 @@ In the order that looks useful. None is promised.
      such a file costs its own scan and at most some minutes of the others'. The same version can close
      what its inventory leaves out, found on 24 December (ADR-125, Limits): lockfiles it has no reader
      for (`uv.lock`, `pdm.lock`, `pylock.toml` and `bun.lock` are read by the 3.1.0 candidate, measured on
-     25 December and waiting for its owner, [URANUS_3.1.0_CANDIDATE](URANUS_3.1.0_CANDIDATE.md)), a package of npm named
+     25 December and waiting for its owner, [URANUS_3.1.0_CANDIDATE](URANUS_3.1.0_CANDIDATE.md)), the forms its own readers
+     do not know (aliases of Yarn's and npm 6, pnpm's keys with a host or with peers, Pipenv's own categories,
+     `requirements/base.txt`: the scan says since 25 December that such an inventory is not whole), a package of npm named
      for development that the project also needs through another, a range whose start it does not read (`<2.0`, `>1.0`,
      `^3.0 || ^4.0`, any of Maven, Gradle or NuGet), the pre-release a range is written on, that one
      version is both installed and declared, and a lockfile past the 600 files that are traced, which

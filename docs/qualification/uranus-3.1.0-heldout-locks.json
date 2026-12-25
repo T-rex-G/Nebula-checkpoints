@@ -1,8 +1,8 @@
 {
  "about": {
-  "what": "Projects written by authors who were told nothing of the readers (docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md), locked by the package managers themselves: sets 1 and 2 on 24 December 2026, set 3, which decides, on 25 December 2026.",
-  "truth": "What the package manager itself lists of that lockfile (`uv export`, `pdm export`, `bun pm ls --all`), and for the `pylock.toml` made by pip the packages of pip's own report of what it would install. In sets 2 and 3 Bun's packages are named as the registry names the one with that checksum; `listed` is Bun's own word where the two differ. `development`: what uv leaves out without the development groups.",
-  "shortened": "The downloads (`sdist`, `wheels`, `files`) in the Python lockfiles, their addresses and checksums where each has a heading, and the checksums in Bun's, are kept for the first package alone. The runs of sections 2 to 5 were made on the whole files, whose checksums are here.",
+  "what": "Projects written by authors who were told nothing of the readers (docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md), locked by the package managers themselves: sets 1 and 2 on 24 December 2026, sets 3 and 4 on 25 December 2026. The last decides.",
+  "truth": "What the package manager itself lists of that lockfile (`uv export`, `pdm export`, `bun pm ls --all`), and for the `pylock.toml` made by pip the packages of pip's own report of what it would install. In every set but the first Bun's packages are named as the registry names the one with that checksum; `listed` is Bun's own word where the two differ. `development`: what uv and PDM leave out where none of the groups and extras for development is asked for, sorted by hand, and Bun where no manifest has any of its own; a `pylock.toml` does not say it. For PDM and Bun it was asked after the runs of sections 2 to 5.",
+  "shortened": "The downloads (`sdist`, `wheels`, `files`) in the Python lockfiles, their addresses and checksums where each has a heading, and the checksums in Bun's, are kept for the first package alone. The runs were made on the whole files, whose checksums are here.",
   "tools": {
    "uv": "0.11.32",
    "pdm": "2.30.0",
@@ -250,6 +250,28 @@
     "uvloop@0.24.0",
     "watchfiles@1.3.0",
     "websockets@17.4"
+   ],
+   "development": [
+    "aiosqlite@0.22.1",
+    "ast-serialize@0.13.1",
+    "attrs@26.1.0",
+    "colorama@0.4.6",
+    "httpcore@1.0.9",
+    "httpx@0.29.0",
+    "iniconfig@2.3.1",
+    "librt@0.17.0",
+    "mypy-extensions@1.2.0",
+    "mypy@2.5.0",
+    "outcome@1.3.0.post0",
+    "packaging@26.4",
+    "pathspec@1.1.1",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8",
+    "sniffio@1.3.1",
+    "sortedcontainers@2.4.0",
+    "trio@0.35.0"
    ]
   },
   {
@@ -406,6 +428,15 @@
     "syrupy@7.0.4",
     "typer@0.12.3",
     "typing-extensions@4.16.0"
+   ],
+   "development": [
+    "coverage@7.18.0",
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pytest-cov@7.1.0",
+    "pytest@9.2.0",
+    "syrupy@7.0.4"
    ]
   },
   {
@@ -665,6 +696,38 @@
     "typing-extensions@4.16.0",
     "tzdata@2026.6",
     "urllib3@2.8.1",
+    "wcwidth@0.9.6"
+   ],
+   "development": [
+    "appnope@1.0.0",
+    "asttokens@3.0.2",
+    "cffi@2.1.1",
+    "colorama@0.4.6",
+    "comm@0.2.3",
+    "debugpy@1.8.23",
+    "executing@2.3.0",
+    "ipykernel@7.4.0",
+    "ipython-pygments-lexers@1.2.0",
+    "ipython@9.19.1",
+    "jedi@0.20.2",
+    "jupyter-client@8.10.0",
+    "jupyter-core@5.9.1",
+    "matplotlib-inline@0.2.2",
+    "nest-asyncio2@1.7.4",
+    "parso@0.8.8",
+    "pexpect@4.9.0",
+    "platformdirs@4.16.0",
+    "prompt-toolkit@3.0.53",
+    "psutil@7.2.2",
+    "ptyprocess@0.7.0",
+    "pure-eval@0.2.4",
+    "pycparser@3.12",
+    "pygments@2.21.1",
+    "pyzmq@27.3.0",
+    "stack-data@0.6.3",
+    "tornado@6.6.2",
+    "traitlets@5.16.1",
+    "typing-extensions@4.16.0",
     "wcwidth@0.9.6"
    ]
   },
@@ -931,6 +994,43 @@
     "types-pyyaml@6.0.12.20261223",
     "typing-extensions@4.16.0",
     "urllib3@2.8.1"
+   ],
+   "development": [
+    "accessible-pygments@0.0.5",
+    "alabaster@1.0.0",
+    "babel@2.19.0",
+    "beautifulsoup4@4.15.0",
+    "charset-normalizer@3.5.3",
+    "colorama@0.4.6",
+    "docutils@0.22.4",
+    "fakeredis@2.42.0",
+    "furo@2025.12.19",
+    "imagesize@2.0.1",
+    "iniconfig@2.3.1",
+    "jinja2@3.1.6",
+    "markupsafe@3.0.4",
+    "mypy-extensions@1.2.0",
+    "mypy@1.10.0",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest-asyncio@1.5.0",
+    "pytest@9.2.0",
+    "requests@2.34.2",
+    "roman-numerals@4.1.0",
+    "snowballstemmer@3.2.1",
+    "sortedcontainers@2.4.0",
+    "soupsieve@2.10",
+    "sphinx-basic-ng@1.0.0b2",
+    "sphinx@9.0.4",
+    "sphinxcontrib-applehelp@2.0.0",
+    "sphinxcontrib-devhelp@2.0.0",
+    "sphinxcontrib-htmlhelp@2.1.0",
+    "sphinxcontrib-jsmath@2.0.0",
+    "sphinxcontrib-qthelp@2.0.0",
+    "sphinxcontrib-serializinghtml@2.0.0",
+    "types-pyyaml@6.0.12.20261223",
+    "urllib3@2.8.1"
    ]
   },
   {
@@ -1111,6 +1211,15 @@
     "tzlocal@5.4.5",
     "uvloop@0.24.0",
     "yarl@1.25.1"
+   ],
+   "development": [
+    "colorama@0.4.6",
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8"
    ]
   },
   {
@@ -1308,6 +1417,35 @@
     "sortedcontainers@2.4.0",
     "tzdata@2026.6",
     "urllib3@2.8.1"
+   ],
+   "development": [
+    "black@26.12.0",
+    "click@8.5.1",
+    "colorama@0.4.6",
+    "coverage@7.18.0",
+    "execnet@2.1.2",
+    "freezegun@1.5.5",
+    "hypothesis@6.178.0",
+    "iniconfig@2.3.1",
+    "markdown-it-py@4.4.0",
+    "mdurl@0.1.2",
+    "mypy-extensions@1.2.0",
+    "pathspec@1.1.1",
+    "platformdirs@4.16.0",
+    "pluggy@1.7.0",
+    "psutil@7.2.2",
+    "pygments@2.21.1",
+    "pysocks@1.7.1",
+    "pytest-cov@7.1.0",
+    "pytest-mock@3.17.0",
+    "pytest-randomly@5.1.0",
+    "pytest-xdist@3.9.0",
+    "pytest@8.2.0",
+    "pytokens@0.4.1",
+    "pyyaml@6.0.5",
+    "responses@0.26.3",
+    "rich@15.0.0",
+    "sortedcontainers@2.4.0"
    ]
   },
   {
@@ -1540,6 +1678,17 @@
     "virtualenv@21.19.0",
     "watchdog@7.1.1",
     "webencodings@0.6.1"
+   ],
+   "development": [
+    "cfgv@3.5.0",
+    "codespell@2.4.3",
+    "distlib@0.4.5",
+    "filelock@4.7.0",
+    "identify@2.6.20",
+    "nodeenv@1.12.0",
+    "pre-commit@4.7.0",
+    "python-discovery@1.9.16",
+    "virtualenv@21.19.0"
    ]
   },
   {
@@ -1779,6 +1928,17 @@
     "urllib3@2.8.1",
     "vine@5.1.0",
     "wcwidth@0.9.6"
+   ],
+   "development": [
+    "colorama@0.4.6",
+    "fakeredis@2.42.0",
+    "iniconfig@2.3.1",
+    "lupa@2.9",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8",
+    "sortedcontainers@2.4.0"
    ]
   },
   {
@@ -1883,6 +2043,21 @@
     }
    ],
    "truth": [
+    "ast-serialize@0.13.1",
+    "colorama@0.4.6",
+    "iniconfig@2.3.1",
+    "librt@0.17.0",
+    "mypy-extensions@1.2.0",
+    "mypy@2.5.0",
+    "packaging@26.4",
+    "pathspec@1.1.1",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8",
+    "typing-extensions@4.16.0"
+   ],
+   "development": [
     "ast-serialize@0.13.1",
     "colorama@0.4.6",
     "iniconfig@2.3.1",
@@ -2291,6 +2466,11 @@
     "tzdata@2026.6",
     "wrapt@2.5.2",
     "zipp@4.1.2"
+   ],
+   "development": [
+    "types-pyyaml@6.0.12.12",
+    "types-requests@2.31.0.6",
+    "types-urllib3@1.26.25.14"
    ]
   },
   {
@@ -2559,7 +2739,8 @@
     "uvloop@0.24.0",
     "watchfiles@1.3.0",
     "websockets@17.4"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "many-groups/uv.lock",
@@ -2788,6 +2969,43 @@
     "typing-extensions@4.16.0",
     "tzdata@2026.6",
     "watchdog@7.1.1"
+   ],
+   "development": [
+    "ast-serialize@0.13.1",
+    "build@1.6.1",
+    "click@8.5.1",
+    "codespell@2.4.3",
+    "colorama@0.4.6",
+    "coverage@7.18.0",
+    "ghp-import@2.1.0",
+    "hypothesis@6.178.0",
+    "iniconfig@2.3.1",
+    "jinja2@3.1.6",
+    "librt@0.17.0",
+    "markdown@3.11.4",
+    "markupsafe@3.0.4",
+    "mergedeep@1.3.4",
+    "mkdocs-get-deps@0.2.2",
+    "mkdocs@1.6.1",
+    "mypy-extensions@1.2.0",
+    "mypy@2.5.0",
+    "packaging@26.4",
+    "pathspec@1.1.1",
+    "pluggy@1.7.0",
+    "py-cpuinfo2@10.1.1",
+    "pygments@2.21.1",
+    "pyproject-hooks@1.3.3",
+    "pytest-benchmark@5.3.1",
+    "pytest-cov@7.1.0",
+    "pytest@9.2.0",
+    "python-dateutil@4.0.0",
+    "pyyaml-env-tag@1.1",
+    "pyyaml@6.0.5",
+    "ruff@0.17.8",
+    "sortedcontainers@2.4.0",
+    "types-pyyaml@6.0.12.20261223",
+    "tzdata@2026.6",
+    "watchdog@7.1.1"
    ]
   },
   {
@@ -2924,6 +3142,13 @@
     "typing-extensions@4.16.0",
     "urllib3@2.2.2",
     "werkzeug@3.0.3"
+   ],
+   "development": [
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0"
    ]
   },
   {
@@ -3004,6 +3229,10 @@
     "toad-cache@3.7.4",
     "undici-types@5.26.5",
     "uri-js@4.4.1"
+   ],
+   "development": [
+    "@types/node@20.14.15",
+    "undici-types@5.26.5"
    ]
   },
   {
@@ -3075,6 +3304,15 @@
     "wrap-ansi-cjs@7.0.0",
     "wrap-ansi@8.1.0",
     "yaml@2.9.1"
+   ],
+   "development": [
+    "@types/node@20.19.43",
+    "chalk-legacy@4.1.2",
+    "string-width-cjs@4.2.3",
+    "strip-ansi-cjs@6.0.1",
+    "typescript@5.5.4",
+    "undici-types@6.21.0",
+    "wrap-ansi-cjs@7.0.0"
    ]
   },
   {
@@ -3150,6 +3388,35 @@
     "vue-demi@0.14.10",
     "vue-router@4.6.5",
     "vue@3.5.48"
+   ],
+   "development": [
+    "@esbuild/aix-ppc64@0.21.5",
+    "@esbuild/android-arm64@0.21.5",
+    "@esbuild/android-arm@0.21.5",
+    "@esbuild/android-x64@0.21.5",
+    "@esbuild/darwin-arm64@0.21.5",
+    "@esbuild/darwin-x64@0.21.5",
+    "@esbuild/freebsd-arm64@0.21.5",
+    "@esbuild/freebsd-x64@0.21.5",
+    "@esbuild/linux-arm64@0.21.5",
+    "@esbuild/linux-arm@0.21.5",
+    "@esbuild/linux-ia32@0.21.5",
+    "@esbuild/linux-loong64@0.21.5",
+    "@esbuild/linux-mips64el@0.21.5",
+    "@esbuild/linux-ppc64@0.21.5",
+    "@esbuild/linux-riscv64@0.21.5",
+    "@esbuild/linux-s390x@0.21.5",
+    "@esbuild/linux-x64@0.21.5",
+    "@esbuild/netbsd-x64@0.21.5",
+    "@esbuild/openbsd-x64@0.21.5",
+    "@esbuild/sunos-x64@0.21.5",
+    "@esbuild/win32-arm64@0.21.5",
+    "@esbuild/win32-ia32@0.21.5",
+    "@esbuild/win32-x64@0.21.5",
+    "@types/estree@1.0.11",
+    "esbuild@0.21.5",
+    "estree-walker@3.0.3",
+    "typescript@5.5.4"
    ]
   },
   {
@@ -3202,6 +3469,30 @@
     "scheduler@0.23.2",
     "typescript@5.4.5",
     "use-sync-external-store@1.7.0"
+   ],
+   "development": [
+    "@babel/code-frame@7.29.20",
+    "@babel/helper-validator-identifier@7.29.20",
+    "@babel/runtime@7.29.20",
+    "@testing-library/dom@10.4.2",
+    "@testing-library/react@16.3.3",
+    "@types/aria-query@5.0.4",
+    "@types/prop-types@15.7.15",
+    "@types/react-dom@18.3.7",
+    "@types/react@18.3.33",
+    "ansi-regex@5.0.1",
+    "ansi-styles@5.2.0",
+    "aria-query@5.3.0",
+    "csstype@3.2.4",
+    "dequal@2.0.3",
+    "dom-accessibility-api@0.5.16",
+    "lz-string@1.5.0",
+    "picocolors@1.1.1",
+    "pretty-format@27.5.1",
+    "react-dom@18.3.1",
+    "react-is@17.0.2",
+    "scheduler@0.23.2",
+    "typescript@5.4.5"
    ]
   },
   {
@@ -3269,6 +3560,10 @@
     "uuid@8.3.2",
     "uuid@9.0.1",
     "ws@8.23.4"
+   ],
+   "development": [
+    "@types/node-cron@3.0.11",
+    "prettier@3.10.3"
    ]
   },
   {
@@ -3320,6 +3615,13 @@
     "to-regex-range@5.0.1",
     "typescript@5.5.4",
     "zod@3.25.76"
+   ],
+   "development": [
+    "@types/braces@3.0.5",
+    "@types/micromatch@4.0.10",
+    "@types/semver@7.8.0",
+    "prettier@3.3.3",
+    "typescript@5.5.4"
    ]
   },
   {
@@ -3368,6 +3670,44 @@
     "mri@1.2.0",
     "ms@2.0.0",
     "ms@2.1.3",
+    "nise@5.1.9",
+    "nock@13.5.6",
+    "path-to-regexp@6.3.0",
+    "pathval@1.1.1",
+    "propagate@2.0.1",
+    "pure-rand@6.1.0",
+    "sade@1.8.1",
+    "sinon@17.0.1",
+    "supports-color@7.2.0",
+    "type-detect@4.0.8",
+    "type-detect@4.1.0",
+    "uvu@0.5.6"
+   ],
+   "development": [
+    "@sinonjs/commons@3.0.1",
+    "@sinonjs/fake-timers@11.3.1",
+    "@sinonjs/samsam@8.0.3",
+    "@sinonjs/text-encoding@0.7.3",
+    "@types/chai-as-promised@7.1.8",
+    "@types/chai@4.3.20",
+    "@types/sinon@17.0.4",
+    "@types/sinonjs__fake-timers@15.0.1",
+    "assertion-error@1.1.0",
+    "chai-as-promised@7.1.2",
+    "chai@4.5.0",
+    "check-error@1.0.3",
+    "deep-eql@4.1.4",
+    "dequal@2.0.3",
+    "diff@5.2.2",
+    "diff@7.0.0",
+    "fast-check@3.23.2",
+    "get-func-name@2.0.2",
+    "has-flag@4.0.0",
+    "json-stringify-safe@5.0.1",
+    "just-extend@6.2.0",
+    "kleur@4.1.5",
+    "loupe@2.3.7",
+    "mri@1.2.0",
     "nise@5.1.9",
     "nock@13.5.6",
     "path-to-regexp@6.3.0",
@@ -3455,6 +3795,34 @@
     "strip-bom-string@1.0.0",
     "to-regex-range@5.0.1",
     "uc.micro@2.1.0"
+   ],
+   "development": [
+    "anymatch@3.1.3",
+    "binary-extensions@2.3.0",
+    "braces@3.0.3",
+    "chokidar@3.6.0",
+    "detect-libc@1.0.3",
+    "fill-range@7.1.1",
+    "fsevents@2.3.3",
+    "glob-parent@5.1.2",
+    "is-binary-path@2.1.0",
+    "is-extglob@2.1.1",
+    "is-glob@4.0.3",
+    "is-number@7.0.0",
+    "lightningcss-darwin-arm64@1.25.1",
+    "lightningcss-darwin-x64@1.25.1",
+    "lightningcss-freebsd-x64@1.25.1",
+    "lightningcss-linux-arm-gnueabihf@1.25.1",
+    "lightningcss-linux-arm64-gnu@1.25.1",
+    "lightningcss-linux-arm64-musl@1.25.1",
+    "lightningcss-linux-x64-gnu@1.25.1",
+    "lightningcss-linux-x64-musl@1.25.1",
+    "lightningcss-win32-x64-msvc@1.25.1",
+    "lightningcss@1.25.1",
+    "normalize-path@3.0.0",
+    "picomatch@2.3.2",
+    "readdirp@3.6.0",
+    "to-regex-range@5.0.1"
    ]
   },
   {
@@ -3496,6 +3864,15 @@
     "parser-seven@7.29.21",
     "supports-color@5.5.0",
     "supports-color@7.2.0",
+    "types-node-lts@18.19.130",
+    "underscore@4.18.1",
+    "undici-types@5.26.5"
+   ],
+   "development": [
+    "@compat/chalk@2.4.2",
+    "chalk-next@5.3.0",
+    "old-lodash@3.10.1",
+    "parser-seven@7.29.21",
     "types-node-lts@18.19.130",
     "underscore@4.18.1",
     "undici-types@5.26.5"
@@ -3551,7 +3928,8 @@
     "statuses@2.0.1",
     "toidentifier@1.0.1",
     "wrappy@1.0.2"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "ledger-workspace/bun.lock",
@@ -3597,6 +3975,9 @@
     "semver@6.3.1",
     "semver@7.8.6",
     "typescript@5.4.5"
+   ],
+   "development": [
+    "typescript@5.4.5"
    ]
   },
   {
@@ -3618,6 +3999,56 @@
     }
    ],
    "truth": [
+    "@isaacs/cliui@8.0.2",
+    "@pkgjs/parseargs@0.11.0",
+    "@types/node@20.19.43",
+    "ansi-regex@5.0.1",
+    "ansi-regex@6.6.0",
+    "ansi-styles@4.3.0",
+    "ansi-styles@6.2.3",
+    "balanced-match@1.0.2",
+    "brace-expansion@2.1.8",
+    "color-convert@2.0.1",
+    "color-name@1.1.4",
+    "cross-spawn@7.1.2",
+    "dequal@2.0.3",
+    "diff@5.2.2",
+    "eastasianwidth@0.2.0",
+    "emoji-regex@8.0.0",
+    "emoji-regex@9.2.2",
+    "foreground-child@3.3.1",
+    "glob@10.5.0",
+    "is-fullwidth-code-point@3.0.0",
+    "isexe@2.0.0",
+    "jackspeak@3.4.3",
+    "kleur@4.1.5",
+    "lru-cache@10.4.3",
+    "minimatch@9.0.9",
+    "minipass@7.1.3",
+    "mri@1.2.0",
+    "package-json-from-dist@1.0.1",
+    "path-key@3.1.1",
+    "path-scurry@1.11.1",
+    "prettier@3.10.3",
+    "rimraf@5.0.10",
+    "sade@1.8.1",
+    "shebang-command@2.0.0",
+    "shebang-regex@3.0.0",
+    "signal-exit@4.1.0",
+    "string-width-cjs@4.2.3",
+    "string-width@4.2.3",
+    "string-width@5.1.2",
+    "strip-ansi-cjs@6.0.1",
+    "strip-ansi@6.0.1",
+    "strip-ansi@7.2.0",
+    "typescript@5.4.5",
+    "undici-types@6.21.0",
+    "uvu@0.5.6",
+    "which@2.0.2",
+    "wrap-ansi-cjs@7.0.0",
+    "wrap-ansi@8.1.0"
+   ],
+   "development": [
     "@isaacs/cliui@8.0.2",
     "@pkgjs/parseargs@0.11.0",
     "@types/node@20.19.43",
@@ -3707,6 +4138,9 @@
     "supports-color@5.5.0",
     "to-fast-properties@2.0.0",
     "typescript@5.5.0-beta"
+   ],
+   "development": [
+    "typescript@5.5.0-beta"
    ]
   },
   {
@@ -3742,7 +4176,8 @@
     "queue-microtask@1.2.3",
     "reusify@1.1.0",
     "run-parallel@1.2.0"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "weatherlog-monorepo/bun.lock",
@@ -3785,7 +4220,8 @@
     "supports-color@7.2.0",
     "uuid@8.3.2",
     "uuid@9.0.1"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "live-reload-widget/bun.lock",
@@ -3854,6 +4290,32 @@
     "to-regex-range@5.0.1",
     "utf-8-validate@6.2.0",
     "ws@8.23.4"
+   ],
+   "development": [
+    "@esbuild/aix-ppc64@0.20.2",
+    "@esbuild/android-arm64@0.20.2",
+    "@esbuild/android-arm@0.20.2",
+    "@esbuild/android-x64@0.20.2",
+    "@esbuild/darwin-arm64@0.20.2",
+    "@esbuild/darwin-x64@0.20.2",
+    "@esbuild/freebsd-arm64@0.20.2",
+    "@esbuild/freebsd-x64@0.20.2",
+    "@esbuild/linux-arm64@0.20.2",
+    "@esbuild/linux-arm@0.20.2",
+    "@esbuild/linux-ia32@0.20.2",
+    "@esbuild/linux-loong64@0.20.2",
+    "@esbuild/linux-mips64el@0.20.2",
+    "@esbuild/linux-ppc64@0.20.2",
+    "@esbuild/linux-riscv64@0.20.2",
+    "@esbuild/linux-s390x@0.20.2",
+    "@esbuild/linux-x64@0.20.2",
+    "@esbuild/netbsd-x64@0.20.2",
+    "@esbuild/openbsd-x64@0.20.2",
+    "@esbuild/sunos-x64@0.20.2",
+    "@esbuild/win32-arm64@0.20.2",
+    "@esbuild/win32-ia32@0.20.2",
+    "@esbuild/win32-x64@0.20.2",
+    "esbuild@0.20.2"
    ]
   },
   {
@@ -3919,6 +4381,11 @@
     "undici-types@6.21.0",
     "uuid@8.3.2",
     "zod@3.25.76"
+   ],
+   "development": [
+    "@types/node@20.19.43",
+    "typescript@5.9.3",
+    "undici-types@6.21.0"
    ]
   },
   {
@@ -3975,6 +4442,18 @@
     "sade@1.8.1",
     "typescript@5.6.3",
     "util-deprecate@1.0.2",
+    "uvu@0.5.6"
+   ],
+   "development": [
+    "@babel/parser@7.20.15",
+    "dequal@2.0.3",
+    "diff@5.2.2",
+    "diff@7.0.0",
+    "kleur@4.1.5",
+    "mri@1.2.0",
+    "prettier@2.8.8",
+    "sade@1.8.1",
+    "typescript@5.6.3",
     "uvu@0.5.6"
    ]
   },
@@ -4060,6 +4539,69 @@
     "postcss@8.5.35",
     "rollup@4.71.1",
     "seedrandom@3.0.5",
+    "source-map-js@1.3.0",
+    "typescript@5.6.3",
+    "vite@5.4.21"
+   ],
+   "development": [
+    "@esbuild/aix-ppc64@0.21.5",
+    "@esbuild/android-arm64@0.21.5",
+    "@esbuild/android-arm@0.21.5",
+    "@esbuild/android-x64@0.21.5",
+    "@esbuild/darwin-arm64@0.21.5",
+    "@esbuild/darwin-x64@0.21.5",
+    "@esbuild/freebsd-arm64@0.21.5",
+    "@esbuild/freebsd-x64@0.21.5",
+    "@esbuild/linux-arm64@0.21.5",
+    "@esbuild/linux-arm@0.21.5",
+    "@esbuild/linux-ia32@0.21.5",
+    "@esbuild/linux-loong64@0.21.5",
+    "@esbuild/linux-mips64el@0.21.5",
+    "@esbuild/linux-ppc64@0.21.5",
+    "@esbuild/linux-riscv64@0.21.5",
+    "@esbuild/linux-s390x@0.21.5",
+    "@esbuild/linux-x64@0.21.5",
+    "@esbuild/netbsd-x64@0.21.5",
+    "@esbuild/openbsd-x64@0.21.5",
+    "@esbuild/sunos-x64@0.21.5",
+    "@esbuild/win32-arm64@0.21.5",
+    "@esbuild/win32-ia32@0.21.5",
+    "@esbuild/win32-x64@0.21.5",
+    "@rollup/rollup-android-arm-eabi@4.71.1",
+    "@rollup/rollup-android-arm64@4.71.1",
+    "@rollup/rollup-android-x64@4.71.1",
+    "@rollup/rollup-darwin-arm64@4.71.1",
+    "@rollup/rollup-darwin-x64@4.71.1",
+    "@rollup/rollup-freebsd-arm64@4.71.1",
+    "@rollup/rollup-freebsd-x64@4.71.1",
+    "@rollup/rollup-linux-arm-gnueabihf@4.71.1",
+    "@rollup/rollup-linux-arm-musleabihf@4.71.1",
+    "@rollup/rollup-linux-arm64-gnu@4.71.1",
+    "@rollup/rollup-linux-arm64-musl@4.71.1",
+    "@rollup/rollup-linux-loong64-gnu@4.71.1",
+    "@rollup/rollup-linux-loong64-musl@4.71.1",
+    "@rollup/rollup-linux-ppc64-gnu@4.71.1",
+    "@rollup/rollup-linux-ppc64-musl@4.71.1",
+    "@rollup/rollup-linux-riscv64-gnu@4.71.1",
+    "@rollup/rollup-linux-riscv64-musl@4.71.1",
+    "@rollup/rollup-linux-s390x-gnu@4.71.1",
+    "@rollup/rollup-linux-x64-gnu@4.71.1",
+    "@rollup/rollup-linux-x64-musl@4.71.1",
+    "@rollup/rollup-openbsd-x64@4.71.1",
+    "@rollup/rollup-openharmony-arm64@4.71.1",
+    "@rollup/rollup-win32-arm64-msvc@4.71.1",
+    "@rollup/rollup-win32-ia32-msvc@4.71.1",
+    "@rollup/rollup-win32-x64-gnu@4.71.1",
+    "@rollup/rollup-win32-x64-msvc@4.71.1",
+    "@types/estree@1.0.11",
+    "@types/howler@2.2.13",
+    "@types/seedrandom@3.0.8",
+    "esbuild@0.21.5",
+    "fsevents@2.3.3",
+    "nanoid@3.3.20",
+    "picocolors@1.1.1",
+    "postcss@8.5.35",
+    "rollup@4.71.1",
     "source-map-js@1.3.0",
     "typescript@5.6.3",
     "vite@5.4.21"
@@ -4216,7 +4758,8 @@
     "xtend@4.0.2",
     "yaml@2.9.1",
     "yocto-queue@0.1.0"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "api-client-library/bun.lock",
@@ -4285,6 +4828,13 @@
     "webidl-conversions@3.0.1",
     "whatwg-url@5.0.0",
     "zod@3.25.76"
+   ],
+   "development": [
+    "@types/qs@6.15.1",
+    "json-stringify-safe@5.0.1",
+    "nock@13.5.6",
+    "propagate@2.0.1",
+    "typescript@5.5.4"
    ]
   },
   {
@@ -4454,6 +5004,63 @@
     "tslib@2.9.1",
     "ws@8.23.4",
     "xmlhttprequest-ssl@2.1.3"
+   ],
+   "development": [
+    "@alloc/quick-lru@5.3.0",
+    "@emnapi/core@1.11.3",
+    "@emnapi/runtime@1.11.3",
+    "@emnapi/wasi-threads@1.2.3",
+    "@jridgewell/gen-mapping@0.3.13",
+    "@jridgewell/remapping@2.3.5",
+    "@jridgewell/resolve-uri@3.1.3",
+    "@jridgewell/sourcemap-codec@1.6.0",
+    "@jridgewell/trace-mapping@0.3.31",
+    "@napi-rs/wasm-runtime@1.3.1",
+    "@tailwindcss/node@4.3.5",
+    "@tailwindcss/oxide-android-arm64@4.3.5",
+    "@tailwindcss/oxide-darwin-arm64@4.3.5",
+    "@tailwindcss/oxide-darwin-x64@4.3.5",
+    "@tailwindcss/oxide-freebsd-x64@4.3.5",
+    "@tailwindcss/oxide-linux-arm-gnueabihf@4.3.5",
+    "@tailwindcss/oxide-linux-arm64-gnu@4.3.5",
+    "@tailwindcss/oxide-linux-arm64-musl@4.3.5",
+    "@tailwindcss/oxide-linux-x64-gnu@4.3.5",
+    "@tailwindcss/oxide-linux-x64-musl@4.3.5",
+    "@tailwindcss/oxide-wasm32-wasi@4.3.5",
+    "@tailwindcss/oxide-win32-arm64-msvc@4.3.5",
+    "@tailwindcss/oxide-win32-x64-msvc@4.3.5",
+    "@tailwindcss/oxide@4.3.5",
+    "@tailwindcss/postcss@4.3.5",
+    "@tybys/wasm-util@0.10.5",
+    "@tybys/wasm-util@0.11.3",
+    "detect-libc@2.1.2",
+    "enhanced-resolve@5.27.3",
+    "graceful-fs@4.2.12",
+    "jiti@2.7.0",
+    "lightningcss-android-arm64@1.33.0",
+    "lightningcss-darwin-arm64@1.33.0",
+    "lightningcss-darwin-x64@1.33.0",
+    "lightningcss-freebsd-x64@1.33.0",
+    "lightningcss-linux-arm-gnueabihf@1.33.0",
+    "lightningcss-linux-arm64-gnu@1.33.0",
+    "lightningcss-linux-arm64-musl@1.33.0",
+    "lightningcss-linux-x64-gnu@1.33.0",
+    "lightningcss-linux-x64-musl@1.33.0",
+    "lightningcss-win32-arm64-msvc@1.33.0",
+    "lightningcss-win32-x64-msvc@1.33.0",
+    "lightningcss@1.33.0",
+    "magic-string@1.5.3",
+    "nanoid@3.3.20",
+    "object-assign@4.1.1",
+    "picocolors@1.1.1",
+    "postcss@8.5.35",
+    "react-dom@17.0.2",
+    "react@17.0.2",
+    "scheduler@0.20.2",
+    "source-map-js@1.3.0",
+    "tailwindcss@4.3.5",
+    "tapable@2.3.6",
+    "tslib@2.9.1"
    ]
   },
   {
@@ -4599,6 +5206,42 @@
     "wordwrap@1.0.0",
     "wrap-ansi-cjs@7.0.0",
     "wrap-ansi@8.1.0"
+   ],
+   "development": [
+    "@isaacs/cliui@8.0.2",
+    "@pkgjs/parseargs@0.11.0",
+    "@types/node@26.6.12",
+    "@types/nodemailer@6.4.24",
+    "ansi-regex@6.6.0",
+    "ansi-styles@4.3.0",
+    "ansi-styles@6.2.3",
+    "balanced-match@1.0.2",
+    "brace-expansion@2.1.8",
+    "color-convert@2.0.1",
+    "color-name@1.1.4",
+    "cross-spawn@7.1.2",
+    "eastasianwidth@0.2.0",
+    "emoji-regex@9.2.2",
+    "foreground-child@3.3.1",
+    "glob@10.5.0",
+    "isexe@2.0.0",
+    "jackspeak@3.4.3",
+    "lru-cache@10.4.3",
+    "minimatch@9.0.9",
+    "minipass@7.1.3",
+    "package-json-from-dist@1.0.1",
+    "path-key@3.1.1",
+    "path-scurry@1.11.1",
+    "rimraf@5.0.10",
+    "shebang-command@2.0.0",
+    "shebang-regex@3.0.0",
+    "signal-exit@4.1.0",
+    "string-width@5.1.2",
+    "strip-ansi@7.2.0",
+    "undici-types@8.9.0",
+    "which@2.0.2",
+    "wrap-ansi@7.0.0",
+    "wrap-ansi@8.1.0"
    ]
   },
   {
@@ -4672,6 +5315,10 @@
     "typescript@5.9.3",
     "util-deprecate@1.0.2",
     "wcwidth@1.0.1"
+   ],
+   "development": [
+    "@types/semver@7.8.0",
+    "typescript@5.9.3"
    ]
   },
   {
@@ -4723,7 +5370,8 @@
     "type@2.7.3",
     "ws@8.23.4",
     "xmlhttprequest-ssl@2.1.3"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "scoped-alias-swap/bun.lock",
@@ -4836,7 +5484,8 @@
     "which@2.0.2",
     "wrap-ansi-cjs@7.0.0",
     "wrap-ansi@8.1.0"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "three-names-three-versions/bun.lock",
@@ -4911,6 +5560,15 @@
     "supports-color@5.5.0",
     "supports-color@7.2.0",
     "which@1.3.1"
+   ],
+   "development": [
+    "ansi-styles@3.2.1",
+    "chalk@2.4.2",
+    "color-convert@1.9.3",
+    "color-name@1.1.3",
+    "escape-string-regexp@1.0.5",
+    "has-flag@3.0.0",
+    "supports-color@5.5.0"
    ]
   },
   {
@@ -4992,7 +5650,8 @@
     "y18n@5.0.8",
     "yargs-parser@21.1.1",
     "yargs@17.7.3"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "nested-workspaces/bun.lock",
@@ -5045,6 +5704,9 @@
     "nanoid@5.1.16",
     "typescript@5.9.3",
     "yallist@4.0.0"
+   ],
+   "development": [
+    "typescript@5.9.3"
    ]
   },
   {
@@ -5123,6 +5785,48 @@
     "webidl-conversions@4.0.2",
     "whatwg-url@7.1.0",
     "yallist@3.1.1"
+   ],
+   "development": [
+    "@babel/code-frame@7.29.20",
+    "@babel/compat-data@7.29.17",
+    "@babel/core@7.29.21",
+    "@babel/generator@7.29.21",
+    "@babel/helper-compilation-targets@7.29.17",
+    "@babel/helper-globals@7.29.17",
+    "@babel/helper-module-imports@7.29.17",
+    "@babel/helper-module-transforms@7.29.20",
+    "@babel/helper-string-parser@7.29.20",
+    "@babel/helper-validator-identifier@7.29.20",
+    "@babel/helper-validator-option@7.29.17",
+    "@babel/helpers@7.29.20",
+    "@babel/parser@7.29.21",
+    "@babel/template@7.29.17",
+    "@babel/traverse@7.29.20",
+    "@babel/types@7.29.20",
+    "@jridgewell/gen-mapping@0.3.13",
+    "@jridgewell/remapping@2.3.5",
+    "@jridgewell/resolve-uri@3.1.3",
+    "@jridgewell/sourcemap-codec@1.6.0",
+    "@jridgewell/trace-mapping@0.3.31",
+    "baseline-browser-mapping@2.11.46",
+    "browserslist@4.30.0",
+    "caniuse-lite@1.0.30001835",
+    "convert-source-map@2.0.0",
+    "debug@4.4.3",
+    "electron-to-chromium@1.5.515",
+    "escalade@3.2.0",
+    "gensync@1.0.0-beta.2",
+    "js-tokens@4.0.0",
+    "jsesc@3.1.0",
+    "json5@2.2.3",
+    "lru-cache@5.1.1",
+    "ms@2.1.3",
+    "node-releases@2.0.71",
+    "picocolors@1.1.1",
+    "semver@6.3.2",
+    "typescript@5.0.1-rc",
+    "update-browserslist-db@1.4.1",
+    "yallist@3.1.1"
    ]
   },
   {
@@ -5193,7 +5897,8 @@
     "node-gyp-build@4.8.4",
     "picomatch@4.0.7",
     "utf-8-validate@6.2.0"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "peer-via-alias/bun.lock",
@@ -5257,7 +5962,8 @@
     "uri-js@4.4.1",
     "use-sync-external-store@1.7.0",
     "zustand@4.5.7"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "mail-digest-sender/uv.lock",
@@ -5596,6 +6302,19 @@
     "tzdata@2026.6",
     "urllib3@2.8.1",
     "zipp@4.1.2"
+   ],
+   "development": [
+    "aiosmtpd@1.4.6",
+    "atpublic@9.0.0",
+    "attrs@26.1.0",
+    "colorama@0.4.6",
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8",
+    "types-python-dateutil@2.9.0.20261223"
    ]
   },
   {
@@ -6132,6 +6851,22 @@
     "tzdata@2026.6",
     "xlrd@2.0.2",
     "xlsxwriter@3.3.7"
+   ],
+   "development": [
+    "black@26.12.0",
+    "colorama@0.4.6",
+    "coverage@7.18.0",
+    "iniconfig@2.3.1",
+    "mypy-extensions@1.2.0",
+    "packaging@26.4",
+    "pathspec@1.1.1",
+    "platformdirs@4.16.0",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest-cov@7.1.0",
+    "pytest@9.2.0",
+    "pytokens@0.4.1",
+    "types-openpyxl@3.1.5.20261223"
    ]
   },
   {
@@ -6465,6 +7200,35 @@
     "traitlets@5.16.1",
     "typing-extensions@4.16.0",
     "w3lib@2.6.0",
+    "wcwidth@0.9.6",
+    "werkzeug@3.1.9"
+   ],
+   "development": [
+    "asttokens@3.0.2",
+    "colorama@0.4.6",
+    "executing@2.3.0",
+    "iniconfig@2.3.1",
+    "ipython-pygments-lexers@1.2.0",
+    "ipython@9.19.1",
+    "jedi@0.20.2",
+    "markupsafe@3.0.4",
+    "matplotlib-inline@0.2.2",
+    "nodeenv@1.12.0",
+    "packaging@26.4",
+    "parso@0.8.8",
+    "pexpect@4.9.0",
+    "pluggy@1.7.0",
+    "prompt-toolkit@3.0.53",
+    "psutil@7.2.2",
+    "ptyprocess@0.7.0",
+    "pure-eval@0.2.4",
+    "pygments@2.21.1",
+    "pyright@1.1.414",
+    "pytest-httpserver@1.2.1",
+    "pytest@9.2.0",
+    "respx@0.23.1",
+    "stack-data@0.6.3",
+    "traitlets@5.16.1",
     "wcwidth@0.9.6",
     "werkzeug@3.1.9"
    ]
@@ -6802,6 +7566,32 @@
     "watchfiles@1.3.0",
     "webcolors@25.10.0",
     "zope-interface@8.7"
+   ],
+   "development": [
+    "ast-serialize@0.13.1",
+    "click@8.5.1",
+    "colorama@0.4.6",
+    "ghp-import@2.1.0",
+    "hypothesis@6.178.0",
+    "iniconfig@2.3.1",
+    "jinja2@3.1.6",
+    "librt@0.17.0",
+    "markdown@3.11.4",
+    "markupsafe@3.0.4",
+    "mergedeep@1.3.4",
+    "mkdocs-get-deps@0.2.2",
+    "mkdocs@1.6.1",
+    "mypy-extensions@1.2.0",
+    "mypy@2.5.0",
+    "pathspec@1.1.1",
+    "platformdirs@4.16.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "pyyaml-env-tag@1.1",
+    "pyyaml@6.0.5",
+    "sortedcontainers@2.4.0",
+    "types-jsonschema@4.26.0.20261224",
+    "watchdog@7.1.1"
    ]
   },
   {
@@ -7131,6 +7921,35 @@
     "typing-extensions@4.16.0",
     "typing-inspection@0.4.5",
     "urllib3@2.8.1"
+   ],
+   "development": [
+    "alabaster@1.0.0",
+    "babel@2.19.0",
+    "certifi@2026.11.20",
+    "charset-normalizer@3.5.3",
+    "docutils@0.22.4",
+    "execnet@2.1.2",
+    "idna@3.22",
+    "imagesize@2.0.1",
+    "iniconfig@2.3.1",
+    "jinja2@3.1.6",
+    "markupsafe@3.0.4",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "psutil@7.2.2",
+    "pytest-xdist@3.9.0",
+    "pytest@9.2.0",
+    "requests@2.34.2",
+    "roman-numerals@4.1.0",
+    "snowballstemmer@3.2.1",
+    "sphinx@9.0.4",
+    "sphinxcontrib-applehelp@2.0.0",
+    "sphinxcontrib-devhelp@2.0.0",
+    "sphinxcontrib-htmlhelp@2.1.0",
+    "sphinxcontrib-jsmath@2.0.0",
+    "sphinxcontrib-qthelp@2.0.0",
+    "sphinxcontrib-serializinghtml@2.0.0",
+    "urllib3@2.8.1"
    ]
   },
   {
@@ -7413,6 +8232,20 @@
     "uvloop@0.24.0",
     "watchfiles@1.3.0",
     "websockets@17.4"
+   ],
+   "development": [
+    "certifi@2026.11.20",
+    "colorama@0.4.6",
+    "fakeredis@2.42.0",
+    "httpcore@1.0.9",
+    "httpx@0.29.0",
+    "iniconfig@2.3.1",
+    "lupa@2.9",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0",
+    "ruff@0.17.8"
    ]
   },
   {
@@ -7627,6 +8460,9 @@
     "zipp@4.1.2",
     "zope-event@6.2",
     "zope-interface@8.7"
+   ],
+   "development": [
+    "pygments@2.21.1"
    ]
   },
   {
@@ -7826,6 +8662,11 @@
     "urllib3@2.8.1",
     "wrapt@1.17.3",
     "zipp@4.1.2"
+   ],
+   "development": [
+    "types-pyyaml@6.0.12.20261223",
+    "types-requests@2.32.4.20260324",
+    "urllib3@2.8.1"
    ]
   },
   {
@@ -7993,6 +8834,14 @@
     "tzdata@2026.6",
     "urllib3@1.26.20",
     "uvloop@0.24.0"
+   ],
+   "development": [
+    "colorama@0.4.6",
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0"
    ]
   },
   {
@@ -8255,6 +9104,15 @@
     "uvloop@0.24.0",
     "watchfiles@1.3.0",
     "websockets@17.4"
+   ],
+   "development": [
+    "colorama@0.4.6",
+    "coverage@7.18.0",
+    "iniconfig@2.3.1",
+    "packaging@26.4",
+    "pluggy@1.7.0",
+    "pygments@2.21.1",
+    "pytest@9.2.0"
    ]
   },
   {
@@ -8556,7 +9414,8 @@
    "truth": [
     "colorama@0.4.6",
     "six@1.17.0"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "heavy-dev-group/uv.lock",
@@ -8966,6 +9825,69 @@
     "typing-extensions@4.16.0",
     "urllib3@2.8.1",
     "virtualenv@21.19.0"
+   ],
+   "development": [
+    "accessible-pygments@0.0.5",
+    "alabaster@1.0.0",
+    "ast-serialize@0.13.1",
+    "babel@2.19.0",
+    "beautifulsoup4@4.15.0",
+    "cachetools@8.0.5",
+    "certifi@2026.11.20",
+    "cfgv@3.5.0",
+    "charset-normalizer@3.5.3",
+    "coverage@7.18.0",
+    "distlib@0.4.5",
+    "docutils@0.21.2",
+    "execnet@2.1.2",
+    "filelock@4.7.0",
+    "furo@2025.12.19",
+    "hypothesis@6.178.0",
+    "identify@2.6.20",
+    "idna@3.22",
+    "imagesize@2.0.1",
+    "iniconfig@2.3.1",
+    "jinja2@3.1.6",
+    "librt@0.17.0",
+    "markdown-it-py@4.4.0",
+    "markupsafe@3.0.4",
+    "mdit-py-plugins@0.8.0",
+    "mdurl@0.1.2",
+    "mypy-extensions@1.2.0",
+    "mypy@2.5.0",
+    "myst-parser@5.2.1",
+    "nodeenv@1.12.0",
+    "packaging@26.4",
+    "pathspec@1.1.1",
+    "platformdirs@4.16.0",
+    "pluggy@1.7.0",
+    "pre-commit@4.7.0",
+    "pygments@2.21.1",
+    "pyproject-api@1.14.2",
+    "pytest-cov@7.1.0",
+    "pytest-xdist@3.9.0",
+    "pytest@9.2.0",
+    "python-discovery@1.9.16",
+    "pyyaml@6.0.5",
+    "requests@2.34.2",
+    "roman-numerals-py@4.1.0",
+    "roman-numerals@4.1.0",
+    "snowballstemmer@3.2.1",
+    "sortedcontainers@2.4.0",
+    "soupsieve@2.10",
+    "sphinx-basic-ng@1.0.0b2",
+    "sphinx@8.2.3",
+    "sphinxcontrib-applehelp@2.0.0",
+    "sphinxcontrib-devhelp@2.0.0",
+    "sphinxcontrib-htmlhelp@2.1.0",
+    "sphinxcontrib-jsmath@2.0.0",
+    "sphinxcontrib-qthelp@2.0.0",
+    "sphinxcontrib-serializinghtml@2.0.0",
+    "tomli-w@1.2.0",
+    "tox@4.71.1",
+    "typing-extensions@4.16.0",
+    "urllib3@2.8.1",
+    "virtualenv@21.19.0"
    ]
   },
   {
@@ -9037,6 +9959,10 @@
     "uuid@11.1.1",
     "uuid@9.0.1",
     "zod@3.25.76"
+   ],
+   "development": [
+    "@types/luxon@3.7.6",
+    "typescript@5.6.3"
    ]
   },
   {
@@ -9132,6 +10058,58 @@
     "tapable@2.3.6",
     "tslib@2.9.1",
     "uc.micro@2.1.0"
+   ],
+   "development": [
+    "@alloc/quick-lru@5.3.0",
+    "@emnapi/core@1.11.3",
+    "@emnapi/runtime@1.11.3",
+    "@emnapi/wasi-threads@1.2.3",
+    "@jridgewell/gen-mapping@0.3.13",
+    "@jridgewell/remapping@2.3.5",
+    "@jridgewell/resolve-uri@3.1.3",
+    "@jridgewell/sourcemap-codec@1.6.0",
+    "@jridgewell/trace-mapping@0.3.31",
+    "@napi-rs/wasm-runtime@1.3.1",
+    "@tailwindcss/node@4.3.5",
+    "@tailwindcss/oxide-android-arm64@4.3.5",
+    "@tailwindcss/oxide-darwin-arm64@4.3.5",
+    "@tailwindcss/oxide-darwin-x64@4.3.5",
+    "@tailwindcss/oxide-freebsd-x64@4.3.5",
+    "@tailwindcss/oxide-linux-arm-gnueabihf@4.3.5",
+    "@tailwindcss/oxide-linux-arm64-gnu@4.3.5",
+    "@tailwindcss/oxide-linux-arm64-musl@4.3.5",
+    "@tailwindcss/oxide-linux-x64-gnu@4.3.5",
+    "@tailwindcss/oxide-linux-x64-musl@4.3.5",
+    "@tailwindcss/oxide-wasm32-wasi@4.3.5",
+    "@tailwindcss/oxide-win32-arm64-msvc@4.3.5",
+    "@tailwindcss/oxide-win32-x64-msvc@4.3.5",
+    "@tailwindcss/oxide@4.3.5",
+    "@tailwindcss/postcss@4.3.5",
+    "@tybys/wasm-util@0.10.5",
+    "@tybys/wasm-util@0.11.3",
+    "detect-libc@2.1.2",
+    "enhanced-resolve@5.27.3",
+    "graceful-fs@4.2.12",
+    "jiti@2.7.0",
+    "lightningcss-android-arm64@1.33.0",
+    "lightningcss-darwin-arm64@1.33.0",
+    "lightningcss-darwin-x64@1.33.0",
+    "lightningcss-freebsd-x64@1.33.0",
+    "lightningcss-linux-arm-gnueabihf@1.33.0",
+    "lightningcss-linux-arm64-gnu@1.33.0",
+    "lightningcss-linux-arm64-musl@1.33.0",
+    "lightningcss-linux-x64-gnu@1.33.0",
+    "lightningcss-linux-x64-musl@1.33.0",
+    "lightningcss-win32-arm64-msvc@1.33.0",
+    "lightningcss-win32-x64-msvc@1.33.0",
+    "lightningcss@1.33.0",
+    "magic-string@1.5.3",
+    "nanoid@3.3.20",
+    "postcss@8.5.35",
+    "source-map-js@1.3.0",
+    "tailwindcss@4.3.5",
+    "tapable@2.3.6",
+    "tslib@2.9.1"
    ]
   },
   {
@@ -9232,6 +10210,29 @@
     "undici-types@6.21.0",
     "vary@1.1.2",
     "ylru@1.4.0"
+   ],
+   "development": [
+    "@ioredis/as-callback@3.0.0",
+    "@ioredis/commands@1.11.0",
+    "@types/ioredis-mock@8.2.9",
+    "@types/node@20.19.43",
+    "cluster-key-slot@1.1.2",
+    "denque@2.1.0",
+    "fengari-interop@0.1.4",
+    "fengari@0.1.5",
+    "ioredis-mock@8.13.1",
+    "ioredis@5.4.1",
+    "lodash.defaults@4.2.0",
+    "lodash.isarguments@3.1.0",
+    "readline-sync@1.4.10",
+    "redis-errors@1.2.0",
+    "redis-parser@3.0.0",
+    "semver@7.8.6",
+    "sprintf-js@1.1.3",
+    "standard-as-callback@2.1.0",
+    "tmp@0.2.7",
+    "typescript@5.6.3",
+    "undici-types@6.21.0"
    ]
   },
   {
@@ -9394,6 +10395,11 @@
     "y18n@5.0.8",
     "yargs-parser@21.1.1",
     "yargs@17.7.3"
+   ],
+   "development": [
+    "@types/yargs-parser@21.0.3",
+    "@types/yargs@17.0.35",
+    "typescript@5.9.3"
    ]
   },
   {
@@ -9497,6 +10503,29 @@
     "uri-js@4.4.1",
     "validator@13.15.35",
     "zod@3.25.76"
+   ],
+   "development": [
+    "@babel/code-frame@7.29.20",
+    "@babel/helper-validator-identifier@7.29.20",
+    "@babel/runtime@7.29.20",
+    "@testing-library/dom@10.4.2",
+    "@testing-library/react@16.3.3",
+    "@types/aria-query@5.0.4",
+    "@types/prop-types@15.7.15",
+    "@types/react@18.3.33",
+    "ansi-regex@5.0.1",
+    "ansi-styles@5.2.0",
+    "aria-query@5.3.0",
+    "csstype@3.2.4",
+    "dequal@2.0.3",
+    "dom-accessibility-api@0.5.16",
+    "lz-string@1.5.0",
+    "picocolors@1.1.1",
+    "pretty-format@27.5.1",
+    "react-dom@18.3.1",
+    "react-is@18.3.1",
+    "scheduler@0.23.2",
+    "typescript@5.9.3"
    ]
   },
   {
@@ -9579,6 +10608,47 @@
     "scheduler@0.23.2",
     "supercluster@8.0.1",
     "tslib@2.9.1"
+   ],
+   "development": [
+    "@esbuild/aix-ppc64@0.21.5",
+    "@esbuild/android-arm64@0.21.5",
+    "@esbuild/android-arm@0.21.5",
+    "@esbuild/android-x64@0.21.5",
+    "@esbuild/darwin-arm64@0.21.5",
+    "@esbuild/darwin-x64@0.21.5",
+    "@esbuild/freebsd-arm64@0.21.5",
+    "@esbuild/freebsd-x64@0.21.5",
+    "@esbuild/linux-arm64@0.21.5",
+    "@esbuild/linux-arm@0.21.5",
+    "@esbuild/linux-ia32@0.21.5",
+    "@esbuild/linux-loong64@0.21.5",
+    "@esbuild/linux-mips64el@0.21.5",
+    "@esbuild/linux-ppc64@0.21.5",
+    "@esbuild/linux-riscv64@0.21.5",
+    "@esbuild/linux-s390x@0.21.5",
+    "@esbuild/linux-x64@0.21.5",
+    "@esbuild/netbsd-x64@0.21.5",
+    "@esbuild/openbsd-x64@0.21.5",
+    "@esbuild/sunos-x64@0.21.5",
+    "@esbuild/win32-arm64@0.21.5",
+    "@esbuild/win32-ia32@0.21.5",
+    "@esbuild/win32-x64@0.21.5",
+    "@types/leaflet@1.9.23",
+    "@types/supercluster@7.1.3",
+    "detect-libc@2.1.2",
+    "esbuild@0.21.5",
+    "lightningcss-android-arm64@1.33.0",
+    "lightningcss-darwin-arm64@1.33.0",
+    "lightningcss-darwin-x64@1.33.0",
+    "lightningcss-freebsd-x64@1.33.0",
+    "lightningcss-linux-arm-gnueabihf@1.33.0",
+    "lightningcss-linux-arm64-gnu@1.33.0",
+    "lightningcss-linux-arm64-musl@1.33.0",
+    "lightningcss-linux-x64-gnu@1.33.0",
+    "lightningcss-linux-x64-musl@1.33.0",
+    "lightningcss-win32-arm64-msvc@1.33.0",
+    "lightningcss-win32-x64-msvc@1.33.0",
+    "lightningcss@1.33.0"
    ]
   },
   {
@@ -9645,6 +10715,21 @@
     "string-width@4.2.3",
     "strip-ansi@6.0.1",
     "tmp@0.0.33",
+    "typescript@5.7.1-rc",
+    "undici-types@8.9.0"
+   ],
+   "development": [
+    "@biomejs/biome@1.9.4",
+    "@biomejs/cli-darwin-arm64@1.9.4",
+    "@biomejs/cli-darwin-x64@1.9.4",
+    "@biomejs/cli-linux-arm64-musl@1.9.4",
+    "@biomejs/cli-linux-arm64@1.9.4",
+    "@biomejs/cli-linux-x64-musl@1.9.4",
+    "@biomejs/cli-linux-x64@1.9.4",
+    "@biomejs/cli-win32-arm64@1.9.4",
+    "@biomejs/cli-win32-x64@1.9.4",
+    "@types/cli-progress@3.11.6",
+    "@types/node@26.6.12",
     "typescript@5.7.1-rc",
     "undici-types@8.9.0"
    ]
@@ -9757,6 +10842,12 @@
     "use-sync-external-store@1.7.0",
     "ws@8.23.4",
     "zustand@4.5.7"
+   ],
+   "development": [
+    "@types/semver@7.8.0",
+    "prettier@3.3.3",
+    "typescript@5.4.5",
+    "typescript@5.9.3"
    ]
   },
   {
@@ -9884,6 +10975,13 @@
     "undici-types@6.21.0",
     "wrap-ansi-cjs@7.0.0",
     "wrap-ansi@8.1.0"
+   ],
+   "development": [
+    "@types/node@20.19.43",
+    "ms@2.1.3",
+    "typescript@4.9.5",
+    "typescript@5.4.5",
+    "undici-types@6.21.0"
    ]
   },
   {
@@ -9963,6 +11061,9 @@
     "uuid@8.3.2",
     "uuid@9.0.1",
     "wrappy@1.0.2"
+   ],
+   "development": [
+    "typescript@5.9.3"
    ]
   },
   {
@@ -10030,6 +11131,18 @@
     "string_decoder@1.4.0",
     "through@2.3.8",
     "type@2.7.3"
+   ],
+   "development": [
+    "@babel/helper-string-parser@7.29.20",
+    "@babel/helper-validator-identifier@7.29.20",
+    "@babel/parser@7.29.21",
+    "@babel/types@7.29.20",
+    "@types/babel__core@7.20.5",
+    "@types/babel__generator@7.27.1",
+    "@types/babel__template@7.4.4",
+    "@types/babel__traverse@7.28.0",
+    "@types/lodash.debounce@4.0.9",
+    "@types/lodash@4.17.28"
    ]
   },
   {
@@ -10099,6 +11212,10 @@
     "typescript@5.0.0-beta",
     "webidl-conversions@4.0.2",
     "whatwg-url@7.1.0"
+   ],
+   "development": [
+    "tailwindcss@4.0.0-beta.1",
+    "typescript@5.0.0-beta"
    ]
   },
   {
@@ -10214,7 +11331,8 @@
     "type-is@1.6.18",
     "unpipe@1.0.0",
     "wrappy@1.0.2"
-   ]
+   ],
+   "development": []
   },
   {
    "id": "local-folder-deps/bun.lock",
@@ -10263,6 +11381,10 @@
     "string-width@4.2.3",
     "strip-ansi@6.0.1",
     "wrap-ansi@7.0.0"
+   ],
+   "development": [
+    "is-number@6.0.0",
+    "is-odd@3.0.1"
    ]
   },
   {
@@ -10297,6 +11419,16 @@
     "typescript@5.9.3",
     "use-sync-external-store@1.7.0",
     "zod@3.25.76",
+    "zustand@4.5.7"
+   ],
+   "development": [
+    "@types/prop-types@15.7.15",
+    "@types/react-dom@18.3.7",
+    "@types/react@18.3.33",
+    "csstype@3.2.4",
+    "react-hook-form@7.94.0",
+    "typescript@5.9.3",
+    "use-sync-external-store@1.7.0",
     "zustand@4.5.7"
    ]
   },
@@ -10459,6 +11591,9 @@
     "fsevents@2.3.3",
     "picomatch@4.0.7",
     "tslib@2.9.1"
+   ],
+   "development": [
+    "picomatch@4.0.7"
    ]
   }
  ]

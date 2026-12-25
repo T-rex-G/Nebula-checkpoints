@@ -1,9 +1,9 @@
 {
   "version": "3.1.0",
-  "ruleset": "3e0ba8827447fb3dfbe0738390646221461558b9c435247c4077e3fcf8341b04",
-  "patchSha256": "0f37a3e6c2c36a89e1a6a6276d1a5772afe4a187e2da9b26f5b59a88a61f9164",
+  "ruleset": "909050790f0f063c7c8a44386624d58b7ce11e5c7362d388d40685661051bec8",
+  "patchSha256": "70ba304dd7c00812db147a9ce3ddb88a492785206e082abb6fe0712ddd4a7f0f",
   "base": {
-    "commit": "e9c1910480b4e0b09e2f2a3bc3b21a3d60c934d5",
+    "commit": "9f541457bc8bb71ff2caffd3b6933a38beef2f2c",
     "version": "3.0.0",
     "ruleset": "fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4"
   }

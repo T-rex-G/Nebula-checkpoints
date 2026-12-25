@@ -1,7 +1,7 @@
 {
  "about": {
-  "what": "Lockfiles made by hand, whole and broken. 63 were made after the readers of the first run were committed. The others were added on 25 December 2026 from what a review found (docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md, section 4), and the readers were changed for them.",
-  "truth": "What another parser finds in the file, or null where that refuses it: tomllib of Python for the three in TOML, and for Bun's both its JSON reader and its own reader of lockfiles (Bun 1.5.0). `lacks`: the file names a package of a registry without a version, or with one that is no text."
+  "what": "Lockfiles made by hand, whole and broken. 63 were made after the readers of the first run were committed. 31 were added on 25 December 2026 from what a first review found (docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md, section 4) and 11 from what two more found (section 7), and the readers were changed for them.",
+  "truth": "What another parser finds in the file, or null where that refuses it: tomllib of Python for the three in TOML, and for Bun's both its JSON reader and its own reader of lockfiles (Bun 1.5.0). `lacks`: the file names a package of a registry without a version, or with one that is no text, or it lacks a package that another needs, for which uv refuses it, or that a group of the manifest asks for, for which uv says that it is out of date."
  },
  "files": [
   {
@@ -669,6 +669,93 @@
    "what": "no package at all",
    "truth": null,
    "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \n\n    \n  }\n}\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a package that the project needs is not in it",
+   "truth": [
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a package that an extra needs is not in it",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[package.optional-dependencies]\nmore = [\n    { name = \"outcome\" },\n]\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "one of two versions that the project needs is not in it",
+   "truth": [
+    "idna@3.10",
+    "sniffio@1.3.1"
+   ],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\", version = \"3.9\", source = { registry = \"https://pypi.org/simple\" }, marker = \"python_full_version < '3.12'\" },\n    { name = \"idna\", version = \"3.10\", source = { registry = \"https://pypi.org/simple\" }, marker = \"python_full_version >= '3.12'\" },\n]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.example/idna-3.10-py3-none-any.whl\", hash = \"sha256:00\", size = 70442 },\n]\n\n[[package]]\nname = \"sniffio\"\nversion = \"1.3.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
+  },
+  {
+   "format": "uv.lock",
+   "what": "a package that a group of the manifest asks for is not in it",
+   "truth": [],
+   "lacks": true,
+   "text": "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[manifest]\n\n[manifest.dependency-groups]\ndev = [{ name = \"idna\" }]\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a package that another needs is not in it",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-00==\"],\n\n    \"debug\": [\"debug@4.3.4\", \"\", { \"dependencies\": { \"inherits\": \"2.0.4\" } }, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a package that another needs is there for a third alone",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-00==\"],\n\n    \"debug\": [\"debug@4.3.4\", \"\", { \"dependencies\": { \"inherits\": \"2.0.4\" } }, \"sha512-00==\"],\n\n    \"other\": [\"other@1.0.0\", \"\", {}, \"sha512-00==\"],\n\n    \"other/inherits\": [\"inherits@2.0.4\", \"\", {}, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a package that another needs, below it",
+   "truth": [
+    "debug@4.3.4",
+    "ms@2.1.2",
+    "ms@2.1.3"
+   ],
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-00==\"],\n\n    \"debug\": [\"debug@4.3.4\", \"\", { \"dependencies\": { \"ms\": \"2.1.2\" } }, \"sha512-00==\"],\n\n    \"debug/ms\": [\"ms@2.1.2\", \"\", {}, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "an optional peer and an optional package that are not in it",
+   "truth": [
+    "debug@4.3.4",
+    "ms@2.1.3"
+   ],
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-00==\"],\n\n    \"debug\": [\"debug@4.3.4\", \"\", { \"dependencies\": { \"ms\": \"2.1.2\" }, \"optionalDependencies\": { \"fsevents\": \"*\" }, \"peerDependencies\": { \"supports-color\": \"*\" }, \"optionalPeers\": [\"supports-color\"] }, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a word for a version",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@latest\", \"\", {}, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "a range for a version",
+   "truth": null,
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@^2.1.3\", \"\", {}, \"sha512-00==\"],\n  }\n}\n"
+  },
+  {
+   "format": "bun.lock",
+   "what": "an archive beside the manifest, with the longer of its endings",
+   "truth": [
+    "ms@2.1.3"
+   ],
+   "text": "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\",\n      },\n    },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-00==\"],\n\n    \"a\": [\"a@a-1.0.0.tar.gz\", {}, \"sha512-00==\"],\n  }\n}\n"
   }
  ]
 }

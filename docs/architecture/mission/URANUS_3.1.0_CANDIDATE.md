@@ -1,6 +1,7 @@
 # Uranus 3.1.0 candidate: lockfiles that had no reader
 
-Status: **changed after a second review, and not decided** (sections 7 and 8). The release stays on 3.0.0
+Status: **measured, and not proposed as it is.** On the set that decides, the readers of `pylock.toml` and `bun.lock` hold. Those of `uv.lock`
+and `pdm.lock` find every package and do not hold, for what they call development's (section 8). The release stays on 3.0.0
 (`fe842418…`), and nothing here activates anything. Section 1 was written on 24 December 2026, before the first held-out
 run, and is not changed since: what was found, and what was decided before each later run, is added below it, a run that did not hold included.
 
@@ -204,11 +205,44 @@ The bars are those of sections 1 and 4, and these are added or made exact:
 
 ## 8. The fourth blind run
 
-Not made yet.
+25 December 2026, 08:55 UTC. The readers were committed at 08:49 (`c6e8896e`), before any of the projects was locked, and are the
+ones in the patch. PDM could not lock one project, pip could not lock another, and four are for uv alone. Two sorters who knew
+nothing of the readers said of each group and extra whether it is development's. They agreed on every one.
+
+| Format | Files, of projects | 3.0.0 names, from the manifests | The candidate finds | Right of what it lists | Said to be whole | Called development's and is not | Held to |
+|---|---|---|---|---|---|---|---|
+| `uv.lock` | 16 of 16 | 5 of 504 | 504 of 504 | 504 of 504 | 16 of 16 | **21** | **does not hold** |
+| `pylock.toml` | 27 of 16 | 7 of 847 | 847 of 847 | 847 of 847 | 27 of 27 | says nothing of it | holds |
+| `pdm.lock` | 11 of 11 | 4 of 362 | 362 of 362 | 362 of 362 | 11 of 11 | **21** | **does not hold** |
+| `bun.lock` | 16 of 16 | 52 of 552 | 552 of 552 | 552 of 552 | 16 of 16 | 0 | holds |
+
+*Why uv's and PDM's do not hold.* In two of the projects the documentation is the product: a handbook that is published, and a guide to a
+house style. What builds it stands in groups named `docs` and `api-docs`, and the readers take such a name for development's. So 17
+packages of the one and 4 of the other would weigh less than they should. It is the rule by which 3.0.0 takes a manifest's groups, and in a lockfile it
+reaches everything that those bring in. The lockfile does not say what a project is for. A name cannot either.
+
+**So the readers of `uv.lock` and `pdm.lock` are not proposed,** though they find every package. No fifth set is made for this
+version, as section 7 says.
+
+*Of what is development's* the readers tell 154 of 205 for uv, 114 of 160 for PDM and 274 of 309 for Bun. What they do not tell weighs as what the project needs.
+*Of all that a scan lists,* by whatever source, 95 to 99 of 100 are what is installed; the rest are what only a manifest or a list of requirements declares.
+
+*How sure this is.* With no miss in 16 projects, up to 17 of 100 such projects could still hold one; in 11, 24. The authors, the sorters and the
+reviewers were model agents and not people, and the projects are made up.
 
 ## 9. The rest of what it is held to
 
-Not measured yet for this version.
+[proof: `node scripts/uranus-lock-candidate.js compare <juice-shop at 266448a> --write`, exit 1 for the two failures of section 8, and
+nothing else that does not hold.] Every figure is in `docs/qualification/uranus-3.1.0-candidate-results.json`. All of this holds.
+
+| | |
+|---|---|
+| Hand-made files | 105, of which another parser refuses 60, and 10 lack a version or a package that is needed. All are read as that parser reads them. A scan says of those 70 that the inventory is not whole, alone, beside a manifest with versions or without, and beside another lockfile, and of none of the others. 42 of the 105 were made from what the reviews found |
+| The largest lockfile, 512 KiB, 3,436 to 6,423 packages | Read in 65 to 81 ms (250 allowed), 38 to 41 MiB more than 3.0.0 (64 allowed), analysed in at most 136 ms where 3.0.0 takes 33: each the slowest of five runs, or the most of three |
+| 50 hostile texts of that size | The slowest is read in 109 ms (1,000 allowed); the most memory is 60 MiB more, which is close to what is allowed; the longest analysis is 136 ms |
+| Findings of the code | Unchanged: 337 internal programs, 12 paired published ones, Juice Shop (139 findings), this repository (29) |
+| The kinds that 3.0.0 reads | 5,000 small trees by chance: both engines say the same of every dependency |
+| Damaged lockfiles | 14,000 of the 40,000 of section 6 again: no difference from Python's `tomllib`. Not in the repository |
 
 ## 10. What it does not read, and what comes next
 
@@ -217,9 +251,9 @@ Not measured yet for this version.
 - **Not told:** a package that PDM's lockfile or a `pylock.toml` lacks and another needs. Neither says of a name that it does not hold whether it is
   left out on purpose, for another system. For uv's and Bun's the scan says so.
 - **Left out by design:** packages from git, an address or a path. An advisory names versions of a registry's packages.
-- **Development.** By a word of a group's or an extra's name, since no lockfile says it otherwise: one called `bench` or `load` weighs as
-  what the project needs, which says too much of it rather than too little. PDM's file does not tell an extra from a group. `pylock.toml` says nothing of either, so
-  all of it weighs as what the project needs.
+- **Development, in uv's and PDM's.** It goes by a word of a group's or an extra's name, and section 8 shows where that fails. What has to
+  be decided for a next version is which names say it safely, or whether none does and all of it weighs as what the project needs, as with
+  `pylock.toml`. Then a new set decides, for those two alone.
 - **The next blind spots to measure, in 3.0.0 as here,** since no finding of the other formats may change in this candidate. A package of npm
   that a manifest names for development and the project also needs through another is called development's, so a finding for it weighs less than it
   should. And the forms of lockfiles in section 7 that its readers do not know: npm's, Yarn's, pnpm's, Pipenv's. The scan
@@ -232,5 +266,11 @@ Not measured yet for this version.
 
 ## 11. The owner's decision
 
-None is needed now. The release stays on 3.0.0, and the scan's own word about a lockfile that does not give all (sections 4 and 7)
-comes with it.
+None is asked for now. The release stays on 3.0.0, and the scan's own word about a lockfile that does not give all (sections 4 and 7)
+comes with it. **This candidate is not proposed for adoption:** two of its four readers do not hold, and an engine is adopted by one digest, whole.
+Two ways lead on from it, and either ends in a digest of its own to approve:
+
+- the readers of `pylock.toml` and `bun.lock` alone, which hold as they are;
+- all four, once uv's and PDM's have held on a new set.
+
+3.0.1 is another patch of 3.0.0. Taking both makes one more engine, with a measure of its own.

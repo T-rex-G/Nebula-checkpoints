@@ -1,14 +1,14 @@
 {
   "engines": {
     "pinned": {
-      "commit": "e9c1910480b4e0b09e2f2a3bc3b21a3d60c934d5",
+      "commit": "9f541457bc8bb71ff2caffd3b6933a38beef2f2c",
       "version": "3.0.0",
       "ruleset": "fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4"
     },
     "candidate": {
       "version": "3.1.0",
-      "ruleset": "3e0ba8827447fb3dfbe0738390646221461558b9c435247c4077e3fcf8341b04",
-      "patchSha256": "0f37a3e6c2c36a89e1a6a6276d1a5772afe4a187e2da9b26f5b59a88a61f9164"
+      "ruleset": "909050790f0f063c7c8a44386624d58b7ce11e5c7362d388d40685661051bec8",
+      "patchSha256": "70ba304dd7c00812db147a9ce3ddb88a492785206e082abb6fe0712ddd4a7f0f"
     }
   },
   "node": "v26.15.1",
@@ -35,8 +35,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 125,
-          "calledDevelopment": 0,
+          "named": 22,
+          "precisionOfAll": 0.176,
+          "development": {
+            "files": 16,
+            "truth": 215,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -48,15 +56,23 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 3,
-          "calledDevelopment": 0,
+          "named": 571,
+          "precisionOfAll": 0.9948,
+          "development": {
+            "files": 16,
+            "truth": 215,
+            "told": 153,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       },
       {
         "format": "uv.lock",
         "set": 3,
-        "decides": true,
+        "decides": false,
         "pinned": {
           "truth": 576,
           "found": 0,
@@ -66,8 +82,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 155,
-          "calledDevelopment": 0,
+          "named": 13,
+          "precisionOfAll": 0.0839,
+          "development": {
+            "files": 16,
+            "truth": 222,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -79,8 +103,63 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 1,
-          "calledDevelopment": 0,
+          "named": 576,
+          "precisionOfAll": 0.9983,
+          "development": {
+            "files": 16,
+            "truth": 222,
+            "told": 192,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "uv.lock",
+        "set": 4,
+        "decides": true,
+        "pinned": {
+          "truth": 504,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 160,
+          "named": 5,
+          "precisionOfAll": 0.0313,
+          "development": {
+            "files": 16,
+            "truth": 205,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 504,
+          "found": 504,
+          "listed": 504,
+          "right": 504,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 23,
+          "named": 504,
+          "precisionOfAll": 0.9564,
+          "development": {
+            "files": 16,
+            "truth": 205,
+            "told": 154,
+            "wrong": 21
+          },
+          "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       },
@@ -97,8 +176,11 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 125,
-          "calledDevelopment": 0,
+          "named": 22,
+          "precisionOfAll": 0.176,
+          "development": null,
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -110,15 +192,18 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 3,
-          "calledDevelopment": 0,
+          "named": 571,
+          "precisionOfAll": 0.9948,
+          "development": null,
           "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       },
       {
         "format": "pylock.toml",
         "set": 3,
-        "decides": true,
+        "decides": false,
         "pinned": {
           "truth": 1011,
           "found": 0,
@@ -128,8 +213,11 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 273,
-          "calledDevelopment": 0,
-          "projects": 28,
+          "named": 21,
+          "precisionOfAll": 0.0769,
+          "development": null,
+          "projects": 16,
+          "files": 28,
           "saidWhole": 0
         },
         "candidate": {
@@ -141,9 +229,49 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 6,
-          "calledDevelopment": 0,
-          "projects": 28,
+          "named": 1011,
+          "precisionOfAll": 0.9941,
+          "development": null,
+          "projects": 16,
+          "files": 28,
           "saidWhole": 28
+        }
+      },
+      {
+        "format": "pylock.toml",
+        "set": 4,
+        "decides": true,
+        "pinned": {
+          "truth": 847,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 266,
+          "named": 7,
+          "precisionOfAll": 0.0263,
+          "development": null,
+          "projects": 16,
+          "files": 27,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 847,
+          "found": 847,
+          "listed": 847,
+          "right": 847,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 42,
+          "named": 847,
+          "precisionOfAll": 0.9528,
+          "development": null,
+          "projects": 16,
+          "files": 27,
+          "saidWhole": 27
         }
       },
       {
@@ -159,8 +287,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 113,
-          "calledDevelopment": 0,
+          "named": 22,
+          "precisionOfAll": 0.1947,
+          "development": {
+            "files": 13,
+            "truth": 200,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 13,
+          "files": 13,
           "saidWhole": 0
         },
         "candidate": {
@@ -172,15 +308,23 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 1,
-          "calledDevelopment": 0,
+          "named": 523,
+          "precisionOfAll": 0.9981,
+          "development": {
+            "files": 13,
+            "truth": 200,
+            "told": 138,
+            "wrong": 0
+          },
           "projects": 13,
+          "files": 13,
           "saidWhole": 13
         }
       },
       {
         "format": "pdm.lock",
         "set": 3,
-        "decides": true,
+        "decides": false,
         "pinned": {
           "truth": 470,
           "found": 0,
@@ -190,8 +334,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 118,
-          "calledDevelopment": 0,
+          "named": 11,
+          "precisionOfAll": 0.0932,
+          "development": {
+            "files": 12,
+            "truth": 193,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 12,
+          "files": 12,
           "saidWhole": 0
         },
         "candidate": {
@@ -203,9 +355,64 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 1,
-          "calledDevelopment": 0,
+          "named": 470,
+          "precisionOfAll": 0.9979,
+          "development": {
+            "files": 12,
+            "truth": 193,
+            "told": 170,
+            "wrong": 0
+          },
           "projects": 12,
+          "files": 12,
           "saidWhole": 12
+        }
+      },
+      {
+        "format": "pdm.lock",
+        "set": 4,
+        "decides": true,
+        "pinned": {
+          "truth": 362,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 112,
+          "named": 4,
+          "precisionOfAll": 0.0357,
+          "development": {
+            "files": 11,
+            "truth": 160,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 11,
+          "files": 11,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 362,
+          "found": 362,
+          "listed": 362,
+          "right": 362,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 19,
+          "named": 362,
+          "precisionOfAll": 0.9501,
+          "development": {
+            "files": 11,
+            "truth": 160,
+            "told": 114,
+            "wrong": 21
+          },
+          "projects": 11,
+          "files": 11,
+          "saidWhole": 11
         }
       },
       {
@@ -221,8 +428,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 127,
-          "calledDevelopment": 0,
+          "named": 61,
+          "precisionOfAll": 0.4803,
+          "development": {
+            "files": 16,
+            "truth": 208,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -234,8 +449,16 @@
           "precision": 0.9856,
           "f1": 0.9812,
           "declaredOnly": 2,
-          "calledDevelopment": 0,
+          "named": 549,
+          "precisionOfAll": 0.9821,
+          "development": {
+            "files": 16,
+            "truth": 208,
+            "told": 192,
+            "wrong": 2
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       },
@@ -252,8 +475,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 124,
-          "calledDevelopment": 0,
+          "named": 47,
+          "precisionOfAll": 0.379,
+          "development": {
+            "files": 16,
+            "truth": 218,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -265,15 +496,23 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 1,
-          "calledDevelopment": 0,
+          "named": 709,
+          "precisionOfAll": 0.9986,
+          "development": {
+            "files": 16,
+            "truth": 218,
+            "told": 206,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       },
       {
         "format": "bun.lock",
         "set": 3,
-        "decides": true,
+        "decides": false,
         "pinned": {
           "truth": 772,
           "found": 0,
@@ -283,8 +522,16 @@
           "precision": null,
           "f1": 0,
           "declaredOnly": 172,
-          "calledDevelopment": 0,
+          "named": 76,
+          "precisionOfAll": 0.4419,
+          "development": {
+            "files": 16,
+            "truth": 182,
+            "told": 0,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
           "saidWhole": 0
         },
         "candidate": {
@@ -296,8 +543,63 @@
           "precision": 1,
           "f1": 1,
           "declaredOnly": 5,
-          "calledDevelopment": 0,
+          "named": 772,
+          "precisionOfAll": 0.9936,
+          "development": {
+            "files": 16,
+            "truth": 182,
+            "told": 180,
+            "wrong": 0
+          },
           "projects": 16,
+          "files": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "bun.lock",
+        "set": 4,
+        "decides": true,
+        "pinned": {
+          "truth": 552,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 139,
+          "named": 52,
+          "precisionOfAll": 0.3741,
+          "development": {
+            "files": 16,
+            "truth": 309,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 552,
+          "found": 552,
+          "listed": 552,
+          "right": 552,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 5,
+          "named": 552,
+          "precisionOfAll": 0.991,
+          "development": {
+            "files": 16,
+            "truth": 309,
+            "told": 274,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
           "saidWhole": 16
         }
       }
@@ -339,7 +641,9 @@
           "@babel/parser@7.29.21",
           "@types/node@18.19.130"
         ],
-        "calledDevelopment": [],
+        "calledDevelopment": [
+          "@types/node@18.19.130"
+        ],
         "whole": true
       },
       {
@@ -354,7 +658,91 @@
         "wrong": [
           "wrap-ansi@7.0.0"
         ],
-        "calledDevelopment": [],
+        "calledDevelopment": [
+          "wrap-ansi@7.0.0"
+        ],
+        "whole": true
+      },
+      {
+        "id": "house-style-dev-only/uv.lock",
+        "format": "uv.lock",
+        "set": 4,
+        "missed": [],
+        "wrong": [],
+        "calledDevelopment": [
+          "mkdocs@1.6.1",
+          "click@8.5.1",
+          "colorama@0.4.6",
+          "ghp-import@2.1.0",
+          "jinja2@3.1.6",
+          "markdown@3.11.5",
+          "markupsafe@3.0.4",
+          "mergedeep@1.3.4",
+          "mkdocs-get-deps@0.2.2",
+          "packaging@26.4",
+          "pathspec@1.1.1",
+          "platformdirs@4.16.0",
+          "python-dateutil@4.0.0",
+          "pyyaml@6.0.5",
+          "pyyaml-env-tag@1.1",
+          "tzdata@2026.6",
+          "watchdog@7.1.1"
+        ],
+        "whole": true
+      },
+      {
+        "id": "house-style-dev-only/pdm.lock",
+        "format": "pdm.lock",
+        "set": 4,
+        "missed": [],
+        "wrong": [],
+        "calledDevelopment": [
+          "mkdocs@1.6.1",
+          "click@8.5.1",
+          "colorama@0.4.6",
+          "ghp-import@2.1.0",
+          "jinja2@3.1.6",
+          "markdown@3.11.4",
+          "markupsafe@3.0.4",
+          "mergedeep@1.3.4",
+          "mkdocs-get-deps@0.2.2",
+          "packaging@26.4",
+          "pathspec@1.1.1",
+          "platformdirs@4.16.0",
+          "python-dateutil@4.0.0",
+          "pyyaml@6.0.5",
+          "pyyaml-env-tag@1.1",
+          "tzdata@2026.6",
+          "watchdog@7.1.1"
+        ],
+        "whole": true
+      },
+      {
+        "id": "handbook-site/uv.lock",
+        "format": "uv.lock",
+        "set": 4,
+        "missed": [],
+        "wrong": [],
+        "calledDevelopment": [
+          "mkdocstrings@1.0.8",
+          "griffelib@2.5.0",
+          "mkdocs-autorefs@1.4.5",
+          "mkdocstrings-python@2.0.12"
+        ],
+        "whole": true
+      },
+      {
+        "id": "handbook-site/pdm.lock",
+        "format": "pdm.lock",
+        "set": 4,
+        "missed": [],
+        "wrong": [],
+        "calledDevelopment": [
+          "mkdocstrings@1.0.8",
+          "griffelib@2.5.0",
+          "mkdocs-autorefs@1.4.5",
+          "mkdocstrings-python@2.0.12"
+        ],
         "whole": true
       }
     ]
@@ -1017,65 +1405,148 @@
       "refused": true,
       "lacks": false,
       "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that the project needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that an extra needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one of two versions that the project needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that a group of the manifest asks for is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs is not in it",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs is there for a third alone",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs, below it",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an optional peer and an optional package that are not in it",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a word for a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a range for a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an archive beside the manifest, with the longer of its endings",
+      "refused": false,
+      "lacks": false,
+      "ok": true
     }
   ],
   "cost": [
     {
       "format": "uv.lock",
       "what": "as large as it may be",
-      "bytes": 524146,
-      "ms": 44,
-      "moreMib": 37,
-      "analysisMs": 62,
-      "analysisWasMs": 27,
+      "bytes": 524242,
+      "listed": 3436,
+      "ms": 76,
+      "moreMib": 40,
+      "analysisMs": 100,
+      "analysisWasMs": 32,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "lists in lists",
       "bytes": 524288,
-      "ms": 1,
-      "moreMib": 1,
-      "analysisMs": 1,
-      "analysisWasMs": 7,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 0,
+      "analysisMs": 2,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "tables in tables",
       "bytes": 524287,
+      "listed": 0,
       "ms": 2,
       "moreMib": 1,
       "analysisMs": 2,
-      "analysisWasMs": 18,
+      "analysisWasMs": 19,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "tables in a list",
       "bytes": 524287,
-      "ms": 14,
-      "moreMib": 34,
-      "analysisMs": 15,
-      "analysisWasMs": 10,
+      "listed": 0,
+      "ms": 44,
+      "moreMib": 38,
+      "analysisMs": 38,
+      "analysisWasMs": 11,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "headings alone",
       "bytes": 524280,
-      "ms": 30,
-      "moreMib": 42,
-      "analysisMs": 24,
-      "analysisWasMs": 23,
+      "listed": 0,
+      "ms": 102,
+      "moreMib": 43,
+      "analysisMs": 58,
+      "analysisWasMs": 26,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "a key of many parts",
       "bytes": 524288,
-      "ms": 1,
-      "moreMib": 2,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 3,
       "analysisMs": 2,
       "analysisWasMs": 24,
       "ok": true
@@ -1084,19 +1555,21 @@
       "format": "uv.lock",
       "what": "keys of as many parts as they may have",
       "bytes": 524280,
-      "ms": 16,
-      "moreMib": 36,
-      "analysisMs": 17,
-      "analysisWasMs": 14,
+      "listed": 0,
+      "ms": 27,
+      "moreMib": 38,
+      "analysisMs": 24,
+      "analysisWasMs": 15,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "a string without an end",
       "bytes": 524287,
-      "ms": 3,
-      "moreMib": -1,
-      "analysisMs": 3,
+      "listed": 0,
+      "ms": 6,
+      "moreMib": 1,
+      "analysisMs": 6,
       "analysisWasMs": 11,
       "ok": true
     },
@@ -1104,8 +1577,9 @@
       "format": "uv.lock",
       "what": "texts of many lines",
       "bytes": 524288,
-      "ms": 1,
-      "moreMib": 2,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 1,
       "analysisMs": 2,
       "analysisWasMs": 12,
       "ok": true
@@ -1114,29 +1588,43 @@
       "format": "uv.lock",
       "what": "comments alone",
       "bytes": 524288,
-      "ms": 16,
-      "moreMib": 9,
-      "analysisMs": 17,
-      "analysisWasMs": 8,
+      "listed": 0,
+      "ms": 21,
+      "moreMib": 11,
+      "analysisMs": 21,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "signs written out",
       "bytes": 524287,
-      "ms": 23,
-      "moreMib": 32,
-      "analysisMs": 25,
+      "listed": 0,
+      "ms": 32,
+      "moreMib": 34,
+      "analysisMs": 33,
       "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a long name, and many extras of it",
+      "bytes": 169232,
+      "listed": 0,
+      "ms": 34,
+      "moreMib": 28,
+      "analysisMs": 35,
+      "analysisWasMs": 5,
       "ok": true
     },
     {
       "format": "uv.lock",
       "what": "one name in many versions",
       "bytes": 524268,
-      "ms": 48,
-      "moreMib": 35,
-      "analysisMs": 51,
+      "listed": 3726,
+      "ms": 73,
+      "moreMib": 40,
+      "analysisMs": 86,
       "analysisWasMs": 30,
       "ok": true
     },
@@ -1144,49 +1632,54 @@
       "format": "uv.lock",
       "what": "one name in many versions, which needs many",
       "bytes": 524283,
-      "ms": 45,
-      "moreMib": 36,
-      "analysisMs": 56,
-      "analysisWasMs": 25,
+      "listed": 3985,
+      "ms": 71,
+      "moreMib": 38,
+      "analysisMs": 88,
+      "analysisWasMs": 28,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "as large as it may be",
-      "bytes": 524227,
-      "ms": 49,
-      "moreMib": 37,
-      "analysisMs": 98,
-      "analysisWasMs": 30,
+      "bytes": 524287,
+      "listed": 5030,
+      "ms": 73,
+      "moreMib": 41,
+      "analysisMs": 136,
+      "analysisWasMs": 33,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "lists in lists",
       "bytes": 524288,
-      "ms": 1,
-      "moreMib": 0,
-      "analysisMs": 9,
-      "analysisWasMs": 7,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 11,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "tables in tables",
       "bytes": 524287,
-      "ms": 1,
+      "listed": 0,
+      "ms": 2,
       "moreMib": 2,
-      "analysisMs": 22,
-      "analysisWasMs": 16,
+      "analysisMs": 24,
+      "analysisWasMs": 21,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "tables in a list",
       "bytes": 524287,
-      "ms": 16,
-      "moreMib": 36,
-      "analysisMs": 22,
+      "listed": 0,
+      "ms": 20,
+      "moreMib": 38,
+      "analysisMs": 31,
       "analysisWasMs": 9,
       "ok": true
     },
@@ -1194,109 +1687,131 @@
       "format": "pylock.toml",
       "what": "headings alone",
       "bytes": 524285,
-      "ms": 26,
-      "moreMib": 42,
-      "analysisMs": 71,
-      "analysisWasMs": 41,
+      "listed": 0,
+      "ms": 41,
+      "moreMib": 43,
+      "analysisMs": 90,
+      "analysisWasMs": 42,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "a key of many parts",
       "bytes": 524287,
-      "ms": 1,
+      "listed": 0,
+      "ms": 2,
       "moreMib": 1,
-      "analysisMs": 20,
-      "analysisWasMs": 23,
+      "analysisMs": 26,
+      "analysisWasMs": 24,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "keys of as many parts as they may have",
       "bytes": 524248,
-      "ms": 16,
-      "moreMib": 40,
-      "analysisMs": 32,
-      "analysisWasMs": 17,
+      "listed": 0,
+      "ms": 26,
+      "moreMib": 39,
+      "analysisMs": 43,
+      "analysisWasMs": 16,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "a string without an end",
       "bytes": 524287,
-      "ms": 3,
-      "moreMib": -1,
-      "analysisMs": 12,
-      "analysisWasMs": 10,
+      "listed": 0,
+      "ms": 6,
+      "moreMib": 1,
+      "analysisMs": 17,
+      "analysisWasMs": 11,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "texts of many lines",
       "bytes": 524288,
-      "ms": 1,
+      "listed": 0,
+      "ms": 2,
       "moreMib": 2,
-      "analysisMs": 19,
-      "analysisWasMs": 18,
+      "analysisMs": 32,
+      "analysisWasMs": 23,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "comments alone",
       "bytes": 524288,
-      "ms": 18,
+      "listed": 0,
+      "ms": 21,
       "moreMib": 9,
-      "analysisMs": 42,
-      "analysisWasMs": 30,
+      "analysisMs": 55,
+      "analysisWasMs": 33,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "signs written out",
       "bytes": 524284,
-      "ms": 21,
-      "moreMib": 32,
-      "analysisMs": 35,
-      "analysisWasMs": 9,
+      "listed": 0,
+      "ms": 31,
+      "moreMib": 33,
+      "analysisMs": 44,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a long name, and many extras of it",
+      "bytes": 169242,
+      "listed": 1,
+      "ms": 14,
+      "moreMib": 12,
+      "analysisMs": 21,
+      "analysisWasMs": 5,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "one name in many versions",
       "bytes": 524231,
-      "ms": 48,
-      "moreMib": 38,
-      "analysisMs": 78,
-      "analysisWasMs": 33,
+      "listed": 5710,
+      "ms": 69,
+      "moreMib": 40,
+      "analysisMs": 136,
+      "analysisWasMs": 29,
       "ok": true
     },
     {
       "format": "pylock.toml",
       "what": "one name in many versions, which needs many",
       "bytes": 524285,
-      "ms": 49,
-      "moreMib": 40,
-      "analysisMs": 87,
-      "analysisWasMs": 32,
+      "listed": 8634,
+      "ms": 91,
+      "moreMib": 39,
+      "analysisMs": 135,
+      "analysisWasMs": 35,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "as large as it may be",
-      "bytes": 524222,
-      "ms": 52,
-      "moreMib": 39,
-      "analysisMs": 73,
-      "analysisWasMs": 28,
+      "bytes": 524228,
+      "listed": 6423,
+      "ms": 81,
+      "moreMib": 40,
+      "analysisMs": 101,
+      "analysisWasMs": 29,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "lists in lists",
       "bytes": 524288,
-      "ms": 1,
-      "moreMib": 1,
-      "analysisMs": 1,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 2,
       "analysisWasMs": 9,
       "ok": true
     },
@@ -1304,57 +1819,74 @@
       "format": "pdm.lock",
       "what": "tables in tables",
       "bytes": 524287,
+      "listed": 0,
       "ms": 2,
-      "moreMib": 0,
-      "analysisMs": 1,
-      "analysisWasMs": 18,
+      "moreMib": 2,
+      "analysisMs": 2,
+      "analysisWasMs": 21,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "tables in a list",
       "bytes": 524286,
-      "ms": 19,
-      "moreMib": 36,
-      "analysisMs": 17,
-      "analysisWasMs": 9,
+      "listed": 0,
+      "ms": 20,
+      "moreMib": 38,
+      "analysisMs": 22,
+      "analysisWasMs": 11,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "headings alone",
       "bytes": 524279,
-      "ms": 29,
+      "listed": 0,
+      "ms": 38,
       "moreMib": 41,
-      "analysisMs": 30,
-      "analysisWasMs": 21,
+      "analysisMs": 40,
+      "analysisWasMs": 28,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "a key of many parts",
       "bytes": 524287,
-      "ms": 1,
-      "moreMib": -1,
-      "analysisMs": 1,
-      "analysisWasMs": 21,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 2,
+      "analysisWasMs": 24,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "keys of as many parts as they may have",
       "bytes": 524279,
-      "ms": 16,
-      "moreMib": 38,
-      "analysisMs": 15,
-      "analysisWasMs": 13,
+      "listed": 0,
+      "ms": 28,
+      "moreMib": 37,
+      "analysisMs": 27,
+      "analysisWasMs": 15,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "a string without an end",
       "bytes": 524287,
-      "ms": 3,
+      "listed": 0,
+      "ms": 6,
+      "moreMib": 2,
+      "analysisMs": 6,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
       "moreMib": 1,
       "analysisMs": 3,
       "analysisWasMs": 10,
@@ -1362,110 +1894,132 @@
     },
     {
       "format": "pdm.lock",
-      "what": "texts of many lines",
-      "bytes": 524288,
-      "ms": 1,
-      "moreMib": 0,
-      "analysisMs": 2,
-      "analysisWasMs": 11,
-      "ok": true
-    },
-    {
-      "format": "pdm.lock",
       "what": "comments alone",
       "bytes": 524288,
-      "ms": 17,
-      "moreMib": 10,
-      "analysisMs": 17,
-      "analysisWasMs": 7,
+      "listed": 0,
+      "ms": 21,
+      "moreMib": 9,
+      "analysisMs": 22,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "signs written out",
       "bytes": 524286,
-      "ms": 24,
-      "moreMib": 32,
-      "analysisMs": 24,
+      "listed": 0,
+      "ms": 32,
+      "moreMib": 33,
+      "analysisMs": 31,
       "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a long name, and many extras of it",
+      "bytes": 169231,
+      "listed": 1,
+      "ms": 14,
+      "moreMib": 12,
+      "analysisMs": 16,
+      "analysisWasMs": 5,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "one name in many versions",
       "bytes": 524267,
-      "ms": 54,
-      "moreMib": 39,
-      "analysisMs": 64,
-      "analysisWasMs": 29,
+      "listed": 7614,
+      "ms": 74,
+      "moreMib": 40,
+      "analysisMs": 96,
+      "analysisWasMs": 30,
       "ok": true
     },
     {
       "format": "pdm.lock",
       "what": "one name in many versions, which needs many",
       "bytes": 524255,
-      "ms": 53,
-      "moreMib": 37,
-      "analysisMs": 71,
-      "analysisWasMs": 20,
+      "listed": 9088,
+      "ms": 82,
+      "moreMib": 38,
+      "analysisMs": 113,
+      "analysisWasMs": 23,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "as large as it may be",
-      "bytes": 524210,
-      "ms": 38,
+      "bytes": 524274,
+      "listed": 4686,
+      "ms": 65,
       "moreMib": 38,
-      "analysisMs": 60,
-      "analysisWasMs": 22,
+      "analysisMs": 94,
+      "analysisWasMs": 23,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "places as deep as they may be",
+      "bytes": 524087,
+      "listed": 4206,
+      "ms": 94,
+      "moreMib": 40,
+      "analysisMs": 102,
+      "analysisWasMs": 20,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "lists in lists",
       "bytes": 524288,
+      "listed": 0,
       "ms": 1,
-      "moreMib": -1,
+      "moreMib": 1,
       "analysisMs": 1,
-      "analysisWasMs": 8,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "objects in objects",
       "bytes": 524285,
+      "listed": 0,
       "ms": 1,
       "moreMib": 2,
       "analysisMs": 1,
-      "analysisWasMs": 15,
+      "analysisWasMs": 20,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "comments that open",
       "bytes": 524287,
-      "ms": 7,
-      "moreMib": 12,
-      "analysisMs": 8,
-      "analysisWasMs": 7,
+      "listed": 0,
+      "ms": 9,
+      "moreMib": 13,
+      "analysisMs": 10,
+      "analysisWasMs": 9,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "comments and commas",
       "bytes": 524285,
+      "listed": 0,
       "ms": 8,
-      "moreMib": 9,
-      "analysisMs": 7,
-      "analysisWasMs": 8,
+      "moreMib": 10,
+      "analysisMs": 8,
+      "analysisWasMs": 7,
       "ok": true
     },
     {
       "format": "bun.lock",
       "what": "a string without an end",
       "bytes": 524288,
-      "ms": 2,
-      "moreMib": 1,
+      "listed": 0,
+      "ms": 3,
+      "moreMib": -1,
       "analysisMs": 3,
       "analysisWasMs": 11,
       "ok": true
@@ -1474,9 +2028,10 @@
       "format": "bun.lock",
       "what": "a place that is very deep",
       "bytes": 524287,
-      "ms": 16,
-      "moreMib": 36,
-      "analysisMs": 14,
+      "listed": 0,
+      "ms": 25,
+      "moreMib": 33,
+      "analysisMs": 27,
       "analysisWasMs": 26,
       "ok": true
     },
@@ -1484,19 +2039,43 @@
       "format": "bun.lock",
       "what": "objects in a list",
       "bytes": 524285,
-      "ms": 26,
-      "moreMib": 35,
-      "analysisMs": 28,
+      "listed": 0,
+      "ms": 35,
+      "moreMib": 32,
+      "analysisMs": 35,
       "analysisWasMs": 16,
       "ok": true
     },
     {
       "format": "bun.lock",
+      "what": "a member in a directory with a long name",
+      "bytes": 524273,
+      "listed": 0,
+      "ms": 43,
+      "moreMib": 40,
+      "analysisMs": 44,
+      "analysisWasMs": 15,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "many peers, and many that are optional",
+      "bytes": 338322,
+      "listed": 0,
+      "ms": 41,
+      "moreMib": 20,
+      "analysisMs": 40,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
       "what": "one name in many versions, which needs many",
-      "bytes": 524288,
-      "ms": 58,
-      "moreMib": 45,
-      "analysisMs": 87,
+      "bytes": 524264,
+      "listed": 10252,
+      "ms": 109,
+      "moreMib": 60,
+      "analysisMs": 136,
       "analysisWasMs": 13,
       "ok": true
     }
@@ -1517,17 +2096,25 @@
         "differ": 0
       },
       "this repository": {
-        "revision": "e9c1910480b4e0b09e2f2a3bc3b21a3d60c934d5",
+        "revision": "9f541457bc8bb71ff2caffd3b6933a38beef2f2c",
         "findings": 29,
         "differ": 0
       }
     }
   },
+  "others": {
+    "trees": 5000,
+    "differ": 0
+  },
   "failures": {
     "ofFormat": {
-      "uv.lock": [],
+      "uv.lock": [
+        "finds 504 of 504; 504 of the 504 it lists are right; 21 are called development's and are not; 16 of 16 are said to be whole"
+      ],
       "pylock.toml": [],
-      "pdm.lock": [],
+      "pdm.lock": [
+        "finds 362 of 362; 362 of the 362 it lists are right; 21 are called development's and are not; 11 of 11 are said to be whole"
+      ],
       "bun.lock": []
     },
     "all": []

@@ -98,7 +98,7 @@ async function main() {
     const { projects } = readJson(tool.HELD_OUT);
     const heldOut = await tool.judgeHeldOut({ pinned: ROOT, candidate: root }, projects);
     assert.deepEqual(heldOut, results.heldOut, 'as it is recorded');
-    assert.deepEqual(heldOut.formats.filter(({ decides }) => decides).map(({ format, set, candidate }) => [format, set, tool.holds(candidate)]), tool.FORMATS.map(format => [format, 4, true]));
+    assert.deepEqual(heldOut.formats.filter(({ decides }) => decides).map(({ format, set, candidate }) => [format, set, tool.holds(candidate)]), [['uv.lock', 4, false], ['pylock.toml', 4, true], ['pdm.lock', 4, false], ['bun.lock', 4, true]], 'two hold, and two do not');
     assert.equal(heldOut.formats.find(({ format, set }) => format === 'bun.lock' && set === 1).candidate.found, 549, 'and the run that did not hold is not left out');
     /* The judge sees a package that is not found, one that is made up, one called development's, and an inventory that is not whole. */
     const one = projects.find(({ format, development }) => format === 'uv.lock' && development.length);
@@ -122,14 +122,17 @@ async function main() {
   /* ---- The recorded comparison is of this candidate, and says what does not hold --------------- */
   assert.deepEqual(results.engines, { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } });
   assert.deepEqual(results.failures, tool.failuresOf(results), 'and that follows from the figures beside it');
-  assert.deepEqual(results.failures, { ofFormat: none, all: [] });
+  /* Every package of uv's and PDM's is found. What does not hold is what they call development's: in two projects the documentation is the product. */
+  const [uv, pdm] = ['uv.lock', 'pdm.lock'].map(format => results.failures.ofFormat[format]);
+  assert.deepEqual([uv, pdm].map(some => [some.length, /; 21 are called development's and are not; /.test(some[0])]), [[1, true], [1, true]]);
+  assert.deepEqual(results.failures, { ofFormat: { ...none, 'uv.lock': uv, 'pdm.lock': pdm }, all: [] });
   const { heldOut, broken, cost, findings } = results;
   const lost = tool.failuresOf({
     heldOut: { formats: heldOut.formats.filter(({ format, set }) => format !== 'bun.lock' || set !== 4).map(row => (row.format === 'pdm.lock' ? { ...row, candidate: { ...row.candidate, saidWhole: row.candidate.files - 1, development: { ...row.candidate.development, files: row.candidate.files - 1 } } } : row)) },
     broken: broken.map(row => (row.format === 'pylock.toml' && row.what === 'whole' ? { ...row, ok: false } : row)), cost: cost.map((row, index) => (index ? row : { ...row, ok: false })),
     findings: { ...findings, internal: { ...findings.internal, differ: ['go/one'] }, trees: { tree: { differ: 1 } } }, others: { trees: 100, differ: 1 }
   });
-  assert.deepEqual([...Object.values(lost.ofFormat), lost.all].map(some => some.length), [1, 1, 2, 1, 3], 'a cost of uv, a file of pylock, a scan of PDM and one that was not asked what is development\'s, Bun not measured, two of the findings and a tree of other kinds');
+  assert.deepEqual([...Object.values(lost.ofFormat), lost.all].map(some => some.length), [2, 1, 2, 1, 3], 'a cost of uv beside what is recorded, a file of pylock, a scan of PDM and one that was not asked what is development\'s, Bun not measured, two of the findings and a tree of other kinds');
   console.log('uranus lock candidate tests passed');
 }
 

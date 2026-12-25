@@ -102,6 +102,9 @@ const ROUTES = [
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
   ['GET', `/api/code-security/v1/assets/${ID}/changes`],
   ['GET', `/api/code-security/v1/assets/${ID}/relationships`],
+  ['GET', '/api/code-security/v1/watches'],
+  ['GET', `/api/code-security/v1/assets/${ID}/watch`],
+  ['DELETE', `/api/code-security/v1/assets/${ID}/watch`],
   ['GET', '/api/assets/v1/sites'],
   ['GET', `/api/assets/v1/sites/${ID}`],
   ['DELETE', `/api/assets/v1/sites/${ID}`],
@@ -194,8 +197,9 @@ const BROWSER = {
     const consented = native.seen.at(-1);
     assert.deepEqual([consented.method, consented.url, chosen(consented.headers)], ['POST', `/api/code-security/v1/assets/${ID}/dependencies/consent`, ['content-type', 'cookie', CORRELATION_HEADER]]);
     assert.deepEqual(JSON.parse(consented.body.toString('utf8')), consent);
-    /* A site's registration, challenge, scope and observation go on as JSON; the plane decides what a domain or a scope may be. */
+    /* So do what an owner has followed, and a site's registration, challenge, scope and observation; the plane decides what each may be. */
     for (const [route, body] of [
+      [`/api/code-security/v1/assets/${ID}/watch`, { onPush: true, every: 'week' }],
       ['/api/assets/v1/sites', { domain: 'example.test' }],
       [`/api/assets/v1/sites/${ID}/challenge`, { method: 'dns_txt' }],
       [`/api/assets/v1/sites/${ID}/policy`, { paths: ['/'] }],
@@ -258,6 +262,9 @@ const BROWSER = {
   assert.equal(NATIVE_ASSET_WEBHOOK_PATH, '/integrations/github/webhook', 'the staging boundary names the path the route serves');
   /* Counted by the hook GitHub says sent it, so another repository's webhook pointed here is counted apart. */
   assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': '421337' }), 'native-assets:421337');
+  /* A push is counted apart from what ends an access, and by its own hook. */
+  assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': '421337', 'x-github-event': 'push' }), 'native-assets:push:421337');
+  assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': '421337', 'x-github-event': 'installation' }), 'native-assets:421337');
   for (const hook of [undefined, '', 'abc', '1'.repeat(21), ['1', '2'], '12 34']) {
     assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': hook }), 'native-assets:unidentified', `${JSON.stringify(hook)} is not a hook id`);
   }
@@ -294,13 +301,13 @@ const BROWSER = {
     let admitted = 0;
     const held = await bridgeTo(answering.origin, { allow: async () => { admitted += 1; return true; }, deliveryMs: 2500 });
     const port = Number(new URL(held.origin).port);
-    const deliver = (from, { sent, said = sent, leaves }) => new Promise(resolve => {
+    const deliver = (from, { sent, said = sent, leaves, event = 'installation' }) => new Promise(resolve => {
       const began = Date.now();
       const socket = net.connect({ port, host: '127.0.0.1', localAddress: from });
       let answer = '';
       const done = () => { socket.destroy(); resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(answer)?.[1] ?? 0), ms: Date.now() - began }); };
       socket.on('data', chunk => { answer += chunk; done(); }).on('close', done).on('error', () => {}).setTimeout(8000, done);
-      socket.write(`POST /integrations/github/webhook HTTP/1.1\r\nHost: bridge\r\nContent-Type: application/json\r\nContent-Length: ${said}\r\n\r\n${'x'.repeat(sent)}`);
+      socket.write(`POST /integrations/github/webhook HTTP/1.1\r\nHost: bridge\r\nX-GitHub-Event: ${event}\r\nContent-Type: application/json\r\nContent-Length: ${said}\r\n\r\n${'x'.repeat(sent)}`);
       if (leaves) leaves.then(done);
     });
     const many = (from, n, delivery) => Array.from({ length: n }, () => deliver(from, delivery));
@@ -319,6 +326,19 @@ const BROWSER = {
       const dropped = await Promise.all(stalled);
       assert(dropped.every(({ status, ms }) => status === 0 && ms >= 2000 && ms < 6000), `each is dropped unanswered: ${JSON.stringify(dropped.slice(0, 3))}`);
       assert.equal((await deliver('127.0.0.2', { sent: 20 })).status, 202, 'and its place is free');
+
+      /* Pushes take half of a network's places at most: a removal still finds one, and each push that ends frees its own. */
+      waiting = [];
+      const pushes = many('127.0.0.12', 16, { sent: 20, event: 'push' });
+      await until(() => waiting.length === 16, 'sixteen pushes are with the plane');
+      assert.equal((await deliver('127.0.0.12', { sent: 20, event: 'push' })).status, 429, 'the seventeenth is refused');
+      const removal = deliver('127.0.0.12', { sent: 20 });
+      await until(() => waiting.length === 17, 'and a removal is not');
+      const heldPushes = waiting;
+      waiting = null;
+      for (const answer of heldPushes) answer();
+      assert((await Promise.all([...pushes, removal])).every(({ status }) => status === 202));
+      assert.equal((await deliver('127.0.0.12', { sent: 20, event: 'push' })).status, 202, 'until they are answered');
 
       /* Whole deliveries whose senders leave while the plane has not answered. */
       waiting = [];

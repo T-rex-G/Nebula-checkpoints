@@ -31,6 +31,7 @@ pub mod lookups;
 pub mod probe;
 pub mod provider;
 pub mod relationships;
+pub mod repo_watch;
 pub mod scans;
 pub mod site_schedule;
 pub mod sites;
@@ -344,6 +345,7 @@ pub fn router_for(
             .merge(dependencies::routes(assets.clone()))
             .merge(changes::routes(assets.clone()))
             .merge(head::routes(assets.clone()))
+            .merge(repo_watch::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
             .merge(assets::routes(assets));
     }

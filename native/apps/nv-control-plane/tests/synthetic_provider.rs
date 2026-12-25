@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use nv_authority::connection::{
-    self, AccountKind, Delivery, DeliveryRefusal, EntryKind, Installation, PinnedRevision,
-    ProviderEvent, ProviderFailure, RepositoryIdentity, Selection, SourceEntry, SourceTree,
+    self, AccountKind, BranchMove, ConnectionState, Delivery, DeliveryRefusal, EntryKind,
+    Installation, Located, PinnedRevision, ProviderEvent, ProviderFailure, RepositoryIdentity,
+    Selection, SourceEntry, SourceTree,
 };
 use nv_authority::session::Instant;
 use nv_control_plane::provider::{RepositoryProvider, pinned_tree};
@@ -149,6 +150,24 @@ impl RepositoryProvider for Synthetic {
         }
     }
 
+    /// Every repository of it is at `loc`.
+    async fn locate(
+        &self,
+        credential: &RepositoryIdentity,
+        identity: &RepositoryIdentity,
+        locator: &str,
+    ) -> Result<Located, ProviderFailure> {
+        if credential != identity {
+            return Err(ProviderFailure::Forbidden);
+        }
+        (locator == "loc")
+            .then(|| Located {
+                locator: locator.to_owned(),
+                branch: "main".to_owned(),
+            })
+            .ok_or(ProviderFailure::NotFound)
+    }
+
     async fn pin(
         &self,
         credential: &RepositoryIdentity,
@@ -228,17 +247,23 @@ impl RepositoryProvider for Synthetic {
             text("kind").ok_or(DeliveryRefusal::Malformed)?,
             text("action").ok_or(DeliveryRefusal::Malformed)?,
         );
-        let event = if (kind.as_str(), action.as_str()) == ("access", "removed") {
-            ProviderEvent::RepositoriesRemoved(
+        let event = match (kind.as_str(), action.as_str()) {
+            ("access", "removed") => ProviderEvent::RepositoriesRemoved(
                 value
                     .get("repositories")
                     .and_then(Value::as_array)
                     .map_or_else(Vec::new, |ids| {
                         ids.iter().filter_map(Value::as_u64).collect()
                     }),
-            )
-        } else {
-            ProviderEvent::Other
+            ),
+            ("line", "advanced") => ProviderEvent::BranchMoved(BranchMove {
+                repository: text("project").ok_or(DeliveryRefusal::Malformed)?,
+                branch: text("line").ok_or(DeliveryRefusal::Malformed)?,
+                before: None,
+                after: text("tip").filter(|id| connection::is_object_id(id)),
+                occurred_at: None,
+            }),
+            _ => ProviderEvent::Other,
         };
         Ok(Delivery {
             issuer: self.issuer(),
@@ -322,8 +347,14 @@ async fn a_revision_pin_is_enforced() -> Outcome {
     }
 
     let credential = s.credential(&mine, NOW).await.map_err(fail)?;
+    // Where it is comes first, then the revision there: another path is another repository's.
+    assert_eq!(
+        s.locate(&credential, &mine, "elsewhere").await.err(),
+        Some(ProviderFailure::NotFound)
+    );
+    let at = s.locate(&credential, &mine, "loc").await.map_err(fail)?;
     let pin = s
-        .pin(&credential, &mine, "loc", "main")
+        .pin(&credential, &mine, &at.locator, &at.branch)
         .await
         .map_err(fail)?;
     assert_eq!((pin.revision(), pin.identity()), (REV_A, &mine));
@@ -444,6 +475,32 @@ async fn a_delivery_is_judged_by_its_own_adapter_only() -> Outcome {
         s.delivery(&signed(other, SECRET, Some("d-2"))?, other)
             .map(|d| d.event),
         Ok(ProviderEvent::Other)
+    );
+
+    // In its own words a line advanced: in the contract's, a branch moved, as
+    // it is for GitHub's push, and that takes no access from a connection.
+    let advanced = format!(
+        r#"{{"installation":"7","kind":"line","action":"advanced","project":"42","line":"main","tip":"{REV_B}"}}"#
+    );
+    let moved = s
+        .delivery(
+            &signed(advanced.as_bytes(), SECRET, Some("d-4"))?,
+            advanced.as_bytes(),
+        )
+        .map_err(fail)?;
+    assert_eq!(
+        moved.event,
+        ProviderEvent::BranchMoved(BranchMove {
+            repository: "42".to_owned(),
+            branch: "main".to_owned(),
+            before: None,
+            after: Some(REV_B.to_owned()),
+            occurred_at: None,
+        })
+    );
+    assert_eq!(
+        connection::effect(ConnectionState::Verified, &moved.event),
+        connection::effect(ConnectionState::Verified, &ProviderEvent::Other)
     );
 
     assert_eq!(

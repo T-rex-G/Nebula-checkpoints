@@ -24,12 +24,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nv_authority::connection::{
-    self, ConnectionState, DeliveryRefusal, Expected, LISTING_PERMISSIONS, MintedScope,
-    ProviderEvent, ProviderFailure, Refusal as ProviderRefusal, RepositoryIdentity,
+    self, BranchMove, ConnectionState, Delivery, DeliveryRefusal, Expected, LISTING_PERMISSIONS,
+    MintedScope, ProviderEvent, ProviderFailure, Refusal as ProviderRefusal, RepositoryIdentity,
 };
 use nv_authority::session::{Instant, SessionValue};
 use nv_authority::workspace::WorkspaceDecision;
 use nv_authority_pg::assets::{AssetStore, FlowStart, Observation, Refused, RepositoryFacts};
+use nv_authority_pg::watch::Push;
 use nv_authority_pg::{AuthorityStore, StoreError};
 use nv_contracts::envelope::{CORRELATION_HEADER, FailureFacts, public_error_body};
 use nv_github::{Github, GithubError, codec};
@@ -161,6 +162,8 @@ pub struct Assets {
     pub(crate) ruleset_pin: Option<Arc<str>>,
     /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
     pub(crate) lookups: Option<crate::lookups::Lookups>,
+    /// Whether the operator lets repositories be scanned on their own (ADR-123).
+    automatic: bool,
 }
 
 impl std::ops::Deref for Assets {
@@ -185,7 +188,22 @@ impl Assets {
             scan_secrets: None,
             ruleset_pin: None,
             lookups: None,
+            automatic: true,
         }
+    }
+
+    /// Whether repositories their owners had followed are scanned on their own,
+    /// as [`crate::repo_watch::allowed`] reads it from the deployment's setting.
+    #[must_use]
+    pub fn with_automatic_scans(mut self, allowed: bool) -> Self {
+        self.automatic = allowed;
+        self
+    }
+
+    /// Whether this deployment looks at what is followed: the operator lets it,
+    /// and it takes scan workers at all. Whether one runs is the queue's to say.
+    pub(crate) fn makes_looks(&self) -> bool {
+        self.automatic && self.worker_digest.is_some()
     }
 
     /// Lets the plane ask the dependency sources the owner consents to (ADR-114).
@@ -351,6 +369,21 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             StatusCode::TOO_MANY_REQUESTS,
             "SCAN_QUEUE_FULL",
             "This workspace has as many scans queued or running as it may. Ask again once one finishes or is cancelled.",
+        ),
+        Refused::NotSelected => (
+            StatusCode::CONFLICT,
+            "WATCH_NOT_SELECTED",
+            "Only the owner who selected this repository can turn on its automatic scans, while it is selected.",
+        ),
+        Refused::NotWatched => (
+            StatusCode::CONFLICT,
+            "WATCH_NOT_ON",
+            "This repository's automatic scans are off or have ended. Turn them on first.",
+        ),
+        Refused::WatchesFull => (
+            StatusCode::CONFLICT,
+            "WATCH_LIMIT",
+            "This workspace has automatic scans on for as many repositories as it may. Turn them off for one first.",
         ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,
@@ -1190,8 +1223,37 @@ fn shaped(event: &str, payload: &Value) -> bool {
         "installation" => !has("repository") && !listing,
         "installation_repositories" => listing && !has("repository"),
         "repository" => has("repository") && !listing,
+        "push" => has("repository") && has("ref") && !listing,
         _ => false,
     }
+}
+
+/// The branch a push moved; none for a tag's, or one said in another form.
+fn moved(payload: &Value) -> Option<BranchMove> {
+    let text = |key: &str| payload.get(key).and_then(Value::as_str);
+    let repository = payload.get("repository")?;
+    let branch = text("ref")?.strip_prefix("refs/heads/")?;
+    // Git names no commit with zeros: a branch made, or deleted.
+    let tip = |key: &str| {
+        text(key)
+            .filter(|id| connection::is_object_id(id) && id.bytes().any(|b| b != b'0'))
+            .map(str::to_owned)
+    };
+    (1..=255)
+        .contains(&branch.chars().count())
+        .then(|| repository.get("id").and_then(Value::as_u64))
+        .flatten()
+        .map(|id| BranchMove {
+            repository: id.to_string(),
+            branch: branch.to_owned(),
+            before: tip("before"),
+            after: tip("after"),
+            occurred_at: repository
+                .get("pushed_at")
+                .and_then(Value::as_i64)
+                .filter(|at| (0..=253_402_300_799).contains(at))
+                .map(|at| Instant::from_micros(at.saturating_mul(1_000_000))),
+        })
 }
 
 /// The event a delivery is, from its header and payload.
@@ -1231,6 +1293,7 @@ pub(crate) fn event_of(event: &str, payload: &Value) -> ProviderEvent {
         ("repository", "renamed" | "privatized" | "publicized" | "edited") => {
             ProviderEvent::RepositoryChanged
         }
+        ("push", _) => moved(payload).map_or(ProviderEvent::Other, ProviderEvent::BranchMoved),
         _ => ProviderEvent::Other,
     }
 }
@@ -1265,6 +1328,9 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
         .installation
         .as_deref()
         .and_then(|id| id.parse::<u64>().ok());
+    if delivery.kind == "push" {
+        return pushed(&assets, &delivery, installation, &correlation).await;
+    }
     let effect = connection::effect(ConnectionState::Verified, &delivery.event);
     let applied = assets
         .store
@@ -1301,42 +1367,69 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     }
 }
 
+/// A push: written down before it is answered when an owner has that branch
+/// followed, and otherwise left without a trace. It touches no access, so it
+/// is not one of the connection's events: a busy repository must not keep a
+/// verification of its installation from being recorded (ADR-123).
+async fn pushed(
+    assets: &Assets,
+    delivery: &Delivery,
+    installation: Option<u64>,
+    correlation: &str,
+) -> Response {
+    let (ProviderEvent::BranchMoved(moved), Some(installation)) = (&delivery.event, installation)
+    else {
+        return finish(StatusCode::ACCEPTED.into_response(), correlation);
+    };
+    let push = Push {
+        issuer: &delivery.issuer,
+        installation,
+        delivery: &delivery.key,
+        digest: &delivery.digest,
+        moved,
+    };
+    match assets.store.take_push(&push).await {
+        Ok(_) => finish(StatusCode::ACCEPTED.into_response(), correlation),
+        Err(_) => unavailable(correlation),
+    }
+}
+
 /// A system verification after an event that asks for one, asked once more
 /// when another event moved the connection meanwhile. A failure leaves the
 /// connection as the event left it (a proof older than a day refuses work) and
 /// is recorded: GitHub does not send the event again.
 async fn reverify(assets: &Assets, workspace: &str, connection_id: &str, correlation: &str) {
+    if let Err(error) = verify_by_system(assets, connection_id, "verify", correlation).await {
+        let _ = assets
+            .store
+            .record(
+                Some(workspace),
+                "verify",
+                "deny",
+                error.code(),
+                correlation,
+                None,
+                Some(connection_id),
+                None,
+            )
+            .await;
+    }
+}
+
+/// Verifies a connection for no one, asked once more when an event moved it
+/// meanwhile: whether what GitHub answered was recorded.
+pub(crate) async fn verify_by_system(
+    assets: &Assets,
+    connection_id: &str,
+    source: &'static str,
+    correlation: &str,
+) -> Result<bool, ProviderFailure> {
     for _ in 0..2 {
         let Ok(Ok(facts)) = assets.store.connection_by_system(connection_id).await else {
-            return;
+            return Ok(false);
         };
-        let seen = match look(
-            assets,
-            facts.installation_id,
-            Some(facts.account_id),
-            None,
-            "verify",
-        )
-        .await
-        {
-            Ok(seen) => seen,
-            Err(error) => {
-                let _ = assets
-                    .store
-                    .record(
-                        Some(workspace),
-                        "verify",
-                        "deny",
-                        error.code(),
-                        correlation,
-                        None,
-                        Some(connection_id),
-                        None,
-                    )
-                    .await;
-                return;
-            }
-        };
+        let (installation, account) = (facts.installation_id, Some(facts.account_id));
+        let seen = look(assets, installation, account, None, source).await?;
         let recorded = assets
             .store
             .record_verification(
@@ -1349,9 +1442,10 @@ async fn reverify(assets: &Assets, workspace: &str, connection_id: &str, correla
             )
             .await;
         if !matches!(recorded, Ok(Err(Refused::Changed))) {
-            return;
+            return Ok(matches!(recorded, Ok(Ok(()))));
         }
     }
+    Ok(false)
 }
 
 /// The route both halves share: what the workspace decided, whichever half of
@@ -1396,7 +1490,7 @@ pub fn routes(assets: Assets) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProviderEvent, event_of, query_of, query_token, query_u64};
+    use super::{BranchMove, Instant, ProviderEvent, event_of, query_of, query_token, query_u64};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -1432,6 +1526,51 @@ mod tests {
             ProviderEvent::RepositoryChanged
         );
         assert_eq!(event_of("push", &json!({})), ProviderEvent::Other);
+    }
+
+    #[test]
+    fn a_push_says_which_branch_moved_and_nothing_else_does() {
+        let (old, new) = ("a".repeat(40), "b".repeat(64));
+        let push = json!({
+            "ref": "refs/heads/feature/x", "before": old, "after": new,
+            "repository": {"id": 9, "pushed_at": 1_766_534_400}
+        });
+        let moved = BranchMove {
+            repository: "9".to_owned(),
+            branch: "feature/x".to_owned(),
+            before: Some(old.clone()),
+            after: Some(new),
+            occurred_at: Some(Instant::from_micros(1_766_534_400_000_000)),
+        };
+        assert_eq!(event_of("push", &push), ProviderEvent::BranchMoved(moved));
+        // The signature covers the body alone: a push sent again under
+        // another event's name takes no effect, nor another event as a push.
+        for name in ["repository", "installation", "installation_repositories"] {
+            assert_eq!(event_of(name, &push), ProviderEvent::Other, "{name}");
+        }
+        for other in [
+            json!({"action": "deleted", "repository": {"id": 9}}),
+            json!({"action": "removed", "repositories_removed": [{"id": 9}]}),
+            json!({"ref": "refs/tags/v1", "before": old, "after": old, "repository": {"id": 9}}),
+            json!({"ref": "refs/heads/", "repository": {"id": 9}}),
+            json!({"ref": format!("refs/heads/{}", "x".repeat(256)), "repository": {"id": 9}}),
+            json!({"ref": "refs/heads/main", "repository": {"id": "9"}}),
+        ] {
+            assert_eq!(event_of("push", &other), ProviderEvent::Other, "{other}");
+        }
+        // Made and deleted at once: neither tip is a commit; what is not said is not made up.
+        let bare = json!({
+            "ref": "refs/heads/main", "before": "0".repeat(40), "after": "HEAD",
+            "repository": {"id": 9, "pushed_at": "2026-12-24T00:00:00Z"}
+        });
+        let nothing = BranchMove {
+            repository: "9".to_owned(),
+            branch: "main".to_owned(),
+            before: None,
+            after: None,
+            occurred_at: None,
+        };
+        assert_eq!(event_of("push", &bare), ProviderEvent::BranchMoved(nothing));
     }
 
     #[test]

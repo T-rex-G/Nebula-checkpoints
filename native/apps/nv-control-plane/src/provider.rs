@@ -6,10 +6,12 @@
 //! terms: its installation as the provider describes it to the deployment's
 //! registration (the authority proof), and the exact permissions a connected
 //! installation must hold in the provider's own words; a credential for one
-//! repository's reads and nothing more; the immutable revision a reference
-//! names now (the pin); the pinned revision's tree and its blobs, each read
-//! bounded and checked; and its signed deliveries, verified and normalised,
-//! each with the key it applies once under.
+//! repository's reads and nothing more; where that repository is now, and the
+//! immutable revision a reference names there (the pin); the pinned revision's
+//! tree and its blobs, each read bounded and checked; and its signed
+//! deliveries, verified and normalised, each with the key it applies once
+//! under. A delivery that a branch moved is a reason to pin again (ADR-123),
+//! never what is read.
 //!
 //! What is not unified stays the adapter's: how a user connects (GitHub's app
 //! installation and PKCE user check), how repositories are listed, account
@@ -20,8 +22,8 @@ use std::future::Future;
 
 use axum::http::HeaderMap;
 use nv_authority::connection::{
-    self, Delivery, DeliveryRefusal, EntryKind, Installation, PinnedRevision, ProviderFailure,
-    RepositoryIdentity, SourceEntry, SourceTree,
+    self, Delivery, DeliveryRefusal, EntryKind, Installation, Located, PinnedRevision,
+    ProviderFailure, RepositoryIdentity, SourceEntry, SourceTree,
 };
 use nv_authority::session::Instant;
 use nv_github::{Github, GithubError, InstallationFacts, InstallationToken, codec};
@@ -64,14 +66,25 @@ pub trait RepositoryProvider: Send + Sync {
         now: Instant,
     ) -> impl Future<Output = Result<Self::Credential, ProviderFailure>> + Send;
 
-    /// The immutable revision `reference` names now. `locator` is the
-    /// provider's current path to the repository, shown and never trusted.
+    /// Where `identity`'s repository is now, asked for at `locator`, where it
+    /// was. [`ProviderFailure::NotFound`] when nothing is there, or another
+    /// repository is: a path can be given away, and an id cannot.
+    fn locate(
+        &self,
+        credential: &Self::Credential,
+        identity: &RepositoryIdentity,
+        locator: &str,
+    ) -> impl Future<Output = Result<Located, ProviderFailure>> + Send;
+
+    /// The immutable revision `branch` is at now: the branch's, also where the
+    /// repository has a tag of its name. `locator` is the provider's current
+    /// path to the repository, shown and never trusted.
     fn pin(
         &self,
         credential: &Self::Credential,
         identity: &RepositoryIdentity,
         locator: &str,
-        reference: &str,
+        branch: &str,
     ) -> impl Future<Output = Result<PinnedRevision, ProviderFailure>> + Send;
 
     /// The pinned revision's tree, as the provider lists it.
@@ -226,15 +239,36 @@ impl RepositoryProvider for Github {
         }
     }
 
+    /// GitHub answers a public repository to any token, so its id is held to the identity's.
+    async fn locate(
+        &self,
+        credential: &InstallationToken,
+        identity: &RepositoryIdentity,
+        locator: &str,
+    ) -> Result<Located, ProviderFailure> {
+        let found = self
+            .repository(credential, locator)
+            .await
+            .map_err(failure_of)?;
+        if found.id == github_id(identity.repository())? {
+            Ok(Located {
+                locator: found.full_name,
+                branch: found.default_branch,
+            })
+        } else {
+            Err(ProviderFailure::NotFound)
+        }
+    }
+
     async fn pin(
         &self,
         credential: &InstallationToken,
         identity: &RepositoryIdentity,
         locator: &str,
-        reference: &str,
+        branch: &str,
     ) -> Result<PinnedRevision, ProviderFailure> {
         let sha = self
-            .commit(credential, locator, reference)
+            .commit(credential, locator, &format!("heads/{branch}"))
             .await
             .map_err(failure_of)?;
         PinnedRevision::new(identity.clone(), &sha).ok_or(ProviderFailure::Malformed)

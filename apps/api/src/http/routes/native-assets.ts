@@ -60,24 +60,30 @@ export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
  * The bucket a delivery is counted in, beside its sender's address: the hook
  * GitHub says sent it, so deliveries of anyone's repository webhook pointed
  * here are not counted with the app's own. A value that is not a hook id is
- * counted as unidentified.
+ * counted as unidentified. Pushes have a bucket of their own: they come as
+ * often as people work, one that is lost is found within the hour (ADR-123),
+ * and they must never use up what a removal or a suspension needs.
  */
 export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>): string {
   const hook = headers['x-github-hook-id'];
   /* GitHub's numeric hook id: matches "512345678"; refuses "", "abc", "-1".
      https://regex101.com/?flavor=javascript&regex=%5E%5B0-9%5D%7B1%2C20%7D%24&testString=512345678%0Aabc%0A-1 */
-  return `native-assets:${typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified'}`;
+  const known = typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified';
+  return `native-assets:${isPush(headers) ? 'push:' : ''}${known}`;
 }
+const isPush = (headers: Readonly<Record<string, unknown>>): boolean => headers['x-github-event'] === 'push';
 
 /*
  * A delivery is held in memory until the plane has answered, before anyone knows who sent it. A network has 32 under way at
- * most, twice what the plane serves at a time: from before one is counted, so what waits for the database is as bounded,
- * until the work on it ends, whether or not its sender is still there. One more is refused at once, unread. All together
+ * most, twice what the plane serves at a time, and half of them are pushes at most: from before one is counted, so what waits
+ * for the database is as bounded, until the work on it ends, whether or not its sender is still there. One more is refused at once, unread. All together
  * hold 64 MiB: one that would pass it is dropped, and so is one whose body has not come in ten seconds, when GitHub too has
  * given up on it. That bound is of bytes that came, not of senders, so those that only wait keep no other network's out.
  */
 const UNDER_WAY_A_NETWORK = 32;
-const HELD_BYTES = 64 * WEBHOOK_LIMIT;
+const PUSHES_A_NETWORK = 16;
+const WHOLE_DELIVERIES_HELD = 64;
+const HELD_BYTES = WHOLE_DELIVERIES_HELD * WEBHOOK_LIMIT;
 const DELIVERY_MS = 10000;
 
 /* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
@@ -200,6 +206,10 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);
     app.delete('/api/code-security/v1/assets/:assetId/dependencies/consent', relay);
     app.post('/api/code-security/v1/assets/:assetId/head', relay);
+    app.get('/api/code-security/v1/watches', relay);
+    app.get('/api/code-security/v1/assets/:assetId/watch', relay);
+    app.post('/api/code-security/v1/assets/:assetId/watch', relayJson);
+    app.delete('/api/code-security/v1/assets/:assetId/watch', relay);
     app.get('/api/code-security/v1/assets/:assetId/changes', relay);
     app.get('/api/code-security/v1/assets/:assetId/relationships', relay);
   }
@@ -219,12 +229,15 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
   let heldBytes = 0;
   app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
     const network = rateLimitNetwork(req.ip).network || 'unattributed';
-    const theirs = (underWay.get(network) ?? 0) + 1;
-    underWay.set(network, theirs);
+    const places: readonly (readonly [string, number])[] = [
+      [network, UNDER_WAY_A_NETWORK], ...(isPush(req.headers) ? [[`push ${network}`, PUSHES_A_NETWORK] as const] : [])
+    ];
+    places.forEach(([place]) => { underWay.set(place, (underWay.get(place) ?? 0) + 1); });
+    const full = places.some(([place, most]) => (underWay.get(place) ?? 0) > most);
     let size = 0;
     try {
       /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
-      if (theirs > UNDER_WAY_A_NETWORK || !(await allow(req).catch(() => false))) {
+      if (full || !(await allow(req).catch(() => false))) {
         sendFailure(res, RATE_LIMITED());
         return;
       }
@@ -247,9 +260,11 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
       await forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
     } finally {
       heldBytes -= size;
-      const left = (underWay.get(network) ?? 1) - 1;
-      if (left) underWay.set(network, left);
-      else underWay.delete(network);
+      places.forEach(([place]) => {
+        const left = (underWay.get(place) ?? 1) - 1;
+        if (left) underWay.set(place, left);
+        else underWay.delete(place);
+      });
     }
   });
 }

@@ -93,7 +93,10 @@ pub async fn turn(plane: &SitePlane) -> usize {
 /// What the store gave for `asked`, or `None`: refused since it was listed, by
 /// a change, another plane or a bound, or not answered, which is logged. The
 /// next turn asks again.
-fn given<T>(answer: Result<Result<T, Refused>, StoreError>, asked: &'static str) -> Option<T> {
+pub(crate) fn given<T>(
+    answer: Result<Result<T, Refused>, StoreError>,
+    asked: &'static str,
+) -> Option<T> {
     match answer {
         Ok(Ok(given)) => Some(given),
         Ok(Err(refused)) => {

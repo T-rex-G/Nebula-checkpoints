@@ -362,6 +362,71 @@ const RELATIONSHIPS = {
 };
 
 /*
+ * Automatic scans as the plane keeps them (nv-control-plane's repo_watch.rs): none until an owner turns them on, and
+ * each change answered with how all of them now stand. `push` is a push GitHub has told of since: its event, and the
+ * scan it brought, queued or, with `state`, already ended; `end` ends the one under way. Null for an address that is
+ * not one of these, or a scan no push brought.
+ */
+const PUSHED = ['e5a7c9b1d3f5e7a9c1b3d5f7e9a1c3b5d7f9e1a3', 'a1c3e5f7b9d1a3c5e7f9b1d3a5c7e9f1b3d5a7c9', 'b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0', 'c4e6a8b0d2f4c6e8a0b2d4f6c8e0a2b4d6f8c0e2'];
+function watchStore() {
+  const held = new Map();
+  /* The scans pushes brought to each repository, the latest first. */
+  const brought = new Map();
+  const queue = { workers: true, workerAskedAt: '2026-12-20T10:19:58Z', full: false, atOnce: 4 };
+  const ok = body => ({ status: 200, body });
+  const refused = (status, code, error) => ({ status, body: { code, error } });
+  const store = (url, method = 'GET', body = null) => {
+    const where = new URL(url, 'http://fixture.test');
+    const standing = () => ok({ watches: [...held.values()].map(({ events, ...one }) => one), most: 50, looks: true, queue });
+    if (where.pathname === '/api/code-security/v1/watches') return standing();
+    const of = where.searchParams.get('assetId') ?? '';
+    if (where.pathname === '/api/code-security/v1/scans' && method === 'GET' && brought.has(of)) return ok({ scans: [...brought.get(of), ...SCANS[of]], queue });
+    const opened = [...brought.values()].flat().find(one => where.pathname === `/api/code-security/v1/scans/${one.scanId}`);
+    if (opened && method === 'GET') return ok({ scan: opened, findings: [], coverage: null, queue });
+    const one = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/watch$/.exec(where.pathname);
+    const repo = one && REPOSITORIES.find(each => each.assetId === one[1]);
+    if (!one) return null;
+    if (!repo) return refused(404, 'ASSET_NOT_FOUND', 'No such asset.');
+    const was = held.get(repo.assetId);
+    if (method === 'GET') return ok({ assetId: repo.assetId, events: was ? was.events : [] });
+    const live = was && was.state !== 'ended' ? was : null;
+    const put = one => { held.set(repo.assetId, one); return standing(); };
+    if (method === 'DELETE') return live ? put({ ...live, state: 'ended', endedReason: 'owner', endedAt: '2026-12-20T10:20:00Z', nextLookAt: null }) : standing();
+    if ('paused' in body) {
+      if (!live) return refused(409, 'WATCH_NOT_ON', 'This repository\'s automatic scans are off or have ended. Turn them on first.');
+      return put({ ...live, state: body.paused ? 'paused' : 'active', nextLookAt: body.paused ? null : '2026-12-20T10:20:00Z' });
+    }
+    if (!repo.selected) return refused(409, 'WATCH_NOT_SELECTED', 'Only the owner who selected this repository can turn on its automatic scans, while it is selected.');
+    /* Approved again or changed, one that stands goes on as it is; otherwise it is a new one. */
+    const base = live ?? {
+      assetId: repo.assetId, fullName: repo.fullName, branch: repo.defaultBranch, state: 'active', lastLookAt: null, lastOutcome: null, failures: 0, nextLookAt: '2026-12-20T10:20:00Z',
+      lastDeliveryAt: null, pending: 0, liveScanId: null, events: was ? was.events : [], endedReason: null, endedAt: null
+    };
+    return put({ ...base, onPush: body.onPush, every: body.every, approvedAt: '2026-12-20T10:20:00Z', expiresAt: '2027-03-20T10:20:00Z' });
+  };
+  const scansOf = assetId => brought.get(assetId) ?? [];
+  const ended = { state: 'succeeded', reason: 'published', attempts: 1, stage: 'finished', finishedAt: '2026-12-20T10:20:30Z', findingCount: 0 };
+  store.push = (assetId, state = 'queued') => {
+    const was = held.get(assetId);
+    const nth = scansOf(assetId).length;
+    const at = seconds => `2026-12-20T10:2${nth}:${seconds}Z`;
+    const live = state === 'queued';
+    const scanned = view(12 + nth, { assetId, fullName: was.fullName }, PUSHED[nth], { state: 'queued', reason: 'admitted', trigger: 'push', attempts: 0, stage: 'queued',
+      requestedAt: at(10), stageAt: at(10), observedAt: at(15), ...(live ? {} : ended) });
+    brought.set(assetId, [scanned, ...scansOf(assetId)]);
+    held.set(assetId, { ...was, lastLookAt: at(10), lastOutcome: 'scan_queued', lastDeliveryAt: at('08'), nextLookAt: live ? null : '2026-12-20T11:20:00Z', liveScanId: live ? scanned.scanId : null,
+      events: [{ eventId: `d1b2c3d4-0000-4000-8000-00000000000${nth + 1}`, source: 'delivery', branch: was.branch, before: nth ? PUSHED[nth - 1] : COMMIT.payments, after: PUSHED[nth],
+        occurredAt: at('07'), receivedAt: at('08'), state: 'settled', outcome: 'scan_queued', settledAt: at(10), scanId: scanned.scanId }, ...was.events] });
+  };
+  store.end = assetId => {
+    const [latest, ...rest] = scansOf(assetId);
+    brought.set(assetId, [{ ...latest, ...ended }, ...rest]);
+    held.set(assetId, { ...held.get(assetId), liveScanId: null, nextLookAt: '2026-12-20T11:20:00Z' });
+  };
+  return store;
+}
+
+/*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
  */
@@ -394,4 +459,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, watchStore, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

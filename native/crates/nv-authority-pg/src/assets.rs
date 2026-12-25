@@ -26,6 +26,7 @@ use tokio::sync::watch;
 use crate::role::{RoleProfile, TableGrant, Write};
 use crate::scans::{QueueSeen, standing};
 use crate::schema::{self, Gate};
+use crate::watch::{end_watches, look_again};
 use crate::{Custody, Limits, StoreError, classify, pool, verify};
 
 const READ: &[Write] = &[];
@@ -103,7 +104,19 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_code_scan_files",
+            // DELETE: listings of automatic scans no change is read from (056).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_watches",
             writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_events",
+            // DELETE: what is past its retention (056).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: true,
         },
         TableGrant {
@@ -243,6 +256,13 @@ pub enum Refused {
     /// The workspace has as many scans queued or running as it may
     /// ([`crate::scans::LIVE_SCANS_PER_WORKSPACE`]).
     QueueFull,
+    /// Only who selected the repository, and still has it selected, may have it followed.
+    NotSelected,
+    /// The repository has no automatic scans that stand: none to pause or resume.
+    NotWatched,
+    /// The workspace follows as many repositories as it may
+    /// ([`crate::watch::WATCHES_PER_WORKSPACE`]).
+    WatchesFull,
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
@@ -266,6 +286,9 @@ impl Refused {
             Self::KeyReused => "idempotency_key_reused",
             Self::AuthorityChanged => "authority_changed",
             Self::QueueFull => "scan_queue_full",
+            Self::NotSelected => "not_selected",
+            Self::NotWatched => "not_watched",
+            Self::WatchesFull => "watches_full",
             Self::Site(refusal) => refusal.reason(),
         }
     }
@@ -885,7 +908,7 @@ impl AssetStore {
                         Err(error) => return Err(error),
                     }
                 };
-                observe(c, &w, &connection, &i, &seen, &k).await?;
+                observe(c, &w, &connection, &i, &seen, true, &k).await?;
                 let decision = if seen.state == ConnectionState::Verified { "allow" } else { "deny" };
                 audit(c, Some(&w), "connect", decision, seen.reason, &k, Some(&p), Some(&connection), None).await?;
                 Ok(Ok(Ok(connection)))
@@ -992,16 +1015,25 @@ impl AssetStore {
                 // Locked, so a disconnect or an event waits for this record or
                 // lands first; either way the revision says whether what GitHub
                 // answered is still about the connection as it now stands.
-                let current: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT workspace_id::text, revision FROM nv_asset_connections
+                let current: Option<(String, i64, String, String)> = sqlx::query_as(
+                    "SELECT workspace_id::text, revision, state, reason FROM nv_asset_connections
                       WHERE connection_id = $1::uuid AND state <> 'revoked' FOR UPDATE",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *c)
                 .await?;
-                let Some((workspace, revision)) = current else {
+                let Some((workspace, revision, state, reason)) = current else {
                     return Ok(Err(Refused::Unknown));
                 };
+                // A look at each of an installation's repositories learns that it is
+                // still held as it is held already: that is written down once.
+                if who.is_none()
+                    && seen.source == "admission"
+                    && seen.state != ConnectionState::Verified
+                    && (state.as_str(), reason.as_str()) == (seen.state.as_str(), seen.reason)
+                {
+                    return Ok(Ok(Ok(())));
+                }
                 if revision != expected_revision {
                     audit(
                         c,
@@ -1017,7 +1049,7 @@ impl AssetStore {
                     .await?;
                     return Ok(Ok(Err(Refused::Changed)));
                 }
-                observe(c, &workspace, &id, &i, &seen, &k).await?;
+                observe(c, &workspace, &id, &i, &seen, who.is_some(), &k).await?;
                 let decision = if seen.state == ConnectionState::Verified {
                     "allow"
                 } else {
@@ -1223,6 +1255,7 @@ impl AssetStore {
                 if ended == 0 {
                     return Ok(Err(Refused::Unknown));
                 }
+                end_watches(c, std::slice::from_ref(&a), "access_ended", Some(&p), &k).await?;
                 audit(c, Some(&w), "deselect", "record", "deselected", &k, Some(&p), None, Some(&a)).await?;
                 Ok(Ok(()))
             })
@@ -1264,7 +1297,8 @@ impl AssetStore {
                 if ended == 0 {
                     return Ok(Err(Refused::Unknown));
                 }
-                revoke(c, &id, &Revoke::Every, "disconnected").await?;
+                let assets = revoke(c, &id, &Revoke::Every, "disconnected").await?;
+                end_watches(c, &assets, "access_ended", Some(&p), &k).await?;
                 audit(c, Some(&w), "disconnect", "record", "disconnected", &k, Some(&p), Some(&id), None).await?;
                 Ok(Ok(()))
             })
@@ -1298,10 +1332,12 @@ impl AssetStore {
             Box::pin(async move {
                 let workspace: Option<String> = sqlx::query_scalar(
                     "UPDATE nv_asset_connections SET state = 'stale', reason = $2, epoch = epoch + 1, revision = revision + 1, updated_at = now()
-                      WHERE connection_id = $1::uuid AND state <> 'revoked' RETURNING workspace_id::text",
+                      WHERE connection_id = $1::uuid AND state <> 'revoked' AND ($3 OR state <> 'stale' OR reason <> $2) RETURNING workspace_id::text",
                 )
                 .bind(&id)
                 .bind(reason)
+                // Asked for by nobody, a fence that stands is not written down again.
+                .bind(who.is_some())
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(workspace) = workspace else {
@@ -1573,6 +1609,7 @@ async fn observe(
     connection: &str,
     issuer: &str,
     seen: &Observation,
+    by_owner: bool,
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     let verified = seen.state == ConnectionState::Verified;
@@ -1671,15 +1708,29 @@ async fn observe(
         }
     }
     if verified {
+        // An owner's verification renews what they selected. One nobody asked
+        // for never brings back an authority that is over, and gives a longer
+        // one only to a repository its owner has followed, for as long as they
+        // approved that (056).
         sqlx::query(
-            "UPDATE nv_asset_grants g SET proof_verified_at = c.verified_at, issued_at = now(), expires_at = now() + interval '30 days', epoch = c.epoch
+            "UPDATE nv_asset_grants g
+                SET proof_verified_at = c.verified_at, issued_at = now(), epoch = c.epoch,
+                    expires_at = CASE WHEN $2 THEN now() + interval '30 days'
+                                      ELSE GREATEST(g.expires_at, (SELECT LEAST(now() + interval '30 days', w.expires_at) FROM nv_asset_watches w
+                                                                    WHERE w.asset_id = g.asset_id AND w.ended_at IS NULL AND w.paused_at IS NULL)) END
                FROM nv_asset_repositories r, nv_asset_connections c
               WHERE g.asset_id = r.asset_id AND r.connection_id = c.connection_id AND c.connection_id = $1::uuid
-                AND g.state = 'verified' AND r.presence = 'listed'",
+                AND g.state = 'verified' AND r.presence = 'listed' AND ($2 OR g.expires_at > now())",
         )
         .bind(connection)
+        .bind(by_owner)
         .execute(&mut *c)
         .await?;
+        // Not after a look's own: two that fail in turn would keep waking each
+        // other. After an owner's, whatever they asked it for.
+        if by_owner || seen.source != "admission" {
+            look_again(c, connection).await?;
+        }
     }
     Ok(())
 }
@@ -1735,7 +1786,9 @@ async fn revoke_for_provider(
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     const REASON: &str = "provider_removed";
-    for asset in revoke(c, connection, which, REASON).await? {
+    let assets = revoke(c, connection, which, REASON).await?;
+    end_watches(c, &assets, "access_ended", None, correlation).await?;
+    for asset in assets {
         audit(
             c,
             Some(workspace),

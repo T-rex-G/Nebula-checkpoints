@@ -36,7 +36,8 @@
 //! characters, not the worker's secret), when set, has every scan look for
 //! committed credentials under fingerprints keyed by it (ADR-120). Keep that
 //! file as long as the database: another key makes every credential another
-//! finding.
+//! finding. With `NV_AUTOMATIC_SCANS=0` the deployment queues no automatic
+//! scan, whatever owners turned on (ADR-123); unset, or `1`, it does.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
@@ -281,7 +282,9 @@ async fn repositories(core: Core) -> Result<Assets, String> {
         Some(lookups) => assets.with_lookups(lookups),
         None => assets,
     };
-    broker(assets)
+    let automatic =
+        nv_control_plane::repo_watch::allowed(variable("NV_AUTOMATIC_SCANS")?.as_deref())?;
+    broker(assets.with_automatic_scans(automatic))
 }
 
 /// What the deployment configured, each part verified: the sessions' store,
@@ -426,10 +429,14 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
-    // What policies have read on their own, for as long as the service runs.
-    let schedule = sites
-        .clone()
-        .map(|sites| tokio::spawn(nv_control_plane::site_schedule::run(sites)));
+    // What owners approved to be read on its own, for as long as the service runs.
+    let mut unasked = tokio::task::JoinSet::new();
+    if let Some(sites) = sites.clone() {
+        unasked.spawn(nv_control_plane::site_schedule::run(sites));
+    }
+    if let Some(assets) = repositories.clone() {
+        unasked.spawn(nv_control_plane::repo_watch::run(assets));
+    }
     Box::pin(nv_control_plane::serve(
         listener,
         nv_control_plane::router_for(authority, repositories, sites),
@@ -437,9 +444,7 @@ async fn main() -> ExitCode {
         stop,
     ))
     .await;
-    if let Some(schedule) = schedule {
-        schedule.abort();
-    }
+    drop(unasked);
     // Exit failed, so the orchestrator starts the plane again into the
     // start's refusal, which says how the schema differs.
     if moved.load(Ordering::Relaxed) {

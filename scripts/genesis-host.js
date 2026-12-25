@@ -83,14 +83,15 @@ const SECRET_BYTES = 48;
 const USERS = { plane: 10001, server: 10002, worker: 10003, prober: 10004 };
 
 /*
- * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, whether it may
+ * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, whether it scans
+ * repositories on its own (ADR-123: the operator's switch), whether it may
  * look dependencies up (ADR-114: the deployment's opt-in, and a loopback base the plane itself refuses in
  * production, so a base set there by mistake stops the plane rather than being dropped unseen), and the probe its
  * site routes read through (mission section 6: a lab's fixture or loopback probe, which a production plane refuses
  * for the same reason; or `public`, whose settings are the plane's and the prober's alone). The push limit shares the
  * NV_NATIVE_ prefix but is the server's (server-settings.ts), so it stays with the server.
  */
-const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|SCAN_SECRET_KEY_FILE$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$|SITE_PUBLIC_(?:PORT|SECRET_FILE|APPROVAL_FILE)$|SITE_RESOLVER$)/;
+const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|SCAN_SECRET_KEY_FILE$|AUTOMATIC_SCANS$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$|SITE_PUBLIC_(?:PORT|SECRET_FILE|APPROVAL_FILE)$|SITE_RESOLVER$)/;
 /* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
 const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
 

@@ -17,11 +17,11 @@ and what it has not shown on a host is listed in the
 |---|---|---|
 | Accounts | Sign-in through an identity provider, one workspace for each account | Teams and roles beyond owner |
 | Repositories | GitHub App connection, read only, to the repositories you select. A removal or suspension at GitHub ends the access here | Other providers: the contract is tested with a simulated second one, and no real one is written |
-| Code security | Scans you ask for, of one commit, by a worker that holds no credential. JavaScript and TypeScript are traced through the compiler; Python, Go, Java and PHP by simpler means | Scans started by a push or a schedule |
+| Code security | Scans of one commit, by a worker that holds no credential: when you ask, and, for a repository you turn it on for, after a push or on a schedule. JavaScript and TypeScript are traced through the compiler; Python, Go, Java and PHP by simpler means | GitHub's own pushes have not been tried: only a simulated GitHub's |
 | Findings | Evidence, history between scans, your decisions with an end date, and exports | Approvals and merge gates |
 | Dependencies | An inventory from each scan, and a CycloneDX 1.5 file | Lookups of public advisories: built, and off until a deployment and an owner allow them |
 | Domains and sites | Proof that you control a name, and what a site publishes, on loopback | Reads of public sites: off, and refused at start without an operator's approval |
-| Activity and Neural | What the service decided and why, and a map of relations that names the record behind each | Live updates: a page is read again by hand |
+| Activity and Neural | What the service decided and why, and a map of relations that names the record behind each | Live updates: these pages are read again by hand |
 
 It never writes to a provider, never runs or installs the code it reads, and
 never probes a target. A finding is a reading of the code. It does not say that

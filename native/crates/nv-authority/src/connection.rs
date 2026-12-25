@@ -304,8 +304,26 @@ pub enum ProviderEvent {
     RepositoryGone(u64),
     /// Renamed or otherwise changed: names are read again; the id's access is unchanged.
     RepositoryChanged,
+    /// A branch's tip moved. It touches no access.
+    BranchMoved(BranchMove),
     /// Anything else: recorded, no effect.
     Other,
+}
+
+/// A branch's tip moved, as a provider's signed delivery says it. That is a
+/// reason to ask the provider where the branch is now, and never says what to
+/// read: a delivery may come twice, late, or after a later one (ADR-123).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchMove {
+    /// The repository's stable id at the provider, in the provider's own form.
+    pub repository: String,
+    /// The branch's name, without the provider's prefix.
+    pub branch: String,
+    /// The tips before and after; none where the branch was made, or deleted.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// The provider's own time of it: kept as said, and never relied on.
+    pub occurred_at: Option<Instant>,
 }
 
 /// Which authorities an event ends.
@@ -376,7 +394,7 @@ pub fn effect(current: ConnectionState, event: &ProviderEvent) -> Effect {
             revoke: Revoke::Repositories(vec![*id]),
             ..NO_EFFECT
         },
-        ProviderEvent::Other => NO_EFFECT,
+        ProviderEvent::BranchMoved(_) | ProviderEvent::Other => NO_EFFECT,
     }
 }
 
@@ -528,11 +546,22 @@ impl RepositoryIdentity {
 
 /// Whether `text` is an immutable object id: a git commit's SHA-1 or SHA-256,
 /// lowercase hex. A branch or tag name moves, so it never pins anything.
-fn is_object_id(text: &str) -> bool {
+#[must_use]
+pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Where a repository is now, as its provider describes it: names to ask by
+/// and to show, which it may give to another repository at any time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    /// The provider's current path to it.
+    pub locator: String,
+    /// Its default branch.
+    pub branch: String,
 }
 
 /// One revision of one repository, fixed at admission: every read of a scan

@@ -49,7 +49,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
    * is the service's or the native store's and never both, the service's
    * are each read or written by apps/api/src, and nothing stale is named.
    */
-  assert.equal(NATIVE.length, 23, 'the asset store writes 23 tables');
+  assert.equal(NATIVE.length, 25, 'the asset store writes 25 tables');
   for (const table of live) {
     assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table) + OPERATORS.includes(table), 1, `${table} is the service's, the native store's or the operator's, and one's only`);
   }
@@ -176,9 +176,18 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
       [table, ['SELECT', ...(named ? WRITES[named] : [...listed.matchAll(/Write::(\w+)/g)].map(([, verb]) => verb.toUpperCase()))]]));
   };
   const reader = read('native/crates/nv-authority-pg/src/lib.rs').split('pub const READER')[1].split('\n};')[0];
-  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 28]]) {
+  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 30]]) {
     assert.equal(Object.keys(profile(source)).length, tables);
     assert.deepEqual(Object.fromEntries(Object.entries(held).sort()), Object.fromEntries(Object.entries(profile(source)).sort()));
+  }
+  /* The runbook lists them for a reader (NX0_RECONCILIATION 12.6): the same tables with the same writes, or an operator would check a role against another release's. */
+  const runbook = read('docs/architecture/mission/NX0_RECONCILIATION.md');
+  for (const [held, role] of [[NATIVE_READER_TABLES, '<reader>'], [NATIVE_WRITER_TABLES, '<writer>']]) {
+    const listed = [...runbook.matchAll(/`GRANT ([A-Z, ]+) ON (nv_[\w, ]+) TO (<\w+>);`/g)].filter(([, , , to]) => to === role)
+      .flatMap(([, verbs, tables]) => tables.split(', ').map(table => [table, verbs.split(', ')]));
+    /* The step that fences an earlier plane gives both roles one table before the rest. */
+    assert.deepEqual(Object.fromEntries(listed.sort(([one], [other]) => one.localeCompare(other))),
+      Object.fromEntries(Object.entries(held).sort(([one], [other]) => one.localeCompare(other))), `the runbook's grants to ${role} are this release's`);
   }
   const native = await tool.main(['native', 'nv_reader', 'nv_writer'], {}, { connect: () => { throw new Error('native connects to nothing'); } });
   assert.equal(native.statements.filter(statement => statement.startsWith('REVOKE ALL ON ALL')).length, 4, 'what they held before is taken back first');

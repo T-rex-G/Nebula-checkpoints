@@ -48,6 +48,8 @@ pub const PREFIX: &str = "/api/code-security/v1";
 pub const WORKER_PREFIX: &str = "/internal/scans/v1";
 /// Uranus as the worker runs it; a worker that runs another refuses to publish.
 pub const ENGINE_VERSION: &str = "3.0.0";
+/// The ruleset a scan is queued for; what a worker ran it declares by digest.
+pub(crate) const RULESET: &str = "uranus-3.0.0";
 pub(crate) const LEASE_SECONDS: u32 = 60;
 /// The most one file may be.
 const FILE_LIMIT_BYTES: usize = 1024 * 1024;
@@ -256,31 +258,19 @@ pub(crate) async fn admitted(
             Ok(Err(refusal)) => return Err(refused(refusal, correlation)),
             Err(_) => return Err(unavailable(correlation)),
         };
-        let facts = ScanFacts {
-            stage: Stage::Admission,
-            action: Action::RunAnalysis,
-            workspace_id: &who.workspace,
-            asset_id: asset,
-            requester: &who.principal,
-            role: Some("owner"),
-            authority: Some(&found.grant),
-            current_epoch: found.current_epoch,
-            admitted_authority: &found.grant.authority_id,
-            admitted_epoch: found.grant.epoch,
-            cancel_requested: false,
-            out_of_time: false,
-            issuer: &assets.issuer,
-            now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
-        };
-        let reason = match judge_scan(&facts) {
-            ScanVerdict::Go => return Ok(found),
-            ScanVerdict::Fenced("proof_stale") if !reverified => {
+        let reason = match allows(
+            &assets.issuer,
+            [&who.workspace, asset, &who.principal],
+            (&found.grant.authority_id, found.grant.epoch),
+            Some(&found),
+        ) {
+            Ok(()) => return Ok(found),
+            Err("proof_stale") if !reverified => {
                 reverified = true;
                 verify_anew(assets, who, asset, correlation).await?;
                 continue;
             }
-            ScanVerdict::Fenced(reason) => reason,
-            ScanVerdict::Cancelled | ScanVerdict::OutOfTime => "refused",
+            Err(reason) => reason,
         };
         let _ = assets
             .store
@@ -303,21 +293,77 @@ pub(crate) async fn admitted(
     }
 }
 
-/// The commit the repository's default branch is at, read with a token for
-/// that repository alone.
+/// Whether the asset's authority, as it is `now`, lets an owner have it
+/// scanned, judged as any scan's admission is; `admitted` is the authority
+/// and epoch the request was made under. Else why not.
+pub(crate) fn allows(
+    issuer: &str,
+    [workspace, asset, owner]: [&str; 3],
+    (authority, epoch): (&str, u64),
+    now: Option<&Authorised>,
+) -> Result<(), &'static str> {
+    let facts = ScanFacts {
+        stage: Stage::Admission,
+        action: Action::RunAnalysis,
+        workspace_id: workspace,
+        asset_id: asset,
+        requester: owner,
+        role: Some("owner"),
+        authority: now.map(|found| &found.grant),
+        current_epoch: now.map_or(0, |found| found.current_epoch),
+        admitted_authority: authority,
+        admitted_epoch: epoch,
+        cancel_requested: false,
+        out_of_time: false,
+        issuer,
+        now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
+    };
+    match judge_scan(&facts) {
+        ScanVerdict::Go => Ok(()),
+        ScanVerdict::Fenced(reason) => Err(reason),
+        ScanVerdict::Cancelled | ScanVerdict::OutOfTime => Err("refused"),
+    }
+}
+
+/// The repository's default branch, and the commit it is at, both asked for
+/// now with a token for that repository alone.
 pub(crate) async fn pin_head(
     assets: &Assets,
     workspace: &str,
     found: &Authorised,
-) -> Result<PinnedRevision, ProviderFailure> {
+) -> Result<(String, PinnedRevision), ProviderFailure> {
     let identity = assets.identity(found.installation_id, found.provider_repository_id)?;
     let token = assets
         .repository_token(workspace, &identity, found.current_epoch)
         .await?;
-    assets
-        .github
-        .pin(&token, &identity, &found.full_name, &found.default_branch)
-        .await
+    let github = &assets.github;
+    let at = github.locate(&token, &identity, &found.full_name).await?;
+    let pin = github
+        .pin(&token, &identity, &at.locator, &at.branch)
+        .await?;
+    Ok((at.branch, pin))
+}
+
+/// [`pin_head`] for an owner's request. When the repository is not where it
+/// was, its connection is verified again first, once: that reads its name by
+/// its id, and what the owner may read with it.
+pub(crate) async fn pinned(
+    assets: &Assets,
+    who: &crate::assets::Caller,
+    asset: &str,
+    mut found: Authorised,
+    correlation: &str,
+) -> Result<(Authorised, String, PinnedRevision), Response> {
+    let mut asked = pin_head(assets, &who.workspace, &found).await;
+    if matches!(asked, Err(ProviderFailure::NotFound)) {
+        verify_anew(assets, who, asset, correlation).await?;
+        found = admitted(assets, who, asset, correlation).await?;
+        asked = pin_head(assets, &who.workspace, &found).await;
+    }
+    match asked {
+        Ok((branch, pin)) => Ok((found, branch, pin)),
+        Err(error) => Err(admission_unavailable(assets, who, asset, error, correlation).await),
+    }
 }
 
 /// The most bytes of findings one answer carries, under the 4 MiB the
@@ -385,11 +431,9 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         Err(response) => return response,
     };
     // The default branch's commit is pinned here: every read of the scan is of it.
-    let pin = match pin_head(&assets, &who.workspace, &found).await {
-        Ok(pin) => pin,
-        Err(error) => {
-            return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
-        }
+    let (found, _, pin) = match pinned(&assets, &who, &asset, found, &correlation).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
     };
     let admitted = Admitted {
         asset_id: &asset,
@@ -398,7 +442,7 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         idempotency_key: &key,
         commit_sha: pin.revision(),
         engine_version: ENGINE_VERSION,
-        ruleset: "uranus-3.0.0",
+        ruleset: RULESET,
         budget: Budget::DEFAULT,
     };
     // Judged again in the transaction that records the scan: an authority
@@ -409,27 +453,12 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
     let (admitted_authority, admitted_epoch) =
         (found.grant.authority_id.clone(), found.grant.epoch);
     let judge = move |now: Option<&Authorised>| {
-        let facts = ScanFacts {
-            stage: Stage::Admission,
-            action: Action::RunAnalysis,
-            workspace_id: &workspace,
-            asset_id: &asset_id,
-            requester: &principal,
-            role: Some("owner"),
-            authority: now.map(|found| &found.grant),
-            current_epoch: now.map_or(0, |found| found.current_epoch),
-            admitted_authority: &admitted_authority,
-            admitted_epoch,
-            cancel_requested: false,
-            out_of_time: false,
-            issuer: &issuer,
-            now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
-        };
-        match judge_scan(&facts) {
-            ScanVerdict::Go => Ok(()),
-            ScanVerdict::Fenced(reason) => Err(reason),
-            ScanVerdict::Cancelled | ScanVerdict::OutOfTime => Err("refused"),
-        }
+        allows(
+            &issuer,
+            [&workspace, &asset_id, &principal],
+            (&admitted_authority, admitted_epoch),
+            now,
+        )
     };
     match assets
         .store
@@ -459,7 +488,7 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
 /// deployment takes scan workers at all, when one last asked this plane for a
 /// scan, and whether every place was then taken. It names no other
 /// workspace and counts nothing of theirs.
-fn queue(assets: &Assets) -> Value {
+pub(crate) fn queue(assets: &Assets) -> Value {
     let seen = assets.store.queue();
     json!({
         "workers": assets.worker_digest.is_some(),

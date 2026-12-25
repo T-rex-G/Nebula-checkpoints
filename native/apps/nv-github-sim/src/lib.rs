@@ -89,7 +89,16 @@ struct Repository {
     full_name: String,
     default_branch: String,
     private: bool,
-    commit: String,
+    /// The default branch's commit, then those it was at: each is still read by its id.
+    commits: Vec<Commit>,
+    /// Names it had, which redirect.
+    former: Vec<String>,
+    /// A tag, left at the first commit it was at.
+    tag: Option<String>,
+}
+
+struct Commit {
+    id: String,
     tree: Vec<Value>,
     blobs: BTreeMap<String, Vec<u8>>,
 }
@@ -148,6 +157,7 @@ struct Call {
 struct Refusal(StatusCode, &'static str);
 
 const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "Not Found");
+const MOVED: Refusal = Refusal(StatusCode::MOVED_PERMANENTLY, "Moved Permanently");
 const BAD_CREDENTIALS: Refusal = Refusal(StatusCode::UNAUTHORIZED, "Bad credentials");
 const BAD_APP_TOKEN: Refusal = Refusal(
     StatusCode::UNAUTHORIZED,
@@ -412,9 +422,13 @@ fn repository(raw: &Value) -> Result<(u64, Repository), String> {
             default_branch: text(raw, "default_branch")?,
             private: flag(raw, "private")?,
             full_name,
-            commit,
-            tree: tree.into_values().collect(),
-            blobs,
+            commits: vec![Commit {
+                id: commit,
+                tree: tree.into_values().collect(),
+                blobs,
+            }],
+            former: Vec::new(),
+            tag: optional_text(raw, "tag")?.map(str::to_owned),
         })
     };
     read()
@@ -723,9 +737,14 @@ impl World {
             .ok_or_else(|| format!("repository {id} is not in the scenario"))?;
         let mut merged = raw.clone();
         merge(&mut merged, patch);
-        let (same, parsed) = repository(&merged)?;
+        let (same, mut parsed) = repository(&merged)?;
         if same != id {
             return Err("a repository's id does not change".to_owned());
+        }
+        if let Some((_, before)) = self.repositories.remove(&id) {
+            parsed.commits.extend(before.commits);
+            parsed.former = before.former;
+            parsed.former.push(before.full_name);
         }
         self.repositories.insert(id, (merged, parsed));
         Ok(())
@@ -801,6 +820,7 @@ impl World {
             ("GET", ["installation", "repositories"]) => {
                 self.installation_repositories(bearer, &call.query)
             }
+            ("GET", ["repos", owner, name]) => self.repository(bearer, owner, name),
             ("GET", ["repos", owner, name, "commits", reference @ ..]) if !reference.is_empty() => {
                 self.commit(bearer, owner, name, &reference.join("/"))
             }
@@ -1134,13 +1154,48 @@ impl World {
         bearer: Option<&str>,
         owner: &str,
         name: &str,
-    ) -> Result<&Repository, Refusal> {
+    ) -> Result<(u64, &Repository), Refusal> {
         let full_name = format!("{owner}/{name}");
-        self.covered(bearer)?
+        let covered: Vec<(u64, &Repository)> = self
+            .covered(bearer)?
             .into_iter()
-            .filter_map(|id| self.repositories.get(&id).map(|(_, repository)| repository))
-            .find(|repository| repository.full_name == full_name)
-            .ok_or(NOT_FOUND)
+            .filter_map(|id| {
+                let (_, repository) = self.repositories.get(&id)?;
+                Some((id, repository))
+            })
+            .collect();
+        if let Some(found) = covered.iter().find(|(_, one)| one.full_name == full_name) {
+            return Ok(*found);
+        }
+        // Another repository may have the name since, and is not this token's.
+        let taken = self
+            .repositories
+            .values()
+            .any(|(_, one)| one.full_name == full_name);
+        let moved = covered
+            .iter()
+            .any(|(_, one)| one.former.contains(&full_name));
+        Err(if moved && !taken { MOVED } else { NOT_FOUND })
+    }
+
+    /// A public repository is described to any installation, as GitHub does.
+    fn repository(
+        &self,
+        bearer: Option<&str>,
+        owner: &str,
+        name: &str,
+    ) -> Result<Response, Refusal> {
+        let full_name = format!("{owner}/{name}");
+        let id = match self.readable(bearer, owner, name) {
+            Ok((id, _)) => id,
+            Err(refusal) => self
+                .repositories
+                .iter()
+                .find(|(_, (_, one))| one.full_name == full_name && !one.private)
+                .map(|(id, _)| *id)
+                .ok_or(refusal)?,
+        };
+        self.repository_json(id).map(reply).ok_or(NOT_FOUND)
     }
 
     fn commit(
@@ -1150,11 +1205,18 @@ impl World {
         name: &str,
         reference: &str,
     ) -> Result<Response, Refusal> {
-        let repository = self.readable(bearer, owner, name)?;
-        if reference != repository.default_branch && reference != repository.commit {
-            return Err(NOT_FOUND);
-        }
-        Ok(reply(json!({ "sha": repository.commit })))
+        let (_, repository) = self.readable(bearer, owner, name)?;
+        // As Git reads a name: `heads/` names a branch and nothing else, and a
+        // bare name is a tag's before it is a branch's.
+        let branch = reference.strip_prefix("heads/");
+        let commit = if branch.is_none() && repository.tag.as_deref() == Some(reference) {
+            repository.commits.last()
+        } else if branch.unwrap_or(reference) == repository.default_branch {
+            repository.commits.first()
+        } else {
+            repository.commits.iter().find(|one| one.id == reference)
+        };
+        Ok(reply(json!({ "sha": commit.ok_or(NOT_FOUND)?.id })))
     }
 
     fn tree(
@@ -1165,11 +1227,10 @@ impl World {
         sha: &str,
         recursive: bool,
     ) -> Result<Response, Refusal> {
-        let repository = self.readable(bearer, owner, name)?;
-        if sha != repository.commit {
-            return Err(NOT_FOUND);
-        }
-        let entries: Vec<Value> = repository
+        let (_, repository) = self.readable(bearer, owner, name)?;
+        let commit = repository.commits.iter().find(|one| one.id == sha);
+        let entries: Vec<Value> = commit
+            .ok_or(NOT_FOUND)?
             .tree
             .iter()
             .filter(|entry| {
@@ -1193,8 +1254,12 @@ impl World {
         name: &str,
         sha: &str,
     ) -> Result<Response, Refusal> {
-        let repository = self.readable(bearer, owner, name)?;
-        let bytes = repository.blobs.get(sha).ok_or(NOT_FOUND)?;
+        let (_, repository) = self.readable(bearer, owner, name)?;
+        let bytes = repository
+            .commits
+            .iter()
+            .find_map(|one| one.blobs.get(sha))
+            .ok_or(NOT_FOUND)?;
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         // GitHub wraps the base64 at 60 characters, a newline after each line.
         let mut content = encoded

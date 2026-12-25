@@ -162,8 +162,9 @@ pub struct ClaimView {
     pub evidence: Evidence,
     /// None where more than one repository was asked for.
     pub rests_on: Vec<Part>,
-    /// `current`, `stale`, `requalifying`, `unknown` or `replaced`; none before it was first asked about, and
-    /// while what it stood on is another than when it was last asked about.
+    /// `current`, `stale`, `requalifying`, `unknown` or `replaced`; none before it was first asked about, while
+    /// what it stood on is another than when it was last asked about, and while the feed it passed by is not the
+    /// one that came last, which is still to be compared.
     pub state: Option<String>,
     pub since: Option<String>,
     /// Every reason, the gravest first.
@@ -241,6 +242,14 @@ impl Assurance {
     }
 }
 
+/// Whether a claim of this key and outcome says that no advisory of the feed
+/// names what an inventory lists. While the feed that came last is still to be
+/// compared with it, that is the word of the feed before: it is not told as one
+/// that stands, for however few seconds, and the dependencies' page says so too.
+pub(crate) fn rests_on_feed(key: &str, outcome: &str) -> bool {
+    key == DEPENDENCIES && outcome == Came::Pass.code()
+}
+
 /// Every fact outside the claims of a repository that can change what is said
 /// of them, as columns and as one text, for the repositories `$1` names or, with
 /// none, for all; and whether its claims were asked about with these facts, and
@@ -248,7 +257,8 @@ impl Assurance {
 pub(crate) fn facts() -> String {
     format!(
         "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, r.head_sha, r.head_branch, now.told, now.renamed, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
-                e.engine_version, e.ruleset_digest, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since, late.behind,
+                e.engine_version, e.ruleset_digest, rules.unsaid, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since,
+                late.behind, judged.waits_since IS NOT NULL AND NOT late.behind AS awaited,
                 (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
                 v.asset_id IS NOT NULL AND v.facts = said.facts AND COALESCE(v.aged_at >= clock_timestamp(), true) AS asked, v.reviewed_at, said.facts
            FROM nv_asset_repositories r
@@ -261,6 +271,8 @@ pub(crate) fn facts() -> String {
            LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s WHERE s.asset_id = r.asset_id AND s.state IN ('queued', 'running') LIMIT 1) live ON true
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
            LEFT JOIN nv_assurance_rules e ON true
+          -- A plane that runs says each minute which rules are in force. Where none has for minutes, those said last are no word of now.
+          CROSS JOIN LATERAL (SELECT COALESCE(e.said_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unsaid) rules
           -- A feed says nothing of now where no plane found its file as it should be for minutes. One look that failed, or one plane
           -- of two that has no file, is no silence yet.
            LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old,
@@ -282,7 +294,7 @@ pub(crate) fn facts() -> String {
                                        ORDER BY t.received_at DESC LIMIT 1) AS told,
                                      CASE WHEN r.head_branch <> r.default_branch THEN r.default_branch END AS renamed) now
           CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', r.head_sha, 'told', now.told, 'renamed', now.renamed,
-                                               'rules', e.engine_version, e.ruleset_digest, 'feed', f.seq, f.old, f.unread, 'judged', mark.judged, late.behind,
+                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, f.old, f.unread, 'judged', mark.judged, late.behind,
                                                'records', records.n, 'revoked', revoked.n) AS facts) said
           WHERE ($1::uuid[] IS NULL OR r.asset_id = ANY($1::uuid[])) AND (latest.scan_id IS NOT NULL OR records.n > 0)"
     )
@@ -872,7 +884,8 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
     .map(|row| {
         let source: String = row.try_get("source")?;
         Ok(Rests {
-            layer: if source == "lock" { "installed" } else { "declared" }.to_owned(),
+            // A lockfile says what was resolved. What is installed or deployed nobody saw, and it is not said.
+            layer: if source == "lock" { "resolved" } else { "declared" }.to_owned(),
             kind: row.try_get("ecosystem")?,
             name: row.try_get("name")?,
             version: row.try_get("version")?,
@@ -1036,6 +1049,7 @@ async fn review_one(
         at: row.try_get("at")?,
         access: row.try_get("access")?,
         engine: [version.as_deref(), digest.as_deref()],
+        unsaid: row.try_get("unsaid")?,
         head: tip.as_deref(),
         told: pushed.as_deref(),
         renamed: read_at
@@ -1064,7 +1078,8 @@ async fn review_one(
         rests.insert(one.id.clone(), matches(c, asset).await?);
     }
 
-    let decided = decide(&claims, &rests, &now, row.try_get("behind")?);
+    let feed = [row.try_get("behind")?, row.try_get("awaited")?];
+    let decided = decide(&claims, &rests, &now, feed);
     write(c, [asset, &workspace], decided.written).await?;
     if decided.asks_again {
         look_again(c, asset).await?;
@@ -1133,17 +1148,25 @@ fn compared(before: &HashMap<&str, Stance>, after: &HashMap<&str, Stance>) -> Re
     reviewed
 }
 
-/// Decides about every claim from what each rests on and what is so now.
+/// Decides about every claim from what each rests on and what is so now. The
+/// feed that came last was not compared with the latest inventory for minutes,
+/// where that is `behind`, or is still to be within them, where it is `awaited`.
 fn decide(
     claims: &[Asked],
     rests: &HashMap<String, Vec<Rests>>,
     now: &Now<'_>,
-    behind: bool,
+    [behind, awaited]: [bool; 2],
 ) -> Decided {
     // How each check last stood, and stands now: a claim that takes the place of another speaks for it.
     let (mut before, mut after) = (HashMap::new(), HashMap::new());
     let (mut written, mut asks_again) = (Vec::new(), false);
+    // The check of which nothing is written yet, neither that it stands nor what it took the place of: the newest claim
+    // of each comes before those. Whoever reads is told that it is being asked about (assurance_view).
+    let mut waits = None;
     for claim in claims {
+        if waits == Some(claim.key.as_str()) {
+            continue;
+        }
         let standing = |state: &str, because: &Value| Stance {
             state: state.to_owned(),
             because: because.clone(),
@@ -1152,6 +1175,11 @@ fn decide(
         let said = if claim.head == claim.id {
             let on = rests.get(&claim.id).map_or(&[][..], Vec::as_slice);
             let said = say(claim, on, now, behind);
+            let by_the_feed_before = awaited && rests_on_feed(&claim.key, claim.came.code());
+            if by_the_feed_before && said.state == State::Current.code() {
+                waits = Some(claim.key.as_str());
+                continue;
+            }
             after.insert(claim.key.as_str(), standing(said.state, &said.because));
             said
         } else {

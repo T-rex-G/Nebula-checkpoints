@@ -8,7 +8,7 @@
  * that is read of one repository when it is opened, and again whenever the page is told anything else of its results.
  *
  * A result comes from a scan of this service or from a qualification record that the owner adds here. A record is its
- * author's word, and the page says so.
+ * author's word, and the page says so of each result, and of the repository that has any.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
@@ -109,7 +109,7 @@ function EvidenceText({ claim, assetId, link }: { readonly claim: Claim; readonl
   return (
     <>
       From the record “{record.name}” <span className="ws-mono">{shortSha(record.digest)}</span>, added {record.byYou ? 'by you' : 'by a member'} on <When at={record.submittedAt} />, under policy{' '}
-      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word.
+      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word: this service did not check it.
     </>
   );
 }
@@ -215,7 +215,7 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
                     {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
-                        <When at={change.at} />: {verdictOf({ state: change.state, outcome: claim.outcome }).label.toLowerCase()}. {changeText(claim, change, newer)}
+                        <When at={change.at} />: {verdictOf({ ...claim, state: change.state }).label.toLowerCase()}. {changeText(claim, change, newer)}
                       </li>
                     ))}
                   </ul>

@@ -67,7 +67,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const standing = { 'server.tests': 'pass current', 'native.tests': 'pass current', 'web.pages': 'pass current', 'deployed.runtime': 'unknown unknown not_observed' };
   await until('the results of the build', standing);
   await page.goto(`/workspace/security/code/assurance?repo=${asset}`);
-  await chip('The server\'s tests pass', 'Holds');
+  await chip('The server\'s tests pass', 'Holds as stated');
 
   /* An advisory names that runtime: what rests on it falls, on the page left open, and nothing else does. */
   const put = putInPlace(file, feed(ago(40), [record(ADVISORY, ago(45), 'node', '26.0.0', PATCHED, { aliases: ['CVE-2026-90002'] })]));
@@ -78,7 +78,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   await chip('The server\'s tests pass', 'To check again');
   const lag = { recalledMs: Number(at) - put, seenMs: Date.now() - put };
   await result('The server\'s tests pass').getByText(`Build with node ${PATCHED} or later`, { exact: false }).waitFor();
-  await chip('The native core\'s tests pass', 'Holds');
+  await chip('The native core\'s tests pass', 'Holds as stated');
   await accessible(page, 'Assurance, after an advisory');
   await shoot(page, 'assurance-recalled');
 
@@ -92,7 +92,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const patched = recordOf(ROOT, { outcomes: { 'server.tests': 'pass', 'web.pages': 'pass' }, node: PATCHED, observedAt: ago(1) });
   assert.equal((await add(patched)).status, CREATED);
   await until('the patched build', standing);
-  await chip('The server\'s tests pass', 'Holds');
+  await chip('The server\'s tests pass', 'Holds as stated');
   const all = (await told()).claims.filter(one => one.key === 'server.tests');
   const [now, then] = all;
   assert.deepEqual([all.length, then.state, then.replacedBy, then.outcome], [2, 'replaced', now.claimId, 'pass']);

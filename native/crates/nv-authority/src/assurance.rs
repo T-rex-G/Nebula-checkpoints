@@ -93,6 +93,8 @@ pub struct Now<'a> {
     pub access: bool,
     /// The version in force and the digest of its rules, each where it is known.
     pub engine: [Option<&'a str>; 2],
+    /// Whether nobody goes on saying that those are in force, or ever did.
+    pub unsaid: bool,
     /// Where the branch is, where it is known.
     pub head: Option<&'a str>,
     /// Where a push that nobody looked after yet says that it went since.
@@ -134,6 +136,8 @@ pub enum Why {
     AdvisoryMayAffect,
     /// Nobody observed something it rests on.
     NotObserved,
+    /// Nobody says by which rules a scan is made now.
+    RulesUnsaid,
     SourceMissing,
     SourceUnread,
     SourceOld,
@@ -155,6 +159,7 @@ impl Why {
             Self::BranchChanged => "branch_changed",
             Self::AdvisoryMayAffect => "advisory_may_affect",
             Self::NotObserved => "not_observed",
+            Self::RulesUnsaid => "rules_unsaid",
             Self::SourceMissing => "source_missing",
             Self::SourceUnread => "source_unread",
             Self::SourceOld => "source_old",
@@ -270,7 +275,10 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
     let watched = |need: &Need<'_>| need.watched && need.version.is_some();
     let listens =
         claim.outcome == Outcome::Pass && (claim.of_advisories || claim.needs.iter().any(watched));
+    // So it is with rules: a pass by some rests on somebody saying that they are in force. Where others are, that is what is told.
     let mut rules = claim.engine.into_iter().zip(now.engine);
+    let other_rules = rules.any(|(then, now)| differs(then, now));
+    let by_rules = claim.outcome == Outcome::Pass && claim.engine.iter().any(Option::is_some);
     let mut because = by_needs(claim);
     because.extend(
         [
@@ -282,10 +290,8 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
                 Why::BranchChanged,
                 claim.revision.is_some() && now.renamed.is_some(),
             ),
-            (
-                Why::EngineChanged,
-                rules.any(|(then, now)| differs(then, now)),
-            ),
+            (Why::EngineChanged, other_rules),
+            (Why::RulesUnsaid, by_rules && now.unsaid && !other_rules),
             (Why::PolicyRevoked, now.revoked),
             (Why::Aged, now.at > claim.fresh_until),
             (Why::SourceMissing, listens && now.source == Source::Missing),

@@ -37,6 +37,7 @@ const NOW: Now<'static> = Now {
     at: DAY,
     access: true,
     engine: [Some("3.0.0"), Some("e1")],
+    unsaid: false,
     head: Some("r1"),
     told: None,
     renamed: None,
@@ -131,6 +132,35 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
             "another engine, of whose rules nobody says which they are",
             Now {
                 engine: [Some("3.0.1"), None],
+                ..NOW
+            },
+            State::Stale,
+            vec![Why::EngineChanged],
+        ),
+        (
+            "the same rules, of which nobody says any more that they are in force",
+            Now {
+                unsaid: true,
+                ..NOW
+            },
+            State::Unknown,
+            vec![Why::RulesUnsaid],
+        ),
+        (
+            "none that anybody ever said",
+            Now {
+                engine: [None, None],
+                unsaid: true,
+                ..NOW
+            },
+            State::Unknown,
+            vec![Why::RulesUnsaid],
+        ),
+        (
+            "other rules, and nobody since",
+            Now {
+                engine: [Some("3.0.0"), Some("e2")],
+                unsaid: true,
                 ..NOW
             },
             State::Stale,
@@ -268,6 +298,22 @@ fn each_change_around_a_result_makes_it_stale_or_unknown() {
         ),
     ] {
         assert_eq!(said(&on_runtime, &now), (state, why), "{what}");
+    }
+    // What failed did, or could not say, by whatever rules; and what names no engine of ours is by none of them.
+    let unsaid = Now {
+        unsaid: true,
+        ..NOW
+    };
+    let by_others = Claim {
+        engine: [None, None],
+        ..on_runtime.clone()
+    };
+    for claim in [
+        claim(Outcome::Fail, &runtime),
+        claim(Outcome::Unknown, &runtime),
+        by_others,
+    ] {
+        assert_eq!(said(&claim, &unsaid), (State::Current, vec![]), "{claim:?}");
     }
     // What no source is asked about does not wait for one.
     let old = Now {
@@ -429,7 +475,7 @@ proptest! {
         outcome in prop_oneof![Just(Outcome::Pass), Just(Outcome::Fail), Just(Outcome::Unknown)],
         (about, access, revoked, checking, renamed) in any::<(bool, bool, bool, bool, bool)>(),
         source in prop_oneof![Just(Source::Missing), Just(Source::Unread), Just(Source::Old), Just(Source::Current)],
-        engine in prop::option::of("e[12]"),
+        (engine, unsaid) in (prop::option::of("e[12]"), any::<bool>()),
         (head, told) in (prop::option::of("r[12]"), prop::option::of("r[12]")),
         at in 0..60_i64,
         needs in prop::collection::vec((prop::option::of("[12]"), prop::option::of("[12]"), any::<bool>(), prop::collection::vec(any::<bool>(), 0..3)), 0..4),
@@ -438,7 +484,7 @@ proptest! {
             .map(|(version, since, watched, named)| Need { version: version.as_deref(), since: since.as_deref(), watched: *watched, named })
             .collect();
         let claim = Claim { of_advisories: about, ..claim(outcome, &read) };
-        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], head: head.as_deref(), told: told.as_deref(), renamed: renamed.then_some(["main", "develop"]), revoked, source, checking };
+        let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], unsaid, head: head.as_deref(), told: told.as_deref(), renamed: renamed.then_some(["main", "develop"]), revoked, source, checking };
         let (state, because) = stand(&claim, &now);
         prop_assert_eq!(state == State::Current, because.is_empty());
         prop_assert!(because.is_sorted());
@@ -450,7 +496,8 @@ proptest! {
         let changed = engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1") || told.is_some_and(|r| r != "r1")
             || read.iter().any(|need| need.version.is_none() || need.since.is_some_and(|since| Some(since) != need.version));
         let named = outcome == Outcome::Pass && read.iter().any(|need| !need.named.is_empty());
-        prop_assert!(state != State::Current || (access && !revoked && !renamed && at <= 30 && !changed && !named));
+        let unsaid = unsaid && outcome == Outcome::Pass;
+        prop_assert!(state != State::Current || (access && !revoked && !renamed && at <= 30 && !changed && !named && !unsaid));
         prop_assert!(state != State::Requalifying || (checking && access));
     }
 }

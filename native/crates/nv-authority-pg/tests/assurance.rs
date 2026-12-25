@@ -10,6 +10,7 @@ use nv_authority_pg::Limits;
 use nv_authority_pg::advisories::{self, Feed};
 use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{Assurance, Assured, ClaimView, Record, Reviewed, Taken};
+use nv_authority_pg::dependencies::Quotas;
 use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -23,6 +24,11 @@ use common::{Account, Failure, Outcome};
 const RULES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OTHERS: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const PACKAGES: &str = "scan.packages";
+const QUOTAS: Quotas = Quotas {
+    osv_query: 1,
+    licence: 1,
+    registry: 1,
+};
 
 /// A review that was made: how many it recalled, and how many it gave back.
 type Made = Option<(usize, usize)>;
@@ -208,6 +214,16 @@ impl World {
             .into_iter()
             .next()
             .ok_or_else(|| "one asset".into())
+    }
+
+    /// Whether what the dependencies' own page is told is by the latest inventory and the feed as it is now.
+    async fn compared(&self, who: &Account, asset: &str) -> Result<Option<bool>, Failure> {
+        let read = self
+            .store
+            .dependencies(&who.principal, &who.workspace, asset, QUOTAS)
+            .await;
+        let known = read.map_err(fail)?.map_err(fail)?.known;
+        Ok(known.and_then(|one| one.judged).map(|one| one.current))
     }
 
     /// Every claim that nothing took the place of, by key.
@@ -716,15 +732,16 @@ async fn a_scan_is_claimed_and_asked_about_as_a_record_is() -> Outcome {
             "scan.dependencies fail stale advisory_gone",
         ]
     );
-    // Nobody judged by the last feed: not for seconds, which is as it goes, and then for minutes. A feed that is
-    // taken anew meanwhile does not begin the wait anew.
+    // Nobody judged by the last feed: not for seconds, in which it is being asked about, and then for minutes. A feed
+    // that is taken anew meanwhile does not begin the wait anew.
+    let asked = "scan.dependencies pass unasked";
     let minutes = "UPDATE nv_assurance_reviews SET waits_since = waits_since - interval '2 minutes' WHERE asset_id = $1::uuid";
     for n in 4..7 {
         world.feed(n, &[]).await?;
         world.review(b).await?;
         assert_eq!(
             world.stands(&alice, b).await?.last().map(String::as_str),
-            Some(known)
+            Some(asked)
         );
         world.run(minutes, b).await?;
     }
@@ -846,6 +863,7 @@ async fn what_a_scan_finds_of_its_packages_is_claimed_apart() -> Outcome {
                                                          title, why, fix, path, line)
                        SELECT scan_id, workspace_id, 'of-' || category, asset_id, commit_sha, engine_version, ruleset, 'DEP-003', category, 'critical', 'proven', 'Synthetic', '', '', 'package.json', 1
                          FROM (SELECT * FROM nv_code_scans WHERE asset_id = $1::uuid ORDER BY requested_at DESC LIMIT 1) s, unnest(ARRAY['dependencies', 'licences']) AS category";
+    world.rules("3.0.0", Some(RULES)).await?;
     world.scanned(&alice, a, 1, 9, &whole, false).await?;
     world.run(of_packages, a).await?;
     world.review(a).await?;
@@ -907,6 +925,7 @@ async fn the_newest_scan_says_where_the_branch_is_before_it_is_judged() -> Outco
     let (alice, assets) = world.owner_of(7, 1).await?;
     let a = assets.first().ok_or("a repository")?;
     let whole = whole_coverage();
+    world.rules("3.0.0", Some(RULES)).await?;
     world.feed(1, &[]).await?;
     world.scanned(&alice, a, 1, 9, &whole, false).await?;
     world.store.judge(a, CORRELATION).await.map_err(fail)?;
@@ -1031,6 +1050,174 @@ async fn the_rules_are_those_of_a_plane_that_runs() -> Outcome {
     world.end().await
 }
 
+/// A scan stands by the rules in force, which a plane that runs goes on
+/// saying. Where none has for minutes, or ever, nobody knows which they are: a
+/// pass by the ones said last is not told to stand, whether it is asked about
+/// again or only read. What failed did, and a record is by no rules of ours.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_does_not_stand_by_rules_that_nobody_goes_on_saying() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 2).await?;
+    let [a, b] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let checked = [check("native.tests", "pass", &[CORE])];
+    let record = build(&world.ago(48).await?, "26.15.1", &checked);
+    for (asset, n, grave) in [(a, 1, false), (b, 2, true)] {
+        world
+            .scanned(&alice, asset, n, 5, &whole_coverage(), grave)
+            .await?;
+        world.submit(&alice, asset, &record).await?.map_err(fail)?;
+    }
+    let tests = "native.tests pass current";
+    let unsaid = [tests, "scan.code pass unknown rules_unsaid"];
+    let stands = [tests, "scan.code pass current"];
+    let failed = [tests, "scan.code fail current"];
+    assert_eq!(world.review(a).await?, reviewed(0, 0));
+    assert_eq!(world.stands(&alice, a).await?, unsaid, "none ever did");
+
+    world.rules("3.0.0", Some(RULES)).await?;
+    assert_eq!(world.review(a).await?, reviewed(0, 2));
+    world.review(b).await?;
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    assert_eq!(world.stands(&alice, b).await?, failed);
+
+    // The plane is gone, or can write nothing down. Whoever reads is not told that anything stands by it.
+    let silent =
+        "UPDATE nv_assurance_rules SET said_at = now() - interval '6 minutes' WHERE $1 <> ''";
+    world.run(silent, "it").await?;
+    assert!(!world.of(&alice, a).await?.asked);
+    let unasked = ["native.tests pass unasked", "scan.code pass unasked"];
+    assert_eq!(world.stands(&alice, a).await?, unasked);
+    assert_eq!(world.review(a).await?, reviewed(2, 0));
+    assert_eq!(world.stands(&alice, a).await?, unsaid);
+    // Of the other, its packages alone had passed.
+    assert_eq!(world.review(b).await?, reviewed(1, 0));
+    assert_eq!(world.stands(&alice, b).await?, failed);
+
+    // It says so again, and nothing had changed.
+    world.plane_says(1, false, "3.0.0", Some(RULES)).await?;
+    assert_eq!(world.review(a).await?, reviewed(0, 2));
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    // What others recalled stays recalled by them, whoever is silent since.
+    world.rules("3.0.0", Some(OTHERS)).await?;
+    assert_eq!(world.review(a).await?, reviewed(2, 0));
+    world.run(silent, "it").await?;
+    assert_eq!(world.review(a).await?, reviewed(0, 0));
+    let others = format!("scan.code pass stale engine_changed({RULES} {OTHERS})");
+    assert_eq!(world.stands(&alice, a).await?, [tests, others.as_str()]);
+    world.end().await
+}
+
+/// A feed that was taken says something of a repository's packages only once it
+/// was compared with them. Until then the pass by the feed before is told as
+/// being asked about, from the first second and as the dependencies are told
+/// beside it, and is neither kept as one that stands nor recalled for seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_does_not_stand_while_a_newer_feed_is_still_to_be_compared() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 2).await?;
+    let [a, b] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let lodash = |modified, fixed| advisory("GHSA-1odash", modified, "lodash", "0", fixed);
+    world.rules("3.0.0", Some(RULES)).await?;
+    world.feed(1, &[]).await?;
+    for (asset, n) in [(a, 1), (b, 2)] {
+        world
+            .scanned(&alice, asset, n, 5, &whole_coverage(), false)
+            .await?;
+        world.store.judge(asset, CORRELATION).await.map_err(fail)?;
+    }
+    world.review(a).await?;
+    let code = "scan.code pass current";
+    let stands = [code, "scan.dependencies pass current"];
+    let waits = [code, "scan.dependencies pass unasked"];
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    assert_eq!(world.compared(&alice, a).await?, Some(true));
+
+    // The feed names what it lists. Nobody has compared the two, and both pages say so.
+    world.feed(2, &[lodash(2, "4.17.21")]).await?;
+    assert_eq!(world.review(a).await?, reviewed(0, 0));
+    assert_eq!(world.compared(&alice, a).await?, Some(false));
+    assert_eq!(world.stands(&alice, a).await?, waits);
+    // Nor does a pass begin to stand meanwhile that nobody was told of before.
+    world.review(b).await?;
+    assert_eq!(world.stands(&alice, b).await?, waits);
+    let kept = "SELECT count(*)::text FROM nv_assurance_standings JOIN nv_assurance_claims USING (claim_id) WHERE key = 'scan.dependencies' AND state = 'current'";
+    assert_eq!(world.text(kept).await?, "1", "the one of before");
+
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(1, 0));
+    let named = "scan.dependencies pass stale advisory_affects(GHSA-1odash 4.17.20 4.17.21)";
+    assert_eq!(world.stands(&alice, a).await?, [code, named]);
+    assert_eq!(world.compared(&alice, a).await?, Some(true));
+
+    // One that changes nothing of it leaves no trace among what became of it.
+    world.feed(3, &[lodash(3, "4.17.20")]).await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(0, 1));
+    let became = async |world: &World| {
+        let of = world.of(&alice, a).await?;
+        let one = of.claims.iter().find(|one| one.key == "scan.dependencies");
+        Ok::<_, Failure>(one.map(|one| one.changes.len()))
+    };
+    let before = became(&world).await?;
+    world.feed(4, &[]).await?;
+    assert_eq!(world.review(a).await?, reviewed(0, 0));
+    assert_eq!(world.stands(&alice, a).await?, waits);
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    assert_eq!(world.review(a).await?, reviewed(0, 0));
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    assert_eq!(became(&world).await?, before);
+    world.end().await
+}
+
+/// What was read of a lockfile is what it was resolved to, and what a manifest
+/// requires is declared. Nobody saw either installed, and neither is said to be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_version_is_said_of_the_place_it_was_read_in() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let states = [
+        ("a-lock", "1.0.0", "lock"),
+        ("a-pin", "1.0.0", "pin"),
+        ("a-range", "1.0.0", "range"),
+    ];
+    let named: Vec<Value> = states
+        .iter()
+        .map(|(name, _, _)| advisory(&format!("GHSA-{name}"), 2, name, "0", "2.0.0"))
+        .collect();
+    world.rules("3.0.0", None).await?;
+    world.feed(1, &[]).await?;
+    world
+        .scan_saying(&alice, a, 1, &whole_coverage(), Some(3), &states)
+        .await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    world.feed(2, &named).await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let of = world.of(&alice, a).await?;
+    let mut layers: Vec<String> = of
+        .claims
+        .iter()
+        .filter_map(|one| one.because.as_array())
+        .flatten()
+        .filter_map(|one| {
+            let of = |key: &str| one.get(key).and_then(Value::as_str);
+            Some(format!("{} {}", of("name")?, of("layer")?))
+        })
+        .collect();
+    layers.sort();
+    assert_eq!(
+        layers,
+        ["a-lock resolved", "a-pin declared", "a-range declared"]
+    );
+    world.end().await
+}
+
 /// What this service knows of the branch and of its access is known whatever
 /// came of the scan or the connection: a pass of the commit before is not said
 /// to stand while either is another.
@@ -1039,6 +1226,7 @@ async fn a_scan_that_ended_early_and_a_connection_that_is_suspended_end_a_pass()
     let mut world = World::new().await?;
     let (alice, assets) = world.owner_of(7, 1).await?;
     let a = assets.first().ok_or("a repository")?;
+    world.rules("3.0.0", Some(RULES)).await?;
     world
         .scanned(&alice, a, 1, 5, &whole_coverage(), false)
         .await?;

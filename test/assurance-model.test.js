@@ -20,8 +20,10 @@ const claim = (more = {}) => ({
   observedAt: '2026-12-21T10:00:00Z', freshUntil: '2027-01-20T10:00:00Z', evidence: { scanId: null, record: RECORD }, restsOn: [part('installed', '26.15.0'), part('deployed', null)],
   state: 'current', since: '2026-12-21T11:00:05Z', because: [], replacedBy: null, changes: [], ...more
 });
+/* The same of a scan of this service, and of no record. */
+const SCANNED = Object.freeze({ evidence: { scanId: 's1', record: null }, restsOn: [] });
 const reason = (why, more = {}) => ({ why, ...more });
-const NAMED = Object.freeze({ id: 'GHSA-node', aliases: ['CVE-2026-1'], severity: 'high', summary: 'Synthetic.', withdrawn: false });
+const NAMED =Object.freeze({ id: 'GHSA-node', aliases: ['CVE-2026-1'], severity: 'high', summary: 'Synthetic.', withdrawn: false });
 const repository = (claims, more = {}) => ({
   assetId: ASSET, fullName: 'octo/payments', access: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', recorded: true, claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
   truncated: false, partsTruncated: false, ...more
@@ -53,22 +55,31 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(model.readTaken({ recordId: 'r' }), null);
 }
 
-/* A state is worded for what may be said now. Only a pass that stands holds; nothing else is worded, or marked, as good. */
+/*
+ * A state is worded for what may be said now. Only a pass that stands holds; nothing else is worded, or marked, as good.
+ * And only what this service checked itself is marked so: what a record says is its author's word, whoever it says made the check.
+ */
 {
   const seen = new Map();
-  for (const outcome of ['pass', 'fail', 'unknown']) {
-    for (const state of [null, 'current', 'stale', 'requalifying', 'unknown', 'replaced']) {
-      const { label, look } = model.verdictOf({ state, outcome });
-      seen.set(`${outcome} ${state}`, label);
-      const good = outcome === 'pass' && state === 'current';
-      assert.equal(model.holds({ state, outcome }), good);
-      assert.equal(look.tone === 'good' || look.glyph === 'check', good, `${outcome} ${state}`);
-      assert.equal(/hold|pass/i.test(label), good, label);
+  for (const [by, record] of [['scan', null], ['record', RECORD]]) {
+    for (const outcome of ['pass', 'fail', 'unknown']) {
+      for (const state of [null, 'current', 'stale', 'requalifying', 'unknown', 'replaced']) {
+        const { label, look } = model.verdictOf({ state, outcome, record });
+        seen.set(`${by} ${outcome} ${state}`, label);
+        const good = outcome === 'pass' && state === 'current';
+        assert.equal(model.holds({ state, outcome }), good);
+        assert.equal(look.tone === 'good' || look.glyph === 'check', good && by === 'scan', `${by} ${outcome} ${state}`);
+        assert.equal(/hold|pass/i.test(label), good, label);
+      }
     }
   }
-  assert.deepEqual(['pass current', 'fail current', 'unknown current', 'pass stale', 'pass requalifying', 'pass unknown', 'pass null', 'fail replaced'].map(key => seen.get(key)),
-    ['Holds', 'Failed', 'Could not say', 'To check again', 'Being checked again', 'Not known', 'Being asked about', 'Replaced by a newer check']);
-  assert.equal(model.cameText(read(claim())[0], when), 'It passed on 2026-12-21, at commit aaaaaaa, by node 26.15.0.');
+  const labels = by => ['pass current', 'fail current', 'unknown current', 'pass stale', 'pass requalifying', 'pass unknown', 'pass null', 'fail replaced'].map(key => seen.get(`${by} ${key}`));
+  const others = ['Could not say', 'To check again', 'Being checked again', 'Not known', 'Being asked about', 'Replaced by a newer check'];
+  assert.deepEqual(labels('scan'), ['Holds', 'Failed', ...others]);
+  assert.deepEqual(labels('record'), ['Holds as stated', 'Failed as stated', ...others]);
+  assert.equal(model.cameText(read(claim(SCANNED))[0], when), 'It passed on 2026-12-21, at commit aaaaaaa, by node 26.15.0.');
+  const engine = { engine: 'uranus', engineVersion: '3.0.0' };
+  assert.equal(model.cameText(read(claim(engine))[0], when), 'The record says that it passed on 2026-12-21, at commit aaaaaaa, by uranus 3.0.0.', 'a record may name this service\'s engine, and is a record all the same');
 }
 
 /* Every reason has its sentence, with what it is about; and one next step, by who made the check. */
@@ -76,8 +87,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const about = { layer: 'installed', kind: 'npm', name: 'node', then: '26.15.0' };
   const reasons = {
     access_ended: [{}, /may not read this repository now/, /Verify the connection/, /Verify the connection/],
-    advisory_affects: [{ ...about, advisory: 'GHSA-node', fixed: '26.15.1' }, /^GHSA-node names node 26\.15\.0, which it rests on\. Fixed in 26\.15\.1\.$/, /Build with node 26\.15\.1 or later, check again/, /Move to node 26\.15\.1, then scan again/],
-    advisory_may_affect: [{ ...about, advisory: 'GHSA-node' }, /may name node 26\.15\.0.*is not known/, /Find out whether node 26\.15\.0 is affected/, /which version is installed/],
+    advisory_affects: [{ ...about, advisory: 'GHSA-node', fixed: '26.15.1' }, /^GHSA-node names node 26\.15\.0, installed in the build, which it rests on\. Fixed in 26\.15\.1\.$/, /Build with node 26\.15\.1 or later, check again/, /Move to node 26\.15\.1, then scan again/],
+    advisory_may_affect: [{ ...about, layer: 'declared', advisory: 'GHSA-node' }, /^GHSA-node may name node 26\.15\.0, declared, which it rests on\..*is not known/, /Find out whether node 26\.15\.0 is affected/, /^Commit its lockfile, which says what that is resolved to, then scan again\.$/],
     component_changed: [{ ...about, now: '26.15.1' }, /^node, installed in the build, was 26\.15\.0 when this was checked, and has been seen at 26\.15\.1 since\.$/, /which of the two/, /Scan the repository again/],
     revision_moved: [{ then: SHA, now: 'b'.repeat(40) }, /moved on, from aaaaaaa to bbbbbbb/, /check again/, /Scan the repository again/],
     engine_changed: [{ then: '3.0.0', now: 'c'.repeat(64) }, /^It was checked by other rules \(3\.0\.0\) than those in force now \(ccccccc\)\.$/, /check again/, /Scan the repository again/],
@@ -86,6 +97,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     aged: [{}, /until 2027-01-20/, /check again/, /Scan the repository again/],
     push_told: [{ then: SHA, now: 'c'.repeat(40) }, /^A push says that the branch went to ccccccc, and nobody has looked there since\. This is of aaaaaaa\.$/, /check again/, /Scan the repository again/],
     not_observed: [{ layer: 'deployed', kind: 'npm', name: 'node', foundIn: 'nobody looked' }, /^Nobody observed node, deployed\. The record says: nobody looked$/, /Look at node, deployed, and add a record/, /Scan the repository again/],
+    rules_unsaid: [{}, /^For minutes nobody has said by which rules this service checks, so whether these are still those is not known\.$/, /why the service does not say by which rules it checks/, /why the service does not say by which rules it checks/],
     source_missing: [{}, /has no feed of advisories/, /current feed/, /current feed/],
     branch_changed: [{ then: 'main', now: 'develop' }, /^The default branch is develop now, and nobody has looked there yet\. This is of main\.$/, /check again/, /Scan the repository again/],
     source_unread: [{}, /^Nobody has compared it with the feed of advisories for minutes/, /why the feed is not read, or not compared/, /why the feed is not read, or not compared/],
@@ -110,6 +122,9 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(model.nextStep(read(claim())[0], ASSET), null);
   assert.equal(model.nextStep(read(claim({ state: 'replaced', because: [AFFECTED], replacedBy: 'c9' }))[0], ASSET), null);
   assert.match(model.nextStep(read(claim({ state: 'requalifying', because: [AFFECTED] }))[0], ASSET).text, /under way/);
+  /* What a lockfile says is told as that, and not as what is installed. */
+  const [locked] = read(claim({ ...SCANNED, state: 'stale', because: [reason('advisory_affects', { layer: 'resolved', kind: 'npm', name: 'lodash', then: '4.17.20', advisory: 'GHSA-node', fixed: null })] }));
+  assert.match(model.reasonText(locked.because[0], locked, when), /^GHSA-node names lodash 4\.17\.20, as it was resolved, which it rests on\./);
   /* A version that is named is not said to be reachable. */
   const { advisories } = model.readAssurance(answer([]));
   assert.equal(model.advisoryText(AFFECTED, advisories), 'GHSA-node (rated high; also CVE-2026-1): Synthetic.');
@@ -124,7 +139,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const unsure = claim({ claimId: 'c4', key: 'd', title: 'D', state: 'unknown', because: [reason('not_observed', { layer: 'deployed', kind: 'npm', name: 'node' })] });
   const gone = claim({ claimId: 'c5', key: 'b', title: 'B', state: 'replaced', because: [AFFECTED], replacedBy: 'c2' });
   const all = read(claim(), failed, unsure, stale, gone);
-  assert.deepEqual(model.tally(all), { holds: 1, failed: 1, again: 1, unasked: 0, unknown: 1, all: 4 });
+  assert.deepEqual(model.tally(all), { holds: 1, stated: 1, failed: 1, again: 1, unasked: 0, unknown: 1, all: 4 });
+  assert.equal(model.tally(read(claim(SCANNED))).stated, 0, 'what a scan came to is nobody\'s word');
   assert.deepEqual(model.inOrder(all).map(one => one.claimId), ['c2', 'c3', 'c4', 'c1']);
   const verdictOf = (claims, more = {}) => model.tallyVerdict(model.readAssurance(answer([], { assets: [repository(claims, more)] })).assets[0]);
   const verdict = (...claims) => verdictOf(claims).label;
@@ -133,15 +149,23 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(verdictOf([waiting], { asked: false }).label, 'Being asked about');
   assert.equal(verdictOf([], { asked: false }).label, 'Being asked about');
   assert.equal(verdictOf([waiting, stale], { asked: false }).label, '1 to check again');
-  assert.equal(verdictOf([claim()], { truncated: true }).label, '1 holds, not all are listed');
+  const scanned = claim({ ...SCANNED, claimId: 'c7', key: 'scan.code' });
+  assert.equal(verdictOf([scanned], { truncated: true }).label, '1 holds, not all are listed');
+  assert.equal(verdictOf([claim()], { truncated: true }).label, '1 holds as stated, not all are listed');
   /* Of one repository the replaced are told too, after all others: where one of them is, only older ones are left out. */
-  assert.equal(verdictOf([claim(), gone], { truncated: true }).label, 'It holds');
-  for (const more of [{ asked: false }, { truncated: true }]) assert.notEqual(verdictOf(more.asked === false ? [waiting] : [claim()], more).look.tone, 'good', JSON.stringify(more));
+  assert.equal(verdictOf([scanned, gone], { truncated: true }).label, 'It holds');
+  for (const more of [{ asked: false }, { truncated: true }]) assert.notEqual(verdictOf(more.asked === false ? [waiting] : [scanned], more).look.tone, 'good', JSON.stringify(more));
   assert.equal(verdict(claim(), failed, unsure, stale), '1 to check again');
   assert.equal(verdict(claim(), failed, unsure), '1 failed');
   assert.equal(verdict(claim(), unsure), '1 not known');
-  assert.equal(verdict(claim(), claim({ claimId: 'c6', key: 'e' })), 'All 2 hold');
-  assert.equal(verdict(claim()), 'It holds');
+  /* All is well only where this service checked all of it: what records say is counted, and said to be that. */
+  const packages = claim({ ...SCANNED, claimId: 'c8', key: 'scan.packages' });
+  const told = (...claims) => { const { label, look } = verdictOf(claims); return [label, look.tone]; };
+  assert.deepEqual(told(scanned, packages), ['All 2 hold', 'good']);
+  assert.deepEqual(told(scanned), ['It holds', 'good']);
+  assert.deepEqual(told(claim()), ['It holds as stated', 'neutral']);
+  assert.deepEqual(told(claim(), claim({ claimId: 'c6', key: 'e' })), ['All 2 hold as stated', 'neutral']);
+  assert.deepEqual(told(scanned, packages, claim()), ['All 3 hold, 1 as stated', 'neutral']);
   assert.equal(verdict(), 'Nothing checked');
   assert.equal(verdict(claim({ outcome: 'unknown' })), '1 not known', 'a check that could not say is not one that holds');
 }

@@ -4,7 +4,8 @@
  * does not change, and what may be said of it now. A pass that something recalled is said to have passed then, and to be
  * checked again; it is never shown as a pass. What nobody observed is said to be not observed, and what an advisory
  * names is said to be named, not to be reachable. Nor is anything called complete that the service cut short, or said to
- * hold that it has not asked about since something changed.
+ * hold that it has not asked about since something changed. And what a record states is its author's word: it is worded
+ * as stated, and never marked or counted as a check this service made.
  */
 import { ASSETS_PAGE, INTEGRATIONS_PAGE } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
@@ -26,7 +27,7 @@ const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 're
 type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
   'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
-  'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'source_missing', 'source_unread', 'source_old'
+  'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old'
 ] as const);
 type Why = (typeof WHYS)[number];
 
@@ -176,6 +177,12 @@ const STANDS: Readonly<Record<Outcome, Verdict>> = Object.freeze({
   fail: { label: 'Failed', look: look('critical', 'cross') },
   unknown: { label: 'Could not say', look: look('warning', 'dash') }
 });
+/* The same where a record says so: nothing it rests on is known to have changed, and nobody here checked it. */
+const STATED: Readonly<Record<Outcome, Verdict>> = Object.freeze({
+  pass: { label: 'Holds as stated', look: look('neutral', 'dot') },
+  fail: { label: 'Failed as stated', look: look('critical', 'cross') },
+  unknown: STANDS.unknown
+});
 const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.freeze({
   stale: { label: 'To check again', look: look('serious', 'alert') },
   requalifying: { label: 'Being checked again', look: look('pending', 'ring') },
@@ -184,17 +191,18 @@ const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.f
 });
 const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
 
-export function verdictOf({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): Verdict {
+export function verdictOf({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict {
   if (state === null) return UNASKED;
-  return state === 'current' ? STANDS[outcome] : OTHERWISE[state];
+  if (state !== 'current') return OTHERWISE[state];
+  return (record ? STATED : STANDS)[outcome];
 }
 export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boolean => state === 'current' && outcome === 'pass';
 
-const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'It passed', fail: 'It failed', unknown: 'It could not say' });
-/* What it came to, when, at which commit and by what: never what may be said of it now. */
+const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
+/* What it came to, when, at which commit and by what, and whose word that is: never what may be said of it now. */
 export function cameText(claim: Claim, when: (at: string) => string): string {
   const engine = `${claim.engine}${claim.engineVersion ? ` ${claim.engineVersion}` : ''}`;
-  return `${CAME[claim.outcome]} on ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, by ${engine}.`;
+  return `${claim.record ? 'The record says that it' : 'It'} ${CAME[claim.outcome]} on ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, by ${engine}.`;
 }
 
 /* The first characters of a commit or a digest, enough to tell one from another by eye. */
@@ -208,6 +216,8 @@ const LAYER_WORDS: Readonly<Record<Layer, string>> = Object.freeze({
 });
 export const LAYER_LABELS: Readonly<Record<Layer, string>> = Object.freeze({ declared: 'Declared', resolved: 'Resolved', installed: 'Installed', deployed: 'Deployed' });
 const partOf = ({ name, layer }: Reason): string => `${name ?? 'a part'}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`;
+/* A version, and where it was read: one that a lockfile resolved is not one that was seen installed. */
+const versionOf = ({ name, then, layer }: Reason): string => `${name} ${then}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`;
 /* The version of an engine as it is, and the digest of its rules by its first characters. */
 const DIGEST_LENGTH = 64;
 const rulesName = (name: string): string => (name.length === DIGEST_LENGTH ? shortSha(name) : name);
@@ -217,9 +227,9 @@ const NOBODY_SAYS = 'so nobody would say if an advisory named what it rests on';
 type When = (at: string) => string;
 const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: When) => string>> = Object.freeze({
   access_ended: () => 'The workspace may not read this repository now: its access ended, or has to be proven again.',
-  advisory_affects: ({ advisory, name, then, fixed }) =>
-    `${advisory} names ${name} ${then}, which it rests on.${fixed ? ` Fixed in ${fixed}.` : ' No fixed version is known here.'}`,
-  advisory_may_affect: ({ advisory, name, then }) => `${advisory} may name ${name} ${then}, which it rests on. Whether it does is not known.`,
+  advisory_affects: reason =>
+    `${reason.advisory} names ${versionOf(reason)}, which it rests on.${reason.fixed ? ` Fixed in ${reason.fixed}.` : ' No fixed version is known here.'}`,
+  advisory_may_affect: reason => `${reason.advisory} may name ${versionOf(reason)}, which it rests on. Whether it does is not known.`,
   component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and has been seen at ${reason.now} since.`,
   revision_moved: ({ then, now }) => `The branch has moved on, from ${shortSha(then ?? '')} to ${shortSha(now ?? '')}.`,
   engine_changed: ({ then, now }) => `It was checked by other rules${then ? ` (${rulesName(then)})` : ''} than those in force now${now ? ` (${rulesName(now)})` : ''}.`,
@@ -229,6 +239,7 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   push_told: ({ then, now }) => `A push says that the branch went to ${shortSha(now ?? '')}, and nobody has looked there since. This is of ${shortSha(then ?? '')}.`,
   branch_changed: ({ then, now }) => `The default branch is ${now} now, and nobody has looked there yet. This is of ${then}.`,
   not_observed: reason => `Nobody observed ${partOf(reason)}.${reason.foundIn ? ` The record says: ${reason.foundIn}` : ''}`,
+  rules_unsaid: () => 'For minutes nobody has said by which rules this service checks, so whether these are still those is not known.',
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
   source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
   source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.'
@@ -239,6 +250,7 @@ export interface NextStep { readonly text: string; readonly link: { readonly to:
 const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advisories.';
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
+const RULES_STEP = 'Whoever runs this deployment finds out why the service does not say by which rules it checks.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });
 const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`, text: 'Open its dependencies' });
 
@@ -248,13 +260,14 @@ export function nextStep(claim: Claim, assetId: string): NextStep | null {
   if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', link: scans(assetId) };
   if (!first || claim.state === 'current' || claim.state === 'replaced') return null;
   if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
+  if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
   if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
   return claim.scanId ? scanStep(first, assetId) : recordStep(first);
 }
 
 function scanStep(reason: Reason, assetId: string): NextStep {
   if (reason.why === 'advisory_affects') return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, link: packages(assetId) };
-  if (reason.why === 'advisory_may_affect') return { text: 'Find out which version is installed, or commit its lockfile, then scan again.', link: packages(assetId) };
+  if (reason.why === 'advisory_may_affect') return { text: 'Commit its lockfile, which says what that is resolved to, then scan again.', link: packages(assetId) };
   return { text: 'Scan the repository again. With automatic scans on, the service does so itself.', link: scans(assetId) };
 }
 
@@ -279,12 +292,14 @@ export const NAMED_NOT_REACHED = 'An advisory names a version. Whether the fault
 
 /* ---- A repository at a glance ----------------------------------------------------- */
 
-export interface Tally { readonly holds: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
+/* `stated` of those that hold do so by a record's word alone. */
+export interface Tally { readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
 export function tally(claims: readonly Claim[]): Tally {
   const newest = claims.filter(one => one.state !== 'replaced');
   const count = (is: (one: Claim) => boolean): number => newest.filter(is).length;
   const counted = {
     holds: count(holds),
+    stated: count(one => holds(one) && one.record !== null),
     failed: count(one => one.state === 'current' && one.outcome === 'fail'),
     again: count(one => one.state === 'stale' || one.state === 'requalifying'),
     unasked: count(one => one.state === null)
@@ -298,16 +313,18 @@ export const isCut = ({ claims, truncated }: Pick<AssuredRepository, 'claims' | 
 /* Whether what became of a result is told from its beginning. Whatever is said of one has a first change; where none is told, all were left out. */
 export const isHistoryCut = ({ state, changes }: Pick<Claim, 'state' | 'changes'>): boolean => (changes.length ? changes.at(-1)?.seq !== 1 : state !== null);
 
-/* The gravest of it first, and that all is well only where all of it is here and was asked about. */
+/* The gravest of it first, and that all is well only where all of it is here, was asked about, and was checked by this service. */
 export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'truncated'>): Verdict {
-  const { holds: held, failed, again, unasked, unknown, all } = tally(claims);
+  const { holds: held, stated, failed, again, unasked, unknown, all } = tally(claims);
   if (again) return { label: `${again} to check again`, look: look('serious', 'alert') };
   if (failed) return { label: `${failed} failed`, look: look('critical', 'cross') };
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
   if (unknown) return { label: `${unknown} not known`, look: look('warning', 'dash') };
-  if (isCut({ claims, truncated })) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}, not all are listed`, look: look('warning', 'dash') };
-  return { label: held === 1 ? 'It holds' : `All ${held} hold`, look: look('good', 'check') };
+  const byRecords = stated === held ? ' as stated' : `, ${stated} as stated`;
+  const whose = stated ? byRecords : '';
+  if (isCut({ claims, truncated })) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, not all are listed`, look: look('warning', 'dash') };
+  return { label: `${held === 1 ? 'It holds' : `All ${held} hold`}${whose}`, look: stated ? look('neutral', 'dot') : look('good', 'check') };
 }
 
 /*

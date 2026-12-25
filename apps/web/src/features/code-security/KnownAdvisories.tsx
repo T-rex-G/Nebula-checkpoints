@@ -26,7 +26,7 @@ function Advisory({ one }: { readonly one: KnownAdvisory }): ReactElement {
       <p className="ws-text"><span className="ws-mono">{one.advisoryId}</span>{one.aliases.length ? ` (${one.aliases.join(', ')})` : ''}{one.summary ? `: ${one.summary}` : ''}</p>
       <p className="ws-text">{stateText(one)}</p>
       <p className="ws-row-meta">
-        {one.ecosystem} · {kindLabel(one)} · declared in <span className="ws-mono">{one.path}</span>
+        {one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span>
       </p>
       <p className="ws-row-meta">Known since <When at={one.since} />, {sinceText(one)}.{one.stated ? '' : ' Not read again.'}</p>
     </li>

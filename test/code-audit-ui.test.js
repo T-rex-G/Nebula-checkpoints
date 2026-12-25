@@ -105,7 +105,7 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
   assert.match(richBrief, /- \*\*Credential:\*\* GitHub access token/);
   assert.match(richBrief, /- \*\*Package:\*\* lodash 4\.17\.15\n- \*\*Fixed in:\*\* 4\.17\.21\n- \*\*Advisories:\*\* GHSA-35jh-r3h4-6jhm \(CVE-2021-23337\)/);
   assert.match(richBrief, /1 of 1 package versions checked against OSV/);
-  assert.match(richBrief, /a lockfile was not read \(over 512 KB or past the budget\), so declared ranges stood in for installed versions/);
+  assert.match(richBrief, /a lockfile was not read \(over 512 KB or past the budget\), so declared ranges stood in for resolved versions/);
   assert(!richBrief.includes(token), 'the credential is never in the brief');
 
   /* Each finding is filed under its CWE and OWASP category in the brief. */
@@ -220,7 +220,12 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
   const riskRows = riskyBrief.split('\n').filter(line => /^\| \d+ (urgent|high|moderate|low) \|/.test(line));
   assert.deepStrictEqual(riskRows.map(line => line.split('|')[2].trim()), ['jquery 3.4.1', 'qs 6.7.0', 'lodash 4.17.15', 'systeminformation 5.3.0'], 'exploited and shipping first, then by risk');
   assert.match(riskRows[3], /\| yes — CVE-2021-21315 \| 91% \(CVE-2021-21315\) \| Dev only \|$/);
-  assert.match(riskyBrief, /- \*\*Reach:\*\* Installed for production\. Only tests import it \(test\/format\.test\.js\)/);
+  assert.match(riskyBrief, /- \*\*Reach:\*\* Listed for production\. Only tests import it \(test\/format\.test\.js\)/);
+  /* A manifest and a lockfile are read, and no machine: neither the brief nor any words for a reach say that a package was seen installed. */
+  for (const brief of [richBrief, riskyBrief]) assert.doesNotMatch(brief, /\binstalled\b/i);
+  for (const usage of [{ tier: 'installed' }, { tier: 'installed', seen: 'test' }, { tier: 'installed', through: ['a'] }, { tier: 'dev' }]) {
+    for (const said of [terms.tierSentence(usage), terms.tierPhrase(usage), terms.REACH_TIER[usage.tier].word]) assert.doesNotMatch(said, /\binstalled\b/i);
+  }
   assert.match(riskyBrief, /4 CVEs checked against CISA KEV 2026\.09\.27 and EPSS \(4 scored\)/);
   const riskyCsv = reports.csv(risky, null, null).trim().split('\r\n');
   const jqueryRow = riskyCsv.find(row => row.includes(',jquery 3.4.1 → 3.5.0,'));

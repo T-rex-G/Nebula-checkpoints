@@ -311,7 +311,9 @@ In the order that looks useful. None is promised.
      without a bound, and two that read YAML and Dockerfiles take quadratic time. Since 23 December
      such a file costs its own scan and at most some minutes of the others'. The same version can close
      what its inventory leaves out, found on 24 December (ADR-125, Limits): lockfiles it has no reader
-     for (`bun.lock`, `uv.lock` and others), a range whose start it does not read (`<2.0`, `>1.0`,
+     for (`uv.lock`, `pdm.lock`, `pylock.toml` and `bun.lock` are read by the 3.1.0 candidate, measured on
+     25 December and waiting for its owner, [URANUS_3.1.0_CANDIDATE](URANUS_3.1.0_CANDIDATE.md)), a package of npm named
+     for development that the project also needs through another, a range whose start it does not read (`<2.0`, `>1.0`,
      `^3.0 || ^4.0`, any of Maven, Gradle or NuGet), the pre-release a range is written on, that one
      version is both installed and declared, and a lockfile past the 600 files that are traced, which
      is read and not inventoried;

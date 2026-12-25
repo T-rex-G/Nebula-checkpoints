@@ -1,0 +1,92 @@
+'use strict';
+
+/*
+ * The 3.1.0 candidate stays a candidate: its patch applies to this commit, makes exactly the engine its record names, and
+ * changes nothing here. It reads the held-out lockfiles and the hand-made ones as it is recorded to, and what does not
+ * hold is said. What it costs is measured by `compare` alone: a busy machine is no fault of a reader.
+ */
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+const tool = require('../scripts/uranus-lock-candidate');
+
+const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
+const ROOT = path.join(__dirname, '..');
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const record = readJson(tool.RECORD);
+const results = readJson(tool.RESULTS);
+const none = Object.fromEntries(tool.FORMATS.map(format => [format, []]));
+
+/* What it lists of a lockfile, by example. */
+function examples({ readDependencies }) {
+  const listed = (...files) => readDependencies(files.map(([at, text]) => ({ path: at, text }))).inventory;
+  const row = ({ name, version, source, direct, dev, line }) => [name, version, source, direct, dev, line];
+  const from = (name, version, source, needs = '') => `\n[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { ${source} }\n${needs && `dependencies = [\n    { name = "${needs}" },\n]\n`}`;
+  const index = 'registry = "https://pypi.org/simple"';
+  const uv = `version = 1\n${from('demo', '0.1.0', 'virtual = "."', 'lib')}\n[package.dev-dependencies]\ndev = [\n    { name = "sniffio" },\n]\n${from('lib', '2.0.0', 'git = "https://example.test/lib.git#0"', 'idna')}${from('idna', '3.10', index)}${from('sniffio', '1.3.1', index, 'idna')}`;
+  assert.deepEqual(listed(['uv.lock', uv]).map(row), [['sniffio', '1.3.1', 'lock', true, true, 29], ['idna', '3.10', 'lock', false, false, 24]],
+    'what is from an index, on its line; what the project needs through a package from git is not development\'s, though that needs it too');
+  /* A manifest names a package for development that the project needs through another. */
+  const both = `${from('demo', '0.1.0', 'virtual = "."', 'anyio')}\n[package.dev-dependencies]\ndev = [\n    { name = "idna" },\n]\n${from('anyio', '4.0.0', index, 'idna')}${from('idna', '3.10', index)}`;
+  const manifest = '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["anyio"]\n\n[dependency-groups]\ndev = ["idna"]\n';
+  assert.deepEqual(listed(['pyproject.toml', manifest], ['uv.lock', `version = 1\n${both}`]).map(({ name, dev }) => [name, dev]), [['anyio', false], ['idna', false]]);
+  const bun = '{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "name": "demo", "dependencies": { "old-lodash": "npm:lodash@^3" } } },\n  "packages": {\n    "old-lodash": ["lodash@3.10.1", "", {}, ""],\n    "here": ["here@workspace:here"],\n  }\n}\n';
+  assert.deepEqual(listed(['bun.lock', bun]).map(row), [['lodash', '3.10.1', 'lock', false, false, 5]], 'under an alias, the package that is there');
+  const npm = JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/ms': { version: '2.1.3' } } });
+  assert.deepEqual(listed(['bun.lock', '<<<<<<< HEAD\n'], ['package-lock.json', npm], ['package.json', '{"dependencies":{"ms":"^2.1.0"}}']).map(({ version }) => version), ['2.1.3'],
+    'of two beside a manifest, the one that gave something');
+}
+
+async function main() {
+  /* ---- The release is the pin, and the candidate is another engine --------------------------- */
+  assert.deepEqual([ENGINE.version, ENGINE.ruleset], ['3.0.0', RELEASE], 'the release runs the pinned engine');
+  assert.deepEqual([record.version, record.base.version, record.base.ruleset], ['3.1.0', '3.0.0', RELEASE]);
+  assert.equal(record.patchSha256, crypto.createHash('sha256').update(fs.readFileSync(tool.PATCH)).digest('hex'));
+
+  const { root, digest, dispose } = tool.candidateOf();
+  try {
+    assert.equal(digest, record.ruleset);
+    examples(require(path.join(root, 'apps/api/src/modules/uranus/index.ts')));
+
+    /* ---- The lockfiles of projects whose authors knew nothing of the readers ----------------- */
+    const { projects } = readJson(tool.HELD_OUT);
+    const heldOut = await tool.judgeHeldOut({ pinned: ROOT, candidate: root }, projects);
+    assert.deepEqual(heldOut, results.heldOut, 'as it is recorded');
+    assert.deepEqual(heldOut.formats.filter(({ decides }) => decides).map(({ format, set, candidate }) => [format, set, tool.holds(candidate)]), tool.FORMATS.map(format => [format, 3, true]));
+    assert.equal(heldOut.formats.find(({ format, set }) => format === 'bun.lock' && set === 1).candidate.found, 549, 'and the run that did not hold is not left out');
+    /* The judge sees a package that is not found, one that is made up, one called development's, and an inventory that is not whole. */
+    const one = projects.find(({ format, development }) => format === 'uv.lock' && development.length);
+    const damaged = { ...one, truth: [...one.truth.slice(1), 'nobody-made-this@1.0.0'], development: [], files: [...one.files, { path: 'app/uv.lock', text: '<<<<<<< HEAD\n' }] };
+    const [judged] = (await tool.judgeHeldOut({ candidate: root }, [damaged])).differs;
+    assert.deepEqual([judged.missed, judged.wrong, judged.calledDevelopment.length > 0, judged.whole], [['nobody-made-this@1.0.0'], [one.truth[0]], true, false]);
+
+    /* ---- Broken and whole files, as another parser reads them -------------------------------- */
+    const { files } = readJson(tool.BROKEN);
+    const broken = await tool.judgeBroken(root, files);
+    assert.deepEqual(broken, results.broken);
+    assert.deepEqual(broken.filter(({ ok }) => !ok), []);
+    for (const format of tool.FORMATS) assert.deepEqual([true, false].map(refused => broken.some(row => row.format === format && row.refused === refused)), [true, true], format);
+    const [whole, refused] = [files.find(({ truth }) => truth?.length), files.find(({ truth }) => truth === null)];
+    const swapped = await tool.judgeBroken(root, [{ ...whole, truth: null }, { ...whole, lacks: true }, { ...refused, truth: [] }]);
+    assert.deepEqual(swapped.map(({ ok }) => ok), [false, false, false], 'what is read where nothing should be, and what a scan does not say, or says without cause');
+  } finally {
+    dispose();
+  }
+
+  /* ---- The recorded comparison is of this candidate, and says what does not hold --------------- */
+  assert.deepEqual(results.engines, { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } });
+  assert.deepEqual(results.failures, tool.failuresOf(results), 'and that follows from the figures beside it');
+  assert.deepEqual(results.failures, { ofFormat: none, all: [] });
+  const { heldOut, broken, cost, findings } = results;
+  const lost = tool.failuresOf({
+    heldOut: { formats: heldOut.formats.filter(({ format, set }) => format !== 'bun.lock' || set !== 3).map(row => (row.format === 'pdm.lock' ? { ...row, candidate: { ...row.candidate, saidWhole: row.candidate.projects - 1 } } : row)) },
+    broken: broken.map(row => (row.format === 'pylock.toml' && row.what === 'whole' ? { ...row, ok: false } : row)), cost: cost.map((row, index) => (index ? row : { ...row, ok: false })),
+    findings: { ...findings, internal: { ...findings.internal, differ: ['go/one'] }, trees: { tree: { differ: 1 } } }
+  });
+  assert.deepEqual([...Object.values(lost.ofFormat), lost.all].map(some => some.length), [1, 1, 1, 1, 2], 'a cost of uv, a file of pylock, a scan of PDM, Bun not measured, and two of the findings');
+  console.log('uranus lock candidate tests passed');
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

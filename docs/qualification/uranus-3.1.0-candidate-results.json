@@ -1,0 +1,1535 @@
+{
+  "engines": {
+    "pinned": {
+      "commit": "e9c1910480b4e0b09e2f2a3bc3b21a3d60c934d5",
+      "version": "3.0.0",
+      "ruleset": "fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4"
+    },
+    "candidate": {
+      "version": "3.1.0",
+      "ruleset": "3e0ba8827447fb3dfbe0738390646221461558b9c435247c4077e3fcf8341b04",
+      "patchSha256": "0f37a3e6c2c36a89e1a6a6276d1a5772afe4a187e2da9b26f5b59a88a61f9164"
+    }
+  },
+  "node": "v26.15.1",
+  "heldTo": {
+    "foundOfHundred": 98,
+    "rightOfHundred": 99,
+    "largestMs": 250,
+    "hostileMs": 1000,
+    "moreMib": 64,
+    "moreAnalysisMs": 1000
+  },
+  "heldOut": {
+    "formats": [
+      {
+        "format": "uv.lock",
+        "set": 1,
+        "decides": false,
+        "pinned": {
+          "truth": 571,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 125,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 571,
+          "found": 571,
+          "listed": 571,
+          "right": 571,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 3,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "uv.lock",
+        "set": 3,
+        "decides": true,
+        "pinned": {
+          "truth": 576,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 155,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 576,
+          "found": 576,
+          "listed": 576,
+          "right": 576,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 1,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "pylock.toml",
+        "set": 1,
+        "decides": false,
+        "pinned": {
+          "truth": 571,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 125,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 571,
+          "found": 571,
+          "listed": 571,
+          "right": 571,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 3,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "pylock.toml",
+        "set": 3,
+        "decides": true,
+        "pinned": {
+          "truth": 1011,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 273,
+          "calledDevelopment": 0,
+          "projects": 28,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 1011,
+          "found": 1011,
+          "listed": 1011,
+          "right": 1011,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 6,
+          "calledDevelopment": 0,
+          "projects": 28,
+          "saidWhole": 28
+        }
+      },
+      {
+        "format": "pdm.lock",
+        "set": 1,
+        "decides": false,
+        "pinned": {
+          "truth": 523,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 113,
+          "calledDevelopment": 0,
+          "projects": 13,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 523,
+          "found": 523,
+          "listed": 523,
+          "right": 523,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 1,
+          "calledDevelopment": 0,
+          "projects": 13,
+          "saidWhole": 13
+        }
+      },
+      {
+        "format": "pdm.lock",
+        "set": 3,
+        "decides": true,
+        "pinned": {
+          "truth": 470,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 118,
+          "calledDevelopment": 0,
+          "projects": 12,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 470,
+          "found": 470,
+          "listed": 470,
+          "right": 470,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 1,
+          "calledDevelopment": 0,
+          "projects": 12,
+          "saidWhole": 12
+        }
+      },
+      {
+        "format": "bun.lock",
+        "set": 1,
+        "decides": false,
+        "pinned": {
+          "truth": 562,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 127,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 562,
+          "found": 549,
+          "listed": 557,
+          "right": 549,
+          "recall": 0.9769,
+          "precision": 0.9856,
+          "f1": 0.9812,
+          "declaredOnly": 2,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "bun.lock",
+        "set": 2,
+        "decides": false,
+        "pinned": {
+          "truth": 709,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 124,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 709,
+          "found": 709,
+          "listed": 709,
+          "right": 709,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 1,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "bun.lock",
+        "set": 3,
+        "decides": true,
+        "pinned": {
+          "truth": 772,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 172,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 772,
+          "found": 772,
+          "listed": 772,
+          "right": 772,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 5,
+          "calledDevelopment": 0,
+          "projects": 16,
+          "saidWhole": 16
+        }
+      }
+    ],
+    "differs": [
+      {
+        "id": "cli-file-sifter/bun.lock",
+        "format": "bun.lock",
+        "set": 1,
+        "missed": [
+          "chalk-legacy@4.1.2",
+          "string-width-cjs@4.2.3",
+          "strip-ansi-cjs@6.0.1",
+          "wrap-ansi-cjs@7.0.0"
+        ],
+        "wrong": [
+          "chalk@4.1.2",
+          "wrap-ansi@7.0.0"
+        ],
+        "calledDevelopment": [],
+        "whole": true
+      },
+      {
+        "id": "alias-migration/bun.lock",
+        "format": "bun.lock",
+        "set": 1,
+        "missed": [
+          "@compat/chalk@2.4.2",
+          "chalk-next@5.3.0",
+          "old-lodash@3.10.1",
+          "parser-seven@7.29.21",
+          "types-node-lts@18.19.130",
+          "underscore@4.18.1"
+        ],
+        "wrong": [
+          "chalk@2.4.2",
+          "chalk@5.3.0",
+          "lodash@3.10.1",
+          "@babel/parser@7.29.21",
+          "@types/node@18.19.130"
+        ],
+        "calledDevelopment": [],
+        "whole": true
+      },
+      {
+        "id": "dev-only-toolkit/bun.lock",
+        "format": "bun.lock",
+        "set": 1,
+        "missed": [
+          "string-width-cjs@4.2.3",
+          "strip-ansi-cjs@6.0.1",
+          "wrap-ansi-cjs@7.0.0"
+        ],
+        "wrong": [
+          "wrap-ansi@7.0.0"
+        ],
+        "calledDevelopment": [],
+        "whole": true
+      }
+    ]
+  },
+  "broken": [
+    {
+      "format": "uv.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a list that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a comma that is missing",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a comment that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "words that are no JSON",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments, one that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a string that looks like a comment",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "one place twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that is no list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package without a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an archive in a folder whose name begins with a digit",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "no package at all",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    }
+  ],
+  "cost": [
+    {
+      "format": "uv.lock",
+      "what": "as large as it may be",
+      "bytes": 524146,
+      "ms": 44,
+      "moreMib": 37,
+      "analysisMs": 62,
+      "analysisWasMs": 27,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 1,
+      "analysisMs": 1,
+      "analysisWasMs": 7,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "ms": 2,
+      "moreMib": 1,
+      "analysisMs": 2,
+      "analysisWasMs": 18,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables in a list",
+      "bytes": 524287,
+      "ms": 14,
+      "moreMib": 34,
+      "analysisMs": 15,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "headings alone",
+      "bytes": 524280,
+      "ms": 30,
+      "moreMib": 42,
+      "analysisMs": 24,
+      "analysisWasMs": 23,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key of many parts",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 2,
+      "analysisWasMs": 24,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524280,
+      "ms": 16,
+      "moreMib": 36,
+      "analysisMs": 17,
+      "analysisWasMs": 14,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "ms": 3,
+      "moreMib": -1,
+      "analysisMs": 3,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 2,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "comments alone",
+      "bytes": 524288,
+      "ms": 16,
+      "moreMib": 9,
+      "analysisMs": 17,
+      "analysisWasMs": 8,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "signs written out",
+      "bytes": 524287,
+      "ms": 23,
+      "moreMib": 32,
+      "analysisMs": 25,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one name in many versions",
+      "bytes": 524268,
+      "ms": 48,
+      "moreMib": 35,
+      "analysisMs": 51,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524283,
+      "ms": 45,
+      "moreMib": 36,
+      "analysisMs": 56,
+      "analysisWasMs": 25,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "as large as it may be",
+      "bytes": 524227,
+      "ms": 49,
+      "moreMib": 37,
+      "analysisMs": 98,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 0,
+      "analysisMs": 9,
+      "analysisWasMs": 7,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 22,
+      "analysisWasMs": 16,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables in a list",
+      "bytes": 524287,
+      "ms": 16,
+      "moreMib": 36,
+      "analysisMs": 22,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "headings alone",
+      "bytes": 524285,
+      "ms": 26,
+      "moreMib": 42,
+      "analysisMs": 71,
+      "analysisWasMs": 41,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key of many parts",
+      "bytes": 524287,
+      "ms": 1,
+      "moreMib": 1,
+      "analysisMs": 20,
+      "analysisWasMs": 23,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524248,
+      "ms": 16,
+      "moreMib": 40,
+      "analysisMs": 32,
+      "analysisWasMs": 17,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "ms": 3,
+      "moreMib": -1,
+      "analysisMs": 12,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 19,
+      "analysisWasMs": 18,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "comments alone",
+      "bytes": 524288,
+      "ms": 18,
+      "moreMib": 9,
+      "analysisMs": 42,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "signs written out",
+      "bytes": 524284,
+      "ms": 21,
+      "moreMib": 32,
+      "analysisMs": 35,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "one name in many versions",
+      "bytes": 524231,
+      "ms": 48,
+      "moreMib": 38,
+      "analysisMs": 78,
+      "analysisWasMs": 33,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524285,
+      "ms": 49,
+      "moreMib": 40,
+      "analysisMs": 87,
+      "analysisWasMs": 32,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "as large as it may be",
+      "bytes": 524222,
+      "ms": 52,
+      "moreMib": 39,
+      "analysisMs": 73,
+      "analysisWasMs": 28,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 1,
+      "analysisMs": 1,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "ms": 2,
+      "moreMib": 0,
+      "analysisMs": 1,
+      "analysisWasMs": 18,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables in a list",
+      "bytes": 524286,
+      "ms": 19,
+      "moreMib": 36,
+      "analysisMs": 17,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "headings alone",
+      "bytes": 524279,
+      "ms": 29,
+      "moreMib": 41,
+      "analysisMs": 30,
+      "analysisWasMs": 21,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key of many parts",
+      "bytes": 524287,
+      "ms": 1,
+      "moreMib": -1,
+      "analysisMs": 1,
+      "analysisWasMs": 21,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524279,
+      "ms": 16,
+      "moreMib": 38,
+      "analysisMs": 15,
+      "analysisWasMs": 13,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "ms": 3,
+      "moreMib": 1,
+      "analysisMs": 3,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": 0,
+      "analysisMs": 2,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "comments alone",
+      "bytes": 524288,
+      "ms": 17,
+      "moreMib": 10,
+      "analysisMs": 17,
+      "analysisWasMs": 7,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "signs written out",
+      "bytes": 524286,
+      "ms": 24,
+      "moreMib": 32,
+      "analysisMs": 24,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "one name in many versions",
+      "bytes": 524267,
+      "ms": 54,
+      "moreMib": 39,
+      "analysisMs": 64,
+      "analysisWasMs": 29,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524255,
+      "ms": 53,
+      "moreMib": 37,
+      "analysisMs": 71,
+      "analysisWasMs": 20,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "as large as it may be",
+      "bytes": 524210,
+      "ms": 38,
+      "moreMib": 38,
+      "analysisMs": 60,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "ms": 1,
+      "moreMib": -1,
+      "analysisMs": 1,
+      "analysisWasMs": 8,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "objects in objects",
+      "bytes": 524285,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 1,
+      "analysisWasMs": 15,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments that open",
+      "bytes": 524287,
+      "ms": 7,
+      "moreMib": 12,
+      "analysisMs": 8,
+      "analysisWasMs": 7,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments and commas",
+      "bytes": 524285,
+      "ms": 8,
+      "moreMib": 9,
+      "analysisMs": 7,
+      "analysisWasMs": 8,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a string without an end",
+      "bytes": 524288,
+      "ms": 2,
+      "moreMib": 1,
+      "analysisMs": 3,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a place that is very deep",
+      "bytes": 524287,
+      "ms": 16,
+      "moreMib": 36,
+      "analysisMs": 14,
+      "analysisWasMs": 26,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "objects in a list",
+      "bytes": 524285,
+      "ms": 26,
+      "moreMib": 35,
+      "analysisMs": 28,
+      "analysisWasMs": 16,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524288,
+      "ms": 58,
+      "moreMib": 45,
+      "analysisMs": 87,
+      "analysisWasMs": 13,
+      "ok": true
+    }
+  ],
+  "findings": {
+    "internal": {
+      "programs": 337,
+      "differ": []
+    },
+    "paired": {
+      "programs": 12,
+      "differ": []
+    },
+    "trees": {
+      "juice-shop": {
+        "revision": "266448aba68cd8ba5915f526a128da4fa7bc3f9f",
+        "findings": 139,
+        "differ": 0
+      },
+      "this repository": {
+        "revision": "e9c1910480b4e0b09e2f2a3bc3b21a3d60c934d5",
+        "findings": 29,
+        "differ": 0
+      }
+    }
+  },
+  "failures": {
+    "ofFormat": {
+      "uv.lock": [],
+      "pylock.toml": [],
+      "pdm.lock": [],
+      "bun.lock": []
+    },
+    "all": []
+  }
+}

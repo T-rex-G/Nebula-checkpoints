@@ -119,7 +119,9 @@ export function ledgerStatus(line: unknown): LedgerStatus {
 /*
  * How close a vulnerable package is to the running code, as Uranus placed
  * it. None of these words says "unused": a package with no import found is
- * "installed", because frameworks load packages by convention.
+ * "listed", because frameworks load packages by convention. That is the
+ * engine's tier `installed`, which it reads of manifests and lockfiles: they
+ * say what is declared and what that resolves to, and nobody saw it installed.
  */
 export type ReachTier = 'imported' | 'named' | 'bundled' | 'transitive' | 'installed' | 'unknown' | 'build' | 'test' | 'dev';
 const CODE = 'M9 7.5L4.5 12 9 16.5M15 7.5l4.5 4.5-4.5 4.5';
@@ -130,7 +132,7 @@ export const REACH_TIER: Readonly<Record<ReachTier, ToneMark>> = Object.freeze({
   named: Object.freeze({ word: 'Named in code', icon: CODE, tone: 'neutral' }),
   bundled: Object.freeze({ word: 'Bundled', icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9M8 5.3l8 4.4', tone: 'neutral' }),
   transitive: Object.freeze({ word: 'Via a dependency', icon: 'M12 4l8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4', tone: 'neutral' }),
-  installed: Object.freeze({ word: 'Installed', icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', tone: 'neutral' }),
+  installed: Object.freeze({ word: 'Listed',icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', tone: 'neutral' }),
   unknown: Object.freeze({ word: 'Reach unknown', icon: UNKNOWN_ICON, tone: 'pending' }),
   build: Object.freeze({ word: 'Build only', icon: TOOL, tone: 'neutral' }),
   test: Object.freeze({ word: 'Tests only', icon: 'M9.5 3.5h5M10.5 3.5v6L5.3 18.4a1.4 1.4 0 0 0 1.2 2.1h11a1.4 1.4 0 0 0 1.2-2.1L13.5 9.5v-6M8 15h8', tone: 'neutral' }),
@@ -246,7 +248,7 @@ export function licenceFactList(detail: unknown): readonly (readonly [string, st
   const family = entry(LICENCE_FAMILY, field(detail, 'family')) ?? LICENCE_FAMILY.unknown;
   const facts: (readonly [string, string])[] = [
     ['Licence', `${text(field(detail, 'licence')) || 'none stated'} (${family.word.toLowerCase()})`],
-    ['Package', `${text(field(detail, 'package'))} ${text(field(detail, 'version'))}, ${field(detail, 'dev') ? 'installed for development only' : field(detail, 'direct') ? 'asked for by the project' : 'a transitive dependency'}`],
+    ['Package', `${text(field(detail, 'package'))} ${text(field(detail, 'version'))}, ${field(detail, 'dev') ? 'for development only' : field(detail, 'direct') ? 'asked for by the project' : 'a transitive dependency'}`],
     ['Read from', field(detail, 'source') === 'lockfile' ? 'the lockfile' : 'deps.dev']
   ];
   const project = text(field(detail, 'project'));
@@ -314,14 +316,14 @@ export function tierSentence(usage: unknown): string {
     case 'bundled': return `Shipped by the build: bundled, or served from node_modules${files ? ` (${files})` : ''}.`;
     case 'transitive': return `Not imported itself; it comes with ${through || 'a dependency'}, which the code imports.`;
     case 'installed': return field(usage, 'seen') === 'test'
-      ? `Installed for production. Only tests import it${files ? ` (${files})` : ''}; frameworks load some packages by convention, so that is not proof it never runs.`
-      : `Installed for production${through ? ` with ${through}` : ''}, and no import or reference was found in the files read. Frameworks load some packages by convention, so that is not proof it is unused.`;
+      ? `Listed for production. Only tests import it${files ? ` (${files})` : ''}; frameworks load some packages by convention, so that is not proof it never runs.`
+      : `Listed for production${through ? ` with ${through}` : ''}, and no import or reference was found in the files read. Frameworks load some packages by convention, so that is not proof it is unused.`;
     case 'unknown': return field(usage, 'reason') === 'graph'
       ? 'The code does not import it, and the dependency files do not record which package requires it, so how it is reached is unknown.'
       : 'Some source files were not read, so whether the code imports it is unknown.';
     case 'build': return `Only build tooling references it${through ? ` (through ${through})` : files ? ` (${files})` : ''}: it runs when the project is built, not when it serves a request.`;
     case 'test': return `Only tests import it${files ? ` (${files})` : ''}.`;
-    case 'dev': return `A development dependency${through ? `, through ${through}` : ''}: installed to build and test, not to run.`;
+    case 'dev': return `A development dependency${through ? `, through ${through}` : ''}: there to build and test, not to run.`;
     default: return '';
   }
 }
@@ -340,7 +342,7 @@ export function tierPhrase(usage: unknown): string {
     case 'named': return field(usage, 'loader') === 'bundler' ? 'Loaded at boot by Bundler.require' : inFiles ? `Named in ${inFiles}` : 'Named in the code';
     case 'bundled': return inFiles ? `Shipped by the build, from ${inFiles}` : 'Shipped by the build';
     case 'transitive': return through ? `Comes with ${through}, which the code imports` : 'Comes with a dependency the code imports';
-    case 'installed': return field(usage, 'seen') === 'test' ? 'Installed for production; only tests import it' : 'Installed for production; no import found';
+    case 'installed': return field(usage, 'seen') === 'test' ? 'Listed for production; only tests import it' : 'Listed for production; no import found';
     case 'unknown': return field(usage, 'reason') === 'graph' ? 'Reach unknown: nothing records what requires it' : 'Reach unknown: some source files were not read';
     case 'build': return 'Build tooling only';
     case 'test': return 'Only tests import it';
@@ -463,7 +465,7 @@ export function coverageCaveat(result: unknown): string {
   const advisories = field(coverage, 'advisories') || {};
   count(field(advisories, 'unknown'), 'advisory lookup', 'advisory lookups', 'went unanswered');
   count(field(advisories, 'notChecked'), 'package version', 'package versions', 'were not checked against OSV');
-  if (Number(field(advisories, 'lockfiles')) > Number(field(advisories, 'lockfilesRead'))) notes.push('a lockfile was not read (over 512 KB or past the budget), so declared ranges stood in for installed versions');
+  if (Number(field(advisories, 'lockfiles')) > Number(field(advisories, 'lockfilesRead'))) notes.push('a lockfile was not read (over 512 KB or past the budget), so declared ranges stood in for resolved versions');
   count(at(result, 'licences', 'status', 'notAsked'), 'package version', 'package versions', 'beyond the licence lookup limit were not checked');
   const exploit = field(coverage, 'exploit');
   if (exploit && field(exploit, 'cves')) {

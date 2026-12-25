@@ -54,6 +54,11 @@ pub(crate) const ACCESS: &str = "EXISTS (SELECT 1 FROM nv_asset_grants g JOIN nv
                  WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now() AND c.state = 'verified')";
 /// How far ahead of the clock a record may say that it was observed.
 const AHEAD_MINUTES: i64 = 5;
+/// After how many minutes without a word of the plane that says the rules in
+/// force another says them instead. It tries once a minute: so it has them
+/// before they count as unsaid ([`LOOKED_MINUTES`]), and no claim falls in
+/// between for want of a plane that is there.
+const TAKEN_OVER_MINUTES: i64 = 3;
 /// The most reasons that are kept of one claim, the gravest.
 const MOST_REASONS: usize = 40;
 /// The most matches of a scan's packages with an advisory that are asked about.
@@ -69,7 +74,7 @@ pub(crate) const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' 
 /// grave about a package, and that no advisory of the feed names what it lists.
 const CODE: &str = "scan.code";
 const PACKAGES: &str = "scan.packages";
-const DEPENDENCIES: &str = "scan.dependencies";
+pub(crate) const DEPENDENCIES: &str = "scan.dependencies";
 
 /// What became of a record that was handed in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -163,8 +168,8 @@ pub struct ClaimView {
     /// None where more than one repository was asked for.
     pub rests_on: Vec<Part>,
     /// `current`, `stale`, `requalifying`, `unknown` or `replaced`; none before it was first asked about, while
-    /// what it stood on is another than when it was last asked about, and while the feed it passed by is not the
-    /// one that came last, which is still to be compared.
+    /// what it stood on is another than when it was last asked about, and, of the dependencies, while their pass
+    /// is still to be compared with the feed that came last.
     pub state: Option<String>,
     pub since: Option<String>,
     /// Every reason, the gravest first.
@@ -188,6 +193,10 @@ pub struct Assured {
     /// asked about again.
     pub asked: bool,
     pub reviewed_at: Option<String>,
+    /// Whether the packages of its latest scan are still to be compared with
+    /// the feed that came last, for however long. Where they never were, it
+    /// has no claim that says so.
+    pub uncompared: bool,
     pub claims: Vec<ClaimView>,
     /// Whether a record says what a build of it was made of.
     pub recorded: bool,
@@ -242,23 +251,15 @@ impl Assurance {
     }
 }
 
-/// Whether a claim of this key and outcome says that no advisory of the feed
-/// names what an inventory lists. While the feed that came last is still to be
-/// compared with it, that is the word of the feed before: it is not told as one
-/// that stands, for however few seconds, and the dependencies' page says so too.
-pub(crate) fn rests_on_feed(key: &str, outcome: &str) -> bool {
-    key == DEPENDENCIES && outcome == Came::Pass.code()
-}
-
 /// Every fact outside the claims of a repository that can change what is said
 /// of them, as columns and as one text, for the repositories `$1` names or, with
 /// none, for all; and whether its claims were asked about with these facts, and
 /// none has aged since.
 pub(crate) fn facts() -> String {
     format!(
-        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, r.head_sha, r.head_branch, now.told, now.renamed, latest.scan_id::text AS scan_id, live.scan_id IS NOT NULL AS checking,
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, r.head_sha, r.head_branch, now.told, now.renamed, latest.scan_id::text AS scan_id, listed.scan_id::text AS listed_id, live.scan_id IS NOT NULL AS checking,
                 e.engine_version, e.ruleset_digest, rules.unsaid, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since,
-                late.behind, judged.waits_since IS NOT NULL AND NOT late.behind AS awaited,
+                late.behind, judged.waits_since IS NOT NULL AND NOT late.behind AS awaited, judged.waits_since IS NOT NULL AS uncompared,
                 (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
                 v.asset_id IS NOT NULL AND v.facts = said.facts AND COALESCE(v.aged_at >= clock_timestamp(), true) AS asked, v.reviewed_at, said.facts
            FROM nv_asset_repositories r
@@ -329,6 +330,8 @@ struct Rests {
     kind: String,
     name: String,
     version: Option<String>,
+    /// Whether that version is only where a declared range starts.
+    ranged: bool,
     /// Where the record found it, or why it was not observed.
     found_in: Option<String>,
     since: Option<String>,
@@ -348,8 +351,8 @@ impl AssetStore {
     /// Says which rules this deployment holds its own scans to: the engine's
     /// version, and the digest of its rules, or none where this `plane` takes a
     /// scan by any. The plane that `starts` last is the one that says it. It
-    /// goes on saying it for as long as it runs; where it has not for minutes it
-    /// is gone, and another that runs says it instead.
+    /// goes on saying it for as long as it runs; where it has not for
+    /// [`TAKEN_OVER_MINUTES`] it is gone, and another that runs says it instead.
     ///
     /// # Errors
     ///
@@ -379,7 +382,7 @@ impl AssetStore {
                 .bind(digest)
                 .bind(plane)
                 .bind(starts)
-                .bind(LOOKED_MINUTES)
+                .bind(TAKEN_OVER_MINUTES)
                 .execute(&mut *c)
                 .await?;
                 Ok(Ok(()))
@@ -825,6 +828,7 @@ async fn needs(
                     since: since(&kind, version.as_deref(), row.try_get("last")?),
                     kind,
                     version,
+                    ranged: false,
                     named: Vec::new(),
                 },
             ))
@@ -889,6 +893,7 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
             kind: row.try_get("ecosystem")?,
             name: row.try_get("name")?,
             version: row.try_get("version")?,
+            ranged: source == "range",
             found_in: None,
             since: None,
             watched: true,
@@ -918,6 +923,7 @@ fn told(one: Because, claim: &Asked, rests: &[Rests], now: &Now<'_>) -> Value {
             put(key, Some(value.as_str().into()));
         }
         put("then", about.version.clone().map(Value::from));
+        put("ranged", about.ranged.then(|| true.into()));
         if one.why == Why::ComponentChanged {
             put("now", about.since.clone().map(Value::from));
         }
@@ -959,9 +965,43 @@ fn told(one: Because, claim: &Asked, rests: &[Rests], now: &Now<'_>) -> Value {
     Value::Object(told)
 }
 
-/// What may be said of the newest claim of a key. `behind` is whether the feed
-/// was not asked about the latest inventory for minutes.
-fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, behind: bool) -> Said {
+/// How the latest inventory stands to the feed that came last.
+struct Waits {
+    /// The two were not compared for minutes.
+    behind: bool,
+    /// They are still to be compared, and are within those minutes.
+    awaited: bool,
+    /// The scan that inventory is of.
+    listed: Option<String>,
+}
+
+impl Waits {
+    /// Whether the claim is of an inventory with nothing in it, which is the
+    /// latest one: of that no feed would say anything, and it waits for none.
+    fn needs_none(&self, claim: &Asked) -> bool {
+        claim.bare && claim.scan == self.listed
+    }
+
+    /// Whether what is `said` of the newest claim of the dependencies is the
+    /// word of a feed, or of an inventory, that another has followed: until
+    /// those two are compared it is not told as what is so. What failed, and
+    /// stands, is.
+    fn withholds(&self, claim: &Asked, said: &Said) -> bool {
+        if !self.awaited || claim.key != DEPENDENCIES {
+            return false;
+        }
+        if said.state == State::Current.code() {
+            return claim.came == Came::Pass && !self.needs_none(claim);
+        }
+        let gone =
+            |one: &Value| one.get("why").and_then(Value::as_str) == Some(Why::AdvisoryGone.code());
+        let because = said.because.as_array();
+        claim.scan != self.listed || because.is_some_and(|all| all.iter().all(gone))
+    }
+}
+
+/// What may be said of the newest claim of a key.
+fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, waits: &Waits) -> Said {
     let certain: Vec<Vec<bool>> = rests
         .iter()
         .map(|one| one.named.iter().map(|(_, certain, _)| *certain).collect())
@@ -987,9 +1027,8 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, behind: bool) -> Said {
         fresh_until: claim.fresh_until,
     };
     let source = match now.source {
-        // Of nothing at all no feed would say anything.
-        _ if made.of_advisories && claim.bare => Source::Current,
-        Source::Current if made.of_advisories && behind => Source::Unread,
+        _ if made.of_advisories && waits.needs_none(claim) => Source::Current,
+        Source::Current if made.of_advisories && waits.behind => Source::Unread,
         source => source,
     };
     let now = Now {
@@ -1078,8 +1117,12 @@ async fn review_one(
         rests.insert(one.id.clone(), matches(c, asset).await?);
     }
 
-    let feed = [row.try_get("behind")?, row.try_get("awaited")?];
-    let decided = decide(&claims, &rests, &now, feed);
+    let waits = Waits {
+        behind: row.try_get("behind")?,
+        awaited: row.try_get("awaited")?,
+        listed: row.try_get("listed_id")?,
+    };
+    let decided = decide(&claims, &rests, &now, &waits);
     write(c, [asset, &workspace], decided.written).await?;
     if decided.asks_again {
         look_again(c, asset).await?;
@@ -1089,7 +1132,7 @@ async fn review_one(
         ..decided.reviewed
     };
     if !more {
-        keep_facts(c, [asset, &workspace], &row).await?;
+        keep_facts(c, [asset, &workspace], &row, decided.withheld).await?;
     }
     tell(c, [asset, &workspace, correlation], reviewed).await?;
     Ok(Some(reviewed))
@@ -1102,6 +1145,9 @@ struct Decided {
     reviewed: Reviewed,
     /// Whether a scan's claim fell by rules that are no longer in force.
     asks_again: bool,
+    /// Whether nothing is said of the dependencies until their latest
+    /// inventory is compared with the feed that came last ([`Waits`]).
+    withheld: bool,
 }
 
 /// What is said of a check: how it stands, why, and what it came to.
@@ -1148,23 +1194,22 @@ fn compared(before: &HashMap<&str, Stance>, after: &HashMap<&str, Stance>) -> Re
     reviewed
 }
 
-/// Decides about every claim from what each rests on and what is so now. The
-/// feed that came last was not compared with the latest inventory for minutes,
-/// where that is `behind`, or is still to be within them, where it is `awaited`.
+/// Decides about every claim from what each rests on and what is so now.
 fn decide(
     claims: &[Asked],
     rests: &HashMap<String, Vec<Rests>>,
     now: &Now<'_>,
-    [behind, awaited]: [bool; 2],
+    waits: &Waits,
 ) -> Decided {
     // How each check last stood, and stands now: a claim that takes the place of another speaks for it.
     let (mut before, mut after) = (HashMap::new(), HashMap::new());
     let (mut written, mut asks_again) = (Vec::new(), false);
-    // The check of which nothing is written yet, neither that it stands nor what it took the place of: the newest claim
-    // of each comes before those. Whoever reads is told that it is being asked about (assurance_view).
-    let mut waits = None;
+    // Nothing is written of the dependencies while their newest claim is withheld: neither what is said of it nor, as
+    // the newest claim of each check comes first, what it took the place of. Whoever reads is told that all of them
+    // are being asked about (assurance_view).
+    let mut withheld = false;
     for claim in claims {
-        if waits == Some(claim.key.as_str()) {
+        if withheld && claim.key == DEPENDENCIES {
             continue;
         }
         let standing = |state: &str, because: &Value| Stance {
@@ -1174,10 +1219,9 @@ fn decide(
         };
         let said = if claim.head == claim.id {
             let on = rests.get(&claim.id).map_or(&[][..], Vec::as_slice);
-            let said = say(claim, on, now, behind);
-            let by_the_feed_before = awaited && rests_on_feed(&claim.key, claim.came.code());
-            if by_the_feed_before && said.state == State::Current.code() {
-                waits = Some(claim.key.as_str());
+            let said = say(claim, on, now, waits);
+            if waits.withholds(claim, &said) {
+                withheld = true;
                 continue;
             }
             after.insert(claim.key.as_str(), standing(said.state, &said.because));
@@ -1209,6 +1253,7 @@ fn decide(
         written,
         reviewed: compared(&before, &after),
         asks_again,
+        withheld,
     }
 }
 
@@ -1255,20 +1300,22 @@ async fn look_again(c: &mut sqlx::PgConnection, asset: &str) -> Result<(), sqlx:
     Ok(())
 }
 
-/// Keeps what the claims were asked with: nothing is asked again until that is
-/// another.
+/// Keeps what the claims were asked with, and whether one was `withheld`:
+/// nothing is asked again until that is another.
 async fn keep_facts(
     c: &mut sqlx::PgConnection,
     [asset, workspace]: [&str; 2],
     facts: &PgRow,
+    withheld: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, aged_at, judged, waits_since, reviewed_at)
+        "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, aged_at, judged, waits_since, reviewed_at, withheld)
          SELECT $1::uuid, $2::uuid, $3, (SELECT min(o.fresh_until) FROM nv_assurance_claims o JOIN nv_assurance_standings t USING (claim_id)
                                           WHERE o.asset_id = $1::uuid AND t.state <> 'replaced' AND o.fresh_until >= timestamptz 'epoch' + $4::int8 * interval '1 microsecond'),
-                $5, timestamptz 'epoch' + $6::int8 * interval '1 microsecond', clock_timestamp()
+                $5, timestamptz 'epoch' + $6::int8 * interval '1 microsecond', clock_timestamp(), $7
          ON CONFLICT (asset_id) DO UPDATE
-            SET facts = EXCLUDED.facts, aged_at = EXCLUDED.aged_at, judged = EXCLUDED.judged, waits_since = EXCLUDED.waits_since, reviewed_at = EXCLUDED.reviewed_at",
+            SET facts = EXCLUDED.facts, aged_at = EXCLUDED.aged_at, judged = EXCLUDED.judged, waits_since = EXCLUDED.waits_since, reviewed_at = EXCLUDED.reviewed_at,
+                withheld = EXCLUDED.withheld",
     )
     .bind(asset)
     .bind(workspace)
@@ -1276,6 +1323,7 @@ async fn keep_facts(
     .bind(facts.try_get::<i64, _>("at")?)
     .bind(facts.try_get::<String, _>("judged")?)
     .bind(facts.try_get::<Option<i64>, _>("waits_since")?)
+    .bind(withheld)
     .execute(&mut *c)
     .await?;
     Ok(())

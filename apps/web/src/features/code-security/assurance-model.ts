@@ -37,6 +37,8 @@ export interface Reason {
   readonly then: string | null; readonly now: string | null; readonly advisory: string | null; readonly fixed: string | null;
   /* Why a part was not observed, as the record says it. */
   readonly foundIn: string | null;
+  /* Whether `then` is only where a declared range starts: which version of it is used is not known. */
+  readonly ranged: boolean;
 }
 /* One part of a build at the version it was seen at; none where nobody observed it, and then `foundIn` says why. `part` is its name however a record spells it. */
 export interface Part {
@@ -62,6 +64,8 @@ export interface AssuredRepository {
   readonly asked: boolean; readonly reviewedAt: string | null;
   /* Whether a record says what a build of it is made of. What that is, what each result rests on and what became of it are told of one repository alone. */
   readonly recorded: boolean;
+  /* Whether the packages of its latest scan are still to be compared with the feed that came last. Where they never were, no result of it says so. */
+  readonly uncompared: boolean;
   readonly claims: readonly Claim[]; readonly parts: readonly Part[];
   /* Whether more was claimed of it than is told, and whether it has more parts. */
   readonly truncated: boolean; readonly partsTruncated: boolean;
@@ -88,10 +92,10 @@ const every = <T>(value: unknown, read: (one: unknown) => T | undefined): readon
 
 function readReason(one: unknown): Reason | undefined {
   if (!isRecord(one)) return undefined;
-  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, foundIn = null } = one;
-  if (!oneOf(WHYS, why) || !(layer === null || oneOf(LAYERS, layer))) return undefined;
+  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, foundIn = null, ranged = false } = one;
+  if (!oneOf(WHYS, why) || !(layer === null || oneOf(LAYERS, layer)) || !isBool(ranged)) return undefined;
   if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed) || !textOrNull(foundIn)) return undefined;
-  return { why, layer, kind, name, then, now, advisory, fixed, foundIn };
+  return { why, layer, kind, name, then, now, advisory, fixed, foundIn, ranged };
 }
 
 function readPart(one: unknown): Part | undefined {
@@ -138,14 +142,14 @@ function readClaim(one: unknown): Claim | undefined {
 
 function readAsset(one: unknown): AssuredRepository | undefined {
   if (!isRecord(one)) return undefined;
-  const { assetId, fullName, access, asked, reviewedAt, recorded, truncated, partsTruncated } = one;
+  const { assetId, fullName, access, asked, reviewedAt, recorded, uncompared, truncated, partsTruncated } = one;
   const claims = every(one.claims, readClaim);
   const parts = every(one.parts, readPart);
   if (!isText(assetId) || !isText(fullName) || !isBool(access) || !isBool(asked) || !textOrNull(reviewedAt) || !isBool(truncated) || !isBool(partsTruncated)) return undefined;
-  if (!claims || !parts || !isBool(recorded)) return undefined;
+  if (!claims || !parts || !isBool(recorded) || !isBool(uncompared)) return undefined;
   /* Where not everything was asked about, nothing stands, or the answer is not one. */
   if (!asked && claims.some(claim => claim.state === 'current')) return undefined;
-  return { assetId, fullName, access, asked, reviewedAt, recorded, claims, parts, truncated, partsTruncated };
+  return { assetId, fullName, access, asked, reviewedAt, recorded, uncompared, claims, parts, truncated, partsTruncated };
 }
 
 function readNamed(one: unknown): NamedAdvisory | undefined {
@@ -217,7 +221,8 @@ const LAYER_WORDS: Readonly<Record<Layer, string>> = Object.freeze({
 export const LAYER_LABELS: Readonly<Record<Layer, string>> = Object.freeze({ declared: 'Declared', resolved: 'Resolved', installed: 'Installed', deployed: 'Deployed' });
 const partOf = ({ name, layer }: Reason): string => `${name ?? 'a part'}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`;
 /* A version, and where it was read: one that a lockfile resolved is not one that was seen installed. */
-const versionOf = ({ name, then, layer }: Reason): string => `${name} ${then}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`;
+const versionOf = ({ name, then, layer, ranged }: Reason): string =>
+  (ranged ? `${name}, from ${then} on as declared` : `${name} ${then}${layer ? `, ${LAYER_WORDS[layer]}` : ''}`);
 /* The version of an engine as it is, and the digest of its rules by its first characters. */
 const DIGEST_LENGTH = 64;
 const rulesName = (name: string): string => (name.length === DIGEST_LENGTH ? shortSha(name) : name);
@@ -230,7 +235,8 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   advisory_affects: reason =>
     `${reason.advisory} names ${versionOf(reason)}, which it rests on.${reason.fixed ? ` Fixed in ${reason.fixed}.` : ' No fixed version is known here.'}`,
   advisory_may_affect: reason => `${reason.advisory} may name ${versionOf(reason)}, which it rests on. Whether it does is not known.`,
-  component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and has been seen at ${reason.now} since.`,
+  /* Two builds of one moment are neither the later. */
+  component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and a record that is no older has it at ${reason.now}.`,
   revision_moved: ({ then, now }) => `The branch has moved on, from ${shortSha(then ?? '')} to ${shortSha(now ?? '')}.`,
   engine_changed: ({ then, now }) => `It was checked by other rules${then ? ` (${rulesName(then)})` : ''} than those in force now${now ? ` (${rulesName(now)})` : ''}.`,
   policy_revoked: ({ then }) => `The policy it was made under was taken back: ${then}.`,
@@ -238,7 +244,8 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
   push_told: ({ then, now }) => `A push says that the branch went to ${shortSha(now ?? '')}, and nobody has looked there since. This is of ${shortSha(then ?? '')}.`,
   branch_changed: ({ then, now }) => `The default branch is ${now} now, and nobody has looked there yet. This is of ${then}.`,
-  not_observed: reason => `Nobody observed ${partOf(reason)}.${reason.foundIn ? ` The record says: ${reason.foundIn}` : ''}`,
+  /* Of the check: it may have been seen since, and this result rests on that no more than before. */
+  not_observed: reason => `${partOf(reason)}, was not observed when this was checked.${reason.foundIn ? ` The record says: ${reason.foundIn}` : ''}`,
   rules_unsaid: () => 'For minutes nobody has said by which rules this service checks, so whether these are still those is not known.',
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
   source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
@@ -262,13 +269,22 @@ export function nextStep(claim: Claim, assetId: string): NextStep | null {
   if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
   if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
   if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
-  return claim.scanId ? scanStep(first, assetId) : recordStep(first);
+  return claim.scanId ? scanStep(first, claim.because, assetId) : recordStep(first);
 }
 
-function scanStep(reason: Reason, assetId: string): NextStep {
+/* For what the service scans by itself, where the owner has it follow the branch: the branch or the rules are others (ADR-123). */
+const SCANNED_ANEW: ReadonlySet<Why> = new Set<Why>(['revision_moved', 'engine_changed', 'push_told', 'branch_changed']);
+function scanStep(reason: Reason, because: readonly Reason[], assetId: string): NextStep {
   if (reason.why === 'advisory_affects') return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, link: packages(assetId) };
-  if (reason.why === 'advisory_may_affect') return { text: 'Commit its lockfile, which says what that is resolved to, then scan again.', link: packages(assetId) };
-  return { text: 'Scan the repository again. With automatic scans on, the service does so itself.', link: scans(assetId) };
+  /* A lockfile says more only of a range. Of a version that was read, what is not known is whether the advisory means it. */
+  if (reason.why === 'advisory_may_affect') {
+    const text = reason.ranged ? 'Commit its lockfile, which says what that is resolved to, then scan again.'
+      : `Find out whether ${reason.name} ${reason.then} is affected. If it is, or you cannot tell, move to another version, then scan again.`;
+    return { text, link: packages(assetId) };
+  }
+  /* What one more scan lists would wait for the same comparison. */
+  if (because.some(({ why }) => why === 'source_unread')) return { text: FEED_LATE_STEP, link: null };
+  return { text: `Scan the repository again.${SCANNED_ANEW.has(reason.why) ? ' With automatic scans on, the service does so itself.' : ''}`, link: scans(assetId) };
 }
 
 const AGAIN = 'check again, and add the new record here.';
@@ -277,7 +293,7 @@ const RECORD_STEPS: Readonly<Partial<Record<Why, (reason: Reason) => string>>> =
   advisory_may_affect: ({ name, then }) => `Find out whether ${name} ${then} is affected. If it is, or you cannot tell, build with another, ${AGAIN}`,
   component_changed: () => `Look at which of the two it should be, ${AGAIN}`,
   policy_revoked: () => 'Make the check again under the policy that is in force, and add the new record here.',
-  not_observed: reason => `Look at ${partOf(reason)}, and add a record that says what is there.`
+  not_observed: reason => `Look at ${partOf(reason)}, ${AGAIN}`
 });
 const recordStep = (reason: Reason): NextStep => ({ text: RECORD_STEPS[reason.why]?.(reason) ?? 'Make the check again, and add the new record here.', link: null });
 
@@ -292,15 +308,17 @@ export const NAMED_NOT_REACHED = 'An advisory names a version. Whether the fault
 
 /* ---- A repository at a glance ----------------------------------------------------- */
 
-/* `stated` of those that hold do so by a record's word alone. */
-export interface Tally { readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
+/* `stated` of those that hold do so by a record's word alone, and so do `failedStated` of those that failed. */
+export interface Tally { readonly holds: number; readonly stated: number; readonly failed: number; readonly failedStated: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
 export function tally(claims: readonly Claim[]): Tally {
   const newest = claims.filter(one => one.state !== 'replaced');
   const count = (is: (one: Claim) => boolean): number => newest.filter(is).length;
+  const fails = (one: Claim): boolean => one.state === 'current' && one.outcome === 'fail';
   const counted = {
     holds: count(holds),
     stated: count(one => holds(one) && one.record !== null),
-    failed: count(one => one.state === 'current' && one.outcome === 'fail'),
+    failed: count(fails),
+    failedStated: count(one => fails(one) && one.record !== null),
     again: count(one => one.state === 'stale' || one.state === 'requalifying'),
     unasked: count(one => one.state === null)
   };
@@ -310,20 +328,29 @@ export function tally(claims: readonly Claim[]): Tally {
 /* Whether results are left out that nothing took the place of. Those that were replaced are told last, so where one of them is told no other is missing. */
 export const isCut = ({ claims, truncated }: Pick<AssuredRepository, 'claims' | 'truncated'>): boolean => truncated && !claims.some(one => one.state === 'replaced');
 
+/* The same in a sentence, as the Dependencies page says it. */
+export const UNCOMPARED = 'The packages of its latest scan have not been compared with the feed of advisories as it is now. Until they are, whether an advisory names one of them is not known here.';
+
 /* Whether what became of a result is told from its beginning. Whatever is said of one has a first change; where none is told, all were left out. */
 export const isHistoryCut = ({ state, changes }: Pick<Claim, 'state' | 'changes'>): boolean => (changes.length ? changes.at(-1)?.seq !== 1 : state !== null);
 
-/* The gravest of it first, and that all is well only where all of it is here, was asked about, and was checked by this service. */
-export function tallyVerdict({ claims, asked, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'truncated'>): Verdict {
-  const { holds: held, stated, failed, again, unasked, unknown, all } = tally(claims);
+/* How many of so many are so by a record's word: a check that nobody here made is never counted as one that this service did. */
+const whoseWord = (stated: number, all: number): string => {
+  if (!stated) return '';
+  return stated === all ? ' as stated' : `, ${stated} as stated`;
+};
+
+/* The gravest of it first, and that all is well only where all of it is here, was asked about, was compared with the feed, and was checked by this service. */
+export function tallyVerdict({ claims, asked, uncompared, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'uncompared' | 'truncated'>): Verdict {
+  const { holds: held, stated, failed, failedStated, again, unasked, unknown, all } = tally(claims);
   if (again) return { label: `${again} to check again`, look: look('serious', 'alert') };
-  if (failed) return { label: `${failed} failed`, look: look('critical', 'cross') };
+  if (failed) return { label: `${failed} failed${whoseWord(failedStated, failed)}`, look: look('critical', 'cross') };
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
   if (unknown) return { label: `${unknown} not known`, look: look('warning', 'dash') };
-  const byRecords = stated === held ? ' as stated' : `, ${stated} as stated`;
-  const whose = stated ? byRecords : '';
-  if (isCut({ claims, truncated })) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, not all are listed`, look: look('warning', 'dash') };
+  const whose = whoseWord(stated, held);
+  const cut = isCut({ claims, truncated });
+  if (cut || uncompared) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: look('warning', 'dash') };
   return { label: `${held === 1 ? 'It holds' : `All ${held} hold`}${whose}`, look: stated ? look('neutral', 'dot') : look('good', 'check') };
 }
 
@@ -337,8 +364,9 @@ export const overdueText = (toldAt: string | null, readAt: string | null): strin
   : 'Something under these results has changed, and for minutes the service has not been able to ask about them again. Until it has, none is said to hold.');
 /* What the details of a repository are read again for: whatever is said of its results is another than it was. */
 export const asOf = ({ asked, reviewedAt, claims }: AssuredRepository): string => [asked, reviewedAt, ...claims.map(({ claimId, state }) => `${claimId} ${state}`)].join(' ');
-/* Whether the page asks again by itself: something is about to be known. */
-export const isOpen = ({ asked, claims }: AssuredRepository): boolean => !asked || claims.some(one => one.state === null || one.state === 'requalifying');
+/* Whether the page asks again by itself: something is about to be known. Packages are compared only with a feed that is read, and only of a repository that may be. */
+export const isOpen = ({ access, asked, uncompared, claims }: AssuredRepository, feed: Pick<Feed, 'lookedAt'> | null): boolean =>
+  !asked || (uncompared && access && (feed?.lookedAt ?? false)) || claims.some(one => one.state === null || one.state === 'requalifying');
 
 /* The order they are read in: what asks for something first, and by name within that. */
 const URGENCY: readonly ((claim: Claim) => boolean)[] = Object.freeze([

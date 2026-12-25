@@ -166,7 +166,7 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
             <thead>
               <tr>
                 <th scope="col">Package</th><th scope="col">Version</th><th scope="col">Ecosystem</th><th scope="col">Dependency</th>
-                <th scope="col">Declared in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th><th scope="col">Registry</th>
+                <th scope="col">Found in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th><th scope="col">Registry</th>
               </tr>
             </thead>
             <tbody>
@@ -183,7 +183,7 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
             {components.map(one => (
               <li key={one.ordinal} className="ws-mini">
                 <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
-                <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · declared in <span className="ws-mono">{one.path}</span></p>
+                <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span></p>
                 <p className="ws-row-meta">Advisories (OSV): <AdvisoryCell component={one} consent={consent} /></p>
                 <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
                 <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>

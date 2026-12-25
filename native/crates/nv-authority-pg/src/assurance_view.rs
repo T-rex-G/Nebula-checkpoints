@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nv_authority::assurance::State;
+use nv_authority::assurance::{Outcome as Came, State};
 use nv_manifests::advisory;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -17,8 +17,8 @@ use sqlx::postgres::PgRow;
 use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
-    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, NEWEST, Named, Part,
-    RecordView, facts, rests_on_feed,
+    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, DEPENDENCIES, Evidence,
+    NEWEST, Named, Part, RecordView, facts,
 };
 use crate::findings::size;
 
@@ -295,8 +295,8 @@ async fn named(
 }
 
 /// Those of these repositories whose claims were not asked about with
-/// everything as it is now, and those whose packages the feed that came last is
-/// still to be compared with.
+/// everything as it is now, and those whose packages are still to be compared
+/// with the feed that came last.
 async fn overdue(
     c: &mut sqlx::PgConnection,
     assets: &[String],
@@ -314,7 +314,7 @@ async fn overdue(
             })
             .collect::<Result<_, _>>()
     };
-    Ok([those("asked", false)?, those("awaited", true)?])
+    Ok([those("asked", false)?, those("uncompared", true)?])
 }
 
 /// A claim that stood when it was last asked about, which was before something changed.
@@ -324,6 +324,35 @@ fn unasked(mut claim: ClaimView) -> ClaimView {
         claim.since = None;
     }
     claim
+}
+
+/// The same of every claim of the dependencies while the newest is withheld:
+/// whatever was written of them, and why, is of before.
+fn withheld(mut claim: ClaimView) -> ClaimView {
+    if claim.key == DEPENDENCIES && claim.replaced_by.is_none() {
+        (claim.state, claim.since) = (None, None);
+        claim.because = json!([]);
+    }
+    claim
+}
+
+/// The claims of a repository as they may be told: whether they were `asked`
+/// about as everything is now, and whether its dependencies are withheld.
+fn as_known(claims: Vec<ClaimView>, asked: bool, waits: bool) -> Vec<ClaimView> {
+    let told = |claim: ClaimView| {
+        let claim = if waits { withheld(claim) } else { claim };
+        if asked { claim } else { unasked(claim) }
+    };
+    claims.into_iter().map(told).collect()
+}
+
+/// Whether this is a pass of the dependencies that is told to stand. While the
+/// feed that came last is still to be compared, that is one of an inventory
+/// with nothing in it, which needs none.
+fn needs_none(claim: &ClaimView) -> bool {
+    claim.key == DEPENDENCIES
+        && claim.state.as_deref() == Some(State::Current.code())
+        && claim.outcome == Came::Pass.code()
 }
 
 /// The first `most` of `rows`, and whether there were more.
@@ -366,6 +395,7 @@ pub(crate) async fn read(
 ) -> Result<Result<Assurance, Refused>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at, {ACCESS} AS access,
+                COALESCE(v.withheld, false) AS withheld,
                 EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) AS recorded
            FROM nv_asset_repositories r LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = COALESCE($2::uuid, r.asset_id)
@@ -428,7 +458,7 @@ pub(crate) async fn read(
         }
     }
     let advisories = named(c, ids).await?;
-    let [overdue, awaited] = overdue(c, &assets).await?;
+    let [overdue, uncompared] = overdue(c, &assets).await?;
 
     let assets = rows
         .iter()
@@ -438,20 +468,14 @@ pub(crate) async fn read(
             let asked = !overdue.contains(&asset_id);
             let (claims, truncated) =
                 first(claimed.remove(&asset_id).unwrap_or_default(), MOST_CLAIMS);
-            let awaited = awaited.contains(&asset_id);
-            let as_known = |claim: ClaimView| {
-                if asked && !(awaited && rests_on_feed(&claim.key, &claim.outcome)) {
-                    claim
-                } else {
-                    unasked(claim)
-                }
-            };
+            let claims = as_known(claims, asked, row.try_get("withheld")?);
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
                 access: row.try_get("access")?,
                 asked,
                 reviewed_at: row.try_get("reviewed_at")?,
-                claims: claims.into_iter().map(as_known).collect(),
+                uncompared: uncompared.contains(&asset_id) && !claims.iter().any(needs_none),
+                claims,
                 recorded: row.try_get("recorded")?,
                 parts: parts.clone(),
                 truncated,

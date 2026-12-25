@@ -3,6 +3,7 @@
 //! others that can.
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nv_authority_pg::assurance::Record;
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 mod common;
 
 use common::scanned::{World, advisory, fail};
-use common::{Account, Failure, Outcome, unique};
+use common::{ASSET_WRITES, Account, Failure, Outcome, unique};
 
 /// A check that passed and rests on this package alone.
 fn record(package: &str, observed_at: &str) -> Value {
@@ -76,6 +77,70 @@ async fn a_plane_that_runs_says_its_rules_and_asks_about_what_is_due() -> Outcom
             .fetch_one(&mut world.owner)
             .await?;
     assert_eq!(rules, ("3.0.0".to_owned(), Some(pin)));
+    world.end().await
+}
+
+/// The service itself, started with no worker's secret: it takes no scan, and
+/// says the rules its deployment names all the same. Were it to say that any
+/// are in force, what others passed by would stand again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plane_that_takes_no_workers_says_the_rules_it_was_given() -> Outcome {
+    let mut world = World::new().await?;
+    let sessions = world.scratch.reader().await?;
+    let assets = world.scratch.role(&ASSET_WRITES).await?;
+    let made = Command::new("openssl")
+        .args(["genrsa", "-traditional", "2048"])
+        .stderr(Stdio::null())
+        .output()?;
+    let folder = std::env::temp_dir().join(format!("nv-plane-{}", unique()));
+    std::fs::create_dir(&folder)?;
+    let file = |name: &str, holds: &[u8]| {
+        let path = folder.join(name);
+        std::fs::write(&path, holds)?;
+        Ok::<_, Failure>(path)
+    };
+    let secret = file("secret", b"a synthetic secret of a test, long enough")?;
+    let key = file("key", &made.stdout)?;
+    let pin = "e".repeat(64);
+    let nobody = "http://127.0.0.1:9";
+    let mut plane = Command::new(env!("CARGO_BIN_EXE_nv-control-plane"))
+        .env_clear()
+        .envs([
+            ("NV_NATIVE_LISTEN", "127.0.0.1:0"),
+            ("NV_NATIVE_AUTHORITY_DATABASE_URL", sessions.as_str()),
+            ("NV_NATIVE_ASSETS_DATABASE_URL", assets.as_str()),
+            ("NV_GITHUB_APP_ID", "42"),
+            ("NV_GITHUB_APP_SLUG", "nebulavisory-dev"),
+            ("NV_GITHUB_CLIENT_ID", "Iv1synthetic"),
+            ("NV_GITHUB_ALLOW_LOOPBACK_HTTP", "1"),
+            ("NV_GITHUB_API_BASE", nobody),
+            ("NV_GITHUB_WEB_BASE", nobody),
+            ("NV_PUBLIC_ORIGIN", nobody),
+            ("NV_SCAN_RULESET_DIGEST", pin.as_str()),
+        ])
+        .env("NV_GITHUB_CLIENT_SECRET_FILE", &secret)
+        .env("NV_GITHUB_WEBHOOK_SECRET_FILE", &secret)
+        .env("NV_GITHUB_PRIVATE_KEY_FILE", &key)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let begun = Instant::now();
+    let said = loop {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT engine_version, ruleset_digest FROM nv_assurance_rules")
+                .fetch_optional(&mut world.owner)
+                .await?;
+        if row.is_some() || begun.elapsed() > Duration::from_secs(20) {
+            break row;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    plane.kill()?;
+    plane.wait()?;
+    std::fs::remove_file(&secret)?;
+    std::fs::remove_file(&key)?;
+    std::fs::remove_dir(&folder)?;
+    assert_eq!(said, Some(("3.0.0".to_owned(), Some(pin))));
     world.end().await
 }
 

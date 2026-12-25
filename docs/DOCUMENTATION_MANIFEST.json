@@ -144,6 +144,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/URANUS_3.1.0_CANDIDATE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/current/CONTINUATION_PROMPT.md",
       "lifecycle": "current",
       "authority": "generated-from-work-continuity",

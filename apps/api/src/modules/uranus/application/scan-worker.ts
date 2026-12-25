@@ -202,7 +202,7 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
    * an inventory it could not read whole; and when a lockfile of the tree gave it nothing, which it does not say.
    */
   const engine = isObject(coverage.advisories) ? coverage.advisories : null;
-  const inventoryGap = !!engine && (engine.inventoryComplete === false || lockUnread(audit, paths, lostLocks));
+  const inventoryGap = !!engine && (engine.inventoryComplete === false || lockUnread(paths, lostLocks));
   const engineGap = !!engine && (inventoryGap || countOf(engine.unknown) > 0 || countOf(engine.notChecked) > 0);
   /* No package declared and no version to ask about, from an inventory read whole: nothing was left unchecked. */
   const packages = isObject(coverage.packages) ? coverage.packages : null;

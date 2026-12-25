@@ -1,9 +1,11 @@
 import { EXCLUDED_DIR, LOCKFILES, baseName, isFixturePath } from '../domain/audit-files.ts';
 import { LOCK_PARSERS } from '../domain/dependencies.ts';
+import type { AuditReader } from './audit-repository.ts';
 
 /*
  * A scan's component inventory, as the worker publishes it to the broker (ADR-114 §1), and what it may lack. Its own file
- * so the worker's stays within its length; it reads only the audit the engine returned and the paths of the tree.
+ * so the worker's stays within its length; it reads the audit the engine returned, the paths of the tree, and the
+ * lockfiles' texts on their way to the engine.
  */
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const countOf = (value: unknown): number => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0);
@@ -80,17 +82,76 @@ function directoriesOf(path: string): string[] {
   return Array.from({ length: parts.length + 1 }, (_, up) => parts.slice(0, parts.length - up).join('/'));
 }
 
+/* A line that a merge leaves until somebody ends it: "<<<<<<< HEAD", ">>>>>>> theirs"; not "=======", which is an underline elsewhere. */
+const MERGE_LEFT = /^(?:<{7}|>{7})(?:\s|$)/m;
+/*
+ * What a lockfile that is no JSON has even where it names no package: "# yarn lockfile v1", "lockfileVersion: '9.0'",
+ * "[metadata]", "module example.test/app", "empty=", "PLATFORMS", "version = 4". Not a text of another kind, "404: Not Found".
+ */
+const GEMS = /^(?:GEM|PATH|GIT|PLATFORMS)\r?$/m;
+const MARKS: Readonly<Record<string, RegExp>> = Object.freeze({
+  'yarn.lock': /^(?:# yarn lockfile v\d|__metadata:)/m, 'pnpm-lock.yaml': /^lockfileVersion:/m, 'poetry.lock': /^\[metadata\]/m,
+  'go.mod': /^module\s/m, 'gradle.lockfile': /^empty=/m, 'Gemfile.lock': GEMS, 'gems.locked': GEMS, 'Cargo.lock': /^(?:version = \d|\[\[package\]\])/m
+});
+function isWholeJson(text: string): boolean {
+  try { return isObject(JSON.parse(text)); } catch { return false; }
+}
+/*
+ * Whether a lockfile's text does not give what it says is installed. A reader that knows says so (`whole`, from 3.1.0).
+ * For one that does not: a merge was left in it, or it gives no package and nothing shows that it means to name none.
+ */
+function isLost(name: string, text: string): boolean {
+  const parse = LOCK_PARSERS[name]?.[1];
+  if (!parse) return false;
+  if (MERGE_LEFT.test(text)) return true;
+  const { entries, whole }: ReturnType<typeof parse> & { readonly whole?: boolean } = parse(text);
+  if (whole !== undefined) return !whole;
+  return !entries.length && !(MARKS[name]?.test(text) ?? isWholeJson(text));
+}
+const isAsked = (path: string): boolean => !EXCLUDED_DIR.test(path) && !isFixturePath(path);
+
+/*
+ * The scan's reader, watched: `lost` has each lockfile whose text the engine was given and gets nothing whole out of,
+ * which the engine does not say. By the file itself: another lockfile beside it, a manifest that names no version, or no
+ * manifest at all changes nothing. A text that the tree has under many paths is read once.
+ */
+export function lockWatch(reader: AuditReader): { readonly reader: AuditReader; readonly lost: ReadonlySet<string> } {
+  const pathsOf = new Map<string, string[]>();
+  const lost = new Set<string>();
+  return {
+    lost,
+    reader: {
+      ...reader,
+      async readTree(input) {
+        const tree = await reader.readTree(input);
+        tree.entries.filter(({ path }) => LOCK_PARSERS[baseName(path)] && isAsked(path)).forEach(({ path, sha }) => {
+          pathsOf.set(String(sha), [...(pathsOf.get(String(sha)) ?? []), path]);
+        });
+        return tree;
+      },
+      async readBlob(input) {
+        const blob = await reader.readBlob(input);
+        const { text } = blob;
+        const paths = pathsOf.get(String(input.sha)) ?? [];
+        pathsOf.delete(String(input.sha));
+        if (typeof text !== 'string') return blob;
+        const names = new Set([...new Set(paths.map(baseName))].filter(name => isLost(name, text)));
+        paths.filter(path => names.has(baseName(path))).forEach(path => { lost.add(path); });
+        return blob;
+      }
+    }
+  };
+}
+
 /*
  * Whether a lockfile of the tree says what is installed and the inventory does not have it (ADR-125). The engine counts
- * a lockfile as read when it held its text. It has no reader for some, and gets nothing out of one that is broken, by an
- * unfinished merge for instance; both leave only the ranges that the manifests declare. So one is unread where it is of
- * the first kind, or where every package it should speak for, being the nearest lockfile of its ecosystem to the manifest
- * that names it, is known from the manifest alone. A package that a manifest names without a version is in no inventory
- * but by its lockfile: so one that speaks for nothing is unread too, where more is declared than the inventory has.
+ * a lockfile as read when it held its text. So one is unread where the engine has no reader for its kind; where the scan
+ * saw that its text gives nothing whole (`lockWatch`); or where every package it should speak for, being the nearest
+ * lockfile of its ecosystem to the manifest that names it, is known from the manifest alone.
  */
-export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
-  const locks = paths.filter(path => (isUnread(path) || LOCK_PARSERS[baseName(path)]) && !EXCLUDED_DIR.test(path) && !isFixturePath(path));
-  if (locks.some(isUnread)) return true;
+export function lockUnread(audit: unknown, paths: readonly string[], lost: ReadonlySet<string> = new Set()): boolean {
+  const locks = paths.filter(path => (isUnread(path) || LOCK_PARSERS[baseName(path)]) && isAsked(path));
+  if (locks.some(path => isUnread(path) || lost.has(path))) return true;
   /* A lockfile's place is its ecosystem and its directory. */
   const placesAbove = (ecosystem: unknown, path: string): string[] => directoriesOf(path).map(directory => `${String(ecosystem)}\0${directory}`);
   const places = new Set(locks.flatMap(path => placesAbove(LOCK_PARSERS[baseName(path)]?.[0], path).slice(0, 1)));
@@ -102,9 +163,5 @@ export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
     return place === undefined ? [] : [{ place, installed: row.source === 'lock' }];
   });
   const answered = new Set(spoken.filter(one => one.installed).map(one => one.place));
-  if (spoken.some(one => !answered.has(one.place))) return true;
-  const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
-  const declared = isObject(coverage.packages) ? countOf(coverage.packages.declared) : 0;
-  const known = new Set(listed.flatMap(row => (isObject(row) && row.direct === true ? [`${String(row.ecosystem)}\0${String(row.name)}`] : [])));
-  return declared > known.size && [...places].some(place => !answered.has(place));
+  return spoken.some(one => !answered.has(one.place));
 }

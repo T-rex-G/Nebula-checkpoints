@@ -162,7 +162,7 @@ export function knownLimits({ feed, judged, found }: Known): readonly string[] {
   ].filter((line): line is string => line !== null);
 }
 /* What is judged at all: said wherever a judgement is, since what is left out is left out of every one. */
-export const JUDGED_WHAT = 'What is judged is each version that a lockfile installs or a manifest requires exactly, and otherwise the release that a declared range starts at. A range whose start the scan does not read is not judged: one that starts nowhere (* or <2.0), after a version (>1.0), or in more than one place (^3.0 || ^4.0), and any range of Maven, Gradle or NuGet.';
+export const JUDGED_WHAT = 'What is judged is each version that a lockfile resolves or a manifest requires exactly, and otherwise the release that a declared range starts at. A range whose start the scan does not read is not judged: one that starts nowhere (* or <2.0), after a version (>1.0), or in more than one place (^3.0 || ^4.0), and any range of Maven, Gradle or NuGet. None of them is seen installed or deployed.';
 
 const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonly look: Look }>> = Object.freeze({
   critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross' } },
@@ -173,12 +173,12 @@ const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonl
 const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
 export const advisorySeverity = (one: KnownAdvisory): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
 
-const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'installed', pin: 'required exactly', range: 'where its declared range starts' });
-/* Which version, and how it is known: "4.17.20, installed". */
+const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'resolved by a lockfile', pin: 'required exactly', range: 'where its declared range starts' });
+/* Which version, and how it is known: "4.17.20, resolved by a lockfile". Nobody here sees what is installed or deployed. */
 export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;
 
 const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
-  declared: 'May be affected: only a range is declared, and it may accept an affected version. Where it ends is not compared here; a lockfile would say which version is installed.',
+  declared: 'May be affected: only a range is declared, and it may accept an affected version. Where it ends is not compared here; a lockfile would say which version it is resolved to.',
   unread: 'May be affected: the version, or the advisory\'s own range, is written in a form that is not compared here.'
 });
 export function stateText(one: KnownAdvisory): string {

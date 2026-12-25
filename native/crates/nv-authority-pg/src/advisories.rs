@@ -159,7 +159,8 @@ pub struct Found {
     pub ecosystem: String,
     pub name: String,
     pub version: String,
-    /// `lock` (installed), `pin` (required exactly) or `range` (the lowest it accepts).
+    /// `lock` (resolved by a lockfile), `pin` (required exactly) or `range` (the lowest it accepts). None of them says
+    /// what is installed or deployed: nobody looked.
     pub source: String,
     pub direct: bool,
     pub dev: bool,
@@ -217,8 +218,8 @@ impl Stated {
         (&self.ecosystem, &self.key, &self.version)
     }
 
-    /// Whether it is what is installed, or only the lowest a range accepts.
-    fn installed(&self) -> bool {
+    /// Whether it is that version exactly, resolved or pinned, or only the lowest a range accepts.
+    fn exact(&self) -> bool {
         self.source != "range"
     }
 }
@@ -282,15 +283,12 @@ impl Open {
 }
 
 /// Adds what is known from before to an inventory that was not read whole:
-/// what it leaves out may only not have been read. A version that was installed
+/// what it leaves out may only not have been read. A version stated exactly
 /// is not undone either by a range that accepts it, for the same reason. One
 /// that a manifest stated is gone where that manifest was read, which the
 /// inventory shows by anything else it has from it, and states it no more.
 fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
-    let known: HashSet<_> = stated
-        .iter()
-        .map(|of| (of.version(), of.installed()))
-        .collect();
+    let known: HashSet<_> = stated.iter().map(|of| (of.version(), of.exact())).collect();
     let read: HashSet<&str> = stated.iter().map(|of| of.path.as_str()).collect();
     let mut added = HashSet::new();
     let remembered: Vec<Stated> = open
@@ -299,8 +297,8 @@ fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
         .filter(|of| of.source == "lock" || !read.contains(of.path.as_str()))
         .filter(|of| {
             !known.contains(&(of.version(), true))
-                && (of.installed() || !known.contains(&(of.version(), false)))
-                && added.insert((of.version(), of.installed()))
+                && (of.exact() || !known.contains(&(of.version(), false)))
+                && added.insert((of.version(), of.exact()))
         })
         .cloned()
         .collect();
@@ -337,7 +335,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
         let Some(naming) = named.get(&(of.ecosystem.as_str(), of.key.as_str())) else {
             continue;
         };
-        let asked = advisory::Stated::read(&of.ecosystem, &of.name, &of.version, of.installed());
+        let asked = advisory::Stated::read(&of.ecosystem, &of.name, &of.version, of.exact());
         for (advisory, revision) in naming {
             let (state, uncertain, fixed) = match advisory.judge(&asked) {
                 Answer::NotAffected => continue,
@@ -355,7 +353,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
         }
     }
     found.sort_by(|a, b| a.rank().cmp(&b.rank()));
-    // One version may be stated more than once, installed here and by a range there: the graver answer is the one.
+    // One version may be stated more than once, exactly here and by a range there: the graver answer is the one.
     let mut seen = HashSet::new();
     found.retain(|one| seen.insert(one.key()));
     found
@@ -649,10 +647,7 @@ async fn judge_one(
     let gravest = found.get(..MAX_KEPT).unwrap_or(&found);
     let kept: HashMap<Key<'_>, &Finding<'_>> = gravest.iter().map(|one| (one.key(), one)).collect();
     let named: HashSet<Key<'_>> = found.iter().map(Finding::key).collect();
-    let ways: HashSet<_> = stated
-        .iter()
-        .map(|of| (of.version(), of.installed()))
-        .collect();
+    let ways: HashSet<_> = stated.iter().map(|of| (of.version(), of.exact())).collect();
     let (mut ended, mut gone, mut standing) = (Vec::new(), 0_usize, HashMap::new());
     for one in &open {
         let (key, now) = (one.key(), kept.get(&one.key()));
@@ -662,12 +657,12 @@ async fn judge_one(
             standing.insert(key, one.id.as_str());
             continue;
         }
-        let (version, installed) = (one.of.version(), one.of.installed());
+        let (version, exact) = (one.of.version(), one.of.exact());
         let why = if one.withdrawn {
             "withdrawn"
         } else if now.is_none() && named.contains(&key) {
             "not_kept"
-        } else if one.changed && ways.contains(&(version, installed)) {
+        } else if one.changed && ways.contains(&(version, exact)) {
             "corrected"
         } else if ways.contains(&(version, true)) || ways.contains(&(version, false)) {
             "restated"

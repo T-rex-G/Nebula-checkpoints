@@ -35,12 +35,12 @@ const feed = (asOf, advisories) => JSON.stringify({ feed: 'Synthetic feed', asOf
 const lockOf = packages => JSON.stringify({ name: 'made', lockfileVersion: 3, packages: {
   '': { name: 'made', dependencies: packages }, ...Object.fromEntries(Object.entries(packages).map(([name, version]) => [`node_modules/${name}`, { version }]))
 } });
-/* A manifest and the lockfile that says what was installed by it. */
+/* A manifest and the lockfile that says what it was resolved to. */
 const locked = packages => [
   { path: 'package.json', content: JSON.stringify({ name: 'made', dependencies: packages }) },
   { path: 'package-lock.json', content: lockOf(packages) }
 ];
-/* What the slice's repository declares: two installed, and one of which only a range is said. */
+/* What the slice's repository declares: two resolved by its lockfile, and one of which only a range is said. */
 const PACKAGES = [...locked({ lodash: '4.17.20', minimist: '1.2.8' }), { path: 'tools/package.json', content: JSON.stringify({ name: 'tools', dependencies: { 'left-pad': '^1.0.0' } }) }];
 const MEASURED_PACKAGES = locked(Object.fromEntries(Array.from({ length: LOCKED }, (_, n) => [`made-${n}`, '1.0.0'])));
 
@@ -74,7 +74,7 @@ async function followAdvisories({ file, ask, cookie, stranger, asset, page, even
   const before = await work();
 
   const lodash = record('GHSA-made-0001', ago(300), 'lodash', '0', '4.17.21', { aliases: ['CVE-2026-90001'] });
-  const first = await changed('the first advisory', feed(ago(240), [lodash]), now => now.found.length === 1, 'lodash 4.17.20, installed');
+  const first = await changed('the first advisory', feed(ago(240), [lodash]), now => now.found.length === 1, 'lodash 4.17.20, resolved by a lockfile');
   assert.deepEqual(told(first.found), [['GHSA-made-0001', 'lodash', '4.17.20', 'lock', 'affected', null, 'inventory']]);
   assert.deepEqual([first.judged.current, first.judged.whole, first.judged.components], [true, true, 3], JSON.stringify(first.judged));
 

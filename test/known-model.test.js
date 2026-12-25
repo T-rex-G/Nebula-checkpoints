@@ -10,7 +10,7 @@
  */
 const assert = require('node:assert/strict');
 const {
-  readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, endedText, endedCount, advisorySeverity
+  JUDGED_WHAT, readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, endedText, endedCount, advisorySeverity
 } = require('../apps/web/src/features/code-security/known-model.ts');
 
 const FEED = Object.freeze({ name: 'Synthetic feed', asOf: '2026-12-24T00:00:00Z', takenAt: '2026-12-24T00:01:00Z', checkedAt: '2026-12-24T09:00:00Z', problem: null, old: false, lookedAt: true });
@@ -92,7 +92,11 @@ assert.match(feedProblem({ ...FEED, asOf: null, problem: 'feed_unreadable' }), /
 assert.match(feedProblem({ ...FEED, problem: 'feed_of_a_later_release' }), /: feed of a later release\./, 'a reason this page does not know is said as it is');
 
 const [one, maybe] = read({ found: [FOUND, MAYBE] }).found;
-assert.deepEqual([versionText(one), versionText(maybe)], ['4.17.20, installed', '4.17.20, where its declared range starts']);
+/* What a lockfile says is what was resolved, and what a manifest says is declared. Nobody saw either installed, and the page says so. */
+assert.deepEqual([versionText(one), versionText(maybe)], ['4.17.20, resolved by a lockfile', '4.17.20, where its declared range starts']);
+assert.equal(versionText({ ...one, source: 'pin' }), '4.17.20, required exactly');
+for (const said of [versionText(one), versionText({ ...one, source: 'pin' }), versionText(maybe), stateText(maybe)]) assert.doesNotMatch(said, /install|deploy/, said);
+assert.match(JUDGED_WHAT, /^What is judged is each version that a lockfile resolves or a manifest requires exactly, .* None of them is seen installed or deployed\.$/);
 assert.equal(stateText(one), 'Affected. Fixed in 4.17.21.');
 assert.equal(stateText({ ...one, fixed: null }), 'Affected. No fixed version is known here.', 'the advisory may name one that cannot be placed');
 assert.match(stateText(maybe), /^May be affected: only a range is declared, and it may accept an affected version\. Where it ends is not compared here;/);

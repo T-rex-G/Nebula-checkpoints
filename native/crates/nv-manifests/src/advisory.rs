@@ -5,7 +5,7 @@
 //! (<https://ossf.github.io/osv-schema/#evaluation>). What makes it safe to
 //! use is the third answer. A version is judged only by an order this crate
 //! knows to be its ecosystem's; where it does not, or where a manifest states
-//! a range and no lockfile says what was installed, the answer is that it may
+//! a range and no lockfile says what it resolves to, the answer is that it may
 //! be affected and why that is not known, never that it is not.
 
 use std::cmp::Ordering;
@@ -57,10 +57,11 @@ pub struct Stated {
     ecosystem: String,
     name: String,
     version: String,
-    /// Whether it is the one installed. Where only a range is declared, it is
-    /// the lowest that range accepts, but for the pre-releases of that version:
-    /// the inventory states `^5.0.0-beta.3` as `5.0.0`.
-    installed: bool,
+    /// Whether it is that version exactly, as a lockfile resolves it or a
+    /// manifest pins it: no word of what is installed. Where only a range is
+    /// declared, it is the lowest that range accepts, but for the pre-releases
+    /// of that version: the inventory states `^5.0.0-beta.3` as `5.0.0`.
+    exact: bool,
     semver: Option<Version>,
     numbers: Option<Version>,
 }
@@ -151,7 +152,7 @@ enum Part {
 impl Order {
     /// The order of a range of this type; none for one of commits, or of a type
     /// not known here. A record may write a range of any ecosystem as `SEMVER`,
-    /// and the versions installed are still ordered as that ecosystem has them.
+    /// and the versions stated are still ordered as that ecosystem has them.
     fn of(kind: &str, ecosystem: &str) -> Option<Self> {
         match (kind, ecosystem) {
             ("SEMVER" | "ECOSYSTEM", "npm" | "cargo" | "go") => Some(Self::Semver),
@@ -235,16 +236,16 @@ impl Version {
 }
 
 impl Stated {
-    /// `version` as an inventory states it: the one installed, or else the lowest a declared range accepts.
+    /// `version` as an inventory states it: that one exactly, or else the lowest a declared range accepts.
     #[must_use]
-    pub fn read(ecosystem: &str, name: &str, version: &str, installed: bool) -> Self {
+    pub fn read(ecosystem: &str, name: &str, version: &str, exact: bool) -> Self {
         let version = spelt(version);
         let read = |order: Order| order.read(version).filter(|version| !version.least);
         Self {
             ecosystem: ecosystem.to_owned(),
             name: name_key(ecosystem, name),
             version: version.to_owned(),
-            installed,
+            exact,
             semver: read(Order::Semver),
             numbers: read(Order::Numbers),
         }
@@ -575,7 +576,7 @@ impl Affected {
     fn judge(&self, stated: &Stated) -> Answer {
         let (mut within, mut without, mut unknown) = (false, false, false);
         for range in &self.ranges {
-            let answer = if stated.installed {
+            let answer = if stated.exact {
                 range.holds(stated)
             } else {
                 range.reaches(stated)
@@ -586,13 +587,13 @@ impl Affected {
                 None => unknown = true,
             }
         }
-        let listed = if stated.installed {
+        let listed = if stated.exact {
             self.lists(stated)
         } else {
             // Where a range answers, one listed version that cannot be placed does not undo it.
             self.lists_from(stated).or(without.then_some(false))
         };
-        match (within || listed == Some(true), stated.installed) {
+        match (within || listed == Some(true), stated.exact) {
             (true, true) => Answer::Affected { fixed: None },
             (true, false) => Answer::MayBe(Unsure::Declared),
             (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),

@@ -1415,7 +1415,7 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   await expect(section).toContainText('1 advisory names a version this repository uses, and 1 more may.');
   await expect(section).toContainText('Security team feed');
   await expect(list.getByRole('listitem')).toHaveCount(2);
-  await expect(list.getByRole('listitem').first()).toContainText('lodash 4.17.20, installed');
+  await expect(list.getByRole('listitem').first()).toContainText('lodash 4.17.20, resolved by a lockfile');
   await expect(list.getByRole('listitem').first()).toContainText('Affected. Fixed in 4.17.21.');
   await expect(list.getByRole('listitem').last()).toContainText('May be affected: only a range is declared');
   await section.getByText('No longer said of this repository: 1').click();

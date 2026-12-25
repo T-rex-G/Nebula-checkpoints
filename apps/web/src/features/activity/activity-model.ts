@@ -602,7 +602,7 @@ export function claimsText({ recalled, restored, changed }: ClaimCounts): string
   const others = changed - recalled - restored;
   return [
     recalled ? `${results(recalled)} can no longer be relied on as ${recalled === 1 ? 'it stands' : 'they stand'}.` : null,
-    restored ? `${results(restored)} ${restored === 1 ? 'holds' : 'hold'} again.` : null,
+    restored ? `${results(restored)} ${restored === 1 ? 'stands' : 'stand'} again.` : null,
     others ? `Of ${others === changed ? results(others) : `${others} more`}, something else is said now.` : null
   ].filter(Boolean).join(' ');
 }

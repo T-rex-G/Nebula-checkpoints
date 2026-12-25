@@ -18,7 +18,7 @@ use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
     ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, Evidence, NEWEST, Named, Part,
-    RecordView, facts,
+    RecordView, facts, rests_on_feed,
 };
 use crate::findings::size;
 
@@ -295,22 +295,26 @@ async fn named(
 }
 
 /// Those of these repositories whose claims were not asked about with
-/// everything as it is now.
+/// everything as it is now, and those whose packages the feed that came last is
+/// still to be compared with.
 async fn overdue(
     c: &mut sqlx::PgConnection,
     assets: &[String],
-) -> Result<HashSet<String>, sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(facts()))
+) -> Result<[HashSet<String>; 2], sqlx::Error> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(facts()))
         .bind(assets)
         .fetch_all(&mut *c)
-        .await?
-        .iter()
-        .filter_map(|row| match row.try_get("asked") {
-            Ok(true) => None,
-            Ok(false) => Some(row.try_get("asset_id")),
-            Err(error) => Some(Err(error)),
-        })
-        .collect()
+        .await?;
+    let those = |column: &str, so: bool| {
+        rows.iter()
+            .filter_map(|row| match row.try_get::<bool, _>(column) {
+                Ok(is) if is == so => Some(row.try_get("asset_id")),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<Result<_, _>>()
+    };
+    Ok([those("asked", false)?, those("awaited", true)?])
 }
 
 /// A claim that stood when it was last asked about, which was before something changed.
@@ -424,7 +428,7 @@ pub(crate) async fn read(
         }
     }
     let advisories = named(c, ids).await?;
-    let overdue = overdue(c, &assets).await?;
+    let [overdue, awaited] = overdue(c, &assets).await?;
 
     let assets = rows
         .iter()
@@ -434,7 +438,14 @@ pub(crate) async fn read(
             let asked = !overdue.contains(&asset_id);
             let (claims, truncated) =
                 first(claimed.remove(&asset_id).unwrap_or_default(), MOST_CLAIMS);
-            let as_known = |claim| if asked { claim } else { unasked(claim) };
+            let awaited = awaited.contains(&asset_id);
+            let as_known = |claim: ClaimView| {
+                if asked && !(awaited && rests_on_feed(&claim.key, &claim.outcome)) {
+                    claim
+                } else {
+                    unasked(claim)
+                }
+            };
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
                 access: row.try_get("access")?,

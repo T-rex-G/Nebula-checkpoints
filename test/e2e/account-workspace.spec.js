@@ -1415,7 +1415,7 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   await expect(section).toContainText('1 advisory names a version this repository uses, and 1 more may.');
   await expect(section).toContainText('Security team feed');
   await expect(list.getByRole('listitem')).toHaveCount(2);
-  await expect(list.getByRole('listitem').first()).toContainText('lodash 4.17.20, installed');
+  await expect(list.getByRole('listitem').first()).toContainText('lodash 4.17.20, resolved by a lockfile');
   await expect(list.getByRole('listitem').first()).toContainText('Affected. Fixed in 4.17.21.');
   await expect(list.getByRole('listitem').last()).toContainText('May be affected: only a range is declared');
   await section.getByText('No longer said of this repository: 1').click();
@@ -1809,9 +1809,12 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   const deployed = result('What is deployed is what was checked');
   await expect(results.locator(':scope > li')).toHaveCount(3);
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 not known');
-  await expect(server.locator('.ws-chip')).toHaveText('Holds');
+  /* What a record says is told as its word, and not in the words, or the colour, of a check this service made. */
+  await expect(server.locator('.ws-chip')).toHaveText('Holds as stated');
+  await expect(server.locator('.ws-chip')).toHaveAttribute('data-tone', 'neutral');
+  await expect(server).toContainText('The record says that it passed on');
   await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
-  await expect(server).toContainText('It is its author\'s word.');
+  await expect(server).toContainText('It is its author\'s word: this service did not check it.');
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
   await expect(deployed).toContainText('Nobody observed node, deployed. The record says: nobody looked at what is deployed');
   await expect(deployed).toContainText('What to do: Look at node, deployed, and add a record that says what is there.');
@@ -1823,7 +1826,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(core.getByRole('listitem')).toHaveCount(2);
   await card.getByText('What became of each result', { exact: true }).click();
   const history = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` });
-  await expect(history.locator(':scope > li').first()).toContainText('The server\'s tests pass: holds');
+  await expect(history.locator(':scope > li').first()).toContainText('The server\'s tests pass: holds as stated');
   expect(details(), 'one read tells all of it').toBe(1);
 
   /* An advisory names the runtime. Until the service has asked about the results again, none is said to hold, not even one that will. */
@@ -1843,11 +1846,11 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   }] } });
   await expect(server.locator('.ws-chip')).toHaveText('To check again');
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 to check again');
-  await expect(server).toContainText('It passed on');
-  await expect(server).toContainText('GHSA-synt-hetc-node names node 26.15.0, which it rests on. Fixed in 26.15.1.');
+  await expect(server).toContainText('The record says that it passed on');
+  await expect(server).toContainText('GHSA-synt-hetc-node names node 26.15.0, installed in the build, which it rests on. Fixed in 26.15.1.');
   await expect(server).toContainText('An advisory names a version. Whether the fault can be reached in this repository is not said here.');
   await expect(server).toContainText('What to do: Build with node 26.15.1 or later, check again, and add the new record here.');
-  await expect(core.locator('.ws-chip'), 'what does not rest on it stands').toHaveText('Holds');
+  await expect(core.locator('.ws-chip'), 'what does not rest on it stands').toHaveText('Holds as stated');
   await expect(core).not.toContainText('GHSA');
   await expect(results.locator(':scope > li').first(), 'what asks for something is read first').toContainText('The server\'s tests pass');
 
@@ -1879,7 +1882,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
     await page.clock.fastForward(3000);
     await expect(server.locator('.ws-chip')).toHaveText(said, { timeout: 1000 });
   }).toPass();
-  await comesTo('Holds');
+  await comesTo('Holds as stated');
   await expect(results.locator(':scope > li')).toHaveCount(3);
   await expect(server).toContainText('under policy release-gate 2');
   await expect(core).toContainText('under policy release-gate 1');
@@ -1888,10 +1891,10 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   /* From the claim to the change, and from the old evidence to the new: nothing of it is lost. */
   await expect(history.locator(':scope > li')).toHaveCount(4);
   const old = history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' });
-  await expect(old).toContainText('It passed on');
+  await expect(old).toContainText('The record says that it passed on');
   const steps = old.getByRole('listitem');
   await expect(steps).toHaveCount(3);
-  await expect(steps.nth(0)).toContainText(': holds.');
+  await expect(steps.nth(0)).toContainText(': holds as stated.');
   await expect(steps.nth(1)).toContainText(': to check again. GHSA-synt-hetc-node names node 26.15.0');
   await expect(steps.nth(2)).toContainText(/: replaced by a newer check\. The check of .+ took its place, record 2222222\./);
   await noGraveViolation(page);
@@ -1912,16 +1915,16 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await dialog.getByRole('button', { name: 'Take it back' }).click();
   await comesTo('To check again');
   await expect(server).toContainText('The policy it was made under was taken back: release-gate 2.');
-  await expect(core.locator('.ws-chip')).toHaveText('Holds');
+  await expect(core.locator('.ws-chip')).toHaveText('Holds as stated');
   await expect(card.getByRole('button', { name: 'Take back policy release-gate 2' })).toHaveCount(0);
   await expect(card.getByRole('heading', { level: 2 }), 'the button that was pressed is gone, and focus is not lost with it').toBeFocused();
 
   /* Checked again, it fails: the failure is what is said of it now, and what passed before stays what it was. */
   const third = fixtures.qualification('2026-12-20T10:00:00Z', '26.15.1', 3);
   await choose({ ...third, claims: third.claims.filter(one => one.key === 'server.tests').map(one => ({ ...one, outcome: 'fail' })) });
-  await comesTo('Failed');
+  await comesTo('Failed as stated');
   await expect(card.locator('.ws-card-head .ws-chip')).toHaveText('1 failed');
-  await expect(server).toContainText('It failed on');
+  await expect(server).toContainText('The record says that it failed on');
   await expect(server.getByText('What to do')).toHaveCount(0);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' })).toHaveCount(2);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: failed' })).toHaveCount(1);

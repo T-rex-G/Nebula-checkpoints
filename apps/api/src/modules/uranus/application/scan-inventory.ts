@@ -1,9 +1,11 @@
-import { EXCLUDED_DIR, LOCKFILES, baseName, isFixturePath } from '../domain/audit-files.ts';
+import { EXCLUDED_DIR, LOCKFILES, baseName, isFixturePath, isRequirements } from '../domain/audit-files.ts';
 import { LOCK_PARSERS } from '../domain/dependencies.ts';
+import type { AuditReader } from './audit-repository.ts';
 
 /*
  * A scan's component inventory, as the worker publishes it to the broker (ADR-114 §1), and what it may lack. Its own file
- * so the worker's stays within its length; it reads only the audit the engine returned and the paths of the tree.
+ * so the worker's stays within its length; it reads the audit the engine returned, the paths of the tree, and the
+ * lockfiles' texts on their way to the engine.
  */
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const countOf = (value: unknown): number => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0);
@@ -65,34 +67,128 @@ export function componentInventory(audit: unknown, released: ReadonlySet<string>
   return { listed, components };
 }
 
-/* Lockfiles the engine has no reader for: the two of Bun it knows by name, uv's, PDM's, Deno's, and Python's own (PEP 751). */
-const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES.filter(name => !LOCK_PARSERS[name]), 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml']);
-/* The directory of a path, and each one above it: "a/b/c.json" gives "a/b", "a" and "". */
-function directoriesOf(path: string): string[] {
-  const parts = path.split('/').slice(0, -1);
-  return Array.from({ length: parts.length + 1 }, (_, up) => parts.slice(0, parts.length - up).join('/'));
+/*
+ * Pins that the engine has no reader for: of the lockfiles it knows by name, uv's, PDM's, Deno's, Paket's and Python's
+ * own (PEP 751) what it does not read, which an engine that reads more has less of; and pins under a name that is not
+ * looked for.
+ */
+const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES, 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml', 'paket.lock'].filter(name => !LOCK_PARSERS[name]));
+/* "pylock.dev.toml", "requirements/base.txt", "dev-requirements.txt", "gradle/dependency-locks/compile.lockfile"; not "pylock.toml" or "docs/notes.txt". */
+const OTHER_PINS = /(?:^|\/)(?:pylock\.[^./]+\.toml|requirements\/[^/]+\.txt|[^/]*[-_.]requirements\.txt|gradle\/dependency-locks\/[^/]+\.lockfile)$/i;
+const isUnread = (path: string): boolean => UNREAD_LOCKS.has(baseName(path)) || (OTHER_PINS.test(path) && !isRequirements(baseName(path)));
+
+const valuesOf = (value: unknown): unknown[] => (typeof value === 'object' && value !== null ? Object.values(value) : []);
+/* What a lockfile of JSON has where `packagesOf` looks; null for one that is not whole. */
+function jsonPackages(text: string, packagesOf: (lock: Record<string, unknown>) => unknown[]): unknown[] | null {
+  try {
+    const lock: unknown = JSON.parse(text);
+    return isObject(lock) ? packagesOf(lock) : null;
+  } catch { return null; }
+}
+/* Of a kind whose files have `mark` at the top, as an answer of a server ("{"message":"Not Found"}") has not. */
+const namesNoneOf = (mark: string, packagesOf: (lock: Record<string, unknown>) => unknown[]) => (text: string): boolean => jsonPackages(text, lock => (mark in lock ? packagesOf(lock) : [lock]))?.length === 0;
+/* npm's own code: a workspace's member is a link, and in version 1 a file. */
+const isOwn = (one: unknown): boolean => isObject(one) && (one.link === true || /^(?:file|link):/.test(String(one.version)));
+const npmNamesNone = namesNoneOf('lockfileVersion', lock => [
+  ...Object.entries(isObject(lock.packages) ? lock.packages : {}).filter(([key]) => key.includes('node_modules/')).map(([, one]) => one), ...valuesOf(lock.dependencies)
+].filter(one => !isOwn(one)));
+/* The section of a Gemfile's lock that names packages of a registry: "GEM", then "    rack (3.1.8)". */
+const gemsNameNone = (text: string): boolean => /^(?:GEM|PATH|GIT|PLATFORMS)\r?$/m.test(text) && !text.split(/^(?=[A-Z])/m).some(part => part.startsWith('GEM') && /^ {4}\S/m.test(part));
+/* A line of a go.mod that asks for a module, or opens a list of them: "require (", "\trequire a.example/b v1.0.0". Of blank lines, each is looked at once. */
+const GO_REQUIRES = /^[ \t]*require\b/m;
+/* Whether a go.mod asks for a module, "a.example/b v1.0.0", that it does not take from a directory beside it: "replace a.example/b => ../b". */
+function goAsksElsewhere(text: string): boolean {
+  const beside = new Set([...text.matchAll(/^[ \t]*(?:replace[ \t]+)?(\S+)(?:[ \t]+v\S+)?[ \t]+=>[ \t]+\.{0,2}\//gm)].map(([, name]) => name));
+  return [...text.matchAll(/^[ \t]*(?:require[ \t]+)?([^\s()/]\S*)[ \t]+v\d/gm)].some(([, name]) => !beside.has(name));
+}
+/*
+ * Whether a lockfile that gave no package is whole and names none of a registry, by kind: it has the mark of its kind
+ * ("# yarn lockfile v1", "lockfileVersion: '9.0'", "[metadata]"), and no sign of a package: for pnpm's, one with a
+ * registry's checksum. An empty go.mod keeps a directory out of a module. "404: Not Found" is none of them.
+ */
+const NAMES_NONE: Readonly<Record<string, (text: string) => boolean>> = Object.freeze({
+  'package-lock.json': npmNamesNone, 'npm-shrinkwrap.json': npmNamesNone, 'gems.locked': gemsNameNone, 'Gemfile.lock': gemsNameNone,
+  'yarn.lock': text => /^(?:# yarn lockfile v\d|__metadata:)/m.test(text) && !/^ {2}version:? (?!0\.0\.0-use\.local|\d+\r?$)/m.test(text),
+  'pnpm-lock.yaml': text => /^lockfileVersion:/m.test(text) && !/^ {4}resolution:(?: \{[^}\n]*integrity:|\r?$)/m.test(text),
+  'poetry.lock': text => /^\[metadata\]/m.test(text) && !/^\[\[package\]\]/m.test(text),
+  'Cargo.lock': text => /^(?:version = \d|\[\[package\]\])/m.test(text) && !/^source = "(?:registry|sparse)\+/m.test(text),
+  'go.mod': text => !goAsksElsewhere(text) && (/^module\s/m.test(text) || text.split('\n').every(line => /^(?:\/\/|$)/.test(line.trim()))),
+  'gradle.lockfile': text => /^empty=/m.test(text) && !/^[^#\s:]+:[^\s:]+:/m.test(text),
+  'Pipfile.lock': namesNoneOf('_meta', lock => Object.entries(lock).flatMap(([key, one]) => (key === '_meta' ? [] : valuesOf(one)))),
+  'composer.lock': namesNoneOf('packages', lock => [...valuesOf(lock.packages), ...valuesOf(lock['packages-dev'])]),
+  'packages.lock.json': namesNoneOf('dependencies', lock => valuesOf(lock.dependencies).flatMap(valuesOf).filter(one => !(isObject(one) && one.type === 'Project')))
+});
+/*
+ * Forms that the engine's readers are known to leave a package out of, or to name it wrongly, until a version reads them:
+ * Yarn's aliases ("a-cjs@npm:a@^4.2.0", not a patch's "@npm:1.0.0#.yarn/patches/@a-b.patch") and its keys past 1,024
+ * characters ("? "); pnpm's keys with a registry's host ("registry.example.com/a/1.0.0:" or "/a@1.0.0:", not a commit's
+ * "github.com/a/b/1d7e288"), and those of before version 6 with peers ("/a/1.0.0_b@2.0.0:"); a category of Pipenv's by a
+ * name of its own; and a go.mod of before Go 1.17, or without a line that says of which, which names only what is asked
+ * for directly.
+ */
+const LEAVES_OUT: Readonly<Record<string, (text: string) => boolean>> = Object.freeze({
+  'yarn.lock': text => /@npm:(?:@[\w.~-]+\/)?[\w.~-]+@/.test(text) || /^\? "/m.test(text),
+  'pnpm-lock.yaml': text => /^ {2}[\w-]+(?:\.[\w-]+)+(?::\d+)?\/\S*[@/]\d+\.\d/m.test(text) || /^ {2}\/\S+\/\d[\da-zA-Z.+-]*_/m.test(text),
+  'Pipfile.lock': text => Boolean(jsonPackages(text, lock => Object.entries(lock).flatMap(([key, one]) => (['_meta', 'default', 'develop'].includes(key) ? [] : valuesOf(one))))?.length),
+  'go.mod': text => GO_REQUIRES.test(text) && (/^go 1\.(?:\d|1[0-6])(?:\.\d+)?[ \t\r]*$/m.test(text) || !/^[ \t]*go[ \t]/m.test(text))
+});
+
+/* A line that a merge leaves until somebody ends it: "<<<<<<< HEAD", ">>>>>>> theirs"; not "=======", which is an underline elsewhere. */
+const MERGE_LEFT = /^(?:<{7}|>{7})(?:\s|$)/m;
+/*
+ * Whether a lockfile's text does not give all that it says is installed. A reader that knows says so (`whole`, from
+ * 3.1.0). For one that does not: a merge was left in it; it is of a form that something is left out of, an alias of npm 6
+ * among them, whose version the engine drops; or it gives no package and nothing shows that it means to name none.
+ */
+function isLost(name: string, text: string): boolean {
+  const parse = LOCK_PARSERS[name]?.[1];
+  if (!parse) return false;
+  if (MERGE_LEFT.test(text)) return true;
+  const { entries, whole }: ReturnType<typeof parse> & { readonly whole?: boolean } = parse(text);
+  if (whole !== undefined) return !whole;
+  if (LEAVES_OUT[name]?.(text) || entries.some(({ version }) => version.startsWith('npm:'))) return true;
+  return !entries.length && !NAMES_NONE[name]?.(text);
+}
+const isAsked = (path: string): boolean => !EXCLUDED_DIR.test(path) && !isFixturePath(path);
+
+/*
+ * The scan's reader, watched: `lost` has each lockfile whose text the engine was given and does not get all out of,
+ * which the engine does not say. By the file itself: another lockfile beside it, a manifest that names no version, or no
+ * manifest at all changes nothing. A text that the tree has under many paths is read once.
+ */
+export function lockWatch(reader: AuditReader): { readonly reader: AuditReader; readonly lost: ReadonlySet<string> } {
+  const pathsOf = new Map<string, string[]>();
+  const lost = new Set<string>();
+  return {
+    lost,
+    reader: {
+      ...reader,
+      async readTree(input) {
+        const tree = await reader.readTree(input);
+        tree.entries.filter(({ path }) => LOCK_PARSERS[baseName(path)] && isAsked(path)).forEach(({ path, sha }) => {
+          const paths = pathsOf.get(String(sha)) ?? [];
+          paths.push(path);
+          pathsOf.set(String(sha), paths);
+        });
+        return tree;
+      },
+      async readBlob(input) {
+        const blob = await reader.readBlob(input);
+        const { text } = blob;
+        const paths = pathsOf.get(String(input.sha)) ?? [];
+        pathsOf.delete(String(input.sha));
+        if (typeof text !== 'string') return blob;
+        const names = new Set([...new Set(paths.map(baseName))].filter(name => isLost(name, text)));
+        paths.filter(path => names.has(baseName(path))).forEach(path => { lost.add(path); });
+        return blob;
+      }
+    }
+  };
 }
 
 /*
- * Whether a lockfile of the tree says what is installed and the inventory does not have it (ADR-125). The engine counts
- * a lockfile as read when it held its text. It has no reader for some, and gets nothing out of one that is broken, by an
- * unfinished merge for instance; both leave only the ranges that the manifests declare. So one is unread where it is of
- * the first kind, or where every package it should speak for, being the nearest lockfile of its ecosystem to the manifest
- * that names it, is known from the manifest alone.
+ * Whether something of the tree says what is installed and the inventory does not have it (ADR-125). The engine counts a
+ * lockfile as read when it held its text. So one is unread where the engine has no reader for its kind or its name, or
+ * where the scan saw that its text does not give all (`lockWatch`).
  */
-export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
-  const locks = paths.filter(path => (UNREAD_LOCKS.has(baseName(path)) || LOCK_PARSERS[baseName(path)]) && !EXCLUDED_DIR.test(path) && !isFixturePath(path));
-  if (locks.some(path => UNREAD_LOCKS.has(baseName(path)))) return true;
-  /* A lockfile's place is its ecosystem and its directory. */
-  const placesAbove = (ecosystem: unknown, path: string): string[] => directoriesOf(path).map(directory => `${String(ecosystem)}\0${directory}`);
-  const places = new Set(locks.flatMap(path => placesAbove(LOCK_PARSERS[baseName(path)]?.[0], path).slice(0, 1)));
-  if (!places.size) return false;
-  const listed: readonly unknown[] = isObject(audit) && Array.isArray(audit.components) ? audit.components : [];
-  const spoken = listed.flatMap(row => {
-    if (!isObject(row) || typeof row.path !== 'string') return [];
-    const place = placesAbove(row.ecosystem, row.path).find(one => places.has(one));
-    return place === undefined ? [] : [{ place, installed: row.source === 'lock' }];
-  });
-  const answered = new Set(spoken.filter(one => one.installed).map(one => one.place));
-  return spoken.some(one => !answered.has(one.place));
-}
+export const lockUnread = (paths: readonly string[], lost: ReadonlySet<string> = new Set()): boolean => paths.some(path => isAsked(path) && (isUnread(path) || lost.has(path)));

@@ -49,7 +49,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
    * is the service's or the native store's and never both, the service's
    * are each read or written by apps/api/src, and nothing stale is named.
    */
-  assert.equal(NATIVE.length, 30, 'the asset store writes 30 tables');
+  assert.equal(NATIVE.length, 39, 'the asset store writes 39 tables');
   for (const table of live) {
     assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table) + OPERATORS.includes(table), 1, `${table} is the service's, the native store's or the operator's, and one's only`);
   }
@@ -176,7 +176,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
       [table, ['SELECT', ...(named ? WRITES[named] : [...listed.matchAll(/Write::(\w+)/g)].map(([, verb]) => verb.toUpperCase()))]]));
   };
   const reader = read('native/crates/nv-authority-pg/src/lib.rs').split('pub const READER')[1].split('\n};')[0];
-  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 35]]) {
+  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 44]]) {
     assert.equal(Object.keys(profile(source)).length, tables);
     assert.deepEqual(Object.fromEntries(Object.entries(held).sort()), Object.fromEntries(Object.entries(profile(source)).sort()));
   }

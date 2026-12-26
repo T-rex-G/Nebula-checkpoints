@@ -161,6 +161,54 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: &[Write::Insert, Write::Delete],
             row_security: true,
         },
+        // What was claimed of a repository, on what evidence, and what became
+        // of it, which is added to and never rewritten; and whether it stands
+        // now, which is (058, assurance.rs).
+        TableGrant {
+            table: "nv_assurance_records",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_components",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_claims",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_needs",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_changes",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_revocations",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_standings",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_reviews",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_rules",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
         // The operator's feed of advisories, which is nobody's in particular,
         // and what it says of each repository (057, advisories.rs).
         TableGrant {
@@ -294,6 +342,14 @@ pub enum Refused {
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
+    /// The repository keeps as many qualification records as it may
+    /// ([`crate::assurance::RECORDS_PER_ASSET`]).
+    RecordsFull,
+    /// The repository's records claim as many different checks as they may
+    /// ([`crate::assurance::CHECKS_PER_ASSET`]).
+    ChecksFull,
+    /// A qualification record says that it was observed in the future.
+    RecordAhead,
     /// A site operation the site's own rules refuse (`nv_authority::site`).
     Site(site::Refusal),
 }
@@ -317,6 +373,9 @@ impl Refused {
             Self::NotSelected => "not_selected",
             Self::NotWatched => "not_watched",
             Self::WatchesFull => "watches_full",
+            Self::RecordsFull => "records_full",
+            Self::ChecksFull => "checks_full",
+            Self::RecordAhead => "record_ahead",
             Self::Site(refusal) => refusal.reason(),
         }
     }

@@ -23,6 +23,9 @@
 //! What this deployment may read of a public one is an operator's to approve
 //! ([`public_read`]), and only at a public [`address`].
 //!
+//! What a check came to is decided once, and whether it still stands is asked
+//! again whenever something it rested on may have changed ([`assurance`]).
+//!
 //! A decision that admits carries a [`workspace::Stamp`] of the facts it
 //! rested on, and [`workspace::recheck`] holds a later step (a queued action,
 //! a publication) to those same facts read again.
@@ -34,6 +37,7 @@
 
 pub mod address;
 pub mod asset;
+pub mod assurance;
 pub mod clock;
 pub mod connection;
 pub mod public_read;

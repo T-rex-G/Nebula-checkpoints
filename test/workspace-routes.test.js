@@ -47,14 +47,14 @@ for (const page of WORKSPACE_PAGES) {
 /* The objectives, in their groups. */
 const labels = group => WORKSPACE_PAGES.filter(page => page.group === group).map(page => page.label);
 assert.deepEqual(labels('workspace'), ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
-assert.deepEqual(labels('code'), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
+assert.deepEqual(labels('code'), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history', 'Assurance']);
 assert.deepEqual(labels('operations'), ['Security Assessments', 'Cyber Defense']);
 assert.deepEqual(labels('management'), ['Integrations', 'Policies & approvals', 'Audit', 'Workspace administration']);
 assert.deepEqual(labels('personal'), ['Profile & security', 'Sessions', 'Appearance', 'Privacy']);
 assert.deepEqual(pagesOf('personal').map(page => page.path), ['/workspace/account', '/workspace/account/sessions', '/workspace/account/appearance', '/workspace/account/privacy']);
 assert.ok(WORKSPACE_PAGES.filter(page => page.group === 'code').every(page => page.capability === 'security.code'), 'Code Security\'s areas are its one capability\'s');
 assert.deepEqual(WORKSPACE_PAGES.filter(page => page.part).map(page => page.path),
-  ['/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
+  ['/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans', '/workspace/security/code/assurance']);
 /* Domains & sites is a capability of its own: a deployment may serve it without repositories, and the reverse. */
 assert.equal(resolvePage('/workspace/assets/sites').capability, 'workspace.sites');
 assert.equal(resolvePage('/workspace/assets/sites').icon, 'sites');
@@ -150,7 +150,7 @@ assert.ok(!bare.closed.some(one => one.page.part), 'a part of a closed capabilit
 /* As the hosted deployment serves it: the workspace's results, Code Security's four areas, and Integrations are open. */
 const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'reports', 'sites', 'activity', 'neural'] }))));
 assert.deepEqual(hosted.sections.map(section => section.group), ['workspace', 'code', 'management']);
-assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
+assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history', 'Assurance']);
 assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label),
   ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
 /* Either half of the connected assets alone: the other's pages are closed, each with what it needs, and say so on their own. */

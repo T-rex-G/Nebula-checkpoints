@@ -24,7 +24,8 @@ makes it follow what changes. In this order, each in small pull requests:
    over a second provider, a made-up one.)*
 3. A measured candidate of the engine beside the qualified 3.0.0.
 4. Assurance Recall: a conclusion is marked stale when what it stood on moves,
-   and only then.
+   and only then. *(Proposed, a first slice of it: ADR-127. What is deployed is
+   not collected, and is said to be not known.)*
 
 The open gates are in [NX6_GENESIS](../architecture/mission/NX6_GENESIS.md),
 section 16.11, and the backlog and research in

@@ -41,6 +41,7 @@ import { AssetsPage, Callout, IntegrationsPage, StatusChip, ownWayBack } from '.
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
+import { AssurancePage } from '../features/code-security/AssurancePage.tsx';
 import { ScanHistoryPage } from '../features/code-security/ScanHistoryPage.tsx';
 import { DependenciesPage } from '../features/code-security/DependenciesPage.tsx';
 import { ActivityPage } from '../features/activity/ActivityPage.tsx';
@@ -217,6 +218,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
     '/workspace/security/code/exposure': () => <FindingsPage deps={deps} link={link} scope={SECRETS} />,
     '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} workspaceId={contract.workspace.id} />,
     '/workspace/security/code/scans': () => <ScanHistoryPage deps={deps} link={link} />,
+    '/workspace/security/code/assurance': () => <AssurancePage deps={deps} link={link} workspaceId={contract.workspace.id} />,
     '/workspace/management/integrations': () => <IntegrationsPage deps={deps} />,
     '/workspace/management/workspace': () => <WorkspaceAdminPage contract={contract} link={link} />,
     '/workspace/account': () => <ProfilePage state={state} />,

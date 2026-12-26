@@ -334,7 +334,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
 const MINTED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ALL = 'all';
-const namedRepository = (): string => {
+export const namedRepository = (): string => {
   const value = new URLSearchParams(window.location.search).get('repo');
   return value && MINTED.test(value) ? value : ALL;
 };

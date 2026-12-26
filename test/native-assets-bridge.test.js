@@ -104,6 +104,8 @@ const ROUTES = [
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
   ['GET', `/api/code-security/v1/assets/${ID}/changes`],
   ['GET', `/api/code-security/v1/assets/${ID}/relationships`],
+  ['GET', '/api/code-security/v1/assurance'],
+  ['GET', `/api/code-security/v1/assets/${ID}/assurance`],
   ['GET', '/api/code-security/v1/watches'],
   ['GET', `/api/code-security/v1/assets/${ID}/watch`],
   ['DELETE', `/api/code-security/v1/assets/${ID}/watch`],
@@ -224,7 +226,16 @@ const BROWSER = {
     const before = native.seen.length;
     const crowded = await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ assetId: 'a'.repeat(4096) }) });
     assert.deepEqual([crowded.status, crowded.body.code], [413, 'ASSETS_BODY_TOO_LARGE'], 'a scan request over 4 KiB is refused');
-    assert.equal(native.seen.length, before, 'before it reaches the plane');
+    /* A qualification record may be longer, up to 32 KiB as it goes on, and a policy taken back may not. */
+    const posted = (path, length) => bridge.ask(path, {
+      method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ record: 'a'.repeat(length - '{"record":""}'.length) })
+    });
+    const records = `/api/code-security/v1/assets/${ID}/assurance/records`;
+    const revoke = '/api/code-security/v1/assurance/policies/revoke';
+    for (const [path, length, status] of [[records, 32_768, 200], [records, 32_769, 413], [revoke, 4096, 200], [revoke, 4097, 413]]) {
+      assert.equal((await posted(path, length)).status, status, `${length} bytes to ${path}`);
+    }
+    assert.equal(native.seen.length, before + 2, 'what is refused is refused before it reaches the plane');
 
     /* ---- A redirect is the browser's to follow ---- */
     const setup = await bridge.ask(`/api/assets/v1/connections/github/setup?state=s1&installation_id=7&setup_action=install`, { headers: BROWSER });

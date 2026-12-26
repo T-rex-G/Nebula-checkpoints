@@ -98,6 +98,8 @@ const INTENDED_CHANGES = Object.freeze({
       'GET /api/code-security/v1/assets/:assetId/relationships',
       'GET /api/code-security/v1/watches', 'GET /api/code-security/v1/assets/:assetId/watch', 'POST /api/code-security/v1/assets/:assetId/watch',
       'DELETE /api/code-security/v1/assets/:assetId/watch',
+      'GET /api/code-security/v1/assurance', 'GET /api/code-security/v1/assets/:assetId/assurance',
+      'POST /api/code-security/v1/assets/:assetId/assurance/records', 'POST /api/code-security/v1/assurance/policies/revoke',
       'GET /api/assets/v1/sites', 'POST /api/assets/v1/sites', 'GET /api/assets/v1/sites/:assetId', 'DELETE /api/assets/v1/sites/:assetId',
       'POST /api/assets/v1/sites/:assetId/challenge', 'POST /api/assets/v1/sites/:assetId/verify',
       'POST /api/assets/v1/sites/:assetId/policy', 'DELETE /api/assets/v1/sites/:assetId/policy',
@@ -107,6 +109,7 @@ const INTENDED_CHANGES = Object.freeze({
       guards: Object.freeze([]), publicByPosition: route.endsWith('/webhook'), heldBy: 'test/native-assets-bridge.test.js',
       reason: 'A workspace owner connects GitHub, selects repositories and scans them; GitHub\'s signed deliveries narrow a connection ' +
         '(NX-4, NX-5, ADR-112); an owner has a selected repository followed, on pushes or a schedule, for ninety days at most (NX-7, ADR-123); ' +
+        'an owner reads which earlier results still stand, hands in a qualification record and takes a policy back (NX-7, ADR-127); ' +
         'an owner registers a domain, proves control of it and scopes what may be observed (NX-6). ' +
         'The native control plane serves these and decides each one: it authenticates the account\'s session ' +
         'from the database and checks every delivery\'s signature. This server forwards the request, bounded, with only the cookie ' +

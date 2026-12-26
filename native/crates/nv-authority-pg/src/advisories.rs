@@ -29,14 +29,14 @@ use crate::scans::digest;
 pub const MAX_KEPT: usize = 2000;
 /// How many packages are judged before other work has its turn, and the bound
 /// on a transaction is asked about.
-const JUDGED_AT_ONCE: usize = 64;
+pub(crate) const JUDGED_AT_ONCE: usize = 64;
 /// The most that is told of what no longer stands, the latest first.
 const MAX_ENDED: i64 = 100;
 /// How long after its own date a feed is said to be old.
-const OLD_DAYS: i64 = 7;
+pub(crate) const OLD_DAYS: i64 = 7;
 /// How long after a look at its file nobody is taken to look at it any more; a
 /// plane that has one looks four times a minute.
-const LOOKED_MINUTES: i64 = 5;
+pub(crate) const LOOKED_MINUTES: i64 = 5;
 /// How far ahead of the clock a feed may be dated. One dated further would
 /// keep every later one out.
 const AHEAD_MINUTES: i64 = 5;
@@ -305,8 +305,10 @@ fn remember(stated: &mut Vec<Stated>, open: &[Open]) {
     stated.extend(remembered);
 }
 
-/// Every advisory that names a version these state, each version once and the gravest first.
-async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
+/// Those of `known` that name each package, by its ecosystem and the key of its name.
+pub(crate) fn by_package(
+    known: &[(Advisory, String)],
+) -> HashMap<(&str, &str), Vec<&(Advisory, String)>> {
     let mut named: HashMap<(&str, &str), Vec<&(Advisory, String)>> = HashMap::new();
     for one in known {
         let packages: HashSet<_> = one
@@ -319,6 +321,12 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
             named.entry(package).or_default().push(one);
         }
     }
+    named
+}
+
+/// Every advisory that names a version these state, each version once and the gravest first.
+async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec<Finding<'a>> {
+    let named = by_package(known);
     let mut found = Vec::new();
     for (n, of) in stated.iter().enumerate() {
         if n % JUDGED_AT_ONCE == 0 {
@@ -353,7 +361,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [(Advisory, String)]) -> Vec
 
 /// The latest result of the repository `r` that published an inventory. One
 /// without says nothing of its packages, and does not take the one before it away.
-const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
+pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
               FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
@@ -468,10 +476,13 @@ impl AssetStore {
 }
 
 /// Writes down that the feed's file was looked at, and what was wrong with it.
+/// It was read where nothing was, or where it is only older than what was
+/// taken, which then stands (058).
 async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_advisory_feed(feed, checked_at, problem) VALUES (true, clock_timestamp(), $1)
-         ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at, problem = EXCLUDED.problem",
+        "INSERT INTO nv_advisory_feed AS f (feed, checked_at, problem, read_at)
+         VALUES (true, clock_timestamp(), $1, CASE WHEN $1 IS NULL OR $1 = 'feed_older' THEN clock_timestamp() END)
+         ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at, problem = EXCLUDED.problem, read_at = COALESCE(EXCLUDED.read_at, f.read_at)",
     )
     .bind(problem)
     .execute(&mut *c)
@@ -481,14 +492,18 @@ async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<()
 
 async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Error> {
     // Its row is held from here on, so two planes take one after the other.
-    checked(c, None).await?;
+    sqlx::query(
+        "INSERT INTO nv_advisory_feed(feed, checked_at) VALUES (true, clock_timestamp()) ON CONFLICT (feed) DO UPDATE SET checked_at = EXCLUDED.checked_at",
+    )
+    .execute(&mut *c)
+    .await?;
     let ids: Vec<&str> = feed.advisories.iter().map(|(one, _)| &*one.id).collect();
     let bytes = feed
         .advisories
         .iter()
         .fold(0_usize, |sum, (_, text)| sum.saturating_add(text.len()));
     let now = sqlx::query(
-        "SELECT COALESCE(digest = $1, false) AS same, COALESCE($2::timestamptz <= as_of, false) AS older,
+        "SELECT COALESCE(digest = $1, false) AS same, COALESCE($2::timestamptz < as_of, false) AS older, COALESCE($2::timestamptz = as_of, false) AS dated_the_same,
                 $2::timestamptz > clock_timestamp() + $3 * interval '1 minute' AS ahead,
                 (SELECT count(*) FILTER (WHERE advisory_id <> ALL($4)) + cardinality($4) > $5 OR COALESCE(sum(pg_column_size(record)), 0) + $6 > $7
                    FROM nv_advisories) AS too_many
@@ -504,11 +519,13 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .fetch_one(&mut *c)
     .await?;
     if now.try_get("same")? {
+        checked(c, None).await?;
         return Ok(Taken::Same);
     }
     for (column, refused) in [
         ("ahead", "feed_ahead"),
         ("older", "feed_older"),
+        ("dated_the_same", "feed_same_date"),
         ("too_many", "feed_too_large"),
     ] {
         if now.try_get(column)? {
@@ -528,6 +545,7 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
         .bind(&feed.digest)
         .execute(&mut *c)
         .await?;
+    checked(c, None).await?;
     Ok(Taken::New { changed, older })
 }
 
@@ -734,10 +752,19 @@ async fn known(
     c: &mut sqlx::PgConnection,
     stated: &[Stated],
 ) -> Result<Vec<(Advisory, String)>, sqlx::Error> {
-    let packages: HashSet<(&str, &str)> = stated
+    let packages = stated
         .iter()
         .map(|of| (of.ecosystem.as_str(), of.key.as_str()))
         .collect();
+    naming(c, packages).await
+}
+
+/// The advisories that stand and name one of these packages, each an
+/// ecosystem and the key of a name in it, and each with its revision.
+pub(crate) async fn naming(
+    c: &mut sqlx::PgConnection,
+    packages: HashSet<(&str, &str)>,
+) -> Result<Vec<(Advisory, String)>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.into_iter().unzip();
     let (mut known, mut after): (Vec<(Advisory, String)>, String) = (Vec::new(), String::new());
     loop {
@@ -846,13 +873,10 @@ async fn write(
     Ok(())
 }
 
-/// What is known of an asset by advisories, for the read of its dependencies;
-/// `scan` is its latest that succeeded.
-pub(crate) async fn known_of(
-    c: &mut sqlx::PgConnection,
-    [workspace, asset, scan]: [&str; 3],
-) -> Result<Known, sqlx::Error> {
-    let feed = sqlx::query(sqlx::AssertSqlSafe(format!(
+/// The feed as it is now: what was last taken of it, and how reading it goes.
+/// None where no deployment of this database ever had one.
+pub(crate) async fn feed_now(c: &mut sqlx::PgConnection) -> Result<Option<Standing>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT name, to_char(as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(taken_at AT TIME ZONE 'UTC', {TIME}) AS taken_at,
                 to_char(checked_at AT TIME ZONE 'UTC', {TIME}) AS checked_at, problem, COALESCE(as_of < now() - $1 * interval '1 day', false) AS old,
                 checked_at > now() - $2 * interval '1 minute' AS looked_at
@@ -864,7 +888,16 @@ pub(crate) async fn known_of(
     .await?
     .as_ref()
     .map(standing_of)
-    .transpose()?;
+    .transpose()
+}
+
+/// What is known of an asset by advisories, for the read of its dependencies;
+/// `scan` is its latest that succeeded.
+pub(crate) async fn known_of(
+    c: &mut sqlx::PgConnection,
+    [workspace, asset, scan]: [&str; 3],
+) -> Result<Known, sqlx::Error> {
+    let feed = feed_now(c).await?;
     let judged = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT j.scan_id::text AS scan_id, to_char(j.as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(j.judged_at AT TIME ZONE 'UTC', {TIME}) AS judged_at,
                 j.seq = f.seq AND j.scan_id = s.scan_id AS current, j.scan_id = $3::uuid AS of_latest, j.whole, j.components, j.found, j.kept

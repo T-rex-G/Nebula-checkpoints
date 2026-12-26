@@ -35,6 +35,8 @@ export interface NativeAssetRouteDeps {
 
 /* 4 KiB: a scan request names one asset, a site request one name or policy, and nothing the page sends comes near this. */
 const JSON_BODY_LIMIT = 4096;
+/* 32 KiB: the longest qualification record the plane takes, and all that the account's own parser reads. */
+const RECORD_BODY_LIMIT = 32_768;
 /* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
 const WEBHOOK_LIMIT = 1_048_576;
 /* 4 MiB: the most of the plane's answer the bridge holds in memory to relay. */
@@ -163,9 +165,9 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     void forward(req, res, { path: req.originalUrl, headers: headers(req, res) });
   };
   /* The pipeline's JSON parser has read the body already: it goes on as JSON, within its own bound. */
-  const relayJson = (req: Request, res: Response): void => {
+  const relayWithin = (limit: number) => (req: Request, res: Response): void => {
     const body = JSON.stringify(req.body ?? {});
-    if (Buffer.byteLength(body) > JSON_BODY_LIMIT) {
+    if (Buffer.byteLength(body) > limit) {
       sendFailure(res, TOO_LARGE());
       return;
     }
@@ -174,6 +176,8 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     const retry: Record<string, string> = typeof key === 'string' ? { 'idempotency-key': key } : {};
     void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), ...retry, 'content-type': 'application/json' }, body });
   };
+  const relayJson = relayWithin(JSON_BODY_LIMIT);
+  const relayRecord = relayWithin(RECORD_BODY_LIMIT);
 
   if (deps.serves.repositories || deps.serves.sites) {
     app.get('/api/assets/v1/activity', relay);
@@ -207,6 +211,10 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     app.get('/api/code-security/v1/findings', relay);
     app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
     app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);
+    app.get('/api/code-security/v1/assurance', relay);
+    app.post('/api/code-security/v1/assurance/policies/revoke', relayJson);
+    app.get('/api/code-security/v1/assets/:assetId/assurance', relay);
+    app.post('/api/code-security/v1/assets/:assetId/assurance/records', relayRecord);
     app.get('/api/code-security/v1/assets/:assetId/dependencies', relay);
     app.get('/api/code-security/v1/assets/:assetId/dependencies/sbom', relay);
     app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);

@@ -11,7 +11,7 @@
  * disconnecting, selecting -- are said once in a live region and stay on
  * the page until the next one.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import {
@@ -91,8 +91,8 @@ const UNREAD: Held<never> = Object.freeze({ read: Object.freeze({ kind: 'loading
 /* What a read's answer makes of what is held. */
 export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.kind === 'failed' && now.read.kind === 'ready'
   ? { ...now, failed: next.said, busy: false } : { read: next, at: next.kind === 'ready' ? new Date().toISOString() : null, failed: null, busy: false });
-/* What is held while it is read again: what is shown stays, if anything is. */
-export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now?.read.kind === 'ready' ? { ...now, busy: true } : UNREAD);
+/* What is held while it is read again: what is shown stays, and so does why nothing could be, with the button that was pressed. */
+export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now && now.read.kind !== 'loading' ? { ...now, busy: true } : UNREAD);
 
 /* Asks again when the reader comes back to the page long after what it shows was read; and, when that fails, not at each return since. */
 export function useReturn({ at, busy }: Pick<Held<unknown>, 'at' | 'busy'>, again: () => void): void {
@@ -144,12 +144,13 @@ export function useRecordAddress(search: string, record: string | null, recordIn
   }, [search, record, landed, recordIn, beside]);
 }
 
-/* One address read when the page opens and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
-export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
+/* One address read when the page opens, or once there is one, and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
+export function useHeld<T>(send: Send, path: string | null, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
   const [held, setHeld] = useState<Held<T>>(UNREAD);
   const [asked, setAsked] = useState(0);
   const again = useCallback(() => { setHeld(heldBusy); setAsked(n => n + 1); }, []);
   useEffect(() => {
+    if (path === null) return undefined;
     let live = true;
     void (async () => {
       const next = take(await send('GET', path));
@@ -328,13 +329,17 @@ export function Failed({ said, retry, busy = false }: { readonly said: string; r
 }
 
 /* A question before something that cannot be undone here: the browser's own modal dialog, focus on the safe answer, and back where it came from. */
-export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, children, confirm, busy, incomplete = false, onConfirm, onCancel }: {
   readonly open: boolean; readonly title: string; readonly children: ReactNode; readonly confirm: string; readonly busy: boolean;
+  /* Something asked for in the dialog is still missing: it can be left, and not confirmed. */
+  readonly incomplete?: boolean;
   readonly onConfirm: () => void; readonly onCancel: () => void;
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const from = useRef<Element | null>(null);
+  /* A page may have more than one, each named by its own title. */
+  const [name, body] = [useId(), useId()];
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
@@ -348,13 +353,13 @@ export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm,
     }
   }, [open]);
   return (
-    <dialog ref={dialog} className="ws-dialog" aria-labelledby="wsDialogTitle" aria-describedby="wsDialogBody"
+    <dialog ref={dialog} className="ws-dialog" aria-labelledby={name} aria-describedby={body}
       onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
-      <h2 className="ws-card-title" id="wsDialogTitle">{title}</h2>
-      <div className="ws-dialog-body" id="wsDialogBody">{children}</div>
+      <h2 className="ws-card-title" id={name}>{title}</h2>
+      <div className="ws-dialog-body" id={body}>{children}</div>
       <div className="ws-actions">
         <button ref={cancel} type="button" className="ws-btn ws-btn-secondary" onClick={onCancel} disabled={busy}>Cancel</button>
-        <button type="button" className="ws-btn ws-btn-primary" onClick={onConfirm} disabled={busy}>{busy ? `${confirm}…` : confirm}</button>
+        <button type="button" className="ws-btn ws-btn-primary" onClick={onConfirm} disabled={busy || incomplete}>{busy ? `${confirm}…` : confirm}</button>
       </div>
     </dialog>
   );

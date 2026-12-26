@@ -385,6 +385,21 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "WATCH_LIMIT",
             "This workspace has automatic scans on for as many repositories as it may. Turn them off for one first.",
         ),
+        Refused::RecordsFull => (
+            StatusCode::CONFLICT,
+            "ASSURANCE_RECORDS_LIMIT",
+            "This repository has the 500 qualification records it may ever have. None is taken away for another, so no further build of it can be recorded here.",
+        ),
+        Refused::ChecksFull => (
+            StatusCode::CONFLICT,
+            "ASSURANCE_CHECKS_LIMIT",
+            "The records of this repository claim 200 different checks at most. A check keeps its key from one build to the next: a key with a build's number in it is another check each time.",
+        ),
+        Refused::RecordAhead => (
+            StatusCode::BAD_REQUEST,
+            "ASSURANCE_RECORD_AHEAD",
+            "The record says that it was observed in the future.",
+        ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,
             "ASSET_PROOF_STALE",

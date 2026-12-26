@@ -139,7 +139,7 @@ async function main() {
       if (/^(postgres|caddy):/.test(image)) await docker(['pull', '-q', image]);
       images[image] = await docker(['image', 'inspect', '-f', '{{.Id}}', image]);
     }
-    const held = ['scripts/genesis-host.js', 'package-lock.json', 'scripts/db-role-grants.js', 'db/migrations/057_advisory_feed.sql'];
+    const held = ['scripts/genesis-host.js', 'package-lock.json', 'scripts/db-role-grants.js', 'db/migrations/058_assurance.sql'];
     const inImage = (await docker(['run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', `nebulavisory-genesis:${tag}`, ...held])).split('\n').map(line => line.split(' ')[0]);
     assert.deepEqual(inImage, held.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, file))).digest('hex')), 'the image is this checkout\'s: build it again');
 

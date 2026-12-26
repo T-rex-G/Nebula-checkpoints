@@ -86,7 +86,8 @@ const stopped = knownLimits(read({ feed: { ...FEED, lookedAt: false }, judged: {
 assert.deepEqual(stopped, ['The service does not read the feed any more, so a change in it, or a newer scan, is not judged.'], 'and it is not said to be a matter of seconds');
 
 assert.equal(feedProblem(FEED), null);
-assert.match(feedProblem({ ...FEED, problem: 'feed_older' }), /dated no later than the one taken last\. What is said here is by the one taken last\.$/);
+assert.match(feedProblem({ ...FEED, problem: 'feed_older' }), /older than the one taken last\. What is said here is by the one taken last\.$/);
+assert.match(feedProblem({ ...FEED, problem: 'feed_same_date' }), /something else than the one taken last, and is of the same date\. What is said here/);
 assert.match(feedProblem({ ...FEED, asOf: null, problem: 'feed_unreadable' }), /none of it was taken\. Nothing has been judged by it yet\.$/);
 assert.match(feedProblem({ ...FEED, problem: 'feed_of_a_later_release' }), /: feed of a later release\./, 'a reason this page does not know is said as it is');
 

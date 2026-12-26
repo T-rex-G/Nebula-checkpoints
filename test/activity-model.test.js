@@ -311,6 +311,22 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   for (const wrong of [{ begun: 1 }, { begun: -1, ended: 0 }, [], 2]) assert.equal(judged(wrong), undefined, `${JSON.stringify(wrong)} is not what the plane writes`);
 }
 
+/* A repository's earlier results asked about again: how many, and where to see why. What each came to is not said to have changed. */
+{
+  const asked = (claims, more = {}) => readActivity({ events: [event({ stage: 'assurance', actor: 'service', reason: 'claims_changed', claims, ...more })], truncated: false })?.events[0];
+  assert.equal(meaningOf(asked({ recalled: 1, restored: 2, changed: 3 })), '1 earlier result can no longer be relied on as it stands. 2 earlier results stand again.');
+  assert.equal(meaningOf(asked({ recalled: 2, restored: 0, changed: 2 })), '2 earlier results can no longer be relied on as they stand.');
+  assert.equal(meaningOf(asked({ recalled: 0, restored: 1, changed: 1 })), '1 earlier result stands again.', 'one of a record among them, which is its author\'s word');
+  /* One that did not hold and still does not, for another reason, or was checked again and failed. */
+  assert.equal(meaningOf(asked({ recalled: 1, restored: 0, changed: 3 })), '1 earlier result can no longer be relied on as it stands. Of 2 more, something else is said now.');
+  assert.equal(meaningOf(asked({ recalled: 0, restored: 0, changed: 1 })), 'Of 1 earlier result, something else is said now.');
+  assert.equal(meaningOf(asked({ recalled: 0, restored: 0, changed: 2 })), 'Of 2 earlier results, something else is said now.');
+  assert.deepEqual(eventLink(asked({ recalled: 1, restored: 0, changed: 1 })), { to: `/workspace/security/code/assurance?repo=${ASSET}`, text: 'See what still holds' });
+  assert.deepEqual(eventLink(asked(null, { reason: 'policy_revoked', actor: 'you', assetId: null, fullName: null })), { to: '/workspace/security/code/assurance', text: 'See what still holds' });
+  const wrongs = [{ recalled: 1 }, { recalled: 0.5, restored: 0, changed: 1 }, { recalled: 1, restored: 0 }, { recalled: 1, restored: 1, changed: 1 }, { recalled: 0, restored: 0, changed: 0 }, [], 1];
+  for (const wrong of wrongs) assert.equal(asked(wrong), undefined, `${JSON.stringify(wrong)} is not what the plane writes`);
+}
+
 /* An older page joins only the list it was asked under: another filter or a newer read of the same drops it. */
 {
   const asked = { path: '/v1/activity?decision=deny', generation: 3 };

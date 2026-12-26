@@ -23,6 +23,7 @@
 
 pub mod advisory_feed;
 pub mod assets;
+pub mod assurance;
 pub mod authority;
 pub mod changes;
 pub mod codeowners;
@@ -347,6 +348,7 @@ pub fn router_for(
         routes = routes
             .merge(scans::routes(assets.clone()))
             .merge(dependencies::routes(assets.clone()))
+            .merge(assurance::routes(assets.clone()))
             .merge(changes::routes(assets.clone()))
             .merge(head::routes(assets.clone()))
             .merge(repo_watch::routes(assets.clone()))

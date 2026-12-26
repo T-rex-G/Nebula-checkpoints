@@ -48,7 +48,7 @@ const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
 const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
 
-function readFeed(one: unknown): Feed | null | undefined {
+export function readFeed(one: unknown): Feed | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
   const { name, asOf, takenAt, checkedAt, problem, old, lookedAt } = one;
@@ -105,7 +105,8 @@ const PROBLEMS: Readonly<Record<string, string>> = Object.freeze({
   feed_unreadable: 'its file is not in the form this service reads, or holds something that is not an advisory, so none of it was taken',
   feed_too_large: 'it is larger than this service takes, or more than it keeps beside what was taken before',
   feed_ahead: 'it is dated in the future',
-  feed_older: 'it is dated no later than the one taken last'
+  feed_older: 'it is older than the one taken last',
+  feed_same_date: 'it says something else than the one taken last, and is of the same date'
 });
 /* Why the file as it is now was not taken, and what that leaves; null where nothing is wrong. */
 export function feedProblem(feed: Feed): string | null {

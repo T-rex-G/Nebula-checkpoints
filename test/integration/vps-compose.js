@@ -33,7 +33,7 @@ const { Client } = require('pg');
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { USERS } = require('../../scripts/genesis-host.js');
 const { RULESET_DIGEST } = require('../../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
-const { loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
+const { loadBaseline, loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { freePort } = require('../helpers/free-port');
 const { END_SESSIONS } = require('../helpers/populated-042');
 
@@ -361,7 +361,7 @@ async function main() {
         await there(['pg_restore', '-U', 'postgres', '-d', 'nebulavisory', '--no-owner', '--exit-on-error'], { input: open('backup').stdout });
         const [restored, original] = [await there(['psql', '-U', 'postgres', '-d', 'nebulavisory', '-At'], { input: counts }), await superuser({ text: counts, database: 'nebulavisory' })];
         assert.equal(restored, original);
-        assert(restored.includes(`nv_schema_migrations=${loadMigrations(path.join(ROOT, 'db/migrations')).length}`));
+        assert(restored.includes(`nv_schema_migrations=${loadBaseline(path.join(ROOT, 'db/migrations')).length}`));
         return `${restored.split(',').length} tables, ${fs.statSync(file).size} bytes`;
       } finally { await docker(['stop', elsewhere]).catch(() => {}); }
     });

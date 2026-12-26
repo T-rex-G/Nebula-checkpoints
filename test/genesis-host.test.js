@@ -297,6 +297,22 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
           }
           assert.match(fs.readFileSync(first.NV_SITE_PUBLIC_SECRET_FILE, 'utf8'), /^[0-9a-f]{96}$/);
           assert(!Object.keys(third).some(name => name.startsWith('NV_SITE_')), 'the server is told of none of it');
+
+          /* A port drawn and not listened on yet is still free to the kernel, which may offer it again: the host takes neither its own port nor the plane's a second time. */
+          const probes = await Promise.all([0, 0, 0].map(() => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => resolve(probe)); })));
+          const [own, planes, probers] = probes.map(probe => probe.address().port);
+          await Promise.all(probes.map(probe => new Promise(resolve => probe.close(resolve))));
+          const settings = await asked({ ...whole, PORT: String(own) });
+          const offers = [own, planes, own, planes, probers];
+          const drawn = [];
+          const { listen } = net.Server.prototype;
+          net.Server.prototype.listen = function (port, ...rest) { return listen.call(this, port === 0 ? offers.shift() : port, ...rest); };
+          try {
+            await main(settings, { root: true, run: fake(drawn), chown: () => {} });
+          } finally {
+            net.Server.prototype.listen = listen;
+          }
+          assert.deepEqual([drawn[0].env.NV_SITE_PUBLIC_PORT, drawn[1].env.NV_NATIVE_LISTEN, drawn[2].env.PORT, offers], [String(probers), `127.0.0.1:${planes}`, String(own), []]);
         } finally {
           fs.statSync = statSync;
         }

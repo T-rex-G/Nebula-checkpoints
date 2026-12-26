@@ -35,6 +35,36 @@ pub(crate) fn unique() -> String {
     )
 }
 
+/// The migrations of a database, in order, each by its id and its text with
+/// Unix line ends, as the runner reads it: every numbered file, as one that
+/// 001 began has them, or, for one made new since, the baseline and the files
+/// after it (ADR-126). A scratch database is of the first, or, where
+/// `NV_TEST_LINEAGE` is `baseline`, of the second.
+pub(crate) fn lineage(made_new: bool) -> Result<Vec<(String, String)>, Failure> {
+    let read = |directory: &str| -> Result<Vec<(String, String)>, Failure> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "sql") {
+                let id = path.file_stem().ok_or("a migration has a name")?;
+                let text = std::fs::read_to_string(&path)?.replace("\r\n", "\n");
+                found.push((id.to_string_lossy().into_owned(), text));
+            }
+        }
+        found.sort();
+        Ok(found)
+    };
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
+    let mut numbered = read(directory)?;
+    if made_new {
+        let baseline = read(&format!("{directory}/baseline"))?;
+        let number = |id: &str| id.split('_').next().map(str::to_owned);
+        numbered.retain(|(id, _)| baseline.iter().all(|(base, _)| number(id) > number(base)));
+        numbered.splice(0..0, baseline);
+    }
+    Ok(numbered)
+}
+
 pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ";
 
 /// A database of the test's own, and the roles made for it.
@@ -94,13 +124,7 @@ impl Scratch {
         connection.close().await?;
         let owner = service.clone().database(&database);
         let mut connection = PgConnection::connect_with(&owner).await?;
-        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
-        let mut files: Vec<_> = std::fs::read_dir(directory)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
-            .collect();
-        files.sort();
+        let made_new = std::env::var("NV_TEST_LINEAGE").is_ok_and(|lineage| lineage == "baseline");
         // As apps/api/src/platform/persistence/migrations.ts applies them:
         // its bookkeeping table first, then each file in its own transaction.
         sqlx::raw_sql(
@@ -109,12 +133,7 @@ impl Scratch {
         )
         .execute(&mut connection)
         .await?;
-        for file in files {
-            // The checksum is of the file with Unix line ends, as the runner's.
-            let migration = std::fs::read_to_string(&file)?.replace("\r\n", "\n");
-            let id = file
-                .file_stem()
-                .map_or_default(|stem| stem.to_string_lossy().into_owned());
+        for (id, migration) in lineage(made_new)? {
             let mut transaction = connection.begin().await?;
             sqlx::raw_sql(AssertSqlSafe(migration.clone()))
                 .execute(&mut *transaction)

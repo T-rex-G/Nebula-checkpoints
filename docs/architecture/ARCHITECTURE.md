@@ -96,8 +96,10 @@ contracts. ADR-087 to ADR-094 and ADR-097 decided the structure, and the
   - the mutation, capability, scope and evidence shapes;
   - the offline cache policy;
   - upload planning.
-- **The database, `db/migrations`.** Numbered SQL migrations. A hosted start
-  only verifies them (`NV_DATABASE_MIGRATION_MODE=verify`).
+- **The database, `db/migrations`.** Numbered SQL migrations. A new database
+  is made by `baseline/`, which stands for 001 to 055, and goes on from 056; one
+  that 001 began goes on as it is (ADR-126). A hosted start only verifies them
+  (`NV_DATABASE_MIGRATION_MODE=verify`).
 - **The tooling.** These programs are CommonJS, and none of them loads the
   server it qualifies:
   - `scripts/`: the build and operator programs;

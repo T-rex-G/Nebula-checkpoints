@@ -198,7 +198,7 @@ async function main() {
     {
       const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-a4-migrations-'));
       scratch.push(broken);
-      for (const file of fs.readdirSync(DIRECTORY).filter(name => name.endsWith('.sql'))) fs.copyFileSync(path.join(DIRECTORY, file), path.join(broken, file));
+      fs.cpSync(DIRECTORY, broken, { recursive: true });
       fs.writeFileSync(path.join(broken, '999_a4_broken.sql'), 'CREATE TABLE a4_half_made(x int);\nSELECT 1/0;\n');
       const pool = onePool(proxy.url);
       pools.push(pool);

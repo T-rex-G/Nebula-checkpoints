@@ -23,7 +23,7 @@ const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { serverEntry } = require('./helpers/server-entry');
-const { loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { loadBaseline, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { verifyAlphaPrivacyPurge } = require('./alpha-privacy-purge-postgres');
 
@@ -178,7 +178,7 @@ async function verifyHostedReleaseContract(expected) {
   try {
     /* Verifying a database nothing was applied to reads it, says so, and leaves it as it was: no migration record appears. */
     const untouched = await withClient(url.toString(), client => verifyMigrations(client, { directory: DIRECTORY }));
-    assert.deepStrictEqual(untouched, { ok: false, expectedLatest: last.id, missing: expected.map(item => item.id), changed: [], unknown: [] });
+    assert.deepStrictEqual(untouched, { ok: false, expectedLatest: last.id, missing: loadBaseline(DIRECTORY).map(item => item.id), changed: [], unknown: [] });
     await withClient(url.toString(), async client => {
       assert.strictEqual((await client.query(`SELECT to_regclass('nv_schema_migrations') AS record`)).rows[0].record, null, 'the verifier created the migration record');
       assert.strictEqual((await client.query(`SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'`)).rows[0].n, 0, 'the verifier created a table');
@@ -297,6 +297,10 @@ async function main() {
   const expected = loadMigrations(DIRECTORY);
   assert(expected.length > 0, 'no migrations were discovered');
 
+  /* The numbered files alone, as a release without the baseline has them: a database they began goes on with every one (ADR-126). */
+  const fromTheFirst = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-numbered-migrations-'));
+  for (const { file } of expected) fs.copyFileSync(path.join(DIRECTORY, file), path.join(fromTheFirst, file));
+
   const scratch = scratchName();
   await withClient(ADMIN_URL, client => client.query(`CREATE DATABASE ${scratch}`));
 
@@ -304,7 +308,7 @@ async function main() {
     const scratchUrl = urlForDatabase(ADMIN_URL, scratch);
 
     /* Applying them is the whole point: this is where invalid SQL surfaces. */
-    const first = await withClient(scratchUrl, client => runMigrations(client, { directory: DIRECTORY }));
+    const first = await withClient(scratchUrl, client => runMigrations(client, { directory: fromTheFirst }));
     assert.strictEqual(
       first.applied.length,
       expected.length,
@@ -366,6 +370,7 @@ async function main() {
     await verifyUnboundInvites(scratchUrl);
     await verifyAlphaPrivacyPurge(scratchUrl);
   } finally {
+    fs.rmSync(fromTheFirst, { recursive: true, force: true });
     await withClient(ADMIN_URL, client => client.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`));
   }
   await verifyHostedReleaseContract(expected);

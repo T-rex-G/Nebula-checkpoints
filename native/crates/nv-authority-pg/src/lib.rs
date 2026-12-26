@@ -117,7 +117,7 @@ pub enum StoreError {
     Schema(Option<String>),
     /// The newest migration is this build's, and the record beneath it is
     /// not: one is missing, or was applied with another checksum
-    /// ([`schema::SCHEMA_DIGEST`]).
+    /// ([`schema::SCHEMA_DIGESTS`]).
     SchemaRecord,
 }
 
@@ -444,7 +444,7 @@ impl AuthorityStore {
     }
 
     /// Whether the database holds exactly the migrations this build was made
-    /// with ([`schema::SCHEMA_DIGEST`]), with none running. Called before the
+    /// with ([`schema::SCHEMA_DIGESTS`]), with none running. Called before the
     /// store serves, and again while it does: a decision reads four tables
     /// whose meaning a later migration may change.
     ///

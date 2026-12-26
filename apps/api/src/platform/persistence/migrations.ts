@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Queryable } from './queryable.ts';
 
@@ -55,6 +55,32 @@ export function loadMigrations(directory: string): Migration[] {
   });
 }
 
+/*
+ * A database is of one of two lineages for good, and its record says which
+ * (ADR-126): one that 001 began has every numbered file, and one made new
+ * since has `baseline/`'s single file, which is what the files up to its own
+ * number make together, and then the numbered ones after it. A release
+ * without that directory knows the first lineage alone.
+ */
+const BASELINE_DIRECTORY = 'baseline';
+const numberOf = (id: string): string => id.split('_', 1).join();
+
+export function loadBaseline(directory: string): Migration[] {
+  const place = join(directory, BASELINE_DIRECTORY);
+  if (!existsSync(place)) return [];
+  const [baseline, ...others] = loadMigrations(place);
+  if (!baseline || others.length) throw new Error(`${place} must hold one baseline`);
+  const after = loadMigrations(directory).filter(({ id }) => numberOf(id) > numberOf(baseline.id));
+  return [baseline, ...after];
+}
+
+/* What this build has for a database of this record. One with nothing applied yet is made by the baseline, where there is one. */
+function lineageOf(directory: string, applied: ReadonlyMap<unknown, unknown>): Migration[] {
+  const made = loadBaseline(directory);
+  const [baseline] = made;
+  return baseline && (!applied.size || applied.has(baseline.id)) ? made : loadMigrations(directory);
+}
+
 /* Keyed by the id exactly as the database returned it. */
 function appliedChecksums(rows: readonly Record<string, unknown>[] | undefined): Map<unknown, unknown> {
   return new Map((rows || []).map(row => [row.migration_id, row.checksum]));
@@ -91,6 +117,57 @@ function refuseMismatch({ missing, changed, unknown }: ReturnType<typeof differe
   if (passed.length) {
     throw new MigrationMismatchError(`Migrations after ${passed.join(', ')} are applied and ${passed.length === 1 ? 'it is' : 'they are'} not: the record has a gap, and nothing is applied out of order`);
   }
+}
+
+/*
+ * What a database holds beside its record of migrations, up to five names of
+ * it: nothing, and it is new. It is asked of the schema this session makes
+ * things in, for anything at all, and of every other on its search path for
+ * things of ours: a session finds a name in whichever has it first, so what is
+ * there would be used beside what is made here. What an extension brought is
+ * not ours or anybody's.
+ */
+export async function heldBesideRecord(client: Queryable): Promise<string[]> {
+  const result = await client.query(`SELECT held.kind, CASE WHEN held.here THEN held.name ELSE held.place || '.' || held.name END AS name FROM (
+      SELECT every.*, n.nspname::text AS place, n.nspname = current_schema() AS here FROM (
+        SELECT 'relation' AS kind, c.relname::text AS name, c.relnamespace AS schema, c.oid, 'pg_class'::regclass AS catalog
+          FROM pg_class c WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+        UNION ALL SELECT 'function', p.proname::text, p.pronamespace, p.oid, 'pg_proc'::regclass FROM pg_proc p
+        UNION ALL SELECT 'type', t.typname::text, t.typnamespace, t.oid, 'pg_type'::regclass FROM pg_type t LEFT JOIN pg_class row_of ON row_of.oid = t.typrelid
+         WHERE t.typtype IN ('d', 'e', 'r') OR row_of.relkind = 'c'
+      ) every JOIN pg_namespace n ON n.oid = every.schema AND n.nspname = ANY(current_schemas(false))
+    ) held
+   WHERE CASE WHEN held.here THEN held.name <> 'nv_schema_migrations' ELSE held.name LIKE 'nv\\_%' END
+     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = held.catalog AND d.objid = held.oid AND d.deptype = 'e')
+   ORDER BY 1, 2 LIMIT 5`);
+  return (result.rows || []).map(row => `${String(row.kind)} ${String(row.name)}`);
+}
+
+/*
+ * The record is read wherever the search path finds it, and a table is made in
+ * the path's first schema. Where that is another, one made there would hide the
+ * database's own record from everything that reads it, and look new. So this is
+ * asked before the record is made.
+ */
+async function refuseRecordElsewhere(client: Queryable): Promise<void> {
+  const result = await client.query(`SELECT n.nspname::text AS elsewhere, current_schema()::text AS here
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = to_regclass('nv_schema_migrations') AND n.nspname <> current_schema()`);
+  const [found] = result.rows || [];
+  if (found?.elsewhere === undefined) return;
+  throw new MigrationMismatchError(`The record of migrations is in the schema ${String(found.elsewhere)}, and this session makes its tables in ${String(found.here)}: set the role's search_path to ${String(found.elsewhere)}. Nothing was applied`);
+}
+
+/*
+ * The baseline makes a new database, and only that. One that holds things and
+ * has no record of how they came is not new: it may be another program's, or
+ * one whose record was lost, and what the baseline made there would stand
+ * beside or fail over what is there.
+ */
+async function refuseInhabited(client: Queryable): Promise<void> {
+  const held = await heldBesideRecord(client);
+  if (!held.length) return;
+  throw new MigrationMismatchError(`The database has no record of migrations and is not empty (${held.join(', ')}): a new one is made in an empty database, and nothing was applied to this one`);
 }
 
 /*
@@ -176,10 +253,10 @@ function migrationsDirectory(options: unknown): string {
 export async function runMigrations(client: Queryable, options: MigrationOptions): Promise<{ applied: string[]; total: number }> {
   const directory = migrationsDirectory(options);
   const logger = options.logger || console;
-  const migrations = loadMigrations(directory);
   const applied: string[] = [];
   await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_ID]);
   try {
+    await refuseRecordElsewhere(client);
     await client.query(`CREATE TABLE IF NOT EXISTS nv_schema_migrations (
       migration_id text PRIMARY KEY,
       checksum text NOT NULL,
@@ -187,8 +264,10 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
     )`);
     const existingResult = await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id');
     const existing = appliedChecksums(existingResult.rows);
+    const migrations = lineageOf(directory, existing);
     const found = differences(migrations, existing);
     refuseMismatch(found, existing);
+    if (!existing.size && loadBaseline(directory).length) await refuseInhabited(client);
     if (found.missing.length) {
       await refuseWritingDefaults(client);
       const scans = await client.query(`SELECT to_regclass('nv_code_scans') IS NOT NULL AS present`);
@@ -232,12 +311,13 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
  */
 export async function verifyMigrations(client: Queryable, options: MigrationOptions): Promise<MigrationVerification> {
   const directory = migrationsDirectory(options);
-  const migrations = loadMigrations(directory);
   const record = await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS present`);
   const result = record.rows?.[0]?.present === true
     ? await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id')
     : { rows: [] };
-  const { missing, changed, unknown } = differences(migrations, appliedChecksums(result.rows));
+  const applied = appliedChecksums(result.rows);
+  const migrations = lineageOf(directory, applied);
+  const { missing, changed, unknown } = differences(migrations, applied);
   return Object.freeze({
     ok: missing.length === 0 && changed.length === 0 && unknown.length === 0,
     expectedLatest: migrations.at(-1)?.id || '',

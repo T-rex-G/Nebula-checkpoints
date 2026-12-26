@@ -4,9 +4,9 @@
 //! holds one advisory lock, exclusively, for as long as it applies, and
 //! records each file it applied with its checksum. A transaction here takes
 //! that lock shared, so it and a migration never run at once, and then holds
-//! the whole record, in order, to the one this build was made with: a newer
-//! or an older schema, a file missing from the middle and a file changed
-//! since are each refused.
+//! the whole record, in order, to one of the two this build was made with: a
+//! newer or an older schema, a file missing from the middle, a file changed
+//! since and a record that is half of each are refused.
 
 use crate::StoreError;
 
@@ -15,10 +15,15 @@ use crate::StoreError;
 /// as the server's own verification refuses one it does not know.
 pub const SCHEMA: &str = "057_advisory_feed";
 
-/// Every migration up to [`SCHEMA`], in order: the SHA-256 of their
-/// `id:checksum` lines, a checksum being the SHA-256 the runner records.
-/// `tests/scan_races.rs` works it out from `db/migrations` again.
-pub const SCHEMA_DIGEST: &str = "ea7b0f0afcfe71b3f122724edfdbe12bc62adb094b7bc60afd7ee0ffe3205fc3";
+/// The two records that make this schema (ADR-126): every numbered file up to
+/// [`SCHEMA`], as a database that 001 began has them, and the baseline with
+/// the files after it, as one made new since has. Each is the SHA-256 of its
+/// `id:checksum` lines in order, a checksum being the SHA-256 the runner
+/// records. `tests/scan_races.rs` works both out from `db/migrations` again.
+pub const SCHEMA_DIGESTS: [&str; 2] = [
+    "ea7b0f0afcfe71b3f122724edfdbe12bc62adb094b7bc60afd7ee0ffe3205fc3",
+    "7ea566ebac61d0bdf618efcab2a9c0e14ef18b7f96e95e8df0e17bd66ebe6340",
+];
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `migrations.ts`).
@@ -69,7 +74,7 @@ pub(crate) async fn problem(
     .await?;
     Ok(if newest.as_deref() != Some(SCHEMA) {
         Some(StoreError::Schema(newest))
-    } else if digest.as_deref() != Some(SCHEMA_DIGEST) {
+    } else if !digest.is_some_and(|digest| SCHEMA_DIGESTS.contains(&digest.as_str())) {
         Some(StoreError::SchemaRecord)
     } else {
         None

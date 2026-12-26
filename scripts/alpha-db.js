@@ -12,7 +12,7 @@ const {
   decryptBackupFile,
   validateBackupManifest
 } = require('../apps/api/src/platform/persistence/backup-format.ts');
-const { ADVISORY_LOCK_ID, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { ADVISORY_LOCK_ID, heldBesideRecord, loadBaseline, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const COMMANDS = Object.freeze({
   backup: Object.freeze({ '--output-dir': 'outputDir' }),
@@ -629,20 +629,18 @@ async function connectDatabase(databaseUrl, options = {}, env = process.env) {
 // manifest describes the source DB (including a pre-upgrade 015 backup), not
 // whichever migration happens to be bundled with this CLI. A first install's
 // database holds nothing, or the record of migrations with nothing in it: the
-// gate asks for its backup all the same, and it is named 000_empty. Relations
-// with no migration recorded are somebody's, and are refused.
+// gate asks for its backup all the same, and it is named 000_empty. What the
+// runner would not take for new (heldBesideRecord) is somebody's, and is refused.
 async function withBackupSchema(databaseUrl, env, operation, dependencies = {}) {
   const client = await (dependencies.connectDatabaseImpl || connectDatabase)(databaseUrl, DATABASE_VERIFICATION_OPTIONS, env);
   try {
     await client.query('SELECT pg_advisory_lock_shared($1)', [ADVISORY_LOCK_ID]);
-    const { versioned, others } = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned,
-      (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','v','m','S','f')
-          AND c.relname <> 'nv_schema_migrations') AS others`)).rows[0] || {};
+    const { versioned } = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned`)).rows[0] || {};
     const version = versioned === false ? undefined
       : (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id;
-    const at = version === undefined && others === 0 ? '000_empty' : String(version || '');
-    if (!/^\d{3}_[a-z0-9_-]+$/.test(at)) throw new Error('Backup requires a versioned database, or an empty one');
+    const held = version === undefined ? await heldBesideRecord(client) : [];
+    const at = version === undefined && !held.length ? '000_empty' : String(version || '');
+    if (!/^\d{3}_[a-z0-9_-]+$/.test(at)) throw new Error(`Backup requires a versioned database, or an empty one${held.length ? `: this one holds ${held.join(', ')}` : ''}`);
     const result = await operation(at);
     /* The lock goes with its connection: one lost meanwhile let a migration run under the dump, which is then no backup of the version it names. */
     await client.query('SELECT 1').catch(() => { throw new Error('The connection holding the migration lock was lost during the backup: take it again'); });
@@ -660,10 +658,15 @@ async function withBackupSchema(databaseUrl, env, operation, dependencies = {}) 
  * back to, so it is behind this release and is not refused for that.
  */
 function recordIsAt(verification, version, directory) {
-  const ids = loadMigrations(directory).map(migration => migration.id);
-  const at = ids.indexOf(version);
-  return at >= 0 && !verification.changed.length && !verification.unknown.length
-    && verification.missing.join() === ids.slice(at + 1).join();
+  return !verification.changed.length && !verification.unknown.length
+    && verification.missing.join() === migrationsAfter(version, directory)?.join();
+}
+
+/* What this release has after a version, in whichever lineage has it (ADR-126); nothing where none does. */
+function migrationsAfter(version, directory) {
+  const lineages = [loadMigrations(directory), loadBaseline(directory)].map(list => list.map(migration => migration.id));
+  const ids = lineages.find(list => list.includes(version));
+  return ids?.slice(ids.indexOf(version) + 1);
 }
 
 async function migrateCommand(args, env, dependencies = {}) {
@@ -748,7 +751,7 @@ async function restoreCommand(args, env, dependencies = {}) {
   const directory = path.join(__dirname, '..', 'db', 'migrations');
   const { schemaVersion } = manifest.metadata;
   /* What is restored is checked against this release's migrations, after it has replaced the target: a backup this release could not check is refused before. */
-  if (!loadMigrations(directory).some(migration => migration.id === schemaVersion)) {
+  if (!migrationsAfter(schemaVersion, directory)) {
     throw new Error(`Restore refused: this release has no migration ${schemaVersion}, so it could not check what it restored. Use the release the backup was taken with, or a later one`);
   }
   await assertTargetNotAhead(targetUrl, schemaVersion, String(record?.sourceSha256), env,dependencies.connectDatabaseImpl || connectDatabase);

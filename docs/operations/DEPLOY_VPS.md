@@ -412,7 +412,10 @@ been moved to another ("Going back").
      database name): one of a copy, or of the database it was copied from, opens nothing. Two
      machines behind the same tunnel port look alike to it, so after you point the tunnel at
      another one, take a new backup;
-   - when the database's record of migrations is not this release's own;
+   - when the database's record of migrations is not this release's own, or when it has no
+     record and is not empty. A new database's record begins with `055_baseline`, and one
+     that was there before with `001_sessions`: both are right, and neither becomes the
+     other;
    - when a default privilege would give another role the tables it is about to make: run
      the statements it prints;
    - when a role that writes scans lacks the grant above;
@@ -485,8 +488,8 @@ network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8, 
 only made by the migration (step 5 grants it). Of step 3 take the `alpha-db.js` backup
 alone: `nv-backup` comes with §5, and there is nothing to go back to yet. The backup
 is of the empty database, and the gate asks for it all the same: its schema
-version reads `000_empty`. A database that holds tables but no recorded migration is
-refused.
+version reads `000_empty`. A database that holds anything but what an extension brought, and
+no recorded migration, is refused, and the first names of what it holds are said.
 
 ## 9. Moving from Neon and Render
 

@@ -16,12 +16,12 @@
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { composedApplication, browser, standInForOutbound, bodyOf } = require('./helpers/composed-application');
 const { disposableDatabase, watchOverlappingQueries } = require('./helpers/disposable-database');
 const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
+const { loadBaseline } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { providerIdentityKey } = require('../apps/api/src/modules/identity-access/index.ts');
 const { webhookConnectedBeforeRetirement } = require('./helpers/pre-retirement-webhook');
 const OFFLINE_CACHE = require('../packages/contracts/src/offline-cache-policy.ts');
@@ -35,8 +35,8 @@ const octoKey = providerIdentityKey({ provider: 'github', providerAccountId: 7 }
 /* The GitHub App's secrets, and the credentials it is given: none may appear in anything the server answers. */
 const APP_SECRETS = Object.freeze({ clientSecret: 'c'.repeat(40), webhookSecret: 'w'.repeat(32), userToken: `ghu_${'u'.repeat(36)}` });
 const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
-const MIGRATIONS = fs.readdirSync(path.join(__dirname, '..', 'db', 'migrations'))
-  .filter(name => name.endsWith('.sql')).map(name => name.replace(/\.sql$/, '')).sort();
+/* What a new database is made by (ADR-126). */
+const MIGRATIONS = loadBaseline(path.join(__dirname, '..', 'db', 'migrations')).map(({ id }) => id);
 
 /* A session as a server without a database keeps it: the whole of it in the cookie. */
 const carriedSession = application => `nv_session=${application.core.seal(withLifetime({
@@ -97,7 +97,7 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
     {
       assert.equal(await application.core.ready(), true, 'the store DATABASE_URL names is opened');
       const applied = await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id').then(result => result.rows.map(row => row.migration_id), () => []);
-      assert.deepEqual(applied, MIGRATIONS, 'and every numbered migration is applied to it, once, by the runner');
+      assert.deepEqual(applied, MIGRATIONS, 'and it is made by the baseline and what follows it, once, by the runner');
       const readiness = await fetch(`${application.url}/readyz`);
       assert.deepEqual([readiness.status, await bodyOf(readiness)], [200, { ok: true, database: 'connected', migration: MIGRATIONS.at(-1) }],
         'and readiness says it is connected, at the last migration');

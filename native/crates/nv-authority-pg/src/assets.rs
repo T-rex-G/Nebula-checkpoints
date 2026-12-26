@@ -536,7 +536,7 @@ impl AssetStore {
     }
 
     /// Whether the database holds exactly the migrations this build was made
-    /// with ([`crate::schema::SCHEMA_DIGEST`]), with none running.
+    /// with ([`crate::schema::SCHEMA_DIGESTS`]), with none running.
     ///
     /// # Errors
     ///

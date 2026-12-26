@@ -562,8 +562,10 @@ const andThen = (whole: string, part: number, unit: string): string => (part > 0
 export function elapsedText(from: string, to: string | null): string | null {
   if (to === null) return null;
   const ms = Date.parse(to) - Date.parse(from);
-  if (!Number.isFinite(ms) || ms < 0) return null;
-  const seconds = Math.floor(ms / MS_PER_SECOND);
+  return Number.isFinite(ms) && ms >= 0 ? secondsText(Math.floor(ms / MS_PER_SECOND)) : null;
+}
+/* So many whole seconds, in words. */
+export function secondsText(seconds: number): string {
   if (seconds < 1) return 'under a second';
   if (seconds < SECONDS_PER_MINUTE) return `${seconds} s`;
   if (seconds < SECONDS_PER_HOUR) return andThen(`${Math.floor(seconds / SECONDS_PER_MINUTE)} min`, seconds % SECONDS_PER_MINUTE, 's');

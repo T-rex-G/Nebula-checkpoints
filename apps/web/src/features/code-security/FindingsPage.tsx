@@ -22,7 +22,7 @@ import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.ts
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
+  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, repositoryChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
   DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, withAnswers
@@ -91,6 +91,11 @@ interface Offer { readonly label: string; readonly name: string; readonly type: 
 
 /* The most repositories an export asks for alone; past them it says that it is cut short. */
 const REST_MOST = 25;
+/* One repository's findings, asked for alone; null where that is not answered. */
+async function ofAlone(send: Send, assetId: string): Promise<Standing | null> {
+  const answer = await send('GET', findingsPath(assetId));
+  return answer && succeeded(answer) ? readCurrentStanding(answer.body) : null;
+}
 /*
  * The standing an export is made from. When the service's answer was cut short, the repositories it cut are asked for
  * one at a time, up to REST_MOST; one that does not answer stays as it was, and the export says what is missing.
@@ -99,11 +104,34 @@ async function whole(send: Send, standing: Standing): Promise<Standing> {
   const none: Promise<ReadonlyMap<string, Standing>> = Promise.resolve(new Map());
   const answers = await shortAssets(standing).slice(0, REST_MOST).reduce(async (before, assetId) => {
     const held = await before;
-    const answer = await send('GET', findingsPath(assetId));
-    const read = answer && succeeded(answer) ? readCurrentStanding(answer.body) : null;
+    const read = await ofAlone(send, assetId);
     return read ? new Map([...held, [assetId, read]]) : held;
   }, none);
   return withAnswers(standing, answers);
+}
+/*
+ * The standing with all findings of the repository that the list is narrowed to. Where the answer had no room for them,
+ * that repository is asked for alone, or a figure elsewhere that counts all of them would lead to a shorter list here.
+ */
+type Rest = 'reading' | 'failed' | null;
+interface Alone { readonly of: Standing; readonly assetId: string; readonly answer: Standing | null }
+function useNarrowed(send: Send, standing: Standing | null, assetId: string): { readonly standing: Standing | null; readonly rest: Rest } {
+  const isShort = standing !== null && shortAssets(standing).includes(assetId);
+  const [own, setOwn] = useState<Alone | null>(null);
+  useEffect(() => {
+    if (!standing || !isShort) return undefined;
+    let live = true;
+    void (async () => {
+      const answer = await ofAlone(send, assetId);
+      if (live) setOwn({ of: standing, assetId, answer });
+    })();
+    return () => { live = false; };
+  }, [send, standing, assetId, isShort]);
+  const isAnswered = isShort && own?.of === standing && own.assetId === assetId;
+  const answer = isAnswered ? own.answer : null;
+  const all = useMemo(() => (standing && answer ? withAnswers(standing, new Map([[assetId, answer]])) : standing), [standing, answer, assetId]);
+  if (!isShort || answer) return { standing: all, rest: null };
+  return { standing: all, rest: isAnswered ? 'failed' : 'reading' };
 }
 
 /* Downloads, each named with the day it was taken; `send` is given when they hold everything, so that all of it is read first. */
@@ -327,7 +355,7 @@ function FilterBar({ filters, setFilters, standing }: {
       <Select label="Due" value={filters.due} onChange={set('due')}
         options={[{ value: 'all', label: 'Any' }, ...DUE_STATES.map(state => ({ value: state, label: dueLabel(state) }))]} />
       <Select label="Repository" value={filters.assetId} onChange={set('assetId')}
-        options={[{ value: 'all', label: 'All repositories' }, ...assetChoices(standing.tracked).map(one => ({ value: one.assetId, label: one.fullName }))]} />
+        options={[{ value: 'all', label: 'All repositories' }, ...repositoryChoices(standing, filters.assetId).map(one => ({ value: one.assetId, label: one.fullName }))]} />
       <Select label="Category" value={filters.category} onChange={set('category')}
         options={[{ value: 'all', label: 'All categories' }, ...categoryChoices(standing.tracked).map(one => ({ value: one.category, label: one.label }))]} />
       </div>
@@ -745,6 +773,12 @@ function NoLongerListed({ standing }: { readonly standing: Standing }): ReactEle
   );
 }
 
+/* Why nothing is listed. Of an answer that was cut only what it holds is known. */
+function noneText({ tracked, trackedTruncated }: Standing, scope: FindingsScope | undefined): string {
+  if (trackedTruncated) return `None of the first ${tracked.length.toLocaleString('en')} findings that the service returned matches these filters. There are more, which are not listed here.`;
+  return tracked.length || !scope ? 'No finding matches these filters.' : scope.none;
+}
+
 const keyOf = (finding: Tracked): string => `${finding.assetId}/${finding.findingId}`;
 /* From this width a finding opened stands beside the list (workspace.css says the same); below it, it is the page. */
 const sideBySide = (): boolean => window.matchMedia('(min-width: 1200px)').matches;
@@ -780,9 +814,10 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
       row?.focus({ preventScroll: true });
     });
   };
-  if (standing.kind === 'loading') return <Reading what="Reading the workspace's findings…" />;
+  const { standing: read, rest } = useNarrowed(send, standing.kind === 'ready' ? standing.value : null, filters.assetId);
   if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
-  const value = scope ? { ...standing.value, tracked: standing.value.tracked.filter(one => scope.categories.includes(one.category)) } : standing.value;
+  if (!read) return <Reading what="Reading the workspace's findings…" />;
+  const value = scope ? { ...read, tracked: read.tracked.filter(one => scope.categories.includes(one.category)) } : read;
   if (value.assetsScanned === 0) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsNoScanTitle">
@@ -814,7 +849,9 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
-          {selected && !current ? <Callout tone="info"><p className="ws-text">{unlistedText(value, selected)}</p></Callout> : null}
+          {rest === 'reading' ? <Reading what="Reading the rest of this repository's findings…" /> : null}
+          {rest === 'failed' ? <Callout tone="serious" alert><p className="ws-text">This repository has more findings than are listed here, and the rest could not be read.</p></Callout> : null}
+          {selected && !current && rest !== 'reading' ? <Callout tone="info"><p className="ws-text">{unlistedText(value, selected)}</p></Callout> : null}
           <FilterBar filters={filters} setFilters={refilter} standing={value} />
           {shown.length ? (
             <ul className="ws-rows ws-finding-list">
@@ -823,7 +860,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
                   onSelect={() => setSelected(now => (now === keyOf(one) ? null : keyOf(one)))} />
               ))}
             </ul>
-          ) : <p className="ws-text ws-muted">{value.tracked.length || !scope ? 'No finding matches these filters.' : scope.none}</p>}
+          ) : rest !== 'reading' && <p className="ws-text ws-muted">{noneText(value, scope)}</p>}
         </section>
         {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
         {current ? <Detail key={keyOf(current)} finding={current} standing={value} send={send} link={link} onDecided={reload} onBack={back} /> : null}

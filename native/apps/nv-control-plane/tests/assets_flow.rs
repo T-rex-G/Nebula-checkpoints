@@ -135,7 +135,7 @@ struct Gate {
     sim_base: String,
     plane: SocketAddr,
     plane_base: String,
-    /// The same plane over the same store, in a deployment that allows no lookups.
+    /// The same plane over the same store, in a deployment that allows no lookups and makes no scan of its own.
     dark: SocketAddr,
     /// The plane's routes, to drive one request in process and cut it.
     routes: axum::Router,
@@ -349,7 +349,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
     let dark = dark_listener.local_addr()?;
     let dark_routes = nv_control_plane::router_for(
         Some(Authority::new(sessions.clone(), false)),
-        Some(assets.clone()),
+        Some(assets.clone().with_automatic_scans(false)),
         None,
     );
     tokio::spawn(async move {
@@ -2267,6 +2267,65 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     assert_eq!(at(assessed, &["latestScan", "retryAt"]), &json!(null));
     assert_eq!(at(assessed, &["latestScan", "lapsedAt"]), &json!(null));
+    // The first page's figures of the same moment: the repository as it is
+    // assessed there, its one finding, and a first result that is compared with none.
+    let posture = "/api/code-security/v1/posture";
+    let figures = gate.plane("GET", posture, Some(&alice_cookie)).await?;
+    assert_eq!(figures.status, 200, "{:?}", figures.body);
+    assert_eq!(
+        at(&figures.body, &["assets"]),
+        at(&standing.body, &["assets"])
+    );
+    let list = |key: &[&str]| at(&figures.body, key).as_array().map(Vec::len);
+    assert_eq!((list(&["open"]), list(&["first"])), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            at(&figures.body, &["contract"]),
+            at(&figures.body, &["days"]),
+            at(&figures.body, &["changes", "first"]),
+            at(&figures.body, &["changes", "moved"]),
+        ),
+        (&json!("nv.posture/1"), &json!(30), &json!(1), &json!([]))
+    );
+    // Whether anybody looks at what is followed is the deployment's to say.
+    let dark = http(gate.dark, "GET", posture, Some(&alice_cookie), &[], "").await?;
+    let looks = [&figures, &dark].map(|answer| at(&answer.body, &["looks"]).as_bool());
+    assert_eq!(looks, [Some(true), Some(false)]);
+    let of_alpha = format!("?assetId={alpha}");
+    let twice = format!("{of_alpha}&assetId={alpha}");
+    for (asked, status) in [
+        ("?days=7", 200),
+        ("?days=8", 400),
+        ("?day=7", 400),
+        (&twice, 400),
+    ] {
+        let path = format!("{posture}{asked}");
+        let answer = gate.plane("GET", &path, Some(&alice_cookie)).await?;
+        assert_eq!(answer.status, status, "{asked}");
+    }
+    assert_eq!(gate.plane("GET", posture, None).await?.status, 401);
+    // Of one repository only that one is told, and only to its own workspace.
+    let of_alpha = format!("{posture}{of_alpha}");
+    let one = gate.plane("GET", &of_alpha, Some(&alice_cookie)).await?;
+    let told = |answer: &Answer| {
+        let assets = at(&answer.body, &["assets"]).as_array().map(Vec::len);
+        (
+            answer.status,
+            at(&answer.body, &["assetId"]).clone(),
+            assets,
+        )
+    };
+    assert_eq!(told(&one), (200, json!(alpha), Some(1)));
+    let every = told(&figures);
+    assert_eq!((every.0, &every.1), (200, &json!(null)));
+    assert!(every.2 > Some(1), "the workspace has others: {every:?}");
+    let not_his = gate.plane("GET", &of_alpha, Some(&bob_cookie)).await?;
+    assert_eq!(
+        (not_his.status, at(&not_his.body, &["code"])),
+        (404, &json!("ASSET_NOT_FOUND"))
+    );
+    let his = gate.plane("GET", posture, Some(&bob_cookie)).await?;
+    assert_eq!(told(&his), (200, json!(null), Some(0)));
     // The broker's own count beside the worker's claim: every file released,
     // nothing withheld or unanswered, and the first two files' bytes twice:
     // read one at a time, then again in one batch, each read charged, each file once.
@@ -4295,7 +4354,8 @@ const SITE_ROUTES: [&str; 10] = [
     "GET /api/assets/v1/sites/ID/observations",
 ];
 /// The repository half's, as the browser or GitHub does.
-const REPOSITORY_ROUTES: [&str; 31] = [
+const REPOSITORY_ROUTES: [&str; 32] = [
+    "GET /api/code-security/v1/posture",
     "GET /api/code-security/v1/assurance",
     "POST /api/code-security/v1/assurance/policies/revoke",
     "GET /api/code-security/v1/assets/ID/assurance",
@@ -4379,6 +4439,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             include_str!("../src/head.rs"),
             include_str!("../src/repo_watch.rs"),
             include_str!("../src/relationships.rs"),
+            include_str!("../src/posture.rs"),
             include_str!("../src/assurance.rs"),
         ])
     );

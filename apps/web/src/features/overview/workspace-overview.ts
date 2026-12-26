@@ -1,7 +1,8 @@
 /*
- * The workspace Overview's figures (NX-6): the next steps, each one's state read from the workspace's own data; where
- * each selected repository stands, from the per-asset assessment the findings answer carries (standing-model.ts);
- * open findings by repository; coverage counted out of what it could be; and each repository's latest scan. No DOM here.
+ * What several pages of the workspace say of its repositories and sites (NX-6), and the Overview's next steps, each one's
+ * state read from the workspace's own data: where each selected repository stands, from the per-asset assessment the
+ * findings answer carries (standing-model.ts), and which part of the coverage it is in. The Overview's own figures are
+ * posture-model.ts's. No DOM here.
  *
  * Nothing is called clean that was not read in full. A repository whose latest scan failed, stopped, is still going,
  * or read only part of the tree says so, and the findings counted for it stay those of its latest scan that finished
@@ -10,14 +11,12 @@
  */
 import type { KnownCount } from '../code-security/known-model.ts';
 import { setsAside, type Severity } from '../code-security/scan-model.ts';
-import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
+import { assetStanding, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
 import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
 import { SITES_PAGE, isRead, provable } from '../sites/sites-model.ts';
 import type { SiteList, SiteSeverity } from '../sites/sites-model.ts';
 
-export const RECENT_SCANS = 5;
-export const RECENT_EVENTS = 6;
 
 /* ---- Where each selected repository stands ---------------------------------------- */
 
@@ -56,49 +55,6 @@ export function repositoryRows(standing: Standing, now: Date): readonly Reposito
 }
 
 /* ---- Coverage, counted ------------------------------------------------------------------- */
-
-export interface CoverageCounts {
-  /*
-   * Repositories GitHub lists, under any connection: selected is counted over the same (a connection fenced to stale keeps
-   * its repositories selected, assets.rs). Null when the connections were not read.
-   */
-  readonly listed: number | null;
-  readonly selected: number;
-  /* Selected repositories with a scan that finished with a result, whatever scan came after. */
-  readonly scanned: number;
-  /*
-   * Selected repositories whose latest scan finished with a result read in full, and in part: by the latest scan, as the
-   * coverage split counts them, so with unsuccessful, inProgress and neverScanned they add up to selected.
-   */
-  readonly complete: number;
-  readonly partial: number;
-  /* Selected repositories whose latest scan failed, was cancelled or was stopped. */
-  readonly unsuccessful: number;
-  readonly inProgress: number;
-  readonly neverScanned: number;
-  /* Selected repositories whose shown result may not be current (a newer scan did not finish, or is going, or it is old). */
-  readonly stale: number;
-  /* Selected or scanned before, no longer selected or listed: kept, not counted. */
-  readonly notCounted: number;
-}
-
-export function coverageCounts(overview: Overview | null, standing: Standing, now: Date): CoverageCounts {
-  const assessment = assess(standing, now);
-  const { byStatus } = assessment;
-  const stale = standing.assets.filter(isCounted).filter(asset => assetStanding(asset, now).stale).length;
-  return {
-    listed: overview ? overview.repositories.filter(one => one.presence === 'listed').length : null,
-    selected: assessment.counted,
-    scanned: assessment.withResult,
-    complete: byStatus.zero_findings + byStatus.findings,
-    partial: byStatus.partial,
-    unsuccessful: byStatus.failed + byStatus.cancelled + byStatus.fenced,
-    inProgress: byStatus.queued + byStatus.in_progress,
-    neverScanned: byStatus.not_scanned,
-    stale,
-    notCounted: assessment.notCounted
-  };
-}
 
 /*
  * The selected repositories by where their latest scan left them, for a bar and its legend: read in full, read in part,
@@ -199,7 +155,8 @@ export interface StepInputs {
   readonly open: { readonly integrations: boolean; readonly assets: boolean; readonly code: boolean; readonly findings: boolean; readonly sites: boolean };
   readonly overview: Overview | null;
   readonly rows: readonly RepositoryRow[] | null;
-  readonly standing: Standing | null;
+  /* The findings of the repositories with a result: how many are open, and how many a decision holds aside. */
+  readonly counted: { readonly scanned: number; readonly open: number; readonly decided: number } | null;
   readonly sites: SiteList | null;
 }
 
@@ -256,11 +213,9 @@ function scanStep(input: StepInputs): Draft {
 function reviewStep(input: StepInputs, scanned: boolean): Draft {
   const base = { id: 'review' as const, title: 'Review findings', to: '/workspace/findings' };
   if (!input.open.findings) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
-  const standing = input.standing;
-  if (!standing) return { ...base, ...notRead(FINDINGS) };
-  if (!scanned || standing.assetsScanned === 0) return { ...base, state: 'todo', detail: 'Findings are reviewed once a scan has finished.', action: 'Open Findings' };
-  const open = standing.tracked.filter(one => statusOf(one) === 'open').length;
-  const decided = standing.tracked.length - open;
+  if (!input.counted) return { ...base, ...notRead(FINDINGS) };
+  const { open, decided } = input.counted;
+  if (!scanned || input.counted.scanned === 0) return { ...base, state: 'todo', detail: 'Findings are reviewed once a scan has finished.', action: 'Open Findings' };
   if (open) return { ...base, state: 'todo', detail: `${plural(open, 'open finding', 'open findings')} to decide on; ${decided} decided.`, action: 'Review findings' };
   const rows = input.rows ?? [];
   const look = { ...base, state: 'attention' as const, action: 'Open Findings' };
@@ -330,14 +285,4 @@ export function nextSteps(input: StepInputs): readonly NextStep[] {
     if (one.state !== 'todo') return { ...one, state: one.state };
     return { ...one, state: index === at ? 'current' : 'upcoming' };
   });
-}
-
-/* ---- Each repository's latest scan ------------------------------------------------------- */
-
-export interface RecentScan { readonly assetId: string; readonly fullName: string; readonly scan: ScanRecord }
-
-/* Each repository's latest scan, newest first, at most `limit`. */
-export function recentScans(rows: readonly RepositoryRow[], limit: number = RECENT_SCANS): readonly RecentScan[] {
-  return rows.flatMap(row => (row.latest ? [{ assetId: row.assetId, fullName: row.fullName, scan: row.latest }] : []))
-    .sort((a, b) => Date.parse(b.scan.requestedAt) - Date.parse(a.scan.requestedAt) || a.fullName.localeCompare(b.fullName)).slice(0, limit);
 }

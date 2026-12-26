@@ -1,53 +1,76 @@
 /*
- * The workspace's Overview (NX-6): security posture first -- what is open, by severity, out of what was scanned, and
- * how much of the selected code was read, each repository counted once by where its latest scan left it -- then the
- * next steps, each one's state from the workspace's own data, open findings by repository, each repository's latest
- * scan and the latest activity. Where each repository stands is the per-asset assessment the findings answer carries:
- * one request, not one per repository. What the figures mean is workspace-overview.ts's and the models it reads; this
- * draws them.
+ * The workspace's Overview (NX-6, NX-8): where security stands, what to look at first and what changed, then what is
+ * known of packages, earlier results and automatic scans, each repository, the domains and sites apart from them, the
+ * next steps, and the latest changes on record. What stands and what changed are one answer of the service, of one
+ * moment (posture-model.ts, drawn by OverviewFigures.tsx), over the days and of the repository that the address names.
  *
  * Each part reads only what its page may show: a part whose capability is not available here says so once and asks
- * nothing. Nothing is shown as clean that was not read in full, and no figure is given without what it is out of.
+ * nothing. Nothing is shown as clean that was not read in full, and no figure is given without what it is out of. The page
+ * reads again when the service records something, and says of which moment it is.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import type { WorkspaceContract } from '../../../../../packages/contracts/src/workspace-contract.ts';
 import { capabilityOf } from '../../account/workspace-routes.ts';
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
-import type { Overview } from '../assets/assets-model.ts';
-import { Failed, Meter, Reading, Stat, StatusMark, When, formatInstant, loaded, useSend } from '../assets/AssetPages.tsx';
-import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
-import { SEVERITIES, meterOf, severityLabel, shortCommit } from '../code-security/scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, readCurrentStanding, staleLine } from '../code-security/standing-model.ts';
-import type { Standing } from '../code-security/standing-model.ts';
-import type { ScanState } from '../code-security/scan-model.ts';
-import { Posture, SeverityMark } from '../code-security/FindingsPage.tsx';
-import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
-import { lapseOf, scanLook, scanSentence, stateLabel } from '../code-security/scan-model.ts';
-import { ACTIVITY_PATH, actorLabel, decisionLabel, decisionLook, readActivity, reasonLabel, stageLabel, withKeys } from '../activity/activity-model.ts';
+import type { Answer, Overview } from '../assets/assets-model.ts';
+import { Failed, LeavesFocus, Meter, Reading, Stat, StatusMark, When, loaded, useHeld, useReturn, useSend } from '../assets/AssetPages.tsx';
+import type { Held, Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
+import { meterOf } from '../code-security/scan-model.ts';
+import {
+  ACTIVITY_PATH, NO_FACETS, actorLabel, decisionLabel, decisionLook, eventLink, isStep, readActivity, reasonLabel, stageLabel, viewAddress, withKeys
+} from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
+import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SITES_PAGE, SITES_PATH, readSiteList } from '../sites/sites-model.ts';
 import type { SiteList } from '../sites/sites-model.ts';
-import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows, siteFigures, siteSentence, stepsDone } from './workspace-overview.ts';
-import type { AdvisoryCounts, CoverageCounts, NextStep, RecentScan, RepositoryRow, StepState } from './workspace-overview.ts';
+import { AdvisoryCard, AsOf, AssuranceCard, ChangeCard, FollowedCard, HowCounted, LookCard, PostureCard, RepositoryCard, ViewBar } from './OverviewFigures.tsx';
+import type { Choice } from './OverviewFigures.tsx';
+import { isOf, openFigures, posturePath, postureRows, readPosture, viewOf, viewSearch } from './posture-model.ts';
+import type { Posture, View } from './posture-model.ts';
+import { nextSteps, siteFigures, siteSentence, stepsDone } from './workspace-overview.ts';
+import type { NextStep, StepState } from './workspace-overview.ts';
 
-export { RepoName };
+/* An answer that is asked for only where its page may show it; none is where it may not. */
+const readOf = <T,>(may: boolean, held: Held<T>): Loaded<T> | null => (may ? held.read : null);
+/* Why a part could not be read; where an earlier read of it is still shown, that is said too. */
+function whyNot<T>({ failed, read }: Held<T>): string | null {
+  if (failed) return `${failed} What is shown of it is from the read before.`;
+  return read.kind === 'failed' ? read.said : null;
+}
 
-/* One answer read into a value; asked again when `again` moves, and not at all for a null path. */
-function useRead<T>(send: Send, path: string | null, read: (body: unknown) => T | null, unreadable: string, again = 0): Loaded<T> | null {
-  const [value, setValue] = useState<Loaded<T> | null>(null);
+/* Some time from `ms` to twice as long. What changes for many workspaces at once is told to all of their pages at once, and these are not all to ask in the same moment. */
+const spread = (ms: number): number => Math.round(ms * (1 + Math.random()));
+/* What is recorded comes in bursts, as a scan's steps do: one read, a moment after the first of them, is of them all. It is told of which stages they were. */
+const SOON_MS = 1_500;
+function useSoon(run: (stages: ReadonlySet<string>) => void): (stages: readonly string[]) => void {
+  const timer = useRef<number | null>(null);
+  const heard = useRef(new Set<string>());
+  const latest = useRef(run);
+  useEffect(() => { latest.current = run; });
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+  return useCallback(stages => {
+    stages.forEach(stage => heard.current.add(stage));
+    timer.current ??= window.setTimeout(() => {
+      const all = heard.current;
+      timer.current = null;
+      heard.current = new Set();
+      latest.current(all);
+    }, spread(SOON_MS));
+  }, []);
+}
+/* A read that failed is made once more without being asked for, some seconds later: when many ask at once the service turns some of them away. After that it is the reader's to ask. */
+const ONCE_MORE_MS = 4_000;
+function useOnceMore({ at, failed, read }: Held<unknown>, again: () => void): void {
+  const isTried = useRef(false);
+  const isFailed = failed !== null || read.kind === 'failed';
+  useEffect(() => { isTried.current = false; }, [at]);
   useEffect(() => {
-    if (!path) { setValue(null); return undefined; }
-    let live = true;
-    setValue(now => now ?? { kind: 'loading' });
-    void (async () => {
-      const answer = await send('GET', path);
-      if (live) setValue(loaded(answer, read, unreadable));
-    })();
-    return () => { live = false; };
-  }, [send, path, read, unreadable, again]);
-  return value;
+    if (!isFailed || isTried.current) return undefined;
+    const timer = window.setTimeout(() => { isTried.current = true; again(); }, spread(ONCE_MORE_MS));
+    return () => window.clearTimeout(timer);
+  }, [isFailed, again]);
 }
 
 const STEP_GLYPHS: Readonly<Record<StepState, string>> = Object.freeze({
@@ -91,149 +114,36 @@ const STEP_WORDS: Readonly<Record<StepState, string>> = Object.freeze({
   done: 'done', current: 'the next to take', upcoming: 'to come', attention: 'needs attention', unavailable: 'not offered here', unknown: 'not known'
 });
 
-/* Of the repositories with a result; in part and not at all, when any, so the meter's gap is named. */
-function advisoryDetail(advisories: AdvisoryCounts): string {
-  const rest = [advisories.incomplete ? `${advisories.incomplete} in part` : '', advisories.notChecked ? `${advisories.notChecked} not checked` : ''].filter(Boolean);
-  return `of ${advisories.withResult} with a result${rest.length ? `; ${rest.join(', ')}` : ''}`;
-}
-
-function CoverageBand({ counts, rows }: { readonly counts: CoverageCounts; readonly rows: readonly RepositoryRow[] }): ReactElement {
-  const advisories = advisoryCounts(rows);
-  return (
-    <div className="ws-coverage-block">
-      <dl className="ws-stats ws-coverage-band">
-        <Stat label="Selected" detail={counts.listed === null ? 'listed count not read' : `of ${counts.listed} listed`}>
-          {counts.selected}{counts.listed === null ? null : <Meter ratio={meterOf(counts.selected, counts.listed)} />}
-        </Stat>
-        <Stat label="With a result" detail={`of ${counts.selected} selected`}>{counts.scanned}<Meter ratio={meterOf(counts.scanned, counts.selected)} /></Stat>
-        <Stat label="Read in full" detail={`of ${counts.selected} selected, at the latest scan`}>{counts.complete}<Meter ratio={meterOf(counts.complete, counts.selected)} /></Stat>
-        <Stat label="Not current" detail="a newer scan did not finish, or the result is old">{counts.stale}</Stat>
-        <Stat label="Advisories checked in full" detail={advisoryDetail(advisories)}>
-          {advisories.checked}<Meter ratio={meterOf(advisories.checked, advisories.withResult)} />
-        </Stat>
-      </dl>
-      <CoverageSplit rows={rows} />
-    </div>
-  );
-}
-
-/* Open counts by severity in a row of a table; a repository with no finished scan has no counts, not noughts. */
-function Counts({ row }: { readonly row: RepositoryRow }): ReactElement {
-  if (!row.open) return <td colSpan={SEVERITIES.length + 1} className="ws-muted">No result, nothing counted</td>;
-  const open = row.open;
-  return (
-    <>
-      {SEVERITIES.map(severity => <td key={severity} className="ws-num"><SeverityMark severity={severity} zero={open[severity] === 0}>{open[severity]}</SeverityMark></td>)}
-      <td className="ws-num"><b>{row.openTotal}</b></td>
-    </>
-  );
-}
-
-function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow[]; readonly link: PageLinkOf }): ReactElement {
-  return (
-    <section className="ws-card" aria-labelledby="wsReposTitle">
-      <div className="ws-card-head">
-        <h2 className="ws-card-title" id="wsReposTitle">Open findings by repository</h2>
-        {link('/workspace/assets', 'All assets')}
-      </div>
-      <table className="ws-table ws-only-wide">
-        <caption className="ws-sr">Open findings at each selected repository's latest result, and where its latest scan stands</caption>
-        <thead>
-          <tr>
-            <th scope="col">Repository</th><th scope="col">Latest scan</th>
-            {SEVERITIES.map(severity => <th key={severity} scope="col" className="ws-num">{severityLabel(severity)}</th>)}
-            <th scope="col" className="ws-num">Open</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.assetId}>
-              <th scope="row"><RepoName name={row.fullName} /></th>
-              <td><span className="ws-cell-stack"><StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
-                {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} /></span> : null}
-                {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Counted from an earlier scan')}</span> : null}</span></td>
-              <Counts row={row} />
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <ul className="ws-cards ws-only-narrow" aria-label="Open findings by repository">
-        {rows.map(row => (
-          <li key={row.assetId} className="ws-mini">
-            <p className="ws-row-title"><RepoName name={row.fullName} /></p>
-            <p className="ws-row-meta"><StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
-              {row.latest ? <> · <When at={row.latest.requestedAt} /></> : null}</p>
-            {row.stale.length ? <p className="ws-row-meta ws-stale">{staleLine(row.stale, 'Counted from an earlier scan')}</p> : null}
-            {row.open ? (
-              <p className="ws-mini-counts">
-                <b>{row.openTotal} open</b>
-                {/* The card has no column heads, so each count says its severity to a screen reader; the shape says it to the eye. */}
-                {SEVERITIES.map(severity => (
-                  <SeverityMark key={severity} severity={severity} zero={row.open?.[severity] === 0}>
-                    {row.open?.[severity]}<span className="ws-sr"> {severityLabel(severity).toLowerCase()}</span>
-                  </SeverityMark>
-                ))}
-              </p>
-            ) : <p className="ws-row-meta">No result, so nothing is counted.</p>}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-const findingsWord = (scan: { readonly state: ScanState; readonly findingCount: number | null }): string => {
-  if (scan.findingCount === null) return scan.state === 'queued' || scan.state === 'running' ? 'no result yet' : 'no result';
-  return `${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`;
-};
-
-function RecentScans({ scans, link }: { readonly scans: readonly RecentScan[]; readonly link: PageLinkOf }): ReactElement {
-  return (
-    <section className="ws-card" aria-labelledby="wsRecentScansTitle">
-      <div className="ws-card-head">
-        <h2 className="ws-card-title" id="wsRecentScansTitle">Recent scans</h2>
-        {link('/workspace/security/code/scans', 'Scan history')}
-      </div>
-      <p className="ws-card-meta">Each repository's latest scan.</p>
-      {scans.length ? (
-        <ul className="ws-feed">
-          {scans.map(({ scan, fullName }) => (
-            <li key={scan.scanId} className="ws-feed-item">
-              <span className="ws-feed-main">
-                <span className="ws-feed-line"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark><RepoName name={fullName} /></span>
-                <span className="ws-row-meta"><span className="ws-mono">{shortCommit(scan.commit)}</span> · {findingsWord(scan)}
-                  {scan.attempts > 1 ? ` · attempt ${scan.attempts} of ${scan.maxAttempts}` : ''}{lapseOf(scan) ? ` · ${scanSentence(scan, formatInstant)}` : ''}</span>
-              </span>
-              <span className="ws-feed-when"><When at={scan.requestedAt} /></span>
-            </li>
-          ))}
-        </ul>
-      ) : <p className="ws-text ws-muted">No scan has been requested yet.</p>}
-    </section>
-  );
-}
-
-function RecentActivity({ activity, link }: { readonly activity: Activity; readonly link: PageLinkOf }): ReactElement {
-  const events = withKeys(activity.events).slice(0, RECENT_EVENTS);
+/* The latest records that say what came of something: what was refused, decided, published or changed. Each step on the way is on the Activity page. */
+const RECENT_EVENTS = 6;
+function RecentChanges({ activity, assetId, link }: { readonly activity: Activity; readonly assetId: string | null; readonly link: PageLinkOf }): ReactElement {
+  const own = activity.events.filter(event => assetId === null || event.assetId === assetId);
+  const events = withKeys(own.filter(event => !isStep(event)).slice(0, RECENT_EVENTS));
   return (
     <section className="ws-card" aria-labelledby="wsRecentActivityTitle">
       <div className="ws-card-head">
-        <h2 className="ws-card-title" id="wsRecentActivityTitle">Recent activity</h2>
-        {link('/workspace/activity', 'All activity')}
+        <h2 className="ws-card-title" id="wsRecentActivityTitle">Recent changes</h2>
+        {link(`/workspace/activity${viewAddress({ facets: { ...NO_FACETS, assetId }, scanId: null, everything: false })}`, 'All activity')}
       </div>
       {events.length ? (
         <ul className="ws-feed">
-          {events.map(event => (
-            <li key={event.key} className="ws-feed-item">
-              <span className="ws-feed-main">
-                <span className="ws-feed-line"><StatusMark look={decisionLook(event.decision)}>{decisionLabel(event.decision)}</StatusMark><span>{stageLabel(event.stage)}: {reasonLabel(event.reason)}</span></span>
-                <span className="ws-row-meta">{actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}</span>
-              </span>
-              <span className="ws-feed-when"><When at={event.at} /></span>
-            </li>
-          ))}
+          {events.map(event => {
+            const to = eventLink(event);
+            return (
+              <li key={event.key} className="ws-feed-item">
+                <span className="ws-feed-main">
+                  <span className="ws-feed-line"><StatusMark look={decisionLook(event.decision)}>{decisionLabel(event.decision)}</StatusMark><span>{stageLabel(event.stage)}: {reasonLabel(event.reason)}</span></span>
+                  <span className="ws-row-meta">
+                    {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
+                    {to ? <> · {link(to.to, to.text, `${to.text}: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
+                  </span>
+                </span>
+                <span className="ws-feed-when"><When at={event.at} /></span>
+              </li>
+            );
+          })}
         </ul>
-      ) : <p className="ws-text ws-muted">Nothing has been recorded yet.</p>}
+      ) : <p className="ws-text ws-muted">{activity.events.length ? `None among the latest ${activity.events.length} records.` : 'Nothing has been recorded yet.'}</p>}
     </section>
   );
 }
@@ -263,52 +173,131 @@ function SitePosture({ list, link }: { readonly list: SiteList; readonly link: P
 }
 
 const READ_FAILED = 'could not be read';
+const takePosture = (answer: Answer | null): Loaded<Posture> => loaded(answer, readPosture, `The workspace's posture ${READ_FAILED}, so nothing is shown.`);
+const takeOverview = (answer: Answer | null): Loaded<Overview> => loaded(answer, readOverview, `The connected assets ${READ_FAILED}.`);
+const takeActivity = (answer: Answer | null): Loaded<Activity> => loaded(answer, readActivity, `The activity ${READ_FAILED}.`);
+const takeSites = (answer: Answer | null): Loaded<SiteList> => loaded(answer, readSiteList, `The domains and sites ${READ_FAILED}.`);
+const ready = <T,>(value: Loaded<T> | null): T | null => (value?.kind === 'ready' ? value.value : null);
+/* The records about domains and sites: they move no figure of the repositories. */
+const OF_SITES = 'site';
+
+/* The view as the address has it, kept there without adding to history: a reload, a bookmark or a link opens the same. */
+function useView(): readonly [View, (view: View) => void] {
+  const [view, setView] = useState(() => viewOf(window.location.search));
+  const change = useCallback((next: View): void => {
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${viewSearch(next)}`);
+    setView(next);
+  }, []);
+  return [view, change];
+}
+
+/*
+ * The figures of one answer: where it stands, what to look at first, what changed, and what else is known. While no
+ * repository has a result there is nothing to look at, to compare or to rely on, and only that is said.
+ */
+function Figures({ posture, view, link }: { readonly posture: Posture; readonly view: View; readonly link: PageLinkOf }): ReactElement {
+  const rows = useMemo(() => postureRows(posture, new Date(posture.asOf)), [posture]);
+  const part = { posture, view, rows, link };
+  if (!rows.some(one => one.result)) return <><PostureCard {...part} />{rows.length ? <RepositoryCard posture={posture} rows={rows} link={link} /> : null}</>;
+  return (
+    <>
+      <div className="ws-overview-first">
+        <PostureCard {...part} />
+        <LookCard {...part} />
+        <ChangeCard posture={posture} view={view} link={link} />
+      </div>
+      <div className="ws-overview-known">
+        <AdvisoryCard {...part} />
+        <AssuranceCard posture={posture} view={view} link={link} />
+        <FollowedCard posture={posture} rows={rows} link={link} />
+      </div>
+      <RepositoryCard posture={posture} rows={rows} link={link} />
+    </>
+  );
+}
 
 export function WorkspaceOverview({ contract, deps, link }: { readonly contract: WorkspaceContract; readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const open = (id: string): boolean => capabilityOf(contract, id)?.state === 'available';
   const can = { assets: open('workspace.assets'), integrations: open('management.integrations'), code: open('security.code'), findings: open('workspace.findings'), activity: open('workspace.activity'),
     sites: open('workspace.sites') };
-  const [again, setAgain] = useState(0);
-  const overview = useRead<Overview>(send, can.assets || can.integrations ? OVERVIEW_PATH : null, readOverview, `The connected assets ${READ_FAILED}.`, again);
-  const standing = useRead<Standing>(send, can.findings ? findingsPath() : null, readCurrentStanding, `The findings ${READ_FAILED}.`, again);
-  const activity = useRead<Activity>(send, can.activity ? ACTIVITY_PATH : null, readActivity, `The activity ${READ_FAILED}.`, again);
-  const sites = useRead<SiteList>(send, can.sites ? SITES_PATH : null, readSiteList, `The domains and sites ${READ_FAILED}.`, again);
-  const ready = <T,>(value: Loaded<T> | null): T | null => (value?.kind === 'ready' ? value.value : null);
-  const value = ready(standing);
+  const [view, setView] = useView();
+  const mayList = can.assets || can.integrations;
+  const { again, ...held } = useHeld(send, can.findings ? posturePath(view) : null, takePosture);
+  const { again: listAgain, ...listed } = useHeld(send, mayList ? OVERVIEW_PATH : null, takeOverview);
+  const { again: tellAgain, ...recent } = useHeld(send, can.activity ? ACTIVITY_PATH : null, takeActivity);
+  const { again: sitesAgain, ...named } = useHeld(send, can.sites ? SITES_PATH : null, takeSites);
+  const [overview, activity, sites] = [readOf(mayList, listed), readOf(can.activity, recent), readOf(can.sites, named)];
+  const readAll = useCallback((): void => { [again, listAgain, tellAgain, sitesAgain].forEach(read => read()); }, [again, listAgain, tellAgain, sitesAgain]);
+  /* What was recorded is told by the latest records; what else it may have changed goes by what it is about. */
+  const soon = useSoon(stages => {
+    tellAgain();
+    if (stages.has(OF_SITES)) sitesAgain();
+    if (!stages.size || [...stages].some(stage => stage !== OF_SITES)) { again(); listAgain(); }
+  });
+  useReturn(held, readAll);
+  useOnceMore(held, again);
+  /* Followed from where the first read of the activity left off, so that nothing recorded since is missed and nothing is read twice for it. */
+  const [from, setFrom] = useState<string | null>(null);
+  const cursor = ready(activity)?.liveCursor ?? null;
+  useEffect(() => { setFrom(now => now ?? cursor); }, [cursor]);
+  useLiveActivity(from && contract.workspace.id, from, { onEvents: events => soon(events.map(event => event.stage)), onStale: () => { setFrom(null); readAll(); } });
+  /* A notice that goes when its read succeeds leaves the reader at the button that reads again. */
+  const button = useRef<HTMLButtonElement>(null);
+  const goOn = (): void => button.current?.focus();
+
+  const value = ready(held.read);
+  const posture = value && isOf(value, view) ? value : null;
+  const busy = can.findings && (held.busy || (held.read.kind === 'ready' && !posture && !held.failed));
+  const refused = !posture && (held.failed ?? (held.read.kind === 'failed' ? held.read.said : null));
   const sv = ready(overview);
-  const rows = useMemo(() => (value ? repositoryRows(value, new Date()) : null), [value]);
-  const steps = nextSteps({ open: can, overview: sv, rows, standing: value, sites: ready(sites) });
-  const failed = [overview, standing, activity, sites].find((one): one is Extract<Loaded<unknown>, { kind: 'failed' }> => one?.kind === 'failed');
-  const scans = rows ? recentScans(rows) : [];
+  /* The steps are the whole workspace's: they are taken from an answer about all of it. */
+  const rows = useMemo(() => (posture && !view.assetId ? postureRows(posture, new Date(posture.asOf)) : null), [posture, view.assetId]);
+  const counted = useMemo(() => {
+    if (!posture || !rows) return null;
+    const figures = openFigures(posture);
+    return { scanned: rows.filter(one => one.result).length, open: figures.open, decided: figures.decided };
+  }, [posture, rows]);
+  const steps = nextSteps({ open: can, overview: sv, rows, counted, sites: ready(sites) });
+  const failed = whyNot(listed) ?? whyNot(recent) ?? whyNot(named);
+  const choices = useMemo((): readonly Choice[] => {
+    const named = [...(sv?.repositories.filter(one => one.selected && one.presence === 'listed') ?? []), ...(value?.assets ?? [])];
+    return [...new Map(named.map(({ assetId, fullName }) => [assetId, { assetId, fullName }])).values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
+  }, [sv, value]);
+  const isWhole = view.assetId === null;
+  /* Until something has been read, the way there comes first; what has nothing to show yet comes after it. */
+  const isNew = isWhole && (!can.findings || (counted !== null && counted.scanned === 0));
+  /* What comes later on the page is drawn once what comes first is, so that nothing moves under a reader. */
+  const isSettled = !can.findings || held.read.kind !== 'loading';
 
   return (
-    <div className="ws-overview">
-      {failed ? <Failed said={failed.said} retry={() => setAgain(n => n + 1)} /> : null}
+    <div className="ws-overview" aria-busy={busy || undefined}>
+      {can.findings ? (
+        <div className="ws-overview-head">
+          <ViewBar view={view} repositories={choices} onChange={setView} />
+          <AsOf posture={posture} held={{ busy, failed: held.failed }} again={readAll} button={button} />
+        </div>
+      ) : null}
+      {failed ? <LeavesFocus to={goOn}><Failed said={failed} retry={readAll} busy={listed.busy || recent.busy || named.busy} /></LeavesFocus> : null}
+      {refused ? <LeavesFocus to={goOn}><Failed said={refused} retry={readAll} busy={held.busy} /></LeavesFocus> : null}
+      {isSettled && isNew ? <Steps steps={steps} link={link} /> : null}
+      {posture ? <Figures posture={posture} view={view} link={link} /> : null}
       {/* Where only sites are served, their figures are the posture: no card about findings nobody here can have. */}
-      {can.findings || !can.sites ? (
+      {!can.findings && !can.sites ? (
         <section className="ws-card ws-posture" aria-labelledby="wsOverviewPostureTitle">
-          <div className="ws-card-head">
-            <h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2>
-            {can.findings ? link('/workspace/findings', 'Open Findings') : null}
-          </div>
-          {!can.findings ? <p className="ws-text ws-muted">Findings are not available in this workspace, so there is no posture to show. Nothing has been checked here, which is not a clean result.</p> : null}
-          {can.findings && standing?.kind === 'loading' ? <Reading what="Reading the workspace's findings…" /> : null}
-          {value ? <Posture standing={value} link={link} /> : null}
-          {/* With nothing selected there is nothing to count coverage of: no row of noughts. */}
-          {value && rows && rows.length ? <CoverageBand counts={coverageCounts(sv, value, new Date())} rows={rows} /> : null}
+          <div className="ws-card-head"><h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2></div>
+          <p className="ws-text ws-muted">Findings are not available in this workspace, so there is no posture to show. Nothing has been checked here, which is not a clean result.</p>
         </section>
       ) : null}
-      {sites?.kind === 'loading' ? <Reading what="Reading the workspace's domains and sites…" /> : null}
-      {sites?.kind === 'ready' ? <SitePosture list={sites.value} link={link} /> : null}
-      <div className="ws-overview-mid" data-single={rows && rows.length ? undefined : 'true'}>
-        <Steps steps={steps} link={link} />
-        {rows && rows.length ? <RepositoryTable rows={rows} link={link} /> : null}
-      </div>
-      <div className="ws-overview-pair">
-        {can.code && rows ? <RecentScans scans={scans} link={link} /> : null}
-        {activity?.kind === 'ready' ? <RecentActivity activity={activity.value} link={link} /> : null}
-      </div>
+      {isSettled && isWhole && sites?.kind === 'loading' ? <Reading what="Reading the workspace's domains and sites…" /> : null}
+      {isSettled && isWhole && sites?.kind === 'ready' ? <SitePosture list={sites.value} link={link} /> : null}
+      {isSettled ? (
+        <div className="ws-overview-pair">
+          {isWhole && !isNew ? <Steps steps={steps} link={link} /> : null}
+          {activity?.kind === 'ready' ? <RecentChanges activity={activity.value} assetId={view.assetId} link={link} /> : null}
+        </div>
+      ) : null}
+      {posture ? <HowCounted /> : null}
     </div>
   );
 }

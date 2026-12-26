@@ -414,22 +414,30 @@ const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 /// detectors, ADR-120; none before there was a key), so what two scans say of
 /// one compares only under the same scheme, as every finding does only under
 /// the same ruleset. `limits` says what a scan could not look for ([`looked`]).
-fn scopes() -> String {
+///
+/// Which scans those are is found first, in the index alone: what a scan kept
+/// of its coverage is long, and is not opened of all that ever were. Each step
+/// is worked out once, and not again for every finding that is joined to it.
+pub(crate) fn scopes() -> String {
     format!(
-        "WITH latest AS (
-        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
-               {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
-               COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
-          FROM nv_code_scans s
+        "WITH newest AS MATERIALIZED (
+        SELECT DISTINCT ON (s.asset_id) s.scan_id FROM nv_code_scans s
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
-     ), previous AS (
-        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
+     ), latest AS MATERIALIZED (
+        SELECT s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
                {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
-          FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
+          FROM newest JOIN nv_code_scans s ON s.scan_id = newest.scan_id AND s.workspace_id = $1::uuid
+     ), older AS MATERIALIZED (
+        SELECT DISTINCT ON (s.asset_id) s.scan_id FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
+     ), previous AS MATERIALIZED (
+        SELECT s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
+               {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
+          FROM older JOIN nv_code_scans s ON s.scan_id = older.scan_id AND s.workspace_id = $1::uuid
      ), decided AS (
         SELECT DISTINCT ON (d.asset_id, d.finding_id) d.asset_id, d.finding_id, d.disposition, d.reason, d.expires_at, d.decided_at
           FROM nv_code_finding_decisions d
@@ -615,7 +623,7 @@ async fn lapses_in_range(c: &mut sqlx::PgConnection, day: &str) -> Result<bool, 
 /// names it), by name, with its latest scan and its latest that succeeded.
 /// The latest succeeded scan is chosen as SCOPES chooses it, so the
 /// assessment and the findings speak of the same scan.
-async fn assessed(
+pub(crate) async fn assessed(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
@@ -669,39 +677,45 @@ async fn assessed(
 }
 
 /// The findings of each asset's latest succeeded scan, most severe first, one
-/// row past the cap: the rows are chosen by their keys alone, then read whole,
-/// and each asset's history is counted once for all of them.
-// shortcut: every read counts the workspace's whole scan history (half a
-// second at 600,000 findings); past a few million, keep the count per finding.
+/// row past the cap: the rows are chosen by their keys alone, then read whole.
+///
+/// When each was first seen, and in how many scans, is counted in one reading
+/// of the history, and the group itself says whether the latest scan has it.
+/// Looked for one by one, or joined to what was counted, how many findings
+/// there are would multiply with how many scans there were.
+// shortcut: that is every finding of every scan of these assets, however long
+// ago; past some two million of them, keep it beside the finding at publication.
 async fn tracked(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
 ) -> Result<Vec<Tracked>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{scopes}, listed AS MATERIALIZED (
-            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, l.secret_scheme, r.full_name,
+        "{scopes}, seen AS MATERIALIZED (
+            SELECT s.asset_id, h.finding_id, min(s.finished_at) AS first, count(*) AS scans
+              FROM nv_code_scans s JOIN nv_code_scan_findings h ON h.scan_id = s.scan_id LEFT JOIN newest n ON n.scan_id = s.scan_id
+             WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
+             GROUP BY s.asset_id, h.finding_id
+            HAVING bool_or(n.scan_id IS NOT NULL)
+         ), listed AS MATERIALIZED (
+            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, l.secret_scheme, r.full_name, seen.first, seen.scans,
                    row_number() OVER (ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
                                                f.path NULLS LAST, f.line NULLS LAST, f.finding_id) AS place
-              FROM latest l
-              JOIN nv_code_scan_findings f ON f.scan_id = l.scan_id
+              FROM seen
+              JOIN latest l ON l.asset_id = seen.asset_id
+              JOIN nv_code_scan_findings f ON f.scan_id = l.scan_id AND f.finding_id = seen.finding_id
               JOIN nv_asset_repositories r ON r.asset_id = l.asset_id AND r.workspace_id = $1::uuid
              ORDER BY place
              LIMIT {over}
-         ), seen AS (
-            SELECT s.asset_id, h.finding_id, min(s.finished_at) AS first, count(*) AS scans
-              FROM nv_code_scans s JOIN nv_code_scan_findings h ON h.scan_id = s.scan_id
-             WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
-             GROUP BY s.asset_id, h.finding_id
          )
          SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
                 f.evidence::text AS evidence, {ADVISORY_COLUMNS}, f.engine_version, f.ruleset, g.asset_id::text AS asset_id, g.full_name,
                 g.scan_id::text AS scan_id, g.commit_sha,
-                to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
+                to_char(g.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, g.scans AS occurrences,
                 CASE WHEN p.scan_id IS NULL THEN 'first_scan'
                      WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
                      WHEN f.rule_id = 'SCR-001' AND p.secret_scheme IS DISTINCT FROM g.secret_scheme THEN 'first_reported'
-                     WHEN seen.scans > 1 THEN 'returned'
+                     WHEN g.scans > 1 THEN 'returned'
                      WHEN p.complete AND p.ruleset_digest = g.ruleset_digest AND {looked}
                           AND (f.rule_id <> 'SCR-001' OR p.secret_scheme IS NOT DISTINCT FROM g.secret_scheme) THEN 'new'
                      ELSE 'first_reported' END AS trend,
@@ -711,7 +725,6 @@ async fn tracked(
                 COALESCE(d.expires_at <= now(), false) AS lapsed
            FROM listed g
            JOIN nv_code_scan_findings f ON f.scan_id = g.scan_id AND f.finding_id = g.finding_id
-           JOIN seen ON seen.asset_id = g.asset_id AND seen.finding_id = g.finding_id
            LEFT JOIN previous p ON p.asset_id = g.asset_id
            LEFT JOIN decided d ON d.asset_id = g.asset_id AND d.finding_id = g.finding_id
           ORDER BY g.place",
@@ -732,6 +745,10 @@ async fn tracked(
 /// latest does not, most severe first, one row past the cap: the last scan
 /// that held each, the first, and the first since then that read the whole
 /// commit under the same rules without it.
+///
+/// The first is counted in one reading of the history. `COALESCE` keeps the
+/// question whether a finding is listed a look into a table in memory: as a
+/// join the planner would search the history for each of them.
 async fn gone(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -763,6 +780,18 @@ async fn gone(
               JOIN nv_asset_repositories r ON r.asset_id = g.asset_id AND r.workspace_id = $1::uuid
              ORDER BY rank, r.full_name, f.path NULLS LAST, f.finding_id
              LIMIT {over}
+         ), seen AS MATERIALIZED (
+            SELECT s.asset_id, h.finding_id, min(s.finished_at) AS first
+              FROM nv_code_scans s JOIN nv_code_scan_findings h ON h.scan_id = s.scan_id
+             WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
+               AND COALESCE((s.asset_id, h.finding_id) IN (SELECT g.asset_id, g.finding_id FROM listed g), false)
+             GROUP BY s.asset_id, h.finding_id
+         ), ended AS MATERIALIZED (
+            SELECT g.asset_id, g.finding_id, min(n.finished_at) AS at
+              FROM recent n JOIN listed g ON g.asset_id = n.asset_id
+             WHERE n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest AND {looked}
+               AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
+             GROUP BY g.asset_id, g.finding_id
          )
          SELECT g.finding_id, g.rule_id, g.severity, g.title, g.path, g.asset_id::text AS asset_id, g.full_name,
                 CASE WHEN ended.at IS NOT NULL THEN 'no_longer_found'
@@ -771,19 +800,8 @@ async fn gone(
                 to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen,
                 to_char(g.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen,
                 to_char(ended.at AT TIME ZONE 'UTC', {TIME}) AS not_found_at
-           FROM listed g
-          CROSS JOIN LATERAL (
-            SELECT min(s2.finished_at) AS first
-              FROM nv_code_scans s2
-              JOIN nv_code_scan_findings f2 ON f2.scan_id = s2.scan_id AND f2.finding_id = g.finding_id
-             WHERE s2.workspace_id = $1::uuid AND s2.asset_id = g.asset_id AND s2.state = 'succeeded'
-          ) seen
-          CROSS JOIN LATERAL (
-            SELECT min(n.finished_at) AS at
-              FROM recent n
-             WHERE n.asset_id = g.asset_id AND n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest AND {looked}
-               AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
-          ) ended
+           FROM listed g JOIN seen ON seen.asset_id = g.asset_id AND seen.finding_id = g.finding_id
+           LEFT JOIN ended ON ended.asset_id = g.asset_id AND ended.finding_id = g.finding_id
           ORDER BY g.rank, g.full_name, g.path NULLS LAST, g.finding_id",
         scopes = scopes(),
         over = MAX_RESOLVED.saturating_add(1),

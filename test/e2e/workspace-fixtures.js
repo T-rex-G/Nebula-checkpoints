@@ -11,8 +11,10 @@
  * installation here is a real one.
  */
 
+const { postureOf } = require('./posture-fixture.js');
+
 const OWNER = 'octo-owner';
-const CONNECTION = '0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
+const CONNECTION ='0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
 const id = n => `5a1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
 const scan = n => `9c1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
 const COMMIT = {
@@ -581,6 +583,17 @@ function qualification(observedAt, node, version = 1) {
   };
 }
 
+/* What the first page is told, counted from what the other pages are (posture-fixture.js); a repository that is not this workspace's is refused, as the plane refuses it. */
+const KNOWNS = Object.fromEntries(Object.entries(DEPENDENCIES).map(([assetId, one]) => [assetId, one.known]));
+function posture(where, empty) {
+  const [assetId, days] = [where.searchParams.get('assetId'), Number(where.searchParams.get('days') ?? 30)];
+  if (assetId && (empty || !REPOSITORIES.some(one => one.assetId === assetId))) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  const told = empty ? { standing: EMPTY_STANDING, order: [] } : {
+    standing: STANDING, order: REPOSITORIES.map(one => one.assetId), scans: Object.values(SCANS).flat(), knowns: KNOWNS, assurance: assuranceStore()('/api/code-security/v1/assurance').body.assets
+  };
+  return { status: 200, body: postureOf(told, { days, assetId }) };
+}
+
 /*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
@@ -590,6 +603,7 @@ function answer(url, { empty = false } = {}) {
   const ok = body => ({ status: 200, body });
   if (where.pathname === '/api/assets/v1/overview') return ok(empty ? EMPTY_OVERVIEW : OVERVIEW);
   if (where.pathname === '/api/code-security/v1/findings') return ok(empty ? EMPTY_STANDING : STANDING);
+  if (where.pathname === '/api/code-security/v1/posture') return posture(where, empty);
   if (where.pathname === '/api/assets/v1/activity') return ok(empty ? { events: [], truncated: false } : ACTIVITY);
   if (where.pathname === '/api/code-security/v1/scans') return ok({ scans: empty ? [] : SCANS[where.searchParams.get('assetId') ?? ''] ?? [] });
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);

@@ -112,4 +112,22 @@ const over = n => endedCount(read({ ended: Array.from({ length: n }, (_, i) => (
 assert.deepEqual([over(3), over(100)], ['3', 'the latest 100'], 'the service tells of no more than a hundred');
 assert.deepEqual([advisorySeverity(one).label, advisorySeverity({ ...one, severity: null }).label], ['High', 'No severity given']);
 
+/* ---- Each advisory once, by the severity it was given (NX-8, ADR-128) ---- */
+{
+  const { RATINGS, byAdvisory, ratingOf, ratings } = require('../apps/web/src/features/code-security/known-model.ts');
+  const rows = [
+    { advisoryId: 'A', severity: 'critical', version: '1.0.0' }, { advisoryId: 'B', severity: 'low', version: '1.0.0' },
+    { advisoryId: 'A', severity: 'critical', version: '2.0.0' }, { advisoryId: 'C', severity: null, version: '1.0.0' }
+  ].map((more, n) => ({ ...one, judgementId: `row-${n}`, ...more }));
+  const groups = byAdvisory(rows);
+  assert.deepEqual(groups.map(({ advisoryId, matches }) => [advisoryId, matches.map(({ version }) => version)]), [['A', ['1.0.0', '2.0.0']], ['B', ['1.0.0']], ['C', ['1.0.0']]], 'in the order listed');
+  assert.deepEqual(groups.map(ratingOf), ['critical', 'low', 'unrated']);
+  const counted = ratings(groups);
+  assert.deepEqual(counted.map(({ key, count }) => [key, count]), [['critical', 1], ['high', 0], ['moderate', 0], ['low', 1], ['unrated', 1]], 'each advisory once, however many versions it names');
+  assert.deepEqual(counted.map(({ key }) => key), RATINGS, 'and one that none has keeps its place');
+  assert.equal(new Set(counted.map(({ look }) => look.glyph + look.tone)).size, RATINGS.length, 'no two look alike');
+  assert.equal(counted.reduce((sum, { count }) => sum + count, 0), groups.length);
+  assert.deepEqual(byAdvisory([]), []);
+}
+
 console.log('known advisories model tests passed');

@@ -176,10 +176,12 @@ export const readTaken = (body: unknown): { readonly again: boolean } | null => 
 
 interface Verdict { readonly label: string; readonly look: Look }
 const look = (tone: Look['tone'], glyph: Look['glyph']): Look => Object.freeze({ tone, glyph });
+/* What is not known is in ink: it is no warning, and the tone of one would say how grave it is. */
+const NOT_KNOWN = look('neutral', 'dash');
 const STANDS: Readonly<Record<Outcome, Verdict>> = Object.freeze({
   pass: { label: 'Holds', look: look('good', 'check') },
   fail: { label: 'Failed', look: look('critical', 'cross') },
-  unknown: { label: 'Could not say', look: look('warning', 'dash') }
+  unknown: { label: 'Could not say', look: NOT_KNOWN }
 });
 /* The same where a record says so: nothing it rests on is known to have changed, and nobody here checked it. */
 const STATED: Readonly<Record<Outcome, Verdict>> = Object.freeze({
@@ -190,7 +192,7 @@ const STATED: Readonly<Record<Outcome, Verdict>> = Object.freeze({
 const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.freeze({
   stale: { label: 'To check again', look: look('serious', 'alert') },
   requalifying: { label: 'Being checked again', look: look('pending', 'ring') },
-  unknown: { label: 'Not known', look: look('warning', 'dash') },
+  unknown: { label: 'Not known', look: NOT_KNOWN },
   replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
 });
 const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
@@ -347,10 +349,10 @@ export function tallyVerdict({ claims, asked, uncompared, truncated }: Pick<Assu
   if (failed) return { label: `${failed} failed${whoseWord(failedStated, failed)}`, look: look('critical', 'cross') };
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
-  if (unknown) return { label: `${unknown} not known`, look: look('warning', 'dash') };
+  if (unknown) return { label: `${unknown} not known`, look: NOT_KNOWN };
   const whose = whoseWord(stated, held);
   const cut = isCut({ claims, truncated });
-  if (cut || uncompared) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: look('warning', 'dash') };
+  if (cut || uncompared) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: NOT_KNOWN };
   return { label: `${held === 1 ? 'It holds' : `All ${held} hold`}${whose}`, look: stated ? look('neutral', 'dot') : look('good', 'check') };
 }
 
@@ -378,6 +380,45 @@ const rankOf = (claim: Claim): number => {
 };
 export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
   claims.filter(one => one.state !== 'replaced').sort((a, b) => rankOf(a) - rankOf(b) || a.title.localeCompare(b.title));
+
+/* What may be said of a result now, as the page is narrowed by it; one that a newer check took the place of is of none of them. */
+export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'holds'] as const);
+export type Standing = (typeof STANDINGS)[number];
+export function standingOf(claim: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null {
+  if (claim.state === 'replaced') return null;
+  if (claim.state === 'stale' || claim.state === 'requalifying') return 'again';
+  if (claim.state === 'current' && claim.outcome === 'fail') return 'failed';
+  if (!holds(claim)) return 'unknown';
+  return claim.record ? 'stated' : 'holds';
+}
+/* What a record alone says to hold is apart from what this service checked, and never with its mark. */
+const STANDING_VIEW: Readonly<Record<Standing, Verdict>> = Object.freeze({
+  again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Hold as stated', look: STATED.pass.look }, holds: { label: 'Hold', look: STANDS.pass.look }
+});
+const claimsOf = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly Claim[] => repositories.flatMap(one => one.claims);
+export const standings = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly (Verdict & { readonly key: Standing; readonly count: number; readonly isUnsure: boolean })[] =>
+  STANDINGS.map(key => ({ key, ...STANDING_VIEW[key], isUnsure: key === 'unknown', count: claimsOf(repositories).filter(one => standingOf(one) === key).length }));
+
+/* All of them in a sentence, with whose word it is where that is a record's alone. */
+export function standingText(repositories: readonly Pick<AssuredRepository, 'claims'>[]): string {
+  const { holds: held, stated, all } = tally(claimsOf(repositories));
+  if (!all) return 'No check has a result yet, so nothing can be relied on or not.';
+  const whose = stated ? `, ${stated === held ? 'by a record\'s word alone' : `${stated} of them by a record's word alone`}` : '';
+  if (all === 1) return `The only earlier result ${held ? 'still stands' : 'does not stand now'}${whose}.`;
+  return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}.`;
+}
+
+/* The repositories in the order they are read in: the one that asks for something first, then by name. */
+export const byUrgency = <T extends Pick<AssuredRepository, 'claims' | 'fullName'>>(repositories: readonly T[]): readonly T[] => {
+  const rank = ({ claims }: T): number => Math.min(URGENCY.length + 1, ...claims.filter(one => one.state !== 'replaced').map(rankOf));
+  return [...repositories].sort((a, b) => rank(a) - rank(b) || a.fullName.localeCompare(b.fullName));
+};
+
+/* What the page's address narrows it to; anything else in it is no narrowing. */
+export const standingNamed = (search: string): Standing | null => {
+  const named = new URLSearchParams(search).get('state');
+  return oneOf(STANDINGS, named) ? named : null;
+};
 
 /* The parts of a build, one line each, with what is known of it in each of the four layers: a layer no record names is null. */
 export interface PartRow { readonly kind: string; readonly name: string; readonly watched: boolean; readonly layers: Readonly<Record<Layer, Part | null>> }

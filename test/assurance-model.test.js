@@ -184,7 +184,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   /* Nor where the packages of its latest scan are still to be compared with the feed, whether or not a result of its own says so. */
   const waits = { uncompared: true };
   const { label: uncompared, look: unsaid } = verdictOf([scanned, packages], waits);
-  assert.deepEqual([uncompared, unsaid.tone], ['2 hold, packages not compared yet', 'warning']);
+  assert.deepEqual([uncompared, unsaid.tone], ['2 hold, packages not compared yet', 'neutral'], 'what is not known has no severity, and wears the tone of none');
   assert.equal(verdictOf([scanned], waits).label, '1 holds, packages not compared yet');
   assert.equal(verdictOf([scanned, claim()], waits).label, '2 hold, 1 as stated, packages not compared yet');
   assert.deepEqual([verdictOf([scanned, stale], waits).label, verdictOf([scanned, waiting], waits).label, verdictOf([], waits).label], ['1 to check again', 'Being asked about', 'Nothing checked']);
@@ -245,6 +245,34 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.match(model.readFile('{').problem, /not JSON/);
   for (const text of ['[]', '"x"', 'null']) assert.match(model.readFile(text).problem, /no qualification record/);
   assert.match(model.readFile(JSON.stringify({ x: 'é'.repeat(16_400) })).problem, /longer than 32 KiB/, 'counted in bytes');
+}
+
+/* All of a workspace's results at once (NX-8, ADR-128): each counted once, a record's word apart from this service's, and what asks for something first. */
+{
+  const { STANDINGS, byUrgency, standingNamed, standingOf, standingText, standings } = model;
+  const [stale, waiting, failed, unasked, unsure, stated, held, replaced] = read(
+    claim({ claimId: 'a', state: 'stale', because: [AFFECTED] }), claim({ claimId: 'b', state: 'requalifying', because: [AFFECTED] }), claim({ claimId: 'c', outcome: 'fail' }),
+    claim({ claimId: 'd', state: null, since: null }), claim({ claimId: 'e', state: 'unknown', because: [reason('source_missing')] }), claim({ claimId: 'f' }),
+    claim({ claimId: 'g', ...SCANNED }), claim({ claimId: 'h', state: 'replaced', replacedBy: 'a' })
+  );
+  assert.deepEqual([stale, waiting, failed, unasked, unsure, stated, held, replaced].map(standingOf), ['again', 'again', 'failed', 'unknown', 'unknown', 'stated', 'holds', null]);
+  const all = [{ claims: [stale, waiting, held] }, { claims: [failed, unasked, unsure, stated, replaced] }];
+  assert.deepEqual(standings(all).map(({ key, count }) => [key, count]), [['again', 2], ['failed', 1], ['unknown', 2], ['stated', 1], ['holds', 1]]);
+  assert.deepEqual(standings([]).map(({ count }) => count), STANDINGS.map(() => 0), 'and a state that none is in keeps its place');
+  const looks = Object.fromEntries(standings(all).map(({ key, look: { tone, glyph } }) => [key, `${tone} ${glyph}`]));
+  assert.equal(new Set(Object.values(looks)).size, STANDINGS.length, 'no two look alike');
+  assert.deepEqual([looks.holds, looks.stated], ['good check', 'neutral dot'], 'what a record says never wears the mark of what was checked here');
+  assert.deepEqual(standings(all).filter(({ isUnsure }) => isUnsure).map(({ key }) => key), ['unknown']);
+  assert.equal(standingText(all), '2 of 7 earlier results still stand, 1 of them by a record\'s word alone.');
+  assert.equal(standingText([{ claims: [stated] }]), 'The only earlier result still stands, by a record\'s word alone.');
+  assert.equal(standingText([{ claims: [held, stale] }]), '1 of 2 earlier results still stands.');
+  assert.equal(standingText([{ claims: [failed, stale] }]), 'None of 2 earlier results still stands.');
+  assert.equal(standingText([{ claims: [stale, replaced] }]), 'The only earlier result does not stand now.', 'one that was replaced is not counted');
+  assert.equal(standingText([{ claims: [replaced] }]), standingText([]), 'nor is there anything to rely on where all were');
+  const named = (fullName, claims) => ({ fullName, claims });
+  assert.deepEqual(byUrgency([named('z/none', []), named('b/holds', [held]), named('a/holds', [held]), named('y/fails', [held, failed]), named('x/again', [held, stale])]).map(({ fullName }) => fullName),
+    ['x/again', 'y/fails', 'a/holds', 'b/holds', 'z/none']);
+  assert.deepEqual(['?state=again', '?repo=x&state=stated', '?state=toString', '?state=AGAIN', ''].map(standingNamed), ['again', 'stated', null, null, null]);
 }
 
 console.log('assurance model tests passed');

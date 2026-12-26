@@ -65,6 +65,11 @@ const PATIENT: Duration = Duration::from_secs(2);
 /// answers. So of one workspace no more than these are let wait or read, and
 /// one more is told at once to come again.
 const IN_LINE: usize = 4;
+/// And of all of them together no more than half of the plane's places: what
+/// changed for many at once is asked about by many at once, and the scan
+/// workers, GitHub's deliveries and the activity are answered meanwhile.
+const ALL_IN_LINE: usize = 8;
+static LINE: Semaphore = Semaphore::const_new(ALL_IN_LINE);
 
 /// The way of a workspace to its answers.
 struct Lane {
@@ -89,14 +94,14 @@ fn lane(workspace: &str) -> Option<&'static Lane> {
 }
 
 /// A place in the lane of a workspace, and then one among the answers that are
-/// read; none where its line is full, or nobody made way in time.
-async fn place_for(workspace: &str) -> Option<[SemaphorePermit<'static>; 3]> {
+/// read; none where its line or that of all is full, or nobody made way in time.
+pub(crate) async fn place_for(workspace: &str) -> Option<[SemaphorePermit<'static>; 4]> {
     let lane = lane(workspace)?;
-    let waits = lane.line.try_acquire().ok()?;
+    let (waits, all) = (lane.line.try_acquire().ok()?, LINE.try_acquire().ok()?);
     let turn =
         async { Ok::<_, AcquireError>([lane.reads.acquire().await?, READS.acquire().await?]) };
     let [own, read] = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
-    Some([waits, own, read])
+    Some([waits, all, own, read])
 }
 
 /// The repositories that could not be asked about: when last, and how often in a row.
@@ -366,6 +371,7 @@ mod tests {
 
     /// One workspace that asks many times at once has one read, a few that wait,
     /// and for the rest an answer at once; another has its own way meanwhile.
+    /// Many that ask at once have half of the plane's places, and no more.
     #[tokio::test]
     async fn a_workspace_that_asks_often_waits_for_itself() -> Result<(), &'static str> {
         let own = place_for("one").await.ok_or("a place")?;
@@ -390,6 +396,34 @@ mod tests {
             assert!(one.await.map_err(|_| "it ended")?, "each had its turn");
         }
         assert!(place_for("one").await.is_some());
+
+        let mut many: Vec<String> = Vec::new();
+        for name in (0..500).map(|n| n.to_string()) {
+            let taken = many.iter().any(|one| {
+                lane(one)
+                    .zip(lane(&name))
+                    .is_some_and(|(a, b)| std::ptr::eq(a, b))
+            });
+            if !taken {
+                many.push(name);
+            }
+        }
+        let (some, rest) = many.split_at_checked(ALL_IN_LINE).ok_or("lanes")?;
+        let asked: Vec<_> = some
+            .iter()
+            .cloned()
+            .map(|name| tokio::spawn(async move { place_for(&name).await }))
+            .collect();
+        tokio::task::yield_now().await;
+        let begun = Instant::now();
+        assert!(place_for(rest.first().ok_or("one more")?).await.is_none());
+        assert!(begun.elapsed() < PATIENT / 2, "told at once");
+        let mut answered = 0;
+        for one in asked {
+            answered += usize::from(one.await.map_err(|_| "it ended")?.is_some());
+        }
+        assert_eq!(answered, ALL_IN_LINE, "each had its turn");
+        assert!(place_for(rest.first().ok_or("one more")?).await.is_some());
         Ok(())
     }
 }

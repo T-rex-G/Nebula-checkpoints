@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::advisory::{Advisory, Answer, Stated, Unsure};
-use super::{declared, exact, floor, is_manifest, name_key, version_key};
+use super::{declared, exact, floor, format, name_key, version_key};
 
 /// A record of one package, with these ranges and listed versions.
 fn advisory(ecosystem: &str, name: &str, ranges: &Value, versions: &Value) -> Option<Advisory> {
@@ -507,7 +507,25 @@ fn a_file_is_read_by_its_base_name_alone() {
         "Directory.Packages.props",
         "gems.locked",
     ] {
-        assert!(is_manifest(path), "{path}");
+        assert!(format(path).is_some(), "{path}");
+    }
+    // One format for every name that a project gives a file of it as it likes; the others go by their own.
+    for (paths, one) in [
+        (["src/a.csproj", "b.fsproj", "c/d.vbproj"], "*proj"),
+        (
+            [
+                "requirements.txt",
+                "a/requirements-dev.txt",
+                "Requirements_ci.txt",
+            ],
+            "requirements",
+        ),
+        (
+            ["package.json", "a/package.json", "a/b/package.json"],
+            "package.json",
+        ),
+    ] {
+        assert_eq!(paths.map(format), [Some(one); 3], "{paths:?}");
     }
     for path in [
         "a.js",
@@ -518,7 +536,7 @@ fn a_file_is_read_by_its_base_name_alone() {
         "Cargo.lock.orig",
         "",
     ] {
-        assert!(!is_manifest(path), "{path}");
+        assert_eq!(format(path), None, "{path}");
         assert_eq!(declared(path, "lodash==4.17.20"), None, "{path}");
     }
 }

@@ -120,10 +120,28 @@ pub fn declared(path: &str, text: &str) -> Option<Declared> {
     Some(found)
 }
 
-/// Whether the file at `path` is a manifest or a lockfile, by its base name.
+/// What the file at `path` is read as, by its base name: that name, or one for
+/// all of a kind that a project names as it likes ("app.csproj" and
+/// "lib.fsproj", "requirements-dev.txt"). One text states the same under every
+/// name of a format. `None` for a file that is no manifest or lockfile.
 #[must_use]
-pub fn is_manifest(path: &str) -> bool {
-    reader(path).is_some()
+pub fn format(path: &str) -> Option<&str> {
+    reader(path)?;
+    let base = path.rsplit('/').next().unwrap_or(path);
+    Some(if is_project(base) {
+        "*proj"
+    } else if python::is_requirements(base) {
+        "requirements"
+    } else {
+        base
+    })
+}
+
+/// Whether a file is one of `MSBuild`'s, by the end of its name.
+fn is_project(base: &str) -> bool {
+    [".csproj", ".fsproj", ".vbproj"]
+        .iter()
+        .any(|end| base.ends_with(end))
 }
 
 type Reader = fn(&str, &mut Declared) -> Option<()>;
@@ -152,12 +170,7 @@ fn reader(path: &str) -> Option<Reader> {
         "packages.config" => others::packages_config,
         "packages.lock.json" => others::nuget_lock,
         "Directory.Packages.props" => others::msbuild,
-        _ if [".csproj", ".fsproj", ".vbproj"]
-            .iter()
-            .any(|end| base.ends_with(end)) =>
-        {
-            others::msbuild
-        }
+        _ if is_project(base) => others::msbuild,
         _ if python::is_requirements(base) => python::requirements,
         _ => return None,
     })

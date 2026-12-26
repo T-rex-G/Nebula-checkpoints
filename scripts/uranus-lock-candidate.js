@@ -86,7 +86,7 @@ async function readProject({ readDependencies }, scan, { files, format, truth, d
   };
 }
 const projectOf = ({ id }) => id.split('/')[0];
-async function judgeHeldOut(roots, projects = readJson(HELD_OUT).projects) {
+async function judgeHeldOut(roots, projects = readJson(HELD_OUT).projects, { sets = SETS, decides = DECIDES } = {}) {
   const sides = Object.entries(roots).map(([side, root]) => ({ side, engine: engineAt(root), scan: scanOf(root) }));
   const rows = [];
   for (const one of projects) {
@@ -105,7 +105,7 @@ async function judgeHeldOut(roots, projects = readJson(HELD_OUT).projects) {
       projects: new Set(some.map(projectOf)).size, files: some.length, saidWhole: some.filter(row => row[side].whole).length
     };
   };
-  const formats = FORMATS.flatMap(format => SETS.map(set => ({ format, set, decides: set === DECIDES, some: rows.filter(row => row.format === format && row.set === set) })))
+  const formats = FORMATS.flatMap(format => sets.map(set => ({ format, set, decides: set === decides, some: rows.filter(row => row.format === format && row.set === set) })))
     .filter(({ some }) => some.length).map(({ some, ...of }) => ({ ...of, ...Object.fromEntries(sides.map(({ side }) => [side, total(some, side)])) }));
   /* Only what is not right is written down one by one. */
   const differs = rows.filter(({ candidate: { missed, wrong, calledDevelopment, whole } }) => missed.length || wrong.length || calledDevelopment?.length || !whole)
@@ -332,4 +332,4 @@ async function main([command, checkout, flag, ...extra]) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { candidateOf, judgeHeldOut, judgeBroken, othersOf, failuresOf, holds, FORMATS, PATCH, RECORD, RESULTS, HELD_OUT, BROKEN };
+module.exports = { candidateOf, judgeHeldOut, judgeBroken, costOf, othersOf, failuresOf, holds, FORMATS, PATCH, RECORD, RESULTS, HELD_OUT, BROKEN };

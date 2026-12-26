@@ -1,0 +1,3200 @@
+{
+  "engines": {
+    "pinned": {
+      "commit": "7ef8b9a6ce77fb0b20a741266f386582d3904f16",
+      "version": "3.0.0",
+      "ruleset": "fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4"
+    },
+    "candidate": {
+      "version": "3.2.0",
+      "ruleset": "221e83c47b431eb8dc6d46ddea4145e5b03f626be1dd61e08faeebfb86fba15e",
+      "patchSha256": "e79f6de26cbbe36bec4dfe32684d84477bd59761c58a960bddbfcfeed6d4d18c"
+    }
+  },
+  "node": "v26.15.1",
+  "programs": [
+    {
+      "set": 1,
+      "decides": false,
+      "pinned": {
+        "all": {
+          "weak": 64,
+          "found": 22,
+          "missed": 42,
+          "right": 64,
+          "reported": 15,
+          "confirmedRight": 6,
+          "confirmedWeak": 15,
+          "recall": 0.3438,
+          "precision": 0.5946,
+          "evidence": 1
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 6,
+            "missed": 4,
+            "right": 10,
+            "reported": 4,
+            "confirmedRight": 1,
+            "confirmedWeak": 3,
+            "recall": 0.6,
+            "precision": 0.6,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 2,
+            "missed": 7,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 1,
+            "confirmedWeak": 2,
+            "recall": 0.2222,
+            "precision": 0.6667,
+            "evidence": 1
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 1,
+            "missed": 8,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 1,
+            "recall": 0.1111,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 4,
+            "missed": 5,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 0,
+            "confirmedWeak": 3,
+            "recall": 0.4444,
+            "precision": 0.6667,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 4,
+            "missed": 5,
+            "right": 9,
+            "reported": 4,
+            "confirmedRight": 1,
+            "confirmedWeak": 1,
+            "recall": 0.4444,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 5,
+            "missed": 4,
+            "right": 9,
+            "reported": 3,
+            "confirmedRight": 3,
+            "confirmedWeak": 5,
+            "recall": 0.5556,
+            "precision": 0.625,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 0,
+            "missed": 9,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0,
+            "precision": null,
+            "evidence": null
+          }
+        },
+        "cost": {
+          "p50Ms": 6,
+          "p95Ms": 14,
+          "maxMs": 165,
+          "peakMib": 295
+        }
+      },
+      "candidate": {
+        "all": {
+          "weak": 64,
+          "found": 61,
+          "missed": 3,
+          "right": 64,
+          "reported": 3,
+          "confirmedRight": 0,
+          "confirmedWeak": 38,
+          "recall": 0.9531,
+          "precision": 0.9531,
+          "evidence": 1
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 10,
+            "missed": 0,
+            "right": 10,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 1,
+            "precision": 0.9091,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 7,
+            "missed": 2,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 0.7778,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 8,
+            "missed": 1,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0.8889,
+            "precision": 0.8,
+            "evidence": 1
+          }
+        },
+        "cost": {
+          "p50Ms": 10,
+          "p95Ms": 21,
+          "maxMs": 205,
+          "peakMib": 298
+        }
+      },
+      "lost": [],
+      "gained": 39,
+      "wrong": [
+        {
+          "id": "departures-cobalt",
+          "weak": true
+        },
+        {
+          "id": "survey-confirm-lantern",
+          "weak": true
+        },
+        {
+          "id": "manual-viewer-b",
+          "weak": false
+        },
+        {
+          "id": "order-search-b",
+          "weak": false
+        },
+        {
+          "id": "member-directory-b",
+          "weak": true
+        },
+        {
+          "id": "cart-release-b",
+          "weak": false
+        }
+      ],
+      "gate": {
+        "found": 32,
+        "precision": 0.5946,
+        "reported": 15,
+        "confirmedRight": 6,
+        "lost": 0,
+        "evidence": 0.9,
+        "p95Ms": 28,
+        "peakMib": 443
+      },
+      "misses": []
+    },
+    {
+      "set": 2,
+      "decides": false,
+      "pinned": {
+        "all": {
+          "weak": 64,
+          "found": 25,
+          "missed": 39,
+          "right": 64,
+          "reported": 21,
+          "confirmedRight": 9,
+          "confirmedWeak": 16,
+          "recall": 0.3906,
+          "precision": 0.5435,
+          "evidence": 0.92
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 5,
+            "missed": 5,
+            "right": 10,
+            "reported": 5,
+            "confirmedRight": 2,
+            "confirmedWeak": 4,
+            "recall": 0.5,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 4,
+            "missed": 5,
+            "right": 9,
+            "reported": 4,
+            "confirmedRight": 1,
+            "confirmedWeak": 2,
+            "recall": 0.4444,
+            "precision": 0.5,
+            "evidence": 0.5
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 3,
+            "missed": 6,
+            "right": 9,
+            "reported": 3,
+            "confirmedRight": 1,
+            "confirmedWeak": 2,
+            "recall": 0.3333,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 5,
+            "missed": 4,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 0,
+            "confirmedWeak": 3,
+            "recall": 0.5556,
+            "precision": 0.7143,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 5,
+            "missed": 4,
+            "right": 9,
+            "reported": 5,
+            "confirmedRight": 3,
+            "confirmedWeak": 3,
+            "recall": 0.5556,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 3,
+            "missed": 6,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 2,
+            "confirmedWeak": 2,
+            "recall": 0.3333,
+            "precision": 0.6,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 0,
+            "missed": 9,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0,
+            "precision": null,
+            "evidence": null
+          }
+        },
+        "cost": {
+          "p50Ms": 5,
+          "p95Ms": 15,
+          "maxMs": 191,
+          "peakMib": 311
+        }
+      },
+      "candidate": {
+        "all": {
+          "weak": 64,
+          "found": 63,
+          "missed": 1,
+          "right": 64,
+          "reported": 12,
+          "confirmedRight": 3,
+          "confirmedWeak": 41,
+          "recall": 0.9844,
+          "precision": 0.84,
+          "evidence": 1
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 10,
+            "missed": 0,
+            "right": 10,
+            "reported": 4,
+            "confirmedRight": 2,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 0.7143,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 4,
+            "confirmedRight": 1,
+            "confirmedWeak": 8,
+            "recall": 1,
+            "precision": 0.6923,
+            "evidence": 1
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 8,
+            "missed": 1,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 0.8889,
+            "precision": 0.8889,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 6,
+            "recall": 1,
+            "precision": 1,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 3,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 1,
+            "precision": 0.75,
+            "evidence": 1
+          }
+        },
+        "cost": {
+          "p50Ms": 10,
+          "p95Ms": 19,
+          "maxMs": 238,
+          "peakMib": 322
+        }
+      },
+      "lost": [],
+      "gained": 38,
+      "wrong": [
+        {
+          "id": "trip-consent-form-violet",
+          "weak": false
+        },
+        {
+          "id": "swim-lane-release-teal",
+          "weak": false
+        },
+        {
+          "id": "aquarium-tank-list-kelp",
+          "weak": false
+        },
+        {
+          "id": "weather-station-b",
+          "weak": false
+        },
+        {
+          "id": "mountain-hut-a",
+          "weak": true
+        },
+        {
+          "id": "birdsong-archive-a",
+          "weak": false
+        },
+        {
+          "id": "gallery-sheet-desk",
+          "weak": false
+        },
+        {
+          "id": "rerun-player",
+          "weak": false
+        },
+        {
+          "id": "crew-photo-intake",
+          "weak": false
+        },
+        {
+          "id": "bed-watering-run",
+          "weak": false
+        },
+        {
+          "id": "buoy-log-search",
+          "weak": false
+        },
+        {
+          "id": "lift-heartbeat",
+          "weak": false
+        },
+        {
+          "id": "hive-journal-changes",
+          "weak": false
+        }
+      ],
+      "gate": {
+        "found": 35,
+        "precision": 0.5435,
+        "reported": 21,
+        "confirmedRight": 9,
+        "lost": 0,
+        "evidence": 0.9,
+        "p95Ms": 30,
+        "peakMib": 467
+      },
+      "misses": []
+    },
+    {
+      "set": 3,
+      "decides": true,
+      "pinned": {
+        "all": {
+          "weak": 64,
+          "found": 26,
+          "missed": 38,
+          "right": 64,
+          "reported": 19,
+          "confirmedRight": 6,
+          "confirmedWeak": 18,
+          "recall": 0.4063,
+          "precision": 0.5778,
+          "evidence": 1
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 7,
+            "missed": 3,
+            "right": 10,
+            "reported": 7,
+            "confirmedRight": 2,
+            "confirmedWeak": 5,
+            "recall": 0.7,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 1,
+            "missed": 8,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 1,
+            "recall": 0.1111,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 5,
+            "missed": 4,
+            "right": 9,
+            "reported": 5,
+            "confirmedRight": 2,
+            "confirmedWeak": 4,
+            "recall": 0.5556,
+            "precision": 0.5,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 5,
+            "missed": 4,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 1,
+            "confirmedWeak": 4,
+            "recall": 0.5556,
+            "precision": 0.8333,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 6,
+            "missed": 3,
+            "right": 9,
+            "reported": 4,
+            "confirmedRight": 1,
+            "confirmedWeak": 4,
+            "recall": 0.6667,
+            "precision": 0.6,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 2,
+            "missed": 7,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0.2222,
+            "precision": 0.6667,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 0,
+            "missed": 9,
+            "right": 9,
+            "reported": 0,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0,
+            "precision": null,
+            "evidence": null
+          }
+        },
+        "cost": {
+          "p50Ms": 6,
+          "p95Ms": 15,
+          "maxMs": 177,
+          "peakMib": 292
+        }
+      },
+      "candidate": {
+        "all": {
+          "weak": 64,
+          "found": 52,
+          "missed": 12,
+          "right": 64,
+          "reported": 17,
+          "confirmedRight": 5,
+          "confirmedWeak": 35,
+          "recall": 0.8125,
+          "precision": 0.7536,
+          "evidence": 1
+        },
+        "classes": {
+          "CWE-22": {
+            "weak": 10,
+            "found": 9,
+            "missed": 1,
+            "right": 10,
+            "reported": 4,
+            "confirmedRight": 2,
+            "confirmedWeak": 6,
+            "recall": 0.9,
+            "precision": 0.6923,
+            "evidence": 1
+          },
+          "CWE-78": {
+            "weak": 9,
+            "found": 7,
+            "missed": 2,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 1,
+            "confirmedWeak": 6,
+            "recall": 0.7778,
+            "precision": 0.7778,
+            "evidence": 1
+          },
+          "CWE-79": {
+            "weak": 9,
+            "found": 7,
+            "missed": 2,
+            "right": 9,
+            "reported": 3,
+            "confirmedRight": 1,
+            "confirmedWeak": 6,
+            "recall": 0.7778,
+            "precision": 0.7,
+            "evidence": 1
+          },
+          "CWE-89": {
+            "weak": 9,
+            "found": 9,
+            "missed": 0,
+            "right": 9,
+            "reported": 1,
+            "confirmedRight": 0,
+            "confirmedWeak": 7,
+            "recall": 1,
+            "precision": 0.9,
+            "evidence": 1
+          },
+          "CWE-601": {
+            "weak": 9,
+            "found": 8,
+            "missed": 1,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 1,
+            "confirmedWeak": 7,
+            "recall": 0.8889,
+            "precision": 0.8,
+            "evidence": 1
+          },
+          "CWE-918": {
+            "weak": 9,
+            "found": 6,
+            "missed": 3,
+            "right": 9,
+            "reported": 2,
+            "confirmedRight": 0,
+            "confirmedWeak": 3,
+            "recall": 0.6667,
+            "precision": 0.75,
+            "evidence": 1
+          },
+          "CWE-943": {
+            "weak": 9,
+            "found": 6,
+            "missed": 3,
+            "right": 9,
+            "reported": 3,
+            "confirmedRight": 0,
+            "confirmedWeak": 0,
+            "recall": 0.6667,
+            "precision": 0.6667,
+            "evidence": 1
+          }
+        },
+        "cost": {
+          "p50Ms": 10,
+          "p95Ms": 22,
+          "maxMs": 227,
+          "peakMib": 306
+        }
+      },
+      "lost": [],
+      "gained": 26,
+      "wrong": [
+        {
+          "id": "zoo-feeding-dawn",
+          "weak": true
+        },
+        {
+          "id": "choir-voices-ash",
+          "weak": false
+        },
+        {
+          "id": "bulky-waste-copper",
+          "weak": false
+        },
+        {
+          "id": "night-plan-rigel",
+          "weak": false
+        },
+        {
+          "id": "proof-viewer-gothic",
+          "weak": false
+        },
+        {
+          "id": "charger-status-volt",
+          "weak": false
+        },
+        {
+          "id": "allergen-cards-basil",
+          "weak": true
+        },
+        {
+          "id": "zoo-feeding-heron",
+          "weak": false
+        },
+        {
+          "id": "car-unlock-granite",
+          "weak": true
+        },
+        {
+          "id": "choir-seating-alder",
+          "weak": true
+        },
+        {
+          "id": "recycling-pickups-slate",
+          "weak": false
+        },
+        {
+          "id": "cinema-holds-satin",
+          "weak": false
+        },
+        {
+          "id": "language-courses-south",
+          "weak": false
+        },
+        {
+          "id": "printing-desk-cyan",
+          "weak": true
+        },
+        {
+          "id": "kitchen-fridge-log-31",
+          "weak": false
+        },
+        {
+          "id": "rail-bulletins-73",
+          "weak": true
+        },
+        {
+          "id": "observatory-frames-55",
+          "weak": false
+        },
+        {
+          "id": "print-house-proofs-23",
+          "weak": false
+        },
+        {
+          "id": "cinema-trailers-33",
+          "weak": true
+        },
+        {
+          "id": "zoo-snapshots-95",
+          "weak": false
+        },
+        {
+          "id": "city-closures-71",
+          "weak": false
+        },
+        {
+          "id": "car-share-trips-93",
+          "weak": true
+        },
+        {
+          "id": "library-cover-elm",
+          "weak": false
+        },
+        {
+          "id": "theatre-notice-velvet",
+          "weak": true
+        },
+        {
+          "id": "car-depot-sweep-amber",
+          "weak": true
+        },
+        {
+          "id": "meter-usage-volt",
+          "weak": true
+        },
+        {
+          "id": "zoo-language-heron",
+          "weak": false
+        },
+        {
+          "id": "recycling-pickup-paper",
+          "weak": true
+        },
+        {
+          "id": "choir-branch-alto",
+          "weak": false
+        }
+      ],
+      "gate": {
+        "found": 36,
+        "precision": 0.5778,
+        "reported": 19,
+        "confirmedRight": 6,
+        "lost": 0,
+        "evidence": 0.9,
+        "p95Ms": 30,
+        "peakMib": 438
+      },
+      "misses": []
+    }
+  ],
+  "heldOut": {
+    "formats": [
+      {
+        "format": "uv.lock",
+        "set": 5,
+        "decides": true,
+        "pinned": {
+          "truth": 643,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 166,
+          "named": 2,
+          "precisionOfAll": 0.012,
+          "development": {
+            "files": 16,
+            "truth": 209,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 643,
+          "found": 643,
+          "listed": 643,
+          "right": 643,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 4,
+          "named": 643,
+          "precisionOfAll": 0.9938,
+          "development": {
+            "files": 16,
+            "truth": 209,
+            "told": 39,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 16
+        }
+      },
+      {
+        "format": "pylock.toml",
+        "set": 5,
+        "decides": true,
+        "pinned": {
+          "truth": 1106,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 287,
+          "named": 3,
+          "precisionOfAll": 0.0105,
+          "development": null,
+          "projects": 16,
+          "files": 28,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 1106,
+          "found": 1106,
+          "listed": 1106,
+          "right": 1106,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 6,
+          "named": 1106,
+          "precisionOfAll": 0.9946,
+          "development": null,
+          "projects": 16,
+          "files": 28,
+          "saidWhole": 28
+        }
+      },
+      {
+        "format": "pdm.lock",
+        "set": 5,
+        "decides": true,
+        "pinned": {
+          "truth": 464,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 121,
+          "named": 1,
+          "precisionOfAll": 0.0083,
+          "development": {
+            "files": 12,
+            "truth": 164,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 12,
+          "files": 12,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 464,
+          "found": 464,
+          "listed": 464,
+          "right": 464,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 4,
+          "named": 464,
+          "precisionOfAll": 0.9915,
+          "development": {
+            "files": 12,
+            "truth": 164,
+            "told": 15,
+            "wrong": 0
+          },
+          "projects": 12,
+          "files": 12,
+          "saidWhole": 12
+        }
+      },
+      {
+        "format": "bun.lock",
+        "set": 5,
+        "decides": true,
+        "pinned": {
+          "truth": 777,
+          "found": 0,
+          "listed": 0,
+          "right": 0,
+          "recall": 0,
+          "precision": null,
+          "f1": 0,
+          "declaredOnly": 149,
+          "named": 56,
+          "precisionOfAll": 0.3758,
+          "development": {
+            "files": 16,
+            "truth": 353,
+            "told": 0,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 0
+        },
+        "candidate": {
+          "truth": 777,
+          "found": 777,
+          "listed": 777,
+          "right": 777,
+          "recall": 1,
+          "precision": 1,
+          "f1": 1,
+          "declaredOnly": 8,
+          "named": 777,
+          "precisionOfAll": 0.9898,
+          "development": {
+            "files": 16,
+            "truth": 353,
+            "told": 334,
+            "wrong": 0
+          },
+          "projects": 16,
+          "files": 16,
+          "saidWhole": 16
+        }
+      }
+    ],
+    "differs": []
+  },
+  "broken": [
+    {
+      "format": "uv.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a merge that kept both lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a heading that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a value without quotes",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key without a value",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a character that no file may have",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "two values on one line",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "the list of packages again as one table",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "words that are no TOML",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "comments and blank lines",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "strings in single quotes, keys in quotes",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a text of many lines that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "no package at all",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables below the last of a list",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a list of tables on one line",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a text that ends in a quote, and signs that are written out",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a version that lost its quotes and is a number",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a package without a version",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a table that is opened twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a sign that may not be written out",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key over many lines",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a month that there is not",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "whole",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an unfinished merge",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "cut off in a string",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "cut off in a list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a list that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a comma that is missing",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a comment that is not closed",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "words that are no JSON",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "line ends of Windows",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments, one that looks like a package",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a string that looks like a comment",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "one place twice",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that is no list",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package without a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an archive in a folder whose name begins with a digit",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "no package at all",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that the project needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that an extra needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one of two versions that the project needs is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a package that a group of the manifest asks for is not in it",
+      "refused": false,
+      "lacks": true,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs is not in it",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs is there for a third alone",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a package that another needs, below it",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an optional peer and an optional package that are not in it",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a word for a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a range for a version",
+      "refused": true,
+      "lacks": false,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "an archive beside the manifest, with the longer of its endings",
+      "refused": false,
+      "lacks": false,
+      "ok": true
+    }
+  ],
+  "cost": [
+    {
+      "format": "uv.lock",
+      "what": "as large as it may be",
+      "bytes": 524242,
+      "listed": 3436,
+      "ms": 86,
+      "moreMib": 39,
+      "analysisMs": 115,
+      "analysisWasMs": 35,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": -1,
+      "analysisMs": 7,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 1,
+      "analysisMs": 9,
+      "analysisWasMs": 23,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "tables in a list",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 25,
+      "moreMib": 38,
+      "analysisMs": 28,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "headings alone",
+      "bytes": 524280,
+      "listed": 0,
+      "ms": 44,
+      "moreMib": 43,
+      "analysisMs": 52,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a key of many parts",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 11,
+      "analysisWasMs": 27,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524280,
+      "listed": 0,
+      "ms": 30,
+      "moreMib": 36,
+      "analysisMs": 35,
+      "analysisWasMs": 17,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 6,
+      "moreMib": 3,
+      "analysisMs": 27,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 8,
+      "analysisWasMs": 13,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "comments alone",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 67,
+      "moreMib": 10,
+      "analysisMs": 31,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "signs written out",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 34,
+      "moreMib": 35,
+      "analysisMs": 39,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "a long name, and many extras of it",
+      "bytes": 169232,
+      "listed": 0,
+      "ms": 36,
+      "moreMib": 31,
+      "analysisMs": 99,
+      "analysisWasMs": 6,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one name in many versions",
+      "bytes": 524268,
+      "listed": 3726,
+      "ms": 83,
+      "moreMib": 40,
+      "analysisMs": 111,
+      "analysisWasMs": 36,
+      "ok": true
+    },
+    {
+      "format": "uv.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524283,
+      "listed": 3985,
+      "ms": 84,
+      "moreMib": 39,
+      "analysisMs": 109,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "as large as it may be",
+      "bytes": 524287,
+      "listed": 5030,
+      "ms": 87,
+      "moreMib": 39,
+      "analysisMs": 262,
+      "analysisWasMs": 35,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 1,
+      "analysisMs": 17,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 32,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "tables in a list",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 24,
+      "moreMib": 37,
+      "analysisMs": 46,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "headings alone",
+      "bytes": 524285,
+      "listed": 0,
+      "ms": 48,
+      "moreMib": 43,
+      "analysisMs": 100,
+      "analysisWasMs": 45,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a key of many parts",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 0,
+      "analysisMs": 37,
+      "analysisWasMs": 27,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524248,
+      "listed": 0,
+      "ms": 26,
+      "moreMib": 37,
+      "analysisMs": 53,
+      "analysisWasMs": 18,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 7,
+      "moreMib": 0,
+      "analysisMs": 22,
+      "analysisWasMs": 13,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": -1,
+      "analysisMs": 41,
+      "analysisWasMs": 25,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "comments alone",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 22,
+      "moreMib": 8,
+      "analysisMs": 71,
+      "analysisWasMs": 37,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "signs written out",
+      "bytes": 524284,
+      "listed": 0,
+      "ms": 34,
+      "moreMib": 32,
+      "analysisMs": 59,
+      "analysisWasMs": 14,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "a long name, and many extras of it",
+      "bytes": 169242,
+      "listed": 1,
+      "ms": 14,
+      "moreMib": 11,
+      "analysisMs": 21,
+      "analysisWasMs": 5,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "one name in many versions",
+      "bytes": 524231,
+      "listed": 5710,
+      "ms": 82,
+      "moreMib": 39,
+      "analysisMs": 151,
+      "analysisWasMs": 38,
+      "ok": true
+    },
+    {
+      "format": "pylock.toml",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524285,
+      "listed": 8634,
+      "ms": 279,
+      "moreMib": 42,
+      "analysisMs": 327,
+      "analysisWasMs": 36,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "as large as it may be",
+      "bytes": 524228,
+      "listed": 6423,
+      "ms": 81,
+      "moreMib": 43,
+      "analysisMs": 287,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 7,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables in tables",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 2,
+      "analysisMs": 9,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "tables in a list",
+      "bytes": 524286,
+      "listed": 0,
+      "ms": 20,
+      "moreMib": 38,
+      "analysisMs": 34,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "headings alone",
+      "bytes": 524279,
+      "listed": 0,
+      "ms": 57,
+      "moreMib": 45,
+      "analysisMs": 53,
+      "analysisWasMs": 29,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a key of many parts",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 1,
+      "analysisMs": 10,
+      "analysisWasMs": 26,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "keys of as many parts as they may have",
+      "bytes": 524279,
+      "listed": 0,
+      "ms": 25,
+      "moreMib": 37,
+      "analysisMs": 35,
+      "analysisWasMs": 14,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a string without an end",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 6,
+      "moreMib": 3,
+      "analysisMs": 10,
+      "analysisWasMs": 11,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "texts of many lines",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 2,
+      "moreMib": 3,
+      "analysisMs": 8,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "comments alone",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 25,
+      "moreMib": 10,
+      "analysisMs": 27,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "signs written out",
+      "bytes": 524286,
+      "listed": 0,
+      "ms": 32,
+      "moreMib": 34,
+      "analysisMs": 36,
+      "analysisWasMs": 13,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "a long name, and many extras of it",
+      "bytes": 169231,
+      "listed": 1,
+      "ms": 26,
+      "moreMib": 12,
+      "analysisMs": 16,
+      "analysisWasMs": 6,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "one name in many versions",
+      "bytes": 524267,
+      "listed": 7614,
+      "ms": 90,
+      "moreMib": 42,
+      "analysisMs": 120,
+      "analysisWasMs": 31,
+      "ok": true
+    },
+    {
+      "format": "pdm.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524255,
+      "listed": 9088,
+      "ms": 88,
+      "moreMib": 40,
+      "analysisMs": 124,
+      "analysisWasMs": 23,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "as large as it may be",
+      "bytes": 524274,
+      "listed": 4686,
+      "ms": 81,
+      "moreMib": 38,
+      "analysisMs": 101,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "places as deep as they may be",
+      "bytes": 524087,
+      "listed": 4206,
+      "ms": 201,
+      "moreMib": 40,
+      "analysisMs": 199,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "lists in lists",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 1,
+      "moreMib": 2,
+      "analysisMs": 5,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "objects in objects",
+      "bytes": 524285,
+      "listed": 0,
+      "ms": 1,
+      "moreMib": 1,
+      "analysisMs": 8,
+      "analysisWasMs": 22,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments that open",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 16,
+      "moreMib": 12,
+      "analysisMs": 15,
+      "analysisWasMs": 10,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "comments and commas",
+      "bytes": 524285,
+      "listed": 0,
+      "ms": 10,
+      "moreMib": 10,
+      "analysisMs": 16,
+      "analysisWasMs": 21,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a string without an end",
+      "bytes": 524288,
+      "listed": 0,
+      "ms": 3,
+      "moreMib": 3,
+      "analysisMs": 8,
+      "analysisWasMs": 12,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a place that is very deep",
+      "bytes": 524287,
+      "listed": 0,
+      "ms": 27,
+      "moreMib": 33,
+      "analysisMs": 35,
+      "analysisWasMs": 30,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "objects in a list",
+      "bytes": 524285,
+      "listed": 0,
+      "ms": 35,
+      "moreMib": 33,
+      "analysisMs": 83,
+      "analysisWasMs": 18,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "a member in a directory with a long name",
+      "bytes": 524273,
+      "listed": 0,
+      "ms": 61,
+      "moreMib": 42,
+      "analysisMs": 53,
+      "analysisWasMs": 19,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "many peers, and many that are optional",
+      "bytes": 338322,
+      "listed": 0,
+      "ms": 39,
+      "moreMib": 29,
+      "analysisMs": 44,
+      "analysisWasMs": 9,
+      "ok": true
+    },
+    {
+      "format": "bun.lock",
+      "what": "one name in many versions, which needs many",
+      "bytes": 524264,
+      "listed": 10252,
+      "ms": 136,
+      "moreMib": 62,
+      "analysisMs": 142,
+      "analysisWasMs": 15,
+      "ok": true
+    }
+  ],
+  "internal": {
+    "pinned": {
+      "cases": 337,
+      "safeCases": 132,
+      "tp": 208,
+      "fn": 0,
+      "fp": 17,
+      "precision": 0.9244444444444444,
+      "recall": 1
+    },
+    "candidate": {
+      "cases": 337,
+      "safeCases": 132,
+      "tp": 208,
+      "fn": 0,
+      "fp": 16,
+      "precision": 0.9285714285714286,
+      "recall": 1
+    },
+    "problems": [
+      "PROMOTE    javascript/path-basename: the known-fp SEC-022 at server/app.js:6 no longer holds"
+    ]
+  },
+  "paired": {
+    "cases": 12,
+    "positives": 6,
+    "pinned": {
+      "all": {
+        "tp": 5,
+        "fp": 1,
+        "fn": 1,
+        "tn": 5,
+        "precision": 0.8333333333333334,
+        "recall": 0.8333333333333334,
+        "falsePositiveRate": 0.16666666666666666,
+        "falseNegativeRate": 0.16666666666666666,
+        "matchedPositiveLines": 4,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      },
+      "confirmed": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 4,
+        "tn": 6,
+        "precision": 1,
+        "recall": 0.3333333333333333,
+        "falsePositiveRate": 0,
+        "falseNegativeRate": 0.6666666666666666,
+        "matchedPositiveLines": 2,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      }
+    },
+    "candidate": {
+      "all": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 1,
+        "tn": 6,
+        "precision": 1,
+        "recall": 0.8333333333333334,
+        "falsePositiveRate": 0,
+        "falseNegativeRate": 0.16666666666666666,
+        "matchedPositiveLines": 4,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      },
+      "confirmed": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 4,
+        "tn": 6,
+        "precision": 1,
+        "recall": 0.3333333333333333,
+        "falsePositiveRate": 0,
+        "falseNegativeRate": 0.6666666666666666,
+        "matchedPositiveLines": 2,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      }
+    }
+  },
+  "expected": {
+    "pinned": {
+      "places": 17,
+      "distinctWeaknesses": 16,
+      "located": 8,
+      "locatedDistinct": 7,
+      "classified": 7,
+      "confirmed": 4,
+      "findings": {
+        "total": {
+          "findings": 139,
+          "byVerdict": {
+            "confirmed": 28,
+            "needs-validation": 111
+          }
+        },
+        "onEntriesInScope": {
+          "findings": 7,
+          "byVerdict": {
+            "confirmed": 4,
+            "needs-validation": 3
+          }
+        },
+        "onOtherMarkers": {
+          "findings": 0,
+          "byVerdict": {}
+        },
+        "unadjudicated": {
+          "findings": 132,
+          "byVerdict": {
+            "confirmed": 24,
+            "needs-validation": 108
+          }
+        }
+      }
+    },
+    "candidate": {
+      "places": 17,
+      "distinctWeaknesses": 16,
+      "located": 8,
+      "locatedDistinct": 7,
+      "classified": 7,
+      "confirmed": 4,
+      "findings": {
+        "total": {
+          "findings": 157,
+          "byVerdict": {
+            "confirmed": 31,
+            "needs-validation": 126
+          }
+        },
+        "onEntriesInScope": {
+          "findings": 7,
+          "byVerdict": {
+            "confirmed": 4,
+            "needs-validation": 3
+          }
+        },
+        "onOtherMarkers": {
+          "findings": 0,
+          "byVerdict": {}
+        },
+        "unadjudicated": {
+          "findings": 150,
+          "byVerdict": {
+            "confirmed": 27,
+            "needs-validation": 123
+          }
+        }
+      }
+    },
+    "entries": [
+      {
+        "id": "sqli-login",
+        "inScope": true,
+        "cwe": "CWE-89",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "sqli-search",
+        "inScope": true,
+        "cwe": "CWE-89",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "nosqli-reviews",
+        "inScope": true,
+        "cwe": "CWE-943",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "forged-review",
+        "inScope": true,
+        "cwe": "CWE-639",
+        "pinned": {
+          "located": true,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": false,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "xss-restful",
+        "inScope": true,
+        "cwe": "CWE-79",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "xss-local",
+        "inScope": true,
+        "cwe": "CWE-79",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "open-redirect",
+        "inScope": true,
+        "cwe": "CWE-601",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the allow-list is there and wrong: whether a check compares a substring or a host is not judged"
+      },
+      {
+        "id": "directory-listing",
+        "inScope": true,
+        "cwe": "CWE-548",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule says that serving a directory index without signing in is a weakness"
+      },
+      {
+        "id": "log-disclosure",
+        "inScope": true,
+        "cwe": "CWE-538",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule knows a served directory holds logs"
+      },
+      {
+        "id": "rate-limit-key",
+        "inScope": true,
+        "cwe": "CWE-348",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "a rate limit is found; what it is keyed on is not read"
+      },
+      {
+        "id": "change-product",
+        "inScope": true,
+        "cwe": "CWE-862",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the check is commented out: only the intended authorization would show it is missing"
+      },
+      {
+        "id": "register-admin",
+        "inScope": true,
+        "cwe": "CWE-915",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the route is made from a model by a library, so no code shows which fields it takes"
+      },
+      {
+        "id": "exposed-metrics",
+        "inScope": true,
+        "cwe": "CWE-200",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule knows the route is meant for operators"
+      },
+      {
+        "id": "weak-password-hash",
+        "inScope": true,
+        "cwe": "CWE-916",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the digest is reached through a helper, and what is hashed is not known to be a password there"
+      },
+      {
+        "id": "iac-key-infrastructure",
+        "inScope": true,
+        "cwe": "CWE-798",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "iac-key-terraform",
+        "inScope": true,
+        "cwe": "CWE-798",
+        "sameAs": "iac-key-infrastructure",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "vulnerable-image",
+        "inScope": true,
+        "cwe": "CWE-1104",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "it needs an advisory lookup for a container image, which no engine here makes"
+      }
+    ]
+  },
+  "trees": {
+    "juice-shop": {
+      "revision": "266448aba68cd8ba5915f526a128da4fa7bc3f9f",
+      "tree": "43268a0f32d13d145a0e3ab05f9ee60145fa9892",
+      "pinned": {
+        "findings": 139,
+        "byVerdict": {
+          "confirmed": 28,
+          "needs-validation": 111
+        },
+        "bySeverity": {
+          "critical": 16,
+          "serious": 110,
+          "warning": 13
+        },
+        "coverage": {
+          "filesInTree": 1498,
+          "eligible": 1000,
+          "read": 999,
+          "rulesOnly": 399,
+          "skipped": {
+            "excluded": 2,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "candidate": {
+        "findings": 157,
+        "byVerdict": {
+          "confirmed": 31,
+          "needs-validation": 126
+        },
+        "bySeverity": {
+          "critical": 19,
+          "serious": 123,
+          "warning": 15
+        },
+        "coverage": {
+          "filesInTree": 1498,
+          "eligible": 1000,
+          "read": 999,
+          "rulesOnly": 399,
+          "skipped": {
+            "excluded": 2,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "findings": {
+        "removed": [
+          {
+            "rule": "SEC-029",
+            "path": "data/static/codefixes/noSqlReviewsChallenge_3_correct.ts",
+            "line": 10,
+            "was": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          }
+        ],
+        "added": [
+          {
+            "rule": "HYG-003",
+            "path": "package.json",
+            "line": null,
+            "is": {
+              "severity": "warning",
+              "verdict": "confirmed"
+            },
+            "family": "hygiene",
+            "because": "every manifest is judged by the lock that installs it (3.0.1)"
+          },
+          {
+            "rule": "SCR-001",
+            "path": "ftp/incident-support.kdbx",
+            "line": null,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "secret",
+            "because": "a store of keys is named by its extension, not opened (3.0.1)"
+          },
+          {
+            "rule": "SEC-010",
+            "path": "lib/xml.ts",
+            "line": 38,
+            "is": {
+              "severity": "critical",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-010",
+            "path": "routes/b2bOrder.ts",
+            "line": 23,
+            "is": {
+              "severity": "critical",
+              "verdict": "confirmed"
+            },
+            "family": "static evidence",
+            "because": "a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-010",
+            "path": "routes/fileUpload.ts",
+            "line": 114,
+            "is": {
+              "severity": "critical",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-020",
+            "path": "routes/redirect.ts",
+            "line": 18,
+            "is": {
+              "severity": "warning",
+              "verdict": "confirmed"
+            },
+            "family": "static evidence",
+            "because": "a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-022",
+            "path": "routes/fileUpload.ts",
+            "line": 34,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "that a name has no slash in it is no proof where a backslash separates too; the paths in an archive are its sender's; a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-022",
+            "path": "routes/keyServer.ts",
+            "line": 14,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "that a name has no slash in it is no proof where a backslash separates too; the paths in an archive are its sender's; a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-022",
+            "path": "routes/logfileServer.ts",
+            "line": 14,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "that a name has no slash in it is no proof where a backslash separates too; the paths in an archive are its sender's; a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-022",
+            "path": "routes/quarantineServer.ts",
+            "line": 14,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "that a name has no slash in it is no proof where a backslash separates too; the paths in an archive are its sender's; a request that is taken apart in the parameters is followed"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "data/static/codefixes/passkeyCredentialOverwriteChallenge_1.ts",
+            "line": 38,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "data/static/codefixes/passkeyCredentialOverwriteChallenge_2.ts",
+            "line": 38,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "data/static/codefixes/passkeyCredentialOverwriteChallenge_3_correct.ts",
+            "line": 38,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/basketItems.ts",
+            "line": 88,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/likeProductReviews.ts",
+            "line": 25,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/likeProductReviews.ts",
+            "line": 35,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/likeProductReviews.ts",
+            "line": 43,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/likeProductReviews.ts",
+            "line": 50,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          },
+          {
+            "rule": "SEC-029",
+            "path": "routes/resetPassword.ts",
+            "line": 35,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a value as the request sent it may be an operator in a filter; one whose type was tested is a text"
+          }
+        ],
+        "changed": []
+      }
+    },
+    "this repository": {
+      "revision": "7ef8b9a6ce77fb0b20a741266f386582d3904f16",
+      "tree": "98a86ef14848ea616780e6c2b4e5516d6b59e9f0",
+      "pinned": {
+        "findings": 29,
+        "byVerdict": {
+          "needs-validation": 26,
+          "confirmed": 3
+        },
+        "bySeverity": {
+          "critical": 4,
+          "serious": 22,
+          "warning": 3
+        },
+        "coverage": {
+          "filesInTree": 2422,
+          "eligible": 2273,
+          "read": 2272,
+          "rulesOnly": 1672,
+          "skipped": {
+            "excluded": 0,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "candidate": {
+        "findings": 28,
+        "byVerdict": {
+          "needs-validation": 25,
+          "confirmed": 3
+        },
+        "bySeverity": {
+          "critical": 3,
+          "serious": 22,
+          "warning": 3
+        },
+        "coverage": {
+          "filesInTree": 2422,
+          "eligible": 2273,
+          "read": 2272,
+          "rulesOnly": 1672,
+          "skipped": {
+            "excluded": 0,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "findings": {
+        "removed": [
+          {
+            "rule": "SEC-001",
+            "path": "apps/api/src/modules/identity-access/persistence/identity-directory.ts",
+            "line": 374,
+            "was": {
+              "severity": "critical",
+              "verdict": "needs-validation"
+            },
+            "family": "static evidence",
+            "because": "a name that is only ever one of the program's own constants is no input"
+          }
+        ],
+        "added": [],
+        "changed": []
+      }
+    }
+  },
+  "failures": {
+    "programs": [],
+    "locks": {
+      "uv.lock": [],
+      "pylock.toml": [],
+      "pdm.lock": [],
+      "bun.lock": []
+    },
+    "regressions": []
+  }
+}

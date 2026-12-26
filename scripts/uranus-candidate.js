@@ -119,8 +119,9 @@ const placeOf = ({ rule, path: file, line }) => `${rule}\n${file ?? ''}\n${line 
 const place = ({ rule, path: file, line }) => ({ rule, path: file ?? null, line: line ?? null });
 const saidOf = ({ severity, verdict }) => ({ severity, verdict });
 const byPlace = (a, b) => (placeOf(a) < placeOf(b) ? -1 : 1);
-/* Two audits of one input: findings only one has, and those both have that say something else. A moved line is both. */
-function compareFindings(before, after) {
+const changeOf = ({ rule }) => CHANGES[rule] ?? null;
+/* Two audits of one input: findings only one has, and those both have that say something else, each with what explains it or null. A moved line is both. */
+function compareFindings(before, after, because = changeOf) {
   const group = findings => findings.reduce((places, finding) => places.set(placeOf(finding), [...(places.get(placeOf(finding)) ?? []), finding]), new Map());
   const [old, now] = [group(before), group(after)];
   const removed = [], added = [], changed = [];
@@ -132,7 +133,7 @@ function compareFindings(before, after) {
       else if (was[at].severity !== is[at].severity || was[at].verdict !== is[at].verdict) changed.push({ ...place(was[at]), was: saidOf(was[at]), is: saidOf(is[at]) });
     }
   }
-  const explained = list => list.sort(byPlace).map(one => ({ ...one, family: familyOf(one.rule), because: CHANGES[one.rule] ?? null }));
+  const explained = list => list.sort(byPlace).map(one => ({ ...one, family: familyOf(one.rule), because: because(one) }));
   return { removed: explained(removed), added: explained(added), changed: explained(changed) };
 }
 
@@ -190,12 +191,35 @@ const count = (findings, field) => findings.reduce((all, finding) => ({ ...all, 
 const summaryOf = ({ findings, analysisComplete, coverage: { filesInTree, eligible, read, rulesOnly, skipped } }) => ({
   findings: findings.length, byVerdict: count(findings, 'verdict'), bySeverity: count(findings, 'severity'), coverage: { filesInTree, eligible, read, rulesOnly, skipped, analysisComplete }
 });
-async function compareTree(checkout, revision, root) {
+async function compareTree(checkout, revision, root, because = changeOf) {
   const [was, is] = [await auditCorpus(checkout, ROOT, revision), await auditCorpus(checkout, root, revision)];
   return {
     was, is,
-    report: { revision, tree: git(checkout, 'rev-parse', `${revision}^{tree}`).trim(), pinned: summaryOf(was), candidate: summaryOf(is), findings: compareFindings(was.findings, is.findings) }
+    report: { revision, tree: git(checkout, 'rev-parse', `${revision}^{tree}`).trim(), pinned: summaryOf(was), candidate: summaryOf(is), findings: compareFindings(was.findings, is.findings, because) }
   };
+}
+
+/* What both engines say of everything that was labelled before: this repository's corpus, the paired programs, and two whole trees, one with its published weaknesses. */
+async function compareLabelled(checkout, { root, record }, because = changeOf) {
+  const [pinned, candidate] = [engineAt(ROOT), engineAt(root)];
+  const [was, is] = [runBenchmark({ analyse: pinned.analyse }), runBenchmark({ analyse: candidate.analyse })];
+  const figures = ({ totals: { cases: total, safeCases, tp, fn, fp, precision, recall } }) => ({ cases: total, safeCases, tp, fn, fp, precision, recall });
+  const known = new Set(report(was).problems);
+  const internal = { pinned: figures(was), candidate: figures(is), problems: report(is).problems.filter(problem => !known.has(problem)) };
+
+  const { cases: twelve } = applicationCases(checkout);
+  const overall = engine => scoreCases(twelve, engine.analyse).overall;
+  const paired = { cases: twelve.length, positives: twelve.filter(one => one.positive).length, pinned: overall(pinned), candidate: overall(candidate) };
+
+  const juice = await compareTree(checkout, corpus.revision, root, because);
+  const self = await compareTree(ROOT, record.base.commit, root, because);
+  const { set } = setFor(checkout);
+  const [old, now] = [adjudicate(set, juice.was.findings, cweOfEngine(ROOT)), adjudicate(set, juice.is.findings, cweOfEngine(root))];
+  const said = ({ located, classified, confirmed }) => ({ located, classified, confirmed });
+  const entries = old.rows.map((row, at) => ({ id: row.id, inScope: row.inScope, cwe: row.cwe, sameAs: set.entries[at].sameAs, pinned: said(row), candidate: said(now.rows[at]), ...(!now.rows[at].located && { missed: MISSES[row.id] }) }))
+    .filter(row => row.inScope);
+  const totals = ({ distinctWeaknesses, inScope, located, locatedDistinct, classified, confirmed, accounted }) => ({ places: inScope, distinctWeaknesses, located, locatedDistinct, classified, confirmed, findings: accounted });
+  return { internal, paired, expected: { pinned: totals(old), candidate: totals(now), entries }, trees: { 'juice-shop': juice.report, 'this repository': self.report } };
 }
 
 async function compare(checkout) {
@@ -203,25 +227,7 @@ async function compare(checkout) {
   try {
     const [pinned, candidate] = [engineAt(ROOT), engineAt(root)];
     const cases = judgeCases(pinned, candidate), heldOut = judgeHeldOut(pinned, candidate);
-
-    const [was, is] = [runBenchmark({ analyse: pinned.analyse }), runBenchmark({ analyse: candidate.analyse })];
-    const figures = ({ totals: { cases: total, safeCases, tp, fn, fp, precision, recall } }) => ({ cases: total, safeCases, tp, fn, fp, precision, recall });
-    const known = new Set(report(was).problems);
-    const internal = { pinned: figures(was), candidate: figures(is), problems: report(is).problems.filter(problem => !known.has(problem)) };
-
-    const { cases: twelve } = applicationCases(checkout);
-    const overall = engine => scoreCases(twelve, engine.analyse).overall;
-    const paired = { cases: twelve.length, positives: twelve.filter(one => one.positive).length, pinned: overall(pinned), candidate: overall(candidate) };
-
-    const juice = await compareTree(checkout, corpus.revision, root);
-    const self = await compareTree(ROOT, record.base.commit, root);
-    const { set } = setFor(checkout);
-    const [old, now] = [adjudicate(set, juice.was.findings, cweOfEngine(ROOT)), adjudicate(set, juice.is.findings, cweOfEngine(root))];
-    const said = ({ located, classified, confirmed }) => ({ located, classified, confirmed });
-    const expected = old.rows.map((row, at) => ({ id: row.id, inScope: row.inScope, cwe: row.cwe, sameAs: set.entries[at].sameAs, pinned: said(row), candidate: said(now.rows[at]), ...(!now.rows[at].located && { missed: MISSES[row.id] }) }))
-      .filter(row => row.inScope);
-    const totals = ({ distinctWeaknesses, inScope, located, locatedDistinct, classified, confirmed, accounted }) => ({ places: inScope, distinctWeaknesses, located, locatedDistinct, classified, confirmed, findings: accounted });
-    const trees = { 'juice-shop': juice.report, 'this repository': self.report };
+    const { internal, paired, expected, trees } = await compareLabelled(checkout, { root, record });
     return {
       engines: { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } },
       node: process.version,
@@ -233,8 +239,8 @@ async function compare(checkout) {
         'juice-shop': 'adjudicated before the engine ran, open since. A finding on no entry is not judged, so no precision is given',
         'this repository': 'unlabelled: only what differs is listed'
       },
-      cases, heldOut, internal, paired, expected: { pinned: totals(old), candidate: totals(now), entries: expected }, trees,
-      regressions: regressionsOf({ cases, heldOut, internal, paired, expected, trees })
+      cases, heldOut, internal, paired, expected, trees,
+      regressions: regressionsOf({ cases, heldOut, internal, paired, expected: expected.entries, trees })
     };
   } finally {
     dispose();
@@ -260,4 +266,4 @@ async function main([command, checkout, flag, ...extra]) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { stage, staged, writeRecord, identityOf, engineAt, compareFindings, compareTree, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };
+module.exports = { stage, staged, writeRecord, identityOf, engineAt, compareFindings, compareTree, compareLabelled, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };

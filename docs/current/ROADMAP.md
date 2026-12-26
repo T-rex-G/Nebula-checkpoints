@@ -17,10 +17,11 @@ makes it follow what changes. In this order, each in small pull requests:
 2. The continuous loop for a connected repository: a signed change at the
    provider, or a schedule the owner chose, leads to a scan of one commit, to
    what changed in its findings, and to live activity. An advisory that changes
-   is judged against the inventory already held. *(Proposed: scans by a push or
-   a schedule, and activity followed as it is recorded, ADR-123 and ADR-124 of
-   the [decisions](../architecture/ARCHITECTURE_DECISIONS.md). To come: a second
-   provider simulated, and advisories.)*
+   is judged against the inventory already held. *(Proposed, all of it: scans by
+   a push or a schedule, activity followed as it is recorded, and a dependency
+   judged again when what is known of it changes, ADR-123 to ADR-125 of the
+   [decisions](../architecture/ARCHITECTURE_DECISIONS.md); and the same loop
+   over a second provider, a made-up one.)*
 3. A measured candidate of the engine beside the qualified 3.0.0.
 4. Assurance Recall: a conclusion is marked stale when what it stood on moves,
    and only then.

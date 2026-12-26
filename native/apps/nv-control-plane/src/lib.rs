@@ -21,6 +21,7 @@
 //! request, and they have an empty body: hyper answers a head it cannot
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
 
+pub mod advisory_feed;
 pub mod assets;
 pub mod authority;
 pub mod changes;
@@ -41,7 +42,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
@@ -50,6 +51,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -59,7 +61,7 @@ use nv_contracts::envelope::{
 use serde::Serialize;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{Semaphore, watch};
-use tower::ServiceBuilder;
+use tower::{ServiceBuilder, ServiceExt};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -85,10 +87,12 @@ pub struct Limits {
     /// service (the listen backlog). Beyond it the kernel takes no more, and
     /// a client's connect retries until it gives up.
     pub listen_backlog: u32,
-    /// How long one connection may stay open, whatever it is doing. Then it
-    /// is asked to close after its current request, and it is dropped if it
-    /// has not closed within `request_timeout` more: a client that never
-    /// reads its answer holds its place for this long at most.
+    /// How long one connection is used. The next answer on it then says that
+    /// it closes, so no client sends another request into a connection that
+    /// closes under it; an idle one closes by `header_read_timeout`. What is
+    /// open after that as well is asked to close, and dropped if it has not
+    /// within `request_timeout` more: a client that never reads its answer
+    /// holds its place for the three together at most.
     pub connection_lifetime: Duration,
     /// How long a client may take to send a request head, and how long a
     /// connection may sit idle before one, before it is closed.
@@ -455,10 +459,22 @@ pub async fn serve(
                 }
             },
         };
+        let (opened, lifetime) = (Instant::now(), limits.connection_lifetime);
+        let answers = ServiceExt::<Request<Incoming>>::map_response(
+            app.clone(),
+            move |mut answer: Response| {
+                if opened.elapsed() >= lifetime {
+                    let close = HeaderValue::from_static("close");
+                    answer.headers_mut().insert(header::CONNECTION, close);
+                }
+                answer
+            },
+        );
         let connection =
-            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
+            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(answers));
         let mut stopping = stopping.clone();
-        let (lifetime, close_grace) = (limits.connection_lifetime, limits.request_timeout);
+        let spent = lifetime.saturating_add(limits.header_read_timeout);
+        let close_grace = limits.request_timeout;
         tokio::spawn(async move {
             let _open = permit;
             tokio::pin!(connection);
@@ -468,10 +484,13 @@ pub async fn serve(
                     connection.as_mut().graceful_shutdown();
                     connection.await
                 }
-                () = tokio::time::sleep(lifetime) => {
-                    // Old enough: finish the request under way, then close. A
-                    // client that will not take its answer is dropped, and its
-                    // place freed, after the grace.
+                () = tokio::time::sleep(spent) => {
+                    // It has been told to close, or was idle, and has not
+                    // closed: finish the request under way, then close. Only
+                    // one whose last answer began before the lifetime ended,
+                    // and was read past it, is closed without having been told.
+                    // A client that will not take its answer is dropped, and
+                    // its place freed, after the grace.
                     connection.as_mut().graceful_shutdown();
                     if let Ok(outcome) = tokio::time::timeout(close_grace, connection.as_mut()).await {
                         outcome

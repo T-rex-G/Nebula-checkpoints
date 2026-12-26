@@ -830,6 +830,7 @@ name = "nv-authority-pg"
 version = "0.1.0"
 dependencies = [
  "nv-authority",
+ "nv-manifests",
  "serde",
  "serde_json",
  "sha2",

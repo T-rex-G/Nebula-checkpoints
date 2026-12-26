@@ -215,7 +215,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
     '/workspace/neural': () => <NeuralPage deps={deps} link={link} repositories={available('workspace.assets')} sites={available('workspace.sites')} />,
     '/workspace/security/code': () => <CodeSecurityPage deps={deps} link={link} workspaceId={contract.workspace.id} />,
     '/workspace/security/code/exposure': () => <FindingsPage deps={deps} link={link} scope={SECRETS} />,
-    '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} />,
+    '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} workspaceId={contract.workspace.id} />,
     '/workspace/security/code/scans': () => <ScanHistoryPage deps={deps} link={link} />,
     '/workspace/management/integrations': () => <IntegrationsPage deps={deps} />,
     '/workspace/management/workspace': () => <WorkspaceAdminPage contract={contract} link={link} />,

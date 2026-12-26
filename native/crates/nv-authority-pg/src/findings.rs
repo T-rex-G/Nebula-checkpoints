@@ -22,6 +22,7 @@ use serde::Serialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::advisories::{KnownCount, counted};
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
@@ -208,6 +209,9 @@ pub struct Assessed {
     pub head: Option<Head>,
     pub latest_scan: Option<ScanRecord>,
     pub latest_succeeded: Option<Succeeded>,
+    /// What the deployment's feed of advisories says of its packages (057),
+    /// none before it was judged by one.
+    pub known: Option<KnownCount>,
 }
 
 /// The workspace's findings as they stand.
@@ -230,13 +234,13 @@ pub struct Standing {
 }
 
 /// How long a value is as JSON, and past any limit if it cannot be written.
-fn size<T: Serialize>(value: &T) -> usize {
+pub(crate) fn size<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
 /// Cuts rows to the first that fit in `limit` bytes as a JSON array, and
 /// says whether any were cut.
-fn fit<T: Serialize>(rows: &mut Vec<T>, limit: usize) -> bool {
+pub(crate) fn fit<T: Serialize>(rows: &mut Vec<T>, limit: usize) -> bool {
     let mut held = 2_usize;
     let keep = rows
         .iter()
@@ -359,6 +363,18 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
         head: head_of(row)?,
         latest_scan: scan_record(row, "l_")?,
         latest_succeeded,
+        known: match (
+            row.try_get("known_affected")?,
+            row.try_get("known_possible")?,
+        ) {
+            (Some(affected), Some(possible)) => Some(KnownCount {
+                affected,
+                possible,
+                current: row.try_get::<Option<bool>, _>("known_current")? == Some(true),
+                all: row.try_get::<Option<bool>, _>("known_all")? == Some(true),
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -623,7 +639,8 @@ async fn assessed(
                 (ss.coverage -> 'sla' ->> 'critical')::int4 AS sla_critical,
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
                 (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
-                ss.coverage -> 'sla' ->> 'source' AS sla_source
+                ss.coverage -> 'sla' ->> 'source' AS sla_source,
+                k.known_affected, k.known_possible, k.known_current, k.known_all
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id
@@ -631,6 +648,7 @@ async fn assessed(
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id AND s.state = 'succeeded'
               ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) ss ON true
+           LEFT JOIN LATERAL ({known}) k ON true
           WHERE r.workspace_id = $1::uuid AND ($2::uuid IS NULL OR r.asset_id = $2::uuid)
             AND (ls.scan_id IS NOT NULL
                  OR EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified'))
@@ -638,6 +656,7 @@ async fn assessed(
           LIMIT {over_assets}",
         latest = scan_columns("ls", "l_"),
         succeeded = scan_columns("ss", "s_"),
+        known = counted(),
         over_assets = MAX_ASSETS.saturating_add(1)
     )))
     .bind(workspace)

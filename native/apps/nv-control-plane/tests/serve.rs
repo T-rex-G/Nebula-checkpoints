@@ -336,6 +336,43 @@ async fn shutdown_stops_accepting_and_is_bounded_by_its_grace() {
     drop(stalled);
 }
 
+/// A client may send a request at any moment while a connection is open, so
+/// one that is old enough is never closed between two: its next answer says
+/// that it is the last.
+#[tokio::test]
+async fn an_old_connection_closes_with_an_answer_that_says_so() {
+    let limits = Limits {
+        connection_lifetime: Duration::from_millis(200),
+        header_read_timeout: Duration::from_secs(2),
+        ..QUICK
+    };
+    let running = start(service(limits), limits).await;
+    assert!(running.is_some());
+    let Some(running) = running else { return };
+    let stream = TcpStream::connect(running.address).await;
+    assert!(stream.is_ok());
+    let Ok(mut stream) = stream else { return };
+    let ask = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n";
+    assert!(stream.write_all(ask).await.is_ok());
+    let mut first = vec![0_u8; 4096];
+    let read = stream.read(&mut first).await.unwrap_or(0);
+    let first = String::from_utf8_lossy(first.get(..read).unwrap_or_default()).to_lowercase();
+    assert!(
+        first.contains(" 200 ") && !first.contains("connection: close"),
+        "{first}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(stream.write_all(ask).await.is_ok());
+    let last = read_all(&mut stream, Duration::from_secs(1)).await;
+    let last = last.unwrap_or_default().to_lowercase();
+    assert!(
+        last.contains(" 200 ") && last.contains("\r\nconnection: close"),
+        "{last}"
+    );
+    let _ = running.stop.send(());
+    let _ = running.served.await;
+}
+
 /// An answer far larger than any socket buffer: a client that does not read
 /// it stalls the write.
 async fn huge() -> Vec<u8> {

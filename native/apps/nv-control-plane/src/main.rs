@@ -38,6 +38,10 @@
 //! file as long as the database: another key makes every credential another
 //! finding. With `NV_AUTOMATIC_SCANS=0` the deployment queues no automatic
 //! scan, whatever owners turned on (ADR-123); unset, or `1`, it does.
+//! `NV_ADVISORY_FEED_FILE`, when set, is the absolute path of a local file of
+//! advisories in the OSV schema, by which the inventory of each connected
+//! repository is judged again whenever the file changes (ADR-125). It is read
+//! where it is, and nothing is fetched.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
@@ -57,6 +61,7 @@
 //! schema moved stops the service, which then exits failed.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -294,6 +299,8 @@ struct Configured {
     core: Option<Core>,
     repositories: Option<Assets>,
     sites: Option<SitePlane>,
+    /// The operator's own feed of advisories, where repositories are served.
+    feed: Option<PathBuf>,
 }
 
 async fn configured() -> Result<Configured, String> {
@@ -313,11 +320,15 @@ async fn configured() -> Result<Configured, String> {
         Some(core) => Some(repositories(core).await?),
         None => None,
     };
+    let feed =
+        nv_control_plane::advisory_feed::configured(variable("NV_ADVISORY_FEED_FILE")?.as_deref())?
+            .filter(|_| repositories.is_some());
     Ok(Configured {
         sessions,
         core,
         repositories,
         sites,
+        feed,
     })
 }
 
@@ -395,6 +406,7 @@ async fn main() -> ExitCode {
         core,
         repositories,
         sites,
+        feed,
     } = match configured().await {
         Ok(configured) => configured,
         Err(problem) => {
@@ -436,6 +448,9 @@ async fn main() -> ExitCode {
     }
     if let Some(assets) = repositories.clone() {
         unasked.spawn(nv_control_plane::repo_watch::run(assets));
+    }
+    if let Some((core, feed)) = core.zip(feed) {
+        unasked.spawn(nv_control_plane::advisory_feed::run(core.store, feed));
     }
     Box::pin(nv_control_plane::serve(
         listener,

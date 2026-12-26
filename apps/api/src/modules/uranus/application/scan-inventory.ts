@@ -1,6 +1,9 @@
+import { EXCLUDED_DIR, LOCKFILES, baseName, isFixturePath } from '../domain/audit-files.ts';
+import { LOCK_PARSERS } from '../domain/dependencies.ts';
+
 /*
- * A scan's component inventory, as the worker publishes it to the broker (ADR-114 §1). Its own file so the worker's
- * stays within its length; it reads only the audit the engine returned.
+ * A scan's component inventory, as the worker publishes it to the broker (ADR-114 §1), and what it may lack. Its own file
+ * so the worker's stays within its length; it reads only the audit the engine returned and the paths of the tree.
  */
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const countOf = (value: unknown): number => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0);
@@ -60,4 +63,36 @@ export function componentInventory(audit: unknown, released: ReadonlySet<string>
     components.push(row);
   }
   return { listed, components };
+}
+
+/* Lockfiles the engine has no reader for: the two of Bun it knows by name, uv's, PDM's, Deno's, and Python's own (PEP 751). */
+const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES.filter(name => !LOCK_PARSERS[name]), 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml']);
+/* The directory of a path, and each one above it: "a/b/c.json" gives "a/b", "a" and "". */
+function directoriesOf(path: string): string[] {
+  const parts = path.split('/').slice(0, -1);
+  return Array.from({ length: parts.length + 1 }, (_, up) => parts.slice(0, parts.length - up).join('/'));
+}
+
+/*
+ * Whether a lockfile of the tree says what is installed and the inventory does not have it (ADR-125). The engine counts
+ * a lockfile as read when it held its text. It has no reader for some, and gets nothing out of one that is broken, by an
+ * unfinished merge for instance; both leave only the ranges that the manifests declare. So one is unread where it is of
+ * the first kind, or where every package it should speak for, being the nearest lockfile of its ecosystem to the manifest
+ * that names it, is known from the manifest alone.
+ */
+export function lockUnread(audit: unknown, paths: readonly string[]): boolean {
+  const locks = paths.filter(path => (UNREAD_LOCKS.has(baseName(path)) || LOCK_PARSERS[baseName(path)]) && !EXCLUDED_DIR.test(path) && !isFixturePath(path));
+  if (locks.some(path => UNREAD_LOCKS.has(baseName(path)))) return true;
+  /* A lockfile's place is its ecosystem and its directory. */
+  const placesAbove = (ecosystem: unknown, path: string): string[] => directoriesOf(path).map(directory => `${String(ecosystem)}\0${directory}`);
+  const places = new Set(locks.flatMap(path => placesAbove(LOCK_PARSERS[baseName(path)]?.[0], path).slice(0, 1)));
+  if (!places.size) return false;
+  const listed: readonly unknown[] = isObject(audit) && Array.isArray(audit.components) ? audit.components : [];
+  const spoken = listed.flatMap(row => {
+    if (!isObject(row) || typeof row.path !== 'string') return [];
+    const place = placesAbove(row.ecosystem, row.path).find(one => places.has(one));
+    return place === undefined ? [] : [{ place, installed: row.source === 'lock' }];
+  });
+  const answered = new Set(spoken.filter(one => one.installed).map(one => one.place));
+  return spoken.some(one => !answered.has(one.place));
 }

@@ -300,6 +300,17 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.equal(meaningOf(event({ stage: 'scan', decision: 'allow', reason: 'published' })), 'The scan finished and its result was published.', 'one of before it was kept');
 }
 
+/* A repository judged again by the feed of advisories: how many, that the code is not what changed, and where to see it. */
+{
+  const judged = (advisories, reason = 'advisory_changed') => readActivity({ events: [event({ stage: 'advisory', actor: 'service', reason, scanId: SCAN, advisories })], truncated: false })?.events[0];
+  assert.equal(meaningOf(judged({ begun: 1, ended: 2 })),
+    '1 new match between an advisory and a version it uses, or may use. 2 no longer stand. The advisories changed; its code was not read again.');
+  assert.equal(meaningOf(judged({ begun: 3, ended: 0 }, 'inventory_changed')), '3 new matches between an advisory and a version it uses, or may use.', 'a scan\'s own inventory');
+  assert.equal(meaningOf(judged({ begun: 0, ended: 1 }, 'inventory_changed')), '1 match between an advisory and a version it uses, or may use, no longer stands.');
+  assert.deepEqual(eventLink(judged({ begun: 1, ended: 0 })), { to: `/workspace/security/code/dependencies?repo=${ASSET}`, text: 'Open its dependencies' });
+  for (const wrong of [{ begun: 1 }, { begun: -1, ended: 0 }, [], 2]) assert.equal(judged(wrong), undefined, `${JSON.stringify(wrong)} is not what the plane writes`);
+}
+
 /* An older page joins only the list it was asked under: another filter or a newer read of the same drops it. */
 {
   const asked = { path: '/v1/activity?decision=deny', generation: 3 };

@@ -1,0 +1,114 @@
+'use strict';
+
+/*
+ * What the deployment's own feed of advisories says of a repository, as the workspace shows it
+ * (apps/web/src/features/code-security/known-model.ts, ADR-125):
+ *
+ *   - the answer is read only as the plane writes it, and anything else refuses all of it;
+ *   - a version that is affected and one that may be are never said alike;
+ *   - nothing found is never said to be clean.
+ */
+const assert = require('node:assert/strict');
+const {
+  JUDGED_WHAT, readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, endedText, endedCount, advisorySeverity
+} = require('../apps/web/src/features/code-security/known-model.ts');
+
+const FEED = Object.freeze({ name: 'Synthetic feed', asOf: '2026-12-24T00:00:00Z', takenAt: '2026-12-24T00:01:00Z', checkedAt: '2026-12-24T09:00:00Z', problem: null, old: false, lookedAt: true });
+const JUDGED = Object.freeze({
+  scanId: '9c1b2c3d-0000-4000-8000-000000000011', asOf: '2026-12-24T00:00:00Z', judgedAt: '2026-12-24T00:01:05Z', current: true, ofLatest: true, whole: true, components: 3, found: 1, kept: 1
+});
+const FOUND = Object.freeze({
+  judgementId: '0a1b2c3d-0000-4000-8000-000000000001', advisoryId: 'GHSA-35jh-r3h4-6jhm', aliases: ['CVE-2021-23337'], severity: 'high', summary: 'Command injection',
+  modified: '2026-12-01T00:00:00Z', ecosystem: 'npm', name: 'lodash', version: '4.17.20', source: 'lock', direct: true, dev: false, path: 'package-lock.json',
+  state: 'affected', uncertain: null, fixed: '4.17.21', brought: 'inventory', stated: true, inFindings: false, since: '2026-12-24T00:01:05Z', endedAt: null, endedReason: null
+});
+const MAYBE = Object.freeze({ ...FOUND, judgementId: '0a1b2c3d-0000-4000-8000-000000000002', state: 'possible', uncertain: 'declared', source: 'range', fixed: null, brought: 'advisory' });
+const OVER = Object.freeze({ ...FOUND, judgementId: '0a1b2c3d-0000-4000-8000-000000000003', endedAt: '2026-12-25T00:00:00Z', endedReason: 'withdrawn' });
+const known = (over = {}) => ({ feed: FEED, judged: JUDGED, found: [FOUND], ended: [], ...over });
+const read = over => readKnown(known(over));
+
+/* ---- Reading ---- */
+assert.deepEqual([readKnown(undefined), readKnown(null)], [null, null], 'a plane of before it says none');
+assert.deepEqual(read({ found: [FOUND, MAYBE], ended: [OVER] }).found.map(one => one.uncertain), [null, 'declared']);
+assert.deepEqual(read({ ended: [OVER] }).ended[0].ended, { at: '2026-12-25T00:00:00Z', why: 'withdrawn' });
+assert.deepEqual(readKnown({ feed: null, judged: null, found: [], ended: [] }), { feed: null, judged: null, found: [], ended: [] });
+for (const [why, over] of [
+  ['a feed that does not say whether it is old', { feed: { ...FEED, old: undefined } }],
+  ['a judgement without its figures', { judged: { ...JUDGED, found: -1 } }],
+  ['a judgement that does not say of which result', { judged: { ...JUDGED, ofLatest: undefined } }],
+  ['an ending nobody gives', { ended: [{ ...OVER, endedReason: 'fixed' }] }],
+  ['a severity nobody gives', { found: [{ ...FOUND, severity: 'awful' }] }],
+  ['one that is affected and not known to be', { found: [{ ...FOUND, uncertain: 'declared' }] }],
+  ['one that may be, with no word on why', { found: [{ ...MAYBE, uncertain: null }] }],
+  ['one that ended among those that stand', { found: [OVER] }],
+  ['one that stands among those that ended', { ended: [FOUND] }],
+  ['an ending with no reason', { ended: [{ ...OVER, endedReason: null }] }],
+  ['no list', { found: null }]
+]) assert.equal(read(over), undefined, why);
+
+/* ---- Saying it: affected and may be are apart, and nothing found is not clean ---- */
+assert.equal(knownVerdict(read()), '1 advisory names a version this repository uses.');
+const [another, third] = ['GHSA-another', 'GHSA-third'].map(advisoryId => ({ ...FOUND, judgementId: advisoryId, advisoryId }));
+assert.equal(knownVerdict(read({ found: [FOUND, another, { ...MAYBE, ...third, state: 'possible', uncertain: 'declared' }] })), '2 advisories name a version this repository uses, and 1 more may.');
+assert.equal(knownVerdict(read({ found: [FOUND, { ...FOUND, judgementId: 'b', version: '3.10.1' }, MAYBE] })), '1 advisory names a version this repository uses.', 'one that names three of its versions is one');
+assert.equal(knownVerdict(read({ found: [MAYBE] })), '1 advisory may name a version this repository uses; none does for certain.');
+/* An answer has a bound: what did not fit is not said to be nothing, nor what did to be all. */
+assert.equal(knownVerdict(read({ judged: { ...JUDGED, found: 2, kept: 2 } })), 'At least 1 advisory names a version this repository uses.');
+assert.equal(knownVerdict(read({ judged: { ...JUDGED, found: 2, kept: 2 }, found: [] })), '2 matches of an advisory and a version were found, and there is no room to list them here.');
+assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, found: 2, kept: 2 } })), ['The gravest 1 of 2 matches are listed here: with an inventory of this size there is no room for more.']);
+const nothing = knownVerdict(read({ judged: { ...JUDGED, found: 0, kept: 0 }, found: [] }));
+assert.match(nothing, /^No advisory the feed holds names a version of 3 packages listed\..* this is not a clean result\.$/);
+assert.match(knownVerdict(read({ judged: null, found: [] })), /have not been judged by the feed yet/);
+assert.match(knownVerdict(read({ feed: { ...FEED, name: null, asOf: null, takenAt: null, problem: 'feed_missing' }, judged: null, found: [] })), /^No feed has been taken yet/);
+
+/* The same, from how many there are alone. */
+const two = { affected: 2, possible: 0, current: true, all: true };
+const without = key => Object.fromEntries(Object.entries(two).filter(([name]) => name !== key));
+assert.deepEqual([undefined, null, two, ...Object.keys(two).map(without), 3].map(readKnownCount), [null, null, two, undefined, undefined, undefined, undefined, undefined]);
+for (const current of [true, false]) assert.equal(countText({ ...two, affected: 0, current }), null, 'none is not said to be clean');
+assert.equal(countText({ ...two, affected: 1, possible: 2 }), '1 advisory names a version this repository uses, and 2 more may.');
+assert.equal(countText({ ...two, all: false }), 'At least 2 advisories name a version this repository uses.', 'more was found than is kept');
+assert.match(countText({ ...two, current: false }), /^2 advisories name a version this repository uses\. That is as it was last judged, and not by its latest scan and the feed/);
+
+/* A judgement is awaited where a feed was taken and is still looked at, and the last one is not by it: nobody tells of one that changes nothing. */
+const awaited = over => isAwaited(read(over));
+assert.deepEqual([awaited(), awaited({ judged: { ...JUDGED, current: false } }), awaited({ judged: null, found: [] })], [false, true, true]);
+assert.deepEqual([null, readKnown({ feed: null, judged: null, found: [], ended: [] })].map(isAwaited), [false, false], 'nobody judges where there is no feed');
+assert.equal(awaited({ feed: { ...FEED, lookedAt: false }, judged: null, found: [] }), false, 'nor where nobody looks at it any more');
+assert.equal(awaited({ feed: { ...FEED, name: null, asOf: null, takenAt: null, problem: 'feed_missing' }, judged: null, found: [] }), false, 'nor before one was taken');
+
+assert.deepEqual(knownLimits(read()), []);
+const limits = knownLimits(read({ feed: { ...FEED, old: true }, judged: { ...JUDGED, current: false, whole: false, found: 9, kept: 8 }, found: [{ ...FOUND, stated: false }] }));
+assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 matches of', 'The gravest 1', 'The feed is', 'One marked “not']);
+assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, ofLatest: false } })), ['The latest scan published no list of packages, so what is shown is of the last one that did.']);
+
+const stopped = knownLimits(read({ feed: { ...FEED, lookedAt: false }, judged: { ...JUDGED, current: false } }));
+assert.deepEqual(stopped, ['The service does not read the feed any more, so a change in it, or a newer scan, is not judged.'], 'and it is not said to be a matter of seconds');
+
+assert.equal(feedProblem(FEED), null);
+assert.match(feedProblem({ ...FEED, problem: 'feed_older' }), /dated no later than the one taken last\. What is said here is by the one taken last\.$/);
+assert.match(feedProblem({ ...FEED, asOf: null, problem: 'feed_unreadable' }), /none of it was taken\. Nothing has been judged by it yet\.$/);
+assert.match(feedProblem({ ...FEED, problem: 'feed_of_a_later_release' }), /: feed of a later release\./, 'a reason this page does not know is said as it is');
+
+const [one, maybe] = read({ found: [FOUND, MAYBE] }).found;
+/* What a lockfile says is what was resolved, and what a manifest says is declared. Nobody saw either installed, and the page says so. */
+assert.deepEqual([versionText(one), versionText(maybe)], ['4.17.20, resolved by a lockfile', '4.17.20, where its declared range starts']);
+assert.equal(versionText({ ...one, source: 'pin' }), '4.17.20, required exactly');
+for (const said of [versionText(one), versionText({ ...one, source: 'pin' }), versionText(maybe), stateText(maybe)]) assert.doesNotMatch(said, /install|deploy/, said);
+assert.match(JUDGED_WHAT, /^What is judged is each version that a lockfile resolves or a manifest requires exactly, .* None of them is seen installed or deployed\.$/);
+assert.equal(stateText(one), 'Affected. Fixed in 4.17.21.');
+assert.equal(stateText({ ...one, fixed: null }), 'Affected. No fixed version is known here.', 'the advisory may name one that cannot be placed');
+assert.match(stateText(maybe), /^May be affected: only a range is declared, and it may accept an affected version\. Where it ends is not compared here;/);
+assert.match(stateText({ ...maybe, uncertain: 'unread' }), /^May be affected: the version, or the advisory's own range,/);
+assert.equal(sinceText(one), 'when the scan\'s inventory was judged');
+assert.equal(sinceText({ ...maybe, inFindings: true }), 'when the advisories changed, and the code did not; the scan\'s findings name it too');
+const why = endedReason => endedText(read({ ended: [{ ...OVER, endedReason }] }).ended[0]);
+assert.equal(why('withdrawn'), 'the advisory was withdrawn');
+assert.match(why('restated'), /^the repository states this version another way now: exactly where only a range was, or the reverse$/, 'which is no word of the advisory, nor of a lockfile');
+assert.match(why('corrected'), /says something else of this version now, or nothing$/, 'one that may name it may come to name it for certain');
+assert.equal(new Set(['withdrawn', 'corrected', 'restated', 'not_declared', 'not_kept'].map(why)).size, 5);
+const over = n => endedCount(read({ ended: Array.from({ length: n }, (_, i) => ({ ...OVER, judgementId: `over-${i}` })) }));
+assert.deepEqual([over(3), over(100)], ['3', 'the latest 100'], 'the service tells of no more than a hundred');
+assert.deepEqual([advisorySeverity(one).label, advisorySeverity({ ...one, severity: null }).label], ['High', 'No severity given']);
+
+console.log('known advisories model tests passed');

@@ -812,6 +812,9 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   const repositories = page.getByRole('region', { name: 'Repositories' });
   await expect(repositories).toContainText('Uranus 3.0.0');
   await expect(repositories).toContainText('files past the budget not read');
+  /* What is known of a repository's packages now is beside the result it was scanned to. */
+  await expect(repositories).toContainText('1 advisory names a version this repository uses, and 1 more may.');
+  await expect(repositories.getByRole('link', { name: 'See the packages of octo-owner/payments-api' }).filter({ visible: true })).toHaveAttribute('href', `/workspace/security/code/dependencies?repo=${fixtures.REPOSITORIES[0].assetId}`);
   await repositories.getByRole('button', { name: 'Show scans: octo-owner/website' }).click();
   await expect(repositories.getByRole('button', { name: 'Shown below: octo-owner/website' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/website' })).toBeVisible();
@@ -838,7 +841,7 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await expect(payments).toContainText('1 package has advisories in OSV. Not every package was checked, so there may be more.');
   await expect(payments).toContainText('2 of 3 packages checked against OSV.');
   await expect(payments).toContainText('OSV (osv.dev), deps.dev');
-  await expect(payments.getByText('GHSA-35jh-r3h4-6jhm').filter({ visible: true })).toBeVisible();
+  await expect(payments.getByRole(info.project.name === 'mobile' ? 'list' : 'table', { name: /^Packages in octo-owner\/payments-api/ })).toContainText('GHSA-35jh-r3h4-6jhm');
   await expect(payments.getByText('Scan\'s lookup quota used up').filter({ visible: true })).toBeVisible();
   const [bom] = await Promise.all([page.waitForEvent('download'), payments.getByRole('button', { name: /^Download SBOM/ }).click()]);
   /* A name of fixed words and the commit: nothing a repository or a person named. */
@@ -1390,6 +1393,164 @@ test('a workspace with nothing recorded says whether it is being told, and can b
   const card = page.getByRole('region', { name: 'Recorded activity' });
   await expect(card.locator('.ws-activity-item')).toHaveCount(events.length);
   await expect(card.getByRole('button', { name: 'Read again' }), 'focus goes on with the page').toBeFocused();
+});
+
+/* The code is read once: what is known of its packages changes on its own, and the page says so within the message that tells it (ADR-125). */
+test('an advisory that changes is seen in the dependencies without a scan, and what it changed is said', async ({ page }, info) => {
+  const [payments, website] = fixtures.REPOSITORIES;
+  const pathOf = one => `/api/code-security/v1/assets/${one.assetId}/dependencies`;
+  let answer = fixtures.answer(`http://fixture.test${pathOf(payments)}`).body;
+  const reads = { [pathOf(payments)]: 0, [pathOf(website)]: 0 };
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname in reads, async route => {
+    const { pathname } = new URL(route.request().url());
+    reads[pathname] += 1;
+    if (pathname !== pathOf(payments)) { await route.fallback(); return; }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) });
+  });
+  await page.goto('/workspace/security/code/dependencies');
+  const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: payments.fullName });
+  const list = section.getByRole('list', { name: `Known advisories in ${payments.fullName}` });
+  await expect(section).toContainText('1 advisory names a version this repository uses, and 1 more may.');
+  await expect(section).toContainText('Security team feed');
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+  await expect(list.getByRole('listitem').first()).toContainText('lodash 4.17.20, resolved by a lockfile');
+  await expect(list.getByRole('listitem').first(), 'a lockfile declares nothing').toContainText('found in package-lock.json');
+  await expect(list.getByRole('listitem').first()).toContainText('Affected. Fixed in 4.17.21.');
+  await expect(list.getByRole('listitem').last()).toContainText('May be affected: only a range is declared');
+  await section.getByText('No longer said of this repository: 1').click();
+  await expect(section).toContainText('GHSA-synt-hetc-0003, express 4.21.2: the advisory was withdrawn');
+  /* Where nobody gave the deployment a feed, or no scan succeeded, nothing is said of one. */
+  await expect(page.getByRole('region', { name: website.fullName })).not.toContainText('Known advisories');
+  await expect.poll(async () => (await streams(page)).at(-1)?.url, 'from now on').toBe(FOLLOWING);
+  await tell(page, 'open');
+  await expect.poll(() => Object.values(reads)).toEqual([2, 2]);
+
+  const { known } = answer;
+  const [lodash, padding] = known.found;
+  const added = { ...lodash, judgementId: 'judged-new', advisoryId: 'GHSA-synt-hetc-0004', aliases: [], summary: 'Published since the scan', name: 'express', version: '4.21.2', fixed: '4.21.3', brought: 'advisory', inFindings: false };
+  answer = { ...answer, known: { ...known, judged: { ...known.judged, found: 3, kept: 3 }, found: [lodash, added, padding] } };
+  const recorded = {
+    at: '2026-12-20T10:19:58Z', stage: 'advisory', decision: 'record', reason: 'advisory_changed', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: fixtures.SCANS[payments.assetId][0].scanId, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c1', scanStage: null, findingId: null, advisories: { begun: 1, ended: 0 }
+  };
+  await tell(page, 'activity', { data: { events: [recorded] } });
+  await expect(section).toContainText('2 advisories name a version this repository uses, and 1 more may.');
+  const come = list.getByRole('listitem').filter({ hasText: 'GHSA-synt-hetc-0004' });
+  await expect(come).toContainText('when the advisories changed, and the code did not.');
+  expect(Object.values(reads), 'only what it is about is read again').toEqual([3, 2]);
+  /* What is none of its packages' concern has nothing read. */
+  await tell(page, 'activity', { data: { events: [{ ...recorded, stage: 'triage', reason: 'accepted_risk', advisories: null, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c2' }] } });
+  await tell(page, 'activity', { data: { events: [{ ...recorded, stage: 'scan', reason: 'published', advisories: null, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c3' }] } });
+  await expect.poll(() => reads[pathOf(payments)]).toBe(4);
+
+  /* A feed that could not be taken is said, and takes nothing away. */
+  answer = { ...answer, known: { ...answer.known, feed: { ...known.feed, problem: 'feed_unreadable', old: true }, judged: { ...known.judged, whole: false } } };
+  await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c4' }] } });
+  await expect(section).toContainText('What is said here is by the one taken last.');
+  await expect(section).toContainText('The feed is more than a week old');
+  await expect(section).toContainText('none is said to be over because it was not read');
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  await noGraveViolation(page);
+  await shoot(page, info, 'known-advisories');
+});
+
+/* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
+const FINDINGS_PATH = '/api/code-security/v1/findings';
+const answered = path => fixtures.answer(`http://fixture.test${path}`).body;
+/* A timer that has run may have a request on its way still: two that the test makes after it are answered after it. */
+const settled = page => page.evaluate(async () => { for (let nth = 0; nth < 2; nth += 1) await fetch(window.location.href); });
+test('Code Security asks again for a count that is not by the latest scan yet', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const standing = answered(FINDINGS_PATH);
+  let current = false;
+  let reads = 0;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, async route => {
+    const assets = standing.assets.map(one => (one.known ? { ...one, known: { ...one.known, current } } : one));
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets }) });
+    reads += 1;
+  });
+  await page.clock.install();
+  await page.goto('/workspace/security/code');
+  const count = page.getByText('1 advisory names a version this repository uses, and 1 more may.', { exact: false }).filter({ visible: true });
+  await expect(count, payments.fullName).toContainText('That is as it was last judged, and not by its latest scan');
+  const before = reads;
+  current = true;
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(before + 1);
+  await expect(count).not.toContainText('That is as it was last judged');
+  await page.clock.runFor(60_000);
+  await settled(page);
+  expect(reads, 'and no more').toBe(before + 1);
+});
+test('a judgement that is due is asked for a few times, and what goes from the page gives its focus on', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const path = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
+  /* More repositories than the page shows, none with an open finding, and the address names the last of them. */
+  const standing = answered(FINDINGS_PATH);
+  const [asset] = standing.assets;
+  const others = Array.from({ length: 13 }, (_, n) => ({ ...asset, assetId: `5a1b2c3d-0000-4000-8000-0000000009${10 + n}`, fullName: `octo-owner/zz-${10 + n}`, known: null }));
+  const last = others.at(-1);
+  const body = fixtures.answer(`http://fixture.test${path}`).body;
+  const [lodash] = body.known.found;
+  const saying = (current, count) => ({
+    ...body, known: { ...body.known, judged: { ...body.known.judged, current }, found: Array.from({ length: count }, (_, i) => ({ ...lodash, judgementId: `judged-${i}`, advisoryId: `GHSA-made-${i}` })) }
+  });
+  let answer = saying(false, 21);
+  let reads = 0;
+  let down = false;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets: [...standing.assets, ...others] }) }));
+  await page.route(url => url.pathname === path, async route => {
+    const failed = { status: 503, body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'The service did not answer.' }) };
+    await route.fulfill({ contentType: 'application/json', ...(down ? failed : { body: JSON.stringify(answer) }) });
+    reads += 1;
+  });
+  await page.clock.install();
+  await page.goto(`/workspace/security/code/dependencies?repo=${last.assetId}`);
+  const packages = page.getByRole('region', { name: 'Packages and advisories' });
+  await expect(packages.getByRole('region').first(), 'the one the address names comes first').toHaveAccessibleName(last.fullName);
+  const section = packages.getByRole('region', { name: payments.fullName });
+  const due = 'A newer scan or feed has not been judged yet';
+  await expect(section).toContainText(due);
+  expect(reads).toBe(1);
+  /* Each wait is twice the last, past the minute after which the service tries again itself; a read that fails ends none of it. */
+  for (const [nth, wait] of [6000, 12_000, 24_000, 48_000].entries()) {
+    down = nth === 1;
+    await page.clock.runFor(wait - 1000);
+    await settled(page);
+    expect(reads, `not before ${wait}`).toBe(nth + 1);
+    await page.clock.runFor(1000);
+    await expect.poll(() => reads).toBe(nth + 2);
+    await expect(section).toContainText(due);
+    await expect(section.getByText('What is shown below is from the earlier read.')).toHaveCount(down ? 1 : 0);
+  }
+  await page.clock.runFor(200_000);
+  await settled(page);
+  expect(reads, 'and no more').toBe(5);
+  const recorded = {
+    at: '2026-12-20T10:19:58Z', stage: 'scan', decision: 'allow', reason: 'published', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: fixtures.SCANS[payments.assetId][0].scanId, eventId: 'e0a1b2c3-0000-4000-8000-0000000000d1', scanStage: null, findingId: null
+  };
+  /* As the filters of the findings below change the address. */
+  await page.evaluate(() => window.history.replaceState(window.history.state, '', window.location.pathname));
+  await tell(page, 'activity', { data: { events: [recorded] } });
+  await expect.poll(() => reads, 'told of a result, it begins again').toBe(6);
+  await expect(packages.getByRole('region').first(), 'and stays there').toHaveAccessibleName(last.fullName);
+  await section.getByRole('button', { name: 'Show all 21' }).click();
+  await expect(section.getByRole('button', { name: 'Show the first 20 only' })).toBeFocused();
+  answer = saying(true, 20);
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(7);
+  await expect(section).not.toContainText(due);
+  await expect(section.getByRole('heading', { name: 'Known advisories' })).toBeFocused();
+  await page.clock.runFor(60_000);
+  await settled(page);
+  expect(reads, 'nothing is due any more').toBe(7);
 });
 
 test('a scan that begins elsewhere is shown at once, without asking', async ({ page }) => {

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
 use crate::mint_correlation_id;
-use crate::scans::PREFIX;
+use crate::scans::{PREFIX, STANDING_BYTES};
 
 const CYCLONEDX: &str = "application/vnd.cyclonedx+json; version=1.5";
 
@@ -61,7 +61,10 @@ async fn dependencies(
 ) -> Response {
     let correlation = mint_correlation_id();
     match read(&assets, &headers, &asset_id, &correlation).await {
-        Ok(dependencies) => finish(Json(dependencies).into_response(), &correlation),
+        Ok(dependencies) => finish(
+            Json(dependencies.within(STANDING_BYTES)).into_response(),
+            &correlation,
+        ),
         Err(response) => response,
     }
 }
@@ -362,6 +365,7 @@ mod tests {
             ],
             coverage: [("checked", 2), ("incomplete", 1)].into_iter().collect(),
             lookups: Vec::new(),
+            known: None,
         };
         let expected: Value = serde_json::from_str(include_str!(
             "../../../../test/fixtures/sbom/cyclonedx-1.5.json"

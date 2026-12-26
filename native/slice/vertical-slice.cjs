@@ -23,7 +23,9 @@
  * scans. The owner has the repository scanned on its own (ADR-123): signed
  * pushes, repeated and out of order, bring one scan of where the branch is;
  * a move no push told of is found by a look; a push taken just before the
- * plane is killed is scanned once it is started again. Both accounts follow
+ * plane is killed is scanned once it is started again. An operator's local
+ * file of advisories changes, and what is said of the packages the last scan
+ * listed changes with it, with no scan made (ADR-125). Both accounts follow
  * the activity through all of it (ADR-124): each is told of every record of
  * its own workspace and of no other, and a session ended ends its stream. A signed delivery
  * through the server's webhook narrows the installation; an unsigned one
@@ -51,6 +53,7 @@ const { accountPagePolicy } = require('../../apps/api/src/modules/identity-acces
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
 const { serverEntry } = require('../../test/helpers/server-entry');
+const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-change.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
 
@@ -282,6 +285,8 @@ async function main() {
   const published = path.join(lab, 'sites.json');
   const publish = sites => fs.writeFileSync(published, JSON.stringify(sites), { mode: 0o644 });
   publish({});
+  /* The operator's own feed of advisories: named from the start, and not there until step 7. */
+  const advisories = path.join(lab, 'advisories.json');
   let browser = null;
   try {
     const passwords = await provision();
@@ -313,7 +318,8 @@ async function main() {
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
-      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published,
+      NV_ADVISORY_FEED_FILE: advisories
     };
     const launch = async () => {
       const started = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], settings);
@@ -623,7 +629,7 @@ async function main() {
     assert(activity.body.events.every(one => (one.stage === 'triage') === (one.findingId !== null)), 'only a decision names a finding');
     assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
     /* The record's own id, for a scan's steps its commit and the stage it had reached (043), for a result what it changed (ADR-124), for a decision its finding (045): none names a principal or a connection. */
-    const EVENT_KEYS = ['actor', 'assetId', 'at', 'change', 'commit', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
+    const EVENT_KEYS = ['actor', 'advisories', 'assetId', 'at', 'change', 'commit', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
       'an event carries exactly its thirteen fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
@@ -867,7 +873,7 @@ async function main() {
     await timePasses('due');
     await eventually('the scan the look brought', succeeded('catch_up', untold));
     /* The plane killed as soon as it has answered for a push, before it looks: started again, it scans what the push told of. */
-    const survived = await commitNow([plain, { path: 'src/more.js', content: 'export const more = 2;\n' }]);
+    const survived = await commitNow([plain, { path: 'src/more.js', content: 'export const more = 2;\n' }, ...PACKAGES]);
     await timePasses('an hour off');
     assert.equal((await push(untold, survived)).status, 202);
     /* Read while no plane runs: one started again answers it within moments. */
@@ -887,15 +893,25 @@ async function main() {
       [['watch_set', 'you'], ['admitted_push', 'service'], ['admitted_catch_up', 'service'], ['admitted_push', 'service'], ['watch_changed', 'you'], ['admitted_schedule', 'service']],
       `the owner turned it on and changed it, and the service did the rest: ${JSON.stringify(acts)}`);
 
+    /* 7. What is known of the packages changes, and the code does not (ADR-125). */
+    const rowsOf = (text, values) => asAdmin(async admin => (await admin.query(text, values)).rows);
+    const packages = await first.context.newPage();
+    pages.push(packages);
+    await openShell(packages, shell, owner.state);
+    const lags = await followAdvisories({ file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
+    console.log(`slice advisory change: ${JSON.stringify({ changes: lags.length, inPlaceToJudgedMs: lags.map(one => one.judged), inPlaceToSeenMs: lags.map(one => one.seen) })}`);
+    await packages.close();
+
     if (MEASURE) {
       const child = pid => execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(line => [Number.parseInt(line, 10), line]);
-      await measure({
+      const { spent } = await measure({
         count: MEASURE, ask, cookie: owner.cookie, eventually, timePasses,
         deliver: (id, name, one) => deliver('push', { ref: 'refs/heads/main', before: one.before, after: one.after, repository: { id, full_name: name, pushed_at: now() }, installation: { id: 7 } }, { id: one.id }),
         change: (id, files) => fetch(`${SIM}/_sim/repositories/${id}`, { method: 'POST', body: JSON.stringify({ files }) }),
-        query: (text, values) => asAdmin(async admin => (await admin.query(text, values)).rows),
+        query: rowsOf,
         processes: () => Object.fromEntries([['plane', planeBinary], ['server', 'apps/api'], ['worker', 'worker']].flatMap(([name, mark]) => child(host.pid).filter(([, line]) => line.includes(mark)).slice(0, 1).map(([pid]) => [name, pid])))
       });
+      await measureAdvisories({ file: advisories, count: MEASURE, query: rowsOf, spent, eventually, spread });
     }
 
     /*
@@ -938,7 +954,7 @@ async function main() {
     await eventually('the end of its stream', async () => left.ended);
     assert(Date.now() - leftAt < 10000, 'told within a step or two');
 
-    /* 7. GitHub's other deliveries: unsigned changes nothing; signed, a removed repository is removed. */
+    /* 8. GitHub's other deliveries: unsigned changes nothing; signed, a removed repository is removed. */
     const removal = { action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] };
     const unsigned = await deliver('installation_repositories', removal, { signature: `sha256=${'0'.repeat(64)}` });
     assert(unsigned.status >= 400 && unsigned.status < 500, `an unsigned delivery is refused: ${unsigned.status}`);
@@ -947,7 +963,7 @@ async function main() {
     const narrowed = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
     assert.match(JSON.stringify(narrowed.body), /"fullName":"octo-owner\/beta"[^}]*"presence":"removed"|"presence":"removed"[^}]*"fullName":"octo-owner\/beta"/, JSON.stringify(narrowed.body));
 
-    /* 8. Disconnecting fences the repository: a scan is then refused, and automatic scans end with the access they rested on. */
+    /* 9. Disconnecting fences the repository: a scan is then refused, and automatic scans end with the access they rested on. */
     await first.page.goto('/workspace/management/integrations');
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).click();
     /* The question rises once and settles, and holds contrast in front of the dimmed page. */
@@ -976,7 +992,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

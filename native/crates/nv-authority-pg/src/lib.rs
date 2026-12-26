@@ -42,6 +42,7 @@ use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRo
 use sqlx::{Connection, Postgres, Row};
 
 pub mod activity;
+pub mod advisories;
 pub mod assets;
 pub mod changes;
 pub mod dependencies;

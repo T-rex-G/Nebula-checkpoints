@@ -17,7 +17,8 @@ const { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvi
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
-  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_AUTOMATIC_SCANS', 'NV_DEPENDENCY_LOOKUPS', 'NV_DEPENDENCY_LOOKUP_BASE']) {
+  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_AUTOMATIC_SCANS', 'NV_ADVISORY_FEED_FILE', 'NV_DEPENDENCY_LOOKUPS',
+  'NV_DEPENDENCY_LOOKUP_BASE']) {
   assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
 }
 /* The operator's switch for automatic scans reaches the plane as it is set, a misspelt one too, which the plane refuses to start on. */

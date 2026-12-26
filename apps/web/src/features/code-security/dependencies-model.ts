@@ -9,6 +9,8 @@
  */
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
+import { readKnown } from './known-model.ts';
+import type { Known } from './known-model.ts';
 import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
@@ -41,9 +43,13 @@ export interface DependencyCoverage { readonly counts: Readonly<Partial<Record<C
 export interface Dependencies {
   readonly assetId: string; readonly fullName: string; readonly consent: Consent | null; readonly scan: InventoryScan | null;
   readonly components: readonly Component[]; readonly coverage: DependencyCoverage; readonly lookups: readonly (Lookup | null)[];
+  /* What the deployment's own feed of advisories says of them; null where there is none to say it. */
+  readonly known: Known | null;
 }
 
 const BASE = '/api/code-security/v1/assets';
+/* The page with this repository first, whatever its place: it shows only so many. */
+export const dependenciesOf = (assetId: string): string => `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`;
 export const dependenciesPath = (assetId: string): string => `${BASE}/${encodeURIComponent(assetId)}/dependencies`;
 export const sbomPath = (assetId: string): string => `${dependenciesPath(assetId)}/sbom`;
 export const consentPath = (assetId: string): string => `${dependenciesPath(assetId)}/consent`;
@@ -123,7 +129,9 @@ export function readDependencies(body: unknown): Dependencies | null {
   const read = lookups.filter((one): one is Lookup | null => one !== undefined);
   if (kept.length !== components.length || read.length !== lookups.length) return null;
   if (!scan && kept.length) return null;
-  return { assetId: body.assetId, fullName: body.fullName, consent, scan, components: kept, coverage, lookups: read };
+  const known = readKnown(body.known);
+  if (known === undefined) return null;
+  return { assetId: body.assetId, fullName: body.fullName, consent, scan, components: kept, coverage, lookups: read, known };
 }
 
 /* ---- Saying it ---- */
@@ -163,7 +171,7 @@ export function checkLook(check: Check | null): Look {
 /* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
 export const advisoryLook = (component: Component): Look => (component.advisories.length ? FOUND : checkLook(component.advisory));
 
-export const kindLabel = (component: Component): string => `${component.direct ? 'Direct' : 'Indirect'}${component.dev ? ', development only' : ''}`;
+export const kindLabel = (component: Pick<Component, 'direct' | 'dev'>): string => `${component.direct ? 'Direct' : 'Indirect'}${component.dev ? ', development only' : ''}`;
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 const packages = (count: number): string => plural(count, 'package', 'packages');
@@ -190,6 +198,8 @@ export function coverageLines(coverage: DependencyCoverage, allowed: boolean): r
   return lines;
 }
 
+/* The scan's word that its check of advisories left something out, a lockfile it could not inventory among that (scan-worker.ts, coverageOf). */
+const CHECK_INCOMPLETE = 'dependency_advisories_incomplete';
 /* Why the inventory may not hold every package: the scan's own limits, and packages it listed but did not keep. */
 export function scopeLines(scan: InventoryScan): readonly string[] {
   const lines: string[] = [];
@@ -197,6 +207,7 @@ export function scopeLines(scan: InventoryScan): readonly string[] {
     const limits = scan.coverageLimits.filter(limit => !setsAside([limit])).map(limitShort);
     lines.push(`The scan did not read the whole repository${limits.length ? ` (${limits.join(', ')})` : ''}, so packages may be missing.`);
   }
+  if (scan.coverageLimits.includes(CHECK_INCOMPLETE)) lines.push('The scan\'s own check of advisories was incomplete: a version may not have been asked about, or a manifest or lockfile may not be in this list.');
   if (scan.kept < scan.listed) lines.push(`The scan listed ${packages(scan.listed)} and kept ${scan.kept}; the rest are not shown or checked.`);
   return lines;
 }
@@ -214,7 +225,7 @@ export function advisoryVerdict(d: Dependencies): string {
   const { scan } = d;
   if (!scan) return 'No scan of this repository has succeeded yet, so there is no package inventory and nothing has been checked.';
   if (!scan.inventory) return 'The latest successful scan published no package inventory, so nothing has been checked.';
-  const whole = scan.coverageComplete && scan.kept === scan.listed;
+  const whole = scan.coverageComplete && scan.kept === scan.listed && !scan.coverageLimits.includes(CHECK_INCOMPLETE);
   if (!d.components.length) return whole ? 'The scan found no packages in the manifests and lockfiles it read.' : 'The scan kept no packages, and it did not read or keep everything, so this is not a clean result.';
   const found = d.components.filter(one => one.advisories.length).length;
   const all = everyChecked(d) && whole;

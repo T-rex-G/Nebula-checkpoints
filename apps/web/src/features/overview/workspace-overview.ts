@@ -8,6 +8,7 @@
  * with a result (the standing's own rule): a failed scan does not wipe out what an earlier one found, and a finding the
  * latest scan did not see is not counted as fixed. Every count is given with what it is out of.
  */
+import type { KnownCount } from '../code-security/known-model.ts';
 import { setsAside, type Severity } from '../code-security/scan-model.ts';
 import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
 import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
@@ -33,6 +34,8 @@ export interface RepositoryRow {
   /* Open findings at that result, by severity; null when there is no result and nothing is tracked. */
   readonly open: Readonly<Record<Severity, number>> | null;
   readonly openTotal: number;
+  /* What the deployment's feed of advisories says of its packages, beside its findings; null where none judged it. */
+  readonly known: KnownCount | null;
 }
 
 /* The repositories counted now (selected, and still listed by their installation), each with where it stands; most open first, then by name. */
@@ -46,7 +49,8 @@ export function repositoryRows(standing: Standing, now: Date): readonly Reposito
     const result = asset.latestSucceeded;
     return {
       assetId: asset.assetId, fullName: asset.fullName, status, stale: staleReasons, latest: asset.latestScan, result,
-      complete: Boolean(result && coverageComplete(result.coverage)), open: result || tracked.length ? counts : null, openTotal: open.length
+      complete: Boolean(result && coverageComplete(result.coverage)), open: result || tracked.length ? counts : null, openTotal: open.length,
+      known: asset.known
     };
   }).sort((a, b) => b.openTotal - a.openTotal || a.fullName.localeCompare(b.fullName));
 }

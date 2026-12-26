@@ -377,13 +377,21 @@ const BROWSER = {
   const gone = await listen(() => {});
   await gone.close();
   const orphan = await bridgeTo(gone.origin);
+  /* Why there was no answer is one line of the server's own, with nothing of the request (its reference is the pipeline's, which is not here). */
+  const said = [];
+  const { error: write } = console;
+  console.error = line => said.push(JSON.parse(line));
   try {
     for (const [method, route] of [['GET', '/api/assets/v1/overview'], ['POST', '/integrations/github/webhook']]) {
       const answer = await orphan.ask(route, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
       assert.deepEqual([answer.status, answer.body.code], [503, 'ASSETS_UNAVAILABLE'], `${method} ${route} with the plane down`);
       assert(isCorrelationId(answer.body.correlationId), 'in the server\'s error envelope');
+      const { t, ...line } = said.pop();
+      assert(Date.parse(t) > 0);
+      assert.deepEqual(line, { warn: 'the native plane gave no answer', why: 'ECONNREFUSED' });
     }
   } finally {
+    console.error = write;
     await orphan.close();
   }
 

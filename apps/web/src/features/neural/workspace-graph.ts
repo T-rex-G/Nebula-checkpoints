@@ -159,7 +159,7 @@ const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
   source: { label: 'Known from', say: from({ lock: 'A lockfile', pin: 'An exact version in a manifest', range: 'A version range in a manifest', osv: 'OSV (osv.dev)' }) },
   direct: { label: 'Direct dependency' },
   dev: { label: 'Development only' },
-  manifest: { label: 'Declared in', as: 'code' },
+  manifest: { label: 'Found in', as: 'code' },
   decision: { label: 'Outcome', say: value => (oneOf<Decision>(['allow', 'deny', 'record'], value) ? decisionLabel(value) : spaced(value)) },
   actor: { label: 'By', say: value => (oneOf<Actor>(['you', 'member', 'service'], value) ? actorLabel(value) : spaced(value)) }
 });

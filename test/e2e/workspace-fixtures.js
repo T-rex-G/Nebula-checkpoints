@@ -212,7 +212,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -282,8 +282,24 @@ const pkg = (ordinal, name, version, advisory, advisories = [], over = {}) => ({
 const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = []) => ({
   scanId, commitSha, finishedAt: '2026-12-20T09:30:00Z', coverageComplete, coverageLimits, inventory: true, listed: kept, kept, publishedAt: '2026-12-20T09:29:58Z'
 });
+/* What the deployment's own feed of advisories says of payments-api (ADR-125): one it uses, one it may, and one withdrawn since. */
+const known = (advisoryId, name, version, over = {}) => ({
+  judgementId: `judged-${advisoryId}`, advisoryId, aliases: [], severity: 'high', summary: '', modified: '2026-12-18T00:00:00Z', ecosystem: 'npm', name, version, source: 'lock',
+  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, inFindings: false,
+  since: '2026-12-20T09:30:03Z', endedAt: null, endedReason: null, ...over
+});
+const KNOWN = {
+  feed: { name: 'Security team feed', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
+  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2 },
+  found: [
+    known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
+    known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })
+  ],
+  ended: [known('GHSA-synt-hetc-0003', 'express', '4.21.2', { endedAt: '2026-12-20T09:30:03Z', endedReason: 'withdrawn' })]
+};
 const DEPENDENCIES = {
   [payments.assetId]: {
+    known: KNOWN,
     consent: { sources: ['osv', 'deps_dev'], registry: false, decidedAt: '2026-12-19T12:00:00Z', byYou: true },
     scan: inventory(scan(11), COMMIT.payments, 3, true),
     components: [
@@ -295,12 +311,14 @@ const DEPENDENCIES = {
       fetchedAt: '2026-12-20T09:29:01Z', httpStatus: 200, answerSha256: RULESET, expiresAt: '2026-12-21T09:29:01Z', fresh: true, subjects: 2 }]
   },
   [website.assetId]: {
+    /* As the plane answers of a succeeded scan where the deployment was given no feed. */
+    known: { feed: null, judged: null, found: [], ended: [] },
     consent: null,
     scan: inventory(scan(21), COMMIT.website, 1, false, ['skipped_budget']),
     components: [pkg(0, 'react', '18.3.1', check('not_asked'))], coverage: { not_asked: 1 }, lookups: []
   }
 };
-const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], ...DEPENDENCIES[repo.assetId] });
+const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], known: null, ...DEPENDENCIES[repo.assetId] });
 const sbom = one => ({
   bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 1,
   metadata: { component: { type: 'application', 'bom-ref': 'asset', name: one.fullName, version: one.scan.commitSha } },

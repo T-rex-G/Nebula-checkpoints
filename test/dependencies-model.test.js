@@ -106,6 +106,7 @@ assert.equal(model.allows({ ...read.consent, sources: [], registry: true }, 'reg
 assert.equal(model.allows({ ...read.consent, sources: ['deps_dev'] }, 'advisory'), false, 'OSV not ticked: no consent for advisories');
 assert.equal(model.allows(null, 'advisory'), false, 'none given');
 assert.deepEqual(scopeLines(read.scan), []);
+assert.match(scopeLines({ ...read.scan, coverageLimits: ['dependency_advisories_incomplete'] }).join(), /a manifest or lockfile may not be in this list\.$/, 'though every file was read');
 /* A credential set aside is no file left unread, so it is no reason for a package to be missing. */
 assert.deepEqual(scopeLines({ ...read.scan, coverageComplete: false, coverageLimits: ['skipped_budget', 'secrets_not_listed'], listed: 5, kept: 4 }), [
   'The scan did not read the whole repository (files past the budget not read), so packages may be missing.',
@@ -123,7 +124,8 @@ for (const [why, one] of [
   ['a check answered incompletely', clean({ components: [component({ advisories: [], advisory: check('checked', false) })], coverage: { checked: 1 } })],
   ['a status not recognised', clean({ components: [component({ advisories: [], advisory: check('vetted') })], coverage: { checked: 1 } })],
   ['a scan that did not read the whole repository', clean({ scan: { ...body().scan, coverageComplete: false, listed: 2, kept: 2 } })],
-  ['packages listed and not kept', clean({ scan: { ...body().scan, listed: 3, kept: 2 } })]
+  ['packages listed and not kept', clean({ scan: { ...body().scan, listed: 3, kept: 2 } })],
+  ['a lockfile the scan could not inventory', clean({ scan: { ...body().scan, coverageLimits: ['dependency_advisories_incomplete'] } })]
 ]) {
   assert.doesNotMatch(advisoryVerdict(one), /^No known advisory/, `not clean with ${why}`);
   assert.match(advisoryVerdict(one), /not a clean result/, `${why} says so`);

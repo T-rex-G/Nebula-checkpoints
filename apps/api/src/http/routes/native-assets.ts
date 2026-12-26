@@ -21,7 +21,7 @@ import type { Application, Request, Response } from 'express';
 import { CORRELATION_HEADER } from '../../../../../packages/contracts/src/api-envelope.ts';
 import type { AssetHalves } from '../../../../../packages/contracts/src/asset-halves.ts';
 import { rateLimitNetwork } from '../../platform/rate-limit/rate-limit-network.ts';
-import { member } from '../../platform/values/fields.ts';
+import { member, read } from '../../platform/values/fields.ts';
 import { createCorrelationId, sendFailure } from '../errors.ts';
 
 export interface NativeAssetRouteDeps {
@@ -129,7 +129,10 @@ function bridge(deps: NativeAssetRouteDeps) {
         method: req.method, headers: outgoing.headers, body: outgoing.body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs)
       });
       body = await bounded(answer);
-    } catch {
+    } catch (error) {
+      /* Why, as the platform names it ("ECONNREFUSED", "TimeoutError"): the answer says only that there was none. */
+      const why = read(read(error, 'cause'), 'code') ?? read(error, 'name');
+      console.error(JSON.stringify({ t: new Date().toISOString(), warn: 'the native plane gave no answer', correlationId: res.locals.correlationId, why }));
       sendFailure(res, UNAVAILABLE());
       return;
     }

@@ -205,13 +205,14 @@ function serverEnvironment(env, plane) {
   return halves ? { ...given, NV_NATIVE_ASSETS_URL: plane, NV_NATIVE_ASSETS_SERVES: halves } : given;
 }
 
-async function freePort() {
+/* A loopback port no one listens on, and none of `taken`: one given out before and not listened on yet is still free to the kernel, which may offer it again. */
+async function freePort(...taken) {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once('error', reject);
     probe.listen(0, '127.0.0.1', () => {
       const { port } = probe.address();
-      probe.close(() => resolve(port));
+      probe.close(() => resolve(taken.includes(port) ? freePort(...taken) : port));
     });
   });
 }
@@ -322,7 +323,7 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   }
   const as = name => (root ? { uid: USERS[name], gid: USERS[name] } : {});
   const planeBinary = env.NV_HOST_PLANE_BINARY || path.join(ROOT, 'bin', 'nv-control-plane');
-  const planePort = Number(env.NV_HOST_PLANE_PORT) || await freePort();
+  const planePort = Number(env.NV_HOST_PLANE_PORT) || await freePort(Number(port));
   const plane = `http://127.0.0.1:${planePort}`;
   /*
    * The plane's secret files and the worker's secret, each in custody: the GitHub App's files copied for the plane
@@ -359,7 +360,7 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
     const secret = crypto.randomBytes(SECRET_BYTES).toString('hex');
     const approval = fs.readFileSync(env.NV_SITE_PUBLIC_APPROVAL_FILE);
     const given = owner => ({ NV_SITE_PUBLIC_SECRET_FILE: keep(owner, 'site-secret', secret), NV_SITE_PUBLIC_APPROVAL_FILE: keep(owner, 'site-approval', approval) });
-    const at = { NV_SITE_PUBLIC_PORT: String(await freePort()) };
+    const at = { NV_SITE_PUBLIC_PORT: String(await freePort(Number(port), planePort)) };
     prober = { ...at, ...given('prober') };
     Object.assign(planeFiles, at, given('plane'));
   }

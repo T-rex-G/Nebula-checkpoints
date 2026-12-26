@@ -18,7 +18,7 @@ const { analyse } = require('../apps/api/src/modules/uranus/application/audit-en
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
   advisoryClaims, MAX_ADVISORIES, boundPublication, brokerReader, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
-  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
+  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, notGiven, TIME_SKIP, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
   SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, lockUnread, lockWatch, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
@@ -807,11 +807,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       assert(made >= heap && made < heap * 1.5, `a host of ${memory} bytes: a thread of ${made} MiB for a budget of ${heap}`);
     }
     /*
-     * The worker's own thread is watched. It reads the manifests, and a crafted one holds it for hours: twenty thousand
-     * spaces where a version should be. Nothing on that thread could end it, so another does, and says so. A worker that
+     * The worker's own thread is watched. Whatever holds it, nothing on that thread could end it, so another does, and
+     * says so: here a text of the broker's that takes twenty seconds to read, whichever engine reads it. A worker that
      * only waits, for work or for its analysis thread, is left alone.
      */
-    const pom = `<project><version>${' '.repeat(20000)}<x></project>`;
+    const pom = '<project></project>';
+    const holding = 'const read = JSON.parse; JSON.parse = text => { const value = read(text); if (value?.text) { const until = Date.now() + 20_000; while (Date.now() < until); } return value; };';
     const asked = [];
     const plane = createServer((req, res) => {
       asked.push(req.url);
@@ -836,7 +837,7 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       return { child, said, ended: new Promise(resolve => child.once('exit', (code, signal) => { clearTimeout(late); resolve({ code, signal }); })) };
     };
     try {
-      const held = run(`require(${worker}).main(process.env, 1500);`);
+      const held = run(`${holding} require(${worker}).main(process.env, 1500);`);
       const waiting = run(`require(${worker}).watchMainThread(1500); process.stdout.write('watched'); setTimeout(() => process.stdout.write(', still here'), 6000);`);
       /* And a machine that was paused for longer than that, and goes on. */
       while (!waiting.said.out) await new Promise(resolve => setTimeout(resolve, 50));
@@ -858,10 +859,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(scanBudget(-5).hardMs, afterTrace);
     assert.equal(BUDGET.traceMs, 45_000, 'the interactive audit keeps its own');
     assert.equal(MAX_TEXTS_PER_QUERY, 100, 'the broker\'s own bound on a batch');
-    const cut = cutByTime({ findings: [], coverage: { read: 5, unreadable: 3, skipped: { budget: 1 }, complete: false } }, 2);
+    const cut = notGiven({ findings: [], coverage: { read: 5, unreadable: 3, skipped: { budget: 1 }, complete: false } }, { [TIME_SKIP]: 2 });
     assert.deepEqual(cut.coverage, { read: 5, unreadable: 1, skipped: { budget: 1, time_budget: 2 }, complete: false }, 'files the time cut off are skipped for time');
     const whole = { coverage: { read: 1, unreadable: 0, skipped: {} } };
-    assert.equal(cutByTime(whole, 0), whole, 'nothing cut off: the audit as it was');
+    assert.equal(notGiven(whole, { [TIME_SKIP]: 0 }), whole, 'nothing cut off: the audit as it was');
   }
 
   /*

@@ -486,7 +486,10 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     const tokens = Array.from({ length: 10 }, stripe).flatMap(value => Array(20).fill(`"${value}"`)).join(',');
     const headers = Buffer.from(`${'-----BEGIN'} PRIVATE KEY-----\n`.repeat(8000)).toString('base64');
     const from = performance.now();
-    const held = await scan([plain, { path: 'src/waivers.js', text: `${waivers(11_000)}y\n${tokens}\n` }, { path: 'src/headers.js', text: `${waivers(2_500)}y "${headers}"\n` }]);
+    /* And a value that brackets follow, whose end is looked for: an expression that began at each of them took a minute here. */
+    const closing = { path: 'src/closing.sh', text: `aws_secret_access_key=${random(40)}${')'.repeat(200_000)}x\n` };
+    const held = await scan([plain, { path: 'src/waivers.js', text: `${waivers(11_000)}y\n${tokens}\n` }, { path: 'src/headers.js', text: `${waivers(2_500)}y "${headers}"\n` }, closing]);
+    assert(held.body.findings.some(({ path }) => path === closing.path), 'and the credential before them is found');
     assert(performance.now() - from < 20_000, `the pass took ${Math.round(performance.now() - from)} ms`);
     assert.equal(held.outcome, 'published');
     assert.equal(held.body.coverage.complete, false, 'keys past the twenty read are not said to be found');

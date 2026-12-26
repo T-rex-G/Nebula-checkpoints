@@ -32,6 +32,7 @@ import type { AuditTransport } from '../client/advisory-lookup.ts';
 import { createIntelCache } from '../client/exploit-intel.ts';
 import { lookupTransport, type AnswerTally, type SourceTallies } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
+import { SLOW_SKIP, triedFirst } from './manifest-trial.ts';
 import { componentInventory, lockUnread, lockWatch } from './scan-inventory.ts';
 import { LIMITS, type AuditLimits } from '../domain/audit-files.ts';
 import { selectFiles } from './audit-engine.ts';
@@ -505,13 +506,18 @@ export function memoryOf(env: NodeJS.ProcessEnv): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/* Files the time cut off are skipped for time, not unreadable: the broker was never asked for them. */
+/*
+ * Files the engine was not given for a reason of this worker's are skipped for it, not unreadable: those the time cut off,
+ * which the broker was never asked for, and the manifests held back (manifest-trial.ts).
+ */
 export const TIME_SKIP = 'time_budget';
-export function cutByTime(audit: unknown, deferred: number): unknown {
-  if (!deferred || !isObject(audit) || !isObject(audit.coverage)) return audit;
+export function notGiven(audit: unknown, reasons: Readonly<Record<string, number>>): unknown {
+  const given = Object.fromEntries(Object.entries(reasons).filter(([, count]) => count > 0));
+  const all = Object.values(given).reduce((sum, count) => sum + count, 0);
+  if (!all || !isObject(audit) || !isObject(audit.coverage)) return audit;
   const { coverage } = audit;
   const skipped = isObject(coverage.skipped) ? coverage.skipped : {};
-  return { ...audit, coverage: { ...coverage, unreadable: Math.max(0, Number(coverage.unreadable) - deferred), skipped: { ...skipped, [TIME_SKIP]: deferred } } };
+  return { ...audit, coverage: { ...coverage, unreadable: Math.max(0, Number(coverage.unreadable) - all), skipped: { ...skipped, ...given } } };
 }
 
 export type RunOutcome = 'idle' | 'published' | 'stopped' | 'lapsed' | 'failed' | 'refused';
@@ -655,7 +661,8 @@ export async function runOnce(deps: {
     /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3), until the analysis' time. */
     const lookupsUntil = ends - analysisReserveMs(deps.thread?.budget);
     const { transport: lookups, sources } = lookupTransport(broker, scanId, lease, () => now() >= lookupsUntil);
-    const { reader, lost } = lockWatch(brokerReader(broker, scanId, lease, commit, notFollowed, observed, window));
+    const tried = triedFirst(brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), thread);
+    const { reader, lost } = lockWatch(tried.reader);
     const audit = await (deps.audit || auditRepository)({
       reader: pass ? pass.watch(reader) : reader, scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
@@ -668,7 +675,7 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, sources, observed.entries.map(entry => entry.path), lost);
+    const counted = coverageOf(notGiven(audit, { [TIME_SKIP]: window.deferred, [SLOW_SKIP]: tried.held.count }), notFollowed, sources, observed.entries.map(entry => entry.path), lost);
     const covered = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
     const findings = Array.isArray(audit.findings) ? audit.findings : [];
     const bounded = boundPublication(findingRows(pass ? pass.merge(findings) : findings), pass ? pass.account(covered) : covered);

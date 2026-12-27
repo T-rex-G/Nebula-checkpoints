@@ -8,10 +8,10 @@ set -euo pipefail
 # mirror once spent a job's whole install budget on them: it served its signed
 # indexes at 10 MB/s and the packages at 150 KB/s. The workflow keeps what apt
 # downloaded in the Actions cache and puts it back in apt's own archive before
-# the next install. apt checks every archived package against the signed index
-# it has just fetched and downloads again whatever does not match, so a kept
-# package is only ever a download skipped, never a package taken on the
-# cache's word.
+# the next install. apt itself asks only an archived package's name and size, so
+# ci/install-browser.sh holds each to the digest in the signed index it has just
+# fetched and removes what does not match: a kept package is only ever a
+# download skipped, never a package taken on the cache's word.
 #
 #   restore <dir>            put the kept packages in apt's archive, and have
 #                            apt keep what it downloads from now on

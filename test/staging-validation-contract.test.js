@@ -21,7 +21,6 @@ assert.ok(pkg.scripts['test:staging:gate']);
 assert.ok(pkg.scripts['staging:plan']);
 assert.ok(pkg.scripts['staging:verify']);
 assert.ok(pkg.scripts['test:e2e']);
-assert.match(ci, /test:staging:gate/);
 assert.match(
   ci,
   /npm run package:release -- "\$\{RUNNER_TEMP\}\/release"/,

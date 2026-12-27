@@ -526,7 +526,10 @@ assert(/^permissions:\n  contents: read$/m.test(workflow), 'default permissions 
 assert(/node-version:\s*['"]?26\.15\.1['"]?/m.test(workflow), 'exact Node 26.15.1 setup is required');
 assert(!/group:[^\n]*github\.run_id/.test(workflow), 'live runs must not use a run-unique concurrency group');
 assert(workflow.includes('live-shared-targets'), 'all live dispatches must share one concurrency group');
-assert(/^  cancel-in-progress: false$/m.test(workflow), 'a running destructive qualification must not be cancelled');
+/* A dispatched run acts on shared targets and is never cancelled; a pull request's newer head ends the older one's, on its first attempt alone. */
+const cancels = text => (/^concurrency:\n(?:  .*\n)*?  cancel-in-progress: (.*)$/m.exec(text) || [])[1];
+assert.strictEqual(cancels(workflow), "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}");
+assert.strictEqual((workflow.match(/^ *cancel-in-progress:/gm) || []).length, 1, 'no job has a group of its own that could end another');
 /* Its longest job is bounded above what a slow runner needs (121 minutes, by 1.4) and below GitHub's 360. */
 const automatedMinutes = Number((/^  automated:\n(?:    .*\n)*?    timeout-minutes: (\d+)$/m.exec(workflow) || [])[1]);
 assert(automatedMinutes >= 170 && automatedMinutes <= 240, `automated is bounded: ${automatedMinutes} minutes`);
@@ -638,6 +641,9 @@ assert(browserInstaller.includes('Acquire::http::Timeout') && browserInstaller.i
 assert(/bounded \d+ \d+ sudo apt-get update/.test(browserInstaller), "the index refresh must be bounded and retried");
 assert(/bounded \d+ \d+ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only "\$\{packages\[@\]\}"/.test(browserInstaller),
   'the packages must be fetched, bounded and retried, before dpkg installs them');
+/* A package the cache put back is held to the signed index before apt, which asks only its name and size, may install it. */
+const [refreshed, heldToIndex, fetched] = ['sudo apt-get update\n', '|| sudo rm -f -- "${kept}"\n', '--download-only "${packages[@]}"'].map(text => browserInstaller.indexOf(text));
+assert(refreshed >= 0 && refreshed < heldToIndex && heldToIndex < fetched, 'kept packages must be held to the index between its refresh and the install');
 assert(/npx playwright install-deps --dry-run "\$\{browsers\[@\]\}"\n$/.test(browserInstaller), "the install must end with Playwright's dry run reporting nothing missing");
 assert(!browserInstaller.includes('install --with-deps "'), "apt must not run under Playwright's installer, which bounds nothing");
 /*
@@ -809,6 +815,17 @@ for (const [name, source, artifactName, evidencePath] of [
   assert(!failureUpload[1].includes('always()'), `${name} diagnostics must not become success evidence`);
 }
 
+/*
+ * A dispatch's candidate is run beside live credentials, and a cache is unpacked wherever its paths say: what an
+ * earlier run of the same branch left could be another candidate than the commit that was approved. So none is taken
+ * then, and none by a job that holds a credential.
+ */
+assert(automated.includes("          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n"), 'a dispatch installs its packages from the registry alone');
+for (const step of automated.split(/\n(?= {6}- )/).filter(text => /uses: actions\/cache\/restore@/.test(text))) {
+  assert(/^ {8}if: github\.event_name == 'pull_request'$/m.test(step), `a dispatch takes something out of a cache: ${step.trim().split('\n')[0]}`);
+}
+for (const name of ['github-live', 'hosted-live', 'hosted-drills']) assert(!/actions\/cache|\bcache:/.test(job(name)), `${name} takes nothing out of a cache`);
+
 const authorization = job('authorize-live');
 assert(authorization.includes("github.event_name == 'workflow_dispatch'"));
 assert(authorization.includes('ci/verify-alpha17-authorization.js'));
@@ -972,6 +989,10 @@ assert(
   'hosted dependencies must be installed without credentials after signed-target preflight'
 );
 assert(hosted.includes('path: trusted-runner'), 'hosted validation must execute from an exact trusted checkout');
+/* The automated job ran the candidate and its packages' install scripts, so what it says of the commit is compared with the run's own and never chooses it. */
+for (const name of ['authorize-live', 'hosted-live', 'hosted-drills']) {
+  assert(/^ {10}ref: \$\{\{ github\.sha \}\}$/m.test(job(name)), `${name} checks out the commit the run is of, as GitHub names it`);
+}
 assert(
   hosted.includes('NV_ALPHA17_EXPECTED_SOURCE_COMMIT: ${{ needs.automated.outputs.source_commit }}'),
   'the trusted-checkout source identity must enter the shell through the step environment'
@@ -1071,8 +1092,15 @@ const drills = job('hosted-drills');
 assert(drills.includes('inputs.run_drills'), 'the drills run only when asked for by name');
 assert(drills.includes('NV_ALPHA17_TARGET_JOB: hosted') && drills.includes('needs.authorize-live.outputs.hosted_target_sha256'),
   'the drills are bound to the signed hosted target');
-assert(/inputs\.run_hosted \}\}" = "true" \] \|\| \[ "\$\{\{ inputs\.run_drills \}\}" = "true" \]; \} && requested_jobs="\$\{requested_jobs\},hosted"/.test(authorization),
+assert(authorization.includes('{ [ "${RUN_HOSTED}" = "true" ] || [ "${RUN_DRILLS}" = "true" ]; } && requested_jobs="${requested_jobs},hosted"')
+    && ['github', 'hosted', 'drills'].every(name => authorization.includes(`RUN_${name.toUpperCase()}: \${{ inputs.run_${name} }}\n`)),
   'a drills dispatch authorizes the hosted target');
+/* What GitHub fills in reaches a shell as a variable, never as text of the script: a value is then only ever a value. */
+for (const [name, source] of [['CI', ciWorkflow], ['alpha.17 qualification', workflow]]) {
+  for (const [, script] of source.matchAll(/^ +run: \|\n((?:(?: {10}.*)?\n)+)/gm)) {
+    assert(!/\$\{\{/.test(script), `${name} writes an expression into a script: ${(/.*\$\{\{.*/.exec(script) || [])[0]}`);
+  }
+}
 assert(/\(inputs\.run_github \|\| inputs\.run_hosted \|\| inputs\.run_drills\)/.test(authorization), 'the authorization job runs for a drills dispatch');
 assert(drills.includes('path: trusted-runner') && drills.includes('ci/run-alpha17-hosted-drills.js'), 'the drills run from the trusted checkout');
 assert(drills.includes('npm ci --ignore-scripts --no-audit --no-fund'), 'drill dependencies are installed without lifecycle scripts');
@@ -1087,7 +1115,9 @@ for (const binding of ['ALPHA17_RENDER_API_KEY', 'ALPHA17_NEON_API_KEY', 'ALPHA1
   assert(drills.includes(binding), `the drills must bind ${binding}`);
 }
 assert(!/upload-artifact|OPERATOR_PRIVATE|alpha17-operator-record/.test(drills), 'the drills sign nothing and upload nothing; the operator signs the report');
-assert(/timeout-minutes:\s*\d+/.test(drills), 'the drills are bounded');
+for (const name of ['authorize-live', 'github-live', 'hosted-live', 'hosted-drills']) {
+  assert(/^    timeout-minutes: \d+$/m.test(job(name)), `${name} is bounded: a hung run would hold its credentials for six hours`);
+}
 
 /*
  * The load's testers are made by the job that uses them, after the restore,

@@ -25,7 +25,9 @@ permissions:
 
 concurrency:
   group: alpha17-qualification-${{ github.event_name == 'workflow_dispatch' && 'live-shared-targets' || github.event.pull_request.number }}
-  cancel-in-progress: false
+  # A pull request's newer head ends the run of the one before, as in ci.yml: only a first
+  # attempt does, and a dispatched run, which acts on shared targets, is never ended.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   automated:
@@ -74,10 +76,13 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
+      # A dispatch's candidate is run beside live credentials, and unpacking a cache may write any
+      # file of the runner: so nothing that an earlier run of the branch left is unpacked for one,
+      # here or below.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.1'
-          cache: npm
+          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}
       - name: Bind Playwright cache for extracted-candidate qualification
         shell: bash
         run: |
@@ -117,6 +122,7 @@ jobs:
       # The browsers' system packages are kept between runs (see ci.yml).
       - name: Restore the browsers' system packages
         id: browser-packages
+        if: github.event_name == 'pull_request'
         timeout-minutes: 5
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -315,6 +321,7 @@ jobs:
       (inputs.run_github || inputs.run_hosted || inputs.run_drills)
     needs: [automated]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       envelope_hash: ${{ steps.authorize.outputs.envelope_hash }}
       github_target_sha256: ${{ steps.authorize.outputs.github_target_sha256 }}
@@ -323,7 +330,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.automated.outputs.source_commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -387,12 +394,15 @@ jobs:
           NV_ALPHA17_RESTORE_TARGET_FINGERPRINT: ${{ vars.ALPHA17_RESTORE_TARGET_FINGERPRINT }}
           NV_ALPHA17_RESTORE_APP_BASE_URL: ${{ vars.ALPHA17_RESTORE_APP_BASE_URL }}
           NV_ALPHA17_RESTORE_APP_DEPLOY_ID: ${{ vars.ALPHA17_RESTORE_APP_DEPLOY_ID }}
+          RUN_GITHUB: ${{ inputs.run_github }}
+          RUN_HOSTED: ${{ inputs.run_hosted }}
+          RUN_DRILLS: ${{ inputs.run_drills }}
         run: |
           requested_jobs=""
-          [ "${{ inputs.run_github }}" = "true" ] && requested_jobs="${requested_jobs},github"
+          [ "${RUN_GITHUB}" = "true" ] && requested_jobs="${requested_jobs},github"
           # The drills act on the same staging target the hosted gate does, so
           # they are authorized as that target and bound to the same hash.
-          { [ "${{ inputs.run_hosted }}" = "true" ] || [ "${{ inputs.run_drills }}" = "true" ]; } && requested_jobs="${requested_jobs},hosted"
+          { [ "${RUN_HOSTED}" = "true" ] || [ "${RUN_DRILLS}" = "true" ]; } && requested_jobs="${requested_jobs},hosted"
           export NV_ALPHA17_REQUESTED_JOBS="${requested_jobs#,}"
           mkdir -p "${NV_ALPHA17_AUTHORIZATION_CLAIM_DIR}"
           node scripts/alpha17-authorize.js sign \
@@ -450,6 +460,9 @@ jobs:
     needs: [automated, authorize-live]
     runs-on: ubuntu-24.04
     environment: alpha17-live-qualification
+    # Under two minutes on record. A run that hangs holds four credentials and the one
+    # group the live jobs share, for GitHub's 360 minutes if nothing says otherwise.
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -510,6 +523,9 @@ jobs:
     needs: [automated, authorize-live]
     runs-on: ubuntu-24.04
     environment: alpha17-live-qualification
+    # Under three minutes on record. The restore alone may take its own three commands'
+    # fifteen minutes each (ci/run-alpha17-restore-validation.js) before it is a failure.
+    timeout-minutes: 90
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -521,7 +537,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.automated.outputs.source_commit }}
+          ref: ${{ github.sha }}
           path: trusted-runner
           fetch-depth: 1
       - name: Verify candidate before extraction
@@ -693,7 +709,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.automated.outputs.source_commit }}
+          ref: ${{ github.sha }}
           path: trusted-runner
           fetch-depth: 1
       - name: Verify candidate before extraction

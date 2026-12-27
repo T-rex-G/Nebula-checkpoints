@@ -3,7 +3,8 @@
 Status, 22 December 2026: items 1 and 3 of "Changes that need no policy decision" are done,
 and item 2's proof that every test runs in exactly one slice. Balancing the slices by
 time, item 4, and everything under "Changes that need the owner" are proposals. No
-trigger, job, check name or gate has changed. Every number in "Measured" comes from the
+trigger, job, check name or gate has changed. What changed after that, and newer figures,
+are in the last section. Every number in "Measured" comes from the
 repository's own records: the job and step timestamps that NX-6 read from the Actions API
 ([NX6 §3](NX6_GENESIS.md)). Nothing was measured anew for it. Figures under "Expected"
 are estimates. Each one says what it rests on, and none counts as evidence until a run
@@ -132,3 +133,55 @@ produced. They wait for the owner's decision ([NX6 §3.5](NX6_GENESIS.md)).
 What stays in every case: the Uranus 3.0.0 ruleset digest
 `fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`, every test, the
 release job after `browser`, and `ci-gate` over every job.
+
+## Read again on 27 December 2026 (NX-8)
+
+**Measured.** The pull request runs of 24 to 26 December that passed at the first attempt,
+all under the workflow files of `c003d92b`: 18 of `ci.yml`, 12 of the qualification. A
+percentile is the nearest rank, so a p90 is the second-largest value here.
+
+| From the push, in minutes | p50 | p90 | Longest |
+| --- | --- | --- | --- |
+| `ci-gate` | 36:00 | 43:19 | 116:13 |
+| of it, waiting for a runner | 7:20 | 11:55 | 91:27 |
+| `alpha17-gate` | 128:21 | 156:03 | 175:20 |
+
+Main requires both, so the last line is the path. `automated` is 118:18 of it (p50): some 90
+minutes are the browser suite against the extracted candidate, one slice after another, and
+9:57 are `test:runtime:matrix`. One push to a pull request's branch starts 52 jobs, of about
+561 runner minutes together. `verify` took more than 15 minutes in 5 of the 18 runs, and is
+cut off at 20.
+
+**Done, with no test, check name or trigger taken away.** No figure below is a run after the
+change: each is what the recorded runs spent.
+
+1. A pull request's newer head ends the qualification of the one before, as in `ci.yml`. A
+   dispatched run is never ended. Ten heads on record had waited for a run that nobody
+   needed any more: 49:37 at p50, 108:34 at most.
+2. `verify` ran the programs of `test:staging:gate` and `test:release` twice. `npm test`, in
+   the same job, has them all. That is 0:31 of the job (p50).
+3. The crates come from their registry each time. Cargo compares a crate with `Cargo.lock`
+   when it downloads it and not afterwards, so a cache had to be believed; and all of them
+   take about a second.
+4. A browser package that the cache puts back is compared with the signed index by its
+   digest. apt itself asks for the name and the size only.
+5. A dispatched run takes nothing out of a cache. Its live jobs check out the commit that
+   GitHub names, have a time limit each, and get their inputs as variables.
+6. Two causes of failures that came and went. The package test broke the checkout on purpose
+   and put it back, while other programs read it: a tracked file was missing in 377 of 6,639
+   looks. It works in a copy now, and none was in 7,480. Every program that needs a port
+   takes it from one helper: from below the range that the kernel gives to outgoing
+   connections, free when it is handed out, and never the same one twice.
+
+**For the owner.** Items 2, 4 and 5 of the list above stand, with these figures:
+
+- *Item 5, `browser-matrix`:* 118 runner minutes and 12 jobs a push. The rule on `main` names
+  the two gates and no slice.
+- *Item 4, `ci.yml` on a push to a pull request's branch:* 160 runner minutes and 19 jobs. With
+  item 5, a push asks for 283 runner minutes instead of 561.
+- *New: `test:runtime:matrix` in `automated`.* `verify` runs the same programs on the same merge
+  commit, and the candidate's own qualification runs them again. Without it the path is 9:57
+  shorter (p50). `alpha17-gate` alone then says nothing of the checkout any more, only of the
+  packaged candidate.
+- *Item 2, the candidate's browser suite on more runners,* is the only one that shortens the
+  path by much.

@@ -66,7 +66,7 @@ const AHEAD_MINUTES: i64 = 5;
 /// between for want of a plane that is there.
 const TAKEN_OVER_MINUTES: i64 = 3;
 /// The most reasons that are kept of one claim, the gravest.
-const MOST_REASONS: usize = 40;
+pub(crate) const MOST_REASONS: usize = 40;
 /// The most matches of a scan's packages with an advisory that are asked about.
 const MOST_MATCHES: i64 = 50;
 /// The engine whose rules this deployment pins.

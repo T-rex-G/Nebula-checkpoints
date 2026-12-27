@@ -1375,7 +1375,7 @@ fn word(told: &Investigation) -> Result<(String, String, Option<&'static str>), 
     let said = [
         "of_another_feed",
         "of_unnamed_source",
-        "not_covered",
+        "maybe_earlier",
         "not_in_feed",
     ];
     let mut said = said
@@ -1425,6 +1425,7 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
     let withdrawn = json!("2026-12-02T00:00:00Z");
     let taken_back = [saying(runtime(2, "26.15.1"), "withdrawn", withdrawn)];
     let own: fn(&str) -> Option<Provenance> = of_everything;
+    let unnamed: fn(&str) -> Option<Provenance> = |_| None;
     let feed = "Synthetic feed";
     for (n, records, says, state, dated, why, ended) in [
         (1, named.as_slice(), own, "in_feed", feed, None, false),
@@ -1443,7 +1444,7 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
             of_left_pad,
             "in_feed",
             "-",
-            Some("not_covered"),
+            Some("maybe_earlier"),
             false,
         ),
         (4, &[], own, "not_in_feed", "-", Some("not_in_feed"), true),
@@ -1453,6 +1454,17 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
             6,
             &[],
             of_another,
+            "withdrawn",
+            "-",
+            Some("of_another_feed"),
+            true,
+        ),
+        // Left out since by its own source, whose word of it is an earlier one's.
+        (7, &[], own, "withdrawn", "-", Some("maybe_earlier"), true),
+        (
+            8,
+            &[],
+            unnamed,
             "withdrawn",
             "-",
             Some("of_another_feed"),
@@ -1521,7 +1533,7 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
     let own: fn(&str) -> Option<Provenance> = of_everything;
     for (n, records, says, dated, why) in [
         (1, named.as_slice(), own, "Synthetic feed", None),
-        (2, &[], of_left_pad, "-", Some("not_covered")),
+        (2, &[], of_left_pad, "-", Some("maybe_earlier")),
         (3, named.as_slice(), own, "Synthetic feed", None),
     ] {
         world.feed_saying(n, records, says).await?;
@@ -1566,6 +1578,88 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
     let cited = cited.ok_or("the advisory that it cites")?;
     let said = (cited.state.as_deref(), fact(cited, "feedName"));
     assert_eq!(said, (Some("in_feed"), "-"));
+    world.end().await
+}
+
+/// That a feed covers a package is not that it states an advisory. One that
+/// covers the first of two that an advisory named, and does not state it, is
+/// silent of the second; and one that was changed after the feed's own date
+/// may be left out for that. Neither is dated by that feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_feed_covers_and_does_not_state_is_not_its_word() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let a = hers.into_iter().next().unwrap_or_default();
+    // An advisory has another spelling of the first than the lockfile.
+    let states: [States<'_>; 2] = ["JSONStream", "left-pad"].map(|name| (name, "1.0.0", "lock"));
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let one = advisory(RUNTIME, 1, "jsonstream", "0", "9.0.0");
+    let affected = [&one, &advisory(RUNTIME, 1, "left-pad", "0", "9.0.0")]
+        .map(|of| of.get("affected").and_then(Value::as_array).cloned());
+    let affected: Vec<Value> = affected.into_iter().flatten().flatten().collect();
+    assert_eq!(affected.len(), 2);
+    let both = saying(one, "affected", Value::from(affected));
+    // The date of every feed here is of half an hour ago or more.
+    let just_now = world.ago(1).await?;
+    let changed_since = saying(both.clone(), "modified", json!(just_now));
+    let own: fn(&str) -> Option<Provenance> = of_everything;
+    let of_the_first: fn(&str) -> Option<Provenance> =
+        |made_at| of_these(made_at, &[("npm", "jsonstream")]);
+    for (n, records, says, dated, why) in [
+        (1, vec![both], of_the_first, "Synthetic feed", None),
+        (2, vec![], of_left_pad, "-", Some("maybe_earlier")),
+        (3, vec![changed_since], own, "-", Some("maybe_earlier")),
+        (4, vec![], own, "-", Some("maybe_earlier")),
+    ] {
+        world.feed_saying(n, &records, says).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        assert_eq!(word(&told)?, expected, "feed {n}");
+    }
+    world.end().await
+}
+
+/// Of a result that has more reasons than are kept the last are not told. So
+/// that a part is not among them says nothing of whether the feed covers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_cut_off_a_results_reasons_is_not_taken_for_covered() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let a = hers.into_iter().next().unwrap_or_default();
+    let names: Vec<String> = (10..60).map(|n| format!("part-{n}")).collect();
+    let need = |name: &String| json!({ "layer": "installed", "kind": "npm", "name": name });
+    let part = |name: &String| {
+        saying(
+            saying(need(name), "version", json!("1.0.0")),
+            "foundIn",
+            json!("a synthetic build"),
+        )
+    };
+    let at = world.ago(90).await?;
+    let document = build(&at, "26.15.0");
+    let first = document.pointer("/claims/0").cloned().ok_or("a check")?;
+    let needs: Vec<Value> = names.iter().map(need).collect();
+    let check = saying(first, "restsOn", Value::from(needs));
+    let parts: Vec<Value> = names.iter().map(part).collect();
+    let document = saying(document, "components", Value::from(parts));
+    let document = saying(document, "claims", json!([check]));
+    world.state(&alice, &a, &document).await?;
+    let last = names.last().ok_or("the last of them")?;
+    let about = vec![advisory(RUNTIME, 1, last, "0", "9.0.0")];
+    let own: fn(&str) -> Option<Provenance> = of_everything;
+    for (n, records, says, dated, why) in [
+        (1, about, own, "Synthetic feed", None),
+        (2, vec![], of_left_pad, "-", Some("maybe_earlier")),
+    ] {
+        world.feed_saying(n, &records, says).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        assert_eq!(word(&told)?, expected, "feed {n}");
+    }
     world.end().await
 }
 

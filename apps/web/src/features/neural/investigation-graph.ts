@@ -118,7 +118,8 @@ export function storyOf(main: Investigation, further: readonly Investigation[] =
   return {
     of: root.kind === 'finding' ? 'finding' : 'advisory', root, asOf: all.map(answer => answer.asOf).sort()[0] ?? main.asOf, records,
     edges: [...edges.values()].map(one => ({ ...one, words: relationWords(one.relation, kindOf(one.source)) })), limits,
-    unknown: [...new Map(all.flatMap(answer => answer.unknown).map(one => [`${one.part}:${one.reason}:${one.assetId ?? ''}`, one])).values()],
+    /* The advisory is told by the first answer, and what is not known of it by that alone: whose word it is depends on which repositories were looked at. */
+    unknown: [...new Map([...main.unknown, ...further.flatMap(answer => answer.unknown.filter(one => one.part !== 'advisory'))].map(one => [`${one.part}:${one.reason}:${one.assetId ?? ''}`, one])).values()],
     steps: stepsOf(records, [...edges.values()]), answers, readAt, stated: new Set(records.filter(one => one.kind === 'claim' && one.facts.stated === true).map(one => one.id)),
     names: new Map(records.flatMap(one => (one.kind === 'repository' && one.assetId ? [[one.assetId, one.label] as const] : [])))
   };
@@ -255,12 +256,9 @@ const ENDINGS: Readonly<Record<Ending, string>> = Object.freeze({
   withdrawn: 'Advisory withdrawn', corrected: 'Advisory corrected', restated: 'Stated otherwise now', not_declared: 'No longer found', not_kept: 'Not kept'
 });
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Passed', fail: 'Failed', unknown: 'Could not say' });
-/* What an earlier result came to. That no advisory named a package is no pass by itself: Assurance says so of it, and only while the repository may be read is its newest inventory compared again. */
-function cameText(one: InvestigationRecord, state: string | null, story: Story): string {
-  if (isNoneNamed(one.facts)) {
-    const mayBeRead = !story.records.some(({ kind, assetId, facts }) => kind === 'repository' && assetId === one.assetId && facts.access === false);
-    return state !== 'replaced' && mayBeRead ? 'Its packages are compared again whenever the feed of advisories changes' : 'None was named when it was last compared';
-  }
+/* What an earlier result came to when it was made. That no advisory named a package then is no pass by itself, and one may have since. */
+function cameText(one: InvestigationRecord): string {
+  if (isNoneNamed(one.facts)) return 'None was named when it was made';
   const came = CAME[one.facts.outcome as Outcome], engine = [textOf(one, 'engine'), textOf(one, 'engineVersion')].filter(Boolean).join(' ');
   return one.facts.stated === true ? `${came}, as a record states` : `${came} when checked by ${engine}`;
 }
@@ -334,10 +332,10 @@ const SAY = Object.freeze<Record<Kind, Say>>({
     label: one.label, status: 'Its author\'s word', look: DOT, detail: [`Policy ${textOf(one, 'policy') ?? ''}`, one.facts.byYou === true ? 'added by you' : 'added by a member'], to: assurancePage(one.assetId),
     ids: [['Record', keyOf(one.id)], ['Digest', textOf(one, 'digest') ?? '']]
   }),
-  claim: (one, state, story) => {
+  claim: (one, state) => {
     const { label, look } = verdictOf(one.facts, state, one.facts.stated === true);
     return {
-      label: one.label, status: label, look, detail: [cameText(one, state, story), one.facts.touched === 'unsaid' && 'about all packages at once'],
+      label: one.label, status: label, look, detail: [cameText(one), one.facts.touched === 'unsaid' && 'about all packages at once'],
       to: assurancePage(one.assetId, narrowedTo(one, one.state)), ids: [['Result', keyOf(one.id)]]
     };
   },

@@ -255,18 +255,32 @@ for (const [state, one, two] of [
 assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
 const byFeed = (document, change = () => {}) => {
   const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));
-  const shown = graph.shownAt(told, null).nodes.find(one => one.what === 'claim' && told.records.find(({ id }) => id === one.id).facts.key === BY_FEED.key);
-  assert.doesNotMatch([shown.detail, ...shown.facts.flat()].join(' '), /\bpassed\b/i, 'it is said nowhere that it passed');
+  const { nodes: all } = graph.shownAt(told, null);
+  const shown = all.find(one => one.what === 'claim' && told.records.find(({ id }) => id === one.id).facts.key === BY_FEED.key);
+  const its = all.filter(one => one.id.startsWith(`${shown.id.replace('claim:', 'standing:')}/`));
+  assert.ok(its.length > 0, 'its answers are told');
+  assert.doesNotMatch([shown, ...its].flatMap(one => [one.detail, ...one.facts.flat()]).join(' '), /\bpassed\b/i, 'it is said nowhere that it passed, and of none of its answers');
   return [shown.detail, shown.facts.find(([label]) => label === 'It came to')[1]];
 };
-assert.deepEqual(byFeed(NAMED), ['Its packages are compared again whenever the feed of advisories changes', 'None was named then, which is no pass by itself: the feed may have left some out']);
-assert.match(byFeed(CORRECTED, one => { one.state = 'replaced'; })[0], /^None was named when it was last compared$/, 'only the newest inventory is compared again');
-assert.match(byFeed(CORRECTED, (_, document) => noAccess(document))[0], /^None was named when it was last compared$/, 'and only while the repository may be read');
+/* What it came to is of the day it was made. An advisory may have named one of its packages since, so nothing is said of when it was compared last: neither where that put it in doubt, nor once it is compared no more. */
+for (const [what, told] of Object.entries({
+  'in doubt': byFeed(NAMED), 'and replaced': byFeed(NAMED, one => { one.state = 'replaced'; }), 'and given up': byFeed(NAMED, (_, document) => noAccess(document)), 'holds again': byFeed(CORRECTED)
+})) assert.deepEqual(told, ['None was named when it was made', 'None was named then, which is no pass by itself: the feed may have left some out'], what);
 assert.match(graph.shownAt(story(NAMED), null).nodes.find(one => one.what === 'claim' && one.label === untouched.label).detail, /^Failed when checked by /, 'what another check came to is said');
+/* An answer says how a result stood from then on, and what the check itself had come to is said by the check alone. */
+for (const document of [NAMED, CORRECTED]) for (const one of graph.shownAt(story(document), null).nodes) if (one.kind === 'standing') assert.ok(one.facts.every(([label]) => label !== 'It came to'), one.id);
 
 /* Whose word an advisory is: none of the three that no date is given for is said to be the word of the feed as it is now, or to stand. */
-for (const reason of ['of_another_feed', 'of_unnamed_source', 'not_covered']) assert.match(model.gapText({ part: 'advisory', reason }), /not known here\.$/, reason);
+for (const reason of ['of_another_feed', 'of_unnamed_source', 'maybe_earlier']) assert.match(model.gapText({ part: 'advisory', reason }), /not known here\.$/, reason);
 assert.doesNotMatch(Object.values(model.GAPS).join(' '), /as the feed has them now|word stands/);
+/* A feed may not say where it is from, and of two that go by one id one may have been left out since: neither is said to be otherwise. */
+assert.match(model.gapText({ part: 'advisory', reason: 'of_another_feed' }), /is from another source, or does not say from which/);
+assert.match(model.gapText({ part: 'advisory', reason: 'others_go_by_it' }), /^More than one advisory goes by the id that was asked for/);
+/* Which repositories were looked at decides whether it is known. The advisory is told by the first answer, and so is that; what else a further answer does not know is told. */
+const oneMore = clone(NAMED);
+oneMore.unknown = [['advisory', 'maybe_earlier'], ['claims', 'not_asked']].map(([part, reason]) => ({ ...clone(NAMED.unknown[0]), part, reason }));
+const wider = graph.storyOf(model.readInvestigation(clone(NAMED)), [model.readInvestigation(oneMore)]);
+assert.deepEqual(wider.unknown.map(one => one.reason).filter(reason => ['maybe_earlier', 'not_asked'].includes(reason)), ['not_asked']);
 
 /* What the service is still to settle: a page that shows it asks again by itself. */
 assert.ok(NAMED.unknown.some(one => one.reason === 'once_not_looked_for'));

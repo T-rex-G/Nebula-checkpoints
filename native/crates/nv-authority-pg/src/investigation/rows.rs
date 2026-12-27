@@ -9,7 +9,7 @@ use sqlx::postgres::PgRow;
 
 use super::{ASKED, DECISIONS, FINDINGS, MATCHES, Moment, REPOSITORIES, RESULTS, TIME};
 use crate::activity::actor;
-use crate::assurance::{ACCESS, facts};
+use crate::assurance::{ACCESS, MOST_REASONS, facts};
 use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
@@ -40,12 +40,13 @@ pub(super) struct AdvisoryRow {
 /// Whose word an advisory is, as far as this workspace may know that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Word {
-    /// That of the feed as it is now, which covers what the advisory names here.
+    /// That of the feed as it is now.
     Now,
-    /// That of the same source, and the feed as it is now is not known to cover
-    /// what the advisory names here: it may be the word of an earlier one.
-    NotCovered,
-    /// That of an earlier feed, made from another source.
+    /// That of the same source, and the feed as it is now is not known to have
+    /// said it: it may be the word of an earlier one.
+    Unsure,
+    /// That of an earlier feed: the one as it is now is made from another
+    /// source, or does not say from which.
     Another,
     /// That of a feed that did not say where it is from.
     Unnamed,
@@ -178,7 +179,7 @@ pub(super) async fn advisories(
         let word = match (row.try_get("unnamed")?, row.try_get("another")?) {
             (true, _) => Word::Unnamed,
             (false, true) => Word::Another,
-            (false, false) => Word::NotCovered,
+            (false, false) => Word::Unsure,
         };
         Ok(AdvisoryRow {
             id: row.try_get("advisory_id")?,
@@ -194,37 +195,57 @@ pub(super) async fn advisories(
     .collect()
 }
 
-/// Whether the feed as it is now covers a package that the advisory names, or
-/// named, in one of these repositories. The list of what it covers is made of
-/// what every workspace names, so it is not asked. This workspace's own rows
-/// are: an inventory that was compared with that feed keeps what was left out
-/// of it, and a passed result of a record says so of each part it rests on.
-pub(super) async fn covered(
+/// Whether the feed as it is now is known to have said the advisory. One that
+/// covers a package and is silent of an advisory of its own source takes that
+/// package from it, unless it was changed after the feed's date. So one that is
+/// no younger, and still names a package that the feed covers, is of that feed.
+///
+/// The list of what it covers is made of what every workspace names, so it is
+/// not asked. The rows of these repositories are: an inventory that was
+/// compared with that feed keeps what was left out of it, and a passed result
+/// of a record says so of each part it rests on, where it says all there is.
+pub(super) async fn said_by_this_feed(
     c: &mut sqlx::PgConnection,
     [workspace, id]: [&str; 2],
     assets: &[String],
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (
-           SELECT 1 FROM nv_advisory_feed f JOIN nv_asset_advisory_judgements j ON j.seq = f.seq JOIN nv_code_scans s ON s.scan_id = j.scan_id
-             JOIN nv_asset_advisories o ON o.asset_id = j.asset_id AND o.workspace_id = $3::uuid AND o.advisory_id = $2
-             JOIN nv_code_scan_components n ON n.scan_id = s.scan_id AND n.attempt = s.attempts AND n.ecosystem = o.ecosystem AND n.name = o.name
-            WHERE j.workspace_id = $3::uuid AND j.asset_id = ANY($1::uuid[]) AND NOT n.ordinal = ANY(j.uncovered))
-          OR EXISTS (
-           SELECT 1 FROM ({}) a JOIN nv_assurance_components o ON o.asset_id = a.asset_id::uuid AND o.workspace_id = $3::uuid AND o.version IS NOT NULL
-             JOIN nv_advisory_packages p ON p.advisory_id = $2 AND p.ecosystem = o.kind AND p.name = o.part
-             JOIN nv_assurance_needs n ON n.record_id = o.record_id AND n.layer = o.layer AND n.kind = o.kind AND n.name = o.name
-             JOIN nv_assurance_claims k ON k.claim_id = n.claim_id AND k.outcome = 'pass'
-             JOIN nv_assurance_standings t ON t.claim_id = k.claim_id AND t.state <> 'replaced'
-            WHERE a.asked
-              AND NOT t.because @> jsonb_build_array(jsonb_build_object('why', 'not_covered', 'layer', o.layer, 'kind', o.kind, 'name', o.name)))",
+    let named: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.ecosystem, p.name FROM nv_advisories a JOIN nv_advisory_feed f ON a.modified <= f.as_of
+           JOIN nv_advisory_packages p ON p.advisory_id = a.advisory_id WHERE a.advisory_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *c)
+    .await?;
+    if named.is_empty() {
+        return Ok(false);
+    }
+    let covered: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT n.ecosystem, n.name
+           FROM nv_advisory_feed f JOIN nv_asset_advisory_judgements j ON j.seq = f.seq JOIN nv_code_scans s ON s.scan_id = j.scan_id
+           JOIN nv_asset_advisories o ON o.asset_id = j.asset_id AND o.workspace_id = $3::uuid AND o.advisory_id = $2
+           JOIN nv_code_scan_components n ON n.scan_id = s.scan_id AND n.attempt = s.attempts AND n.ecosystem = o.ecosystem AND n.name = o.name
+          WHERE j.workspace_id = $3::uuid AND j.asset_id = ANY($1::uuid[]) AND NOT n.ordinal = ANY(j.uncovered)
+          UNION
+         SELECT o.kind, o.part
+           FROM ({}) a JOIN nv_assurance_components o ON o.asset_id = a.asset_id::uuid AND o.workspace_id = $3::uuid AND o.version IS NOT NULL
+           JOIN nv_advisory_packages p ON p.advisory_id = $2 AND p.ecosystem = o.kind AND p.name = o.part
+           JOIN nv_assurance_needs n ON n.record_id = o.record_id AND n.layer = o.layer AND n.kind = o.kind AND n.name = o.name
+           JOIN nv_assurance_claims k ON k.claim_id = n.claim_id AND k.outcome = 'pass'
+           JOIN nv_assurance_standings t ON t.claim_id = k.claim_id AND t.state <> 'replaced'
+          WHERE a.asked AND jsonb_array_length(t.because) < {MOST_REASONS}
+            AND NOT t.because @> jsonb_build_array(jsonb_build_object('why', 'not_covered', 'layer', o.layer, 'kind', o.kind, 'name', o.name))",
         facts()
     )))
     .bind(assets)
     .bind(id)
     .bind(workspace)
-    .fetch_one(c)
-    .await
+    .fetch_all(c)
+    .await?;
+    Ok(covered.iter().any(|(ecosystem, name)| {
+        let key = name_key(ecosystem, name);
+        let mut still = named.iter();
+        still.any(|(of, one)| of == ecosystem && *one == key)
+    }))
 }
 
 /// Those of these advisories that name a version of this workspace, or named

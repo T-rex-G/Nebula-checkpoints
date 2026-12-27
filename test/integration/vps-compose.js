@@ -304,7 +304,7 @@ async function main() {
      * The guide's own file and commands, taken from its page. In the place of the source's archives stands one made
      * record, and the package it is about is said by a file, since no repository is connected here.
      */
-    await check('a feed of advisories as the guide says: made by the app\'s own program, taken by the plane, and closed to the server and the worker', async () => {
+    await check('a feed of advisories as the guide says: made by the app\'s own program or carried in, taken by the plane, and closed to the server and the worker', async () => {
       const guide = fs.readFileSync(path.join(ROOT, 'docs/operations/DEPLOY_VPS.md'), 'utf8');
       const [, name, text] = /Write\s+`(compose\.advisories\.yaml)`[^]*?```yaml\n([^]*?)```/.exec(guide);
       fs.writeFileSync(path.join(profile, name), text.replace(/^ {3}/gm, ''));
@@ -323,8 +323,17 @@ async function main() {
       const told = await inApp(`${program} import --first --from ${made} --loose --as-of ${new Date(Date.now() - 3_600_000).toISOString()} --ecosystem npm --packages ${made}/packages.txt --out ${feed}`);
       assert.match(told, /feed\.json: 1 advisories in \d+ bytes, as of \S+, made \S+, 1 covered/);
       await until('the plane takes it', async () => await superuser({ text: "SELECT name || ', ' || (SELECT count(*) FROM nv_advisories) FROM nv_advisory_feed WHERE problem IS NULL;", database: 'nebulavisory' }) === 'OSV.dev, 1');
-      for (const uid of [USERS.server, USERS.worker]) assert.match((await as(uid, 'app', 'cat', feed)).out, /Permission denied/, `uid ${uid} reads what every workspace names`);
-      assert.notEqual((await as(USERS.plane, 'app', 'sh', '-c', `echo > ${feed}`)).code, 0, 'the plane may change what it judges by');
+      const isClosed = async how => {
+        for (const uid of [USERS.server, USERS.worker]) assert.match((await as(uid, 'app', 'cat', feed)).out, /Permission denied/, `${how}: uid ${uid} reads what every workspace names`);
+        assert.notEqual((await as(USERS.plane, 'app', 'sh', '-c', `echo >> ${feed}`)).code, 0, `${how}: the plane may change what it judges by`);
+      };
+      await isClosed('made there');
+      /* The way for a host that may not reach out: the file is carried in, by a shell and not by the program. */
+      const [, carryIn] = /exec -T app sh -c '\n([^']*feed\.new[^']*)' < feed\.json/.exec(guide);
+      const carried = await inApp(`cat ${feed}`);
+      await inApp(carryIn, carried);
+      assert.equal(await inApp(`cat ${feed}`), carried);
+      await isClosed('carried in');
     });
 
     /* ---- Killed one at a time, and the daemon with them ---- */

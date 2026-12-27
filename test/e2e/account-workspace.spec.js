@@ -4169,7 +4169,7 @@ test('an investigation asks again for what is still to be settled, and tells of 
   const card = story(page);
   await expect(card).toContainText('It names node@26.15.0 at least in octo-owner/payments-api.');
   await expect(card.getByText('Dependencies says of which repository.')).toBeVisible();
-  await expect(card.getByText('More than one advisory of the feed goes by the id that was asked for')).toBeVisible();
+  await expect(card.getByText('More than one advisory goes by the id that was asked for')).toBeVisible();
   await row(page, other.id).click();
   await expect(card.getByRole('complementary').getByRole('link', { name: `Investigate this advisory: ${other.label}` })).toHaveAttribute('href', `/workspace/neural?investigate=advisory%3A${other.label}`);
   await card.getByRole('button', { name: 'Back to the records' }).click();

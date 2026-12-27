@@ -365,8 +365,9 @@ This matters only where the deployment serves repositories. Without a feed nothi
 of an advisory that came after a scan, and the pages say so. The app never fetches one. You
 make the file with the app's own program, and the plane reads it again whenever it changes
 (ADR-125). No committed file turns this on. The program was tried by itself on made
-archives, and `test:vps-compose` runs the first two of these steps in the containers, with a
-made record in the place of the source's archives. The source itself was never asked.
+archives, and `test:vps-compose` runs the first two of these steps in the containers, and the
+way in for a file that was made elsewhere, with a made record in the place of the source's
+archives. The source itself was never asked.
 
 **Approve the source first.** OSV.dev's export gathers the records of other databases, each
 under its own licence. OSV.dev's page names Creative Commons Attribution 4.0 for GitHub's,
@@ -448,9 +449,12 @@ Put it at `--out` where the new one is made, with the same program and
 
 ```bash
 docker compose exec -T app sh -c '
-  cat > /var/lib/nv-advisories/feed.new &&
+  umask 022 && cat > /var/lib/nv-advisories/feed.new &&
   mv /var/lib/nv-advisories/feed.new /var/lib/nv-advisories/feed.json' < feed.json
 ```
+
+The `umask` is not to be left out: the shell of a container may let everybody write what it
+makes, and the plane judges by this file.
 
 Both files say what all workspaces use. Keep them as you keep a backup, and remove them
 afterwards from both hosts.

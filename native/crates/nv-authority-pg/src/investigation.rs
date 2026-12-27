@@ -559,7 +559,7 @@ async fn heads(
     (known, others): (Option<&AdvisoryRow>, &[AdvisoryRow]),
 ) -> Result<String, sqlx::Error> {
     let mut word = known.map(|one| one.word);
-    if word == Some(Word::NotCovered) && rows::covered(c, [workspace, id], looked).await? {
+    if word == Some(Word::Unsure) && rows::said_by_this_feed(c, [workspace, id], looked).await? {
         word = Some(Word::Now);
     }
     // A word is dated by the feed that is known to have said it, and by no other.
@@ -577,7 +577,7 @@ async fn heads(
     let said = known.filter(|one| one.stated || one.withdrawn.is_some());
     match said.and(word) {
         None => g.unknown("advisory", "not_in_feed", None),
-        Some(Word::NotCovered) => g.unknown("advisory", "not_covered", None),
+        Some(Word::Unsure) => g.unknown("advisory", "maybe_earlier", None),
         Some(Word::Another) => g.unknown("advisory", "of_another_feed", None),
         Some(Word::Unnamed) => g.unknown("advisory", "of_unnamed_source", None),
         Some(Word::Now) => {}

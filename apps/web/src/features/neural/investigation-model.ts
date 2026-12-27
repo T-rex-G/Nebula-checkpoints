@@ -226,7 +226,8 @@ const NONE_NAMED = 'None was named then, which is no pass by itself: the feed ma
 export const factsOf = (one: Pick<InvestigationRecord, 'kind' | 'facts'>): readonly (readonly [label: string, value: string, as?: 'time' | 'code'])[] =>
   Object.entries(FACTS).flatMap(([name, words]): (readonly [string, string, ('time' | 'code')?])[] => {
     const value = own(one.facts, name);
-    if (value === undefined || words.names) return [];
+    /* An answer says how a result stands; what its check came to is that one's own fact, and beside an answer would read as the answer's. */
+    if (value === undefined || words.names || (name === 'outcome' && one.kind === 'standing')) return [];
     if (name === 'outcome' && isNoneNamed(one.facts)) return [[words.label, NONE_NAMED]];
     if (typeof value === 'boolean') return [[words.label, FLAGS[`${value}`]]];
     /* The reason of a recorded event is a code; that of a decision is its author's own words. */
@@ -271,11 +272,11 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 /* What is not known, by the part and the reason the plane gives. */
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What an advisory says, how it is rated and whether it was withdrawn are told as they were stated last. What was stated before is not kept.',
-  'advisory:not_covered': 'The feed as it is now is not known to cover what the advisory names here, so this may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
+  'advisory:maybe_earlier': 'The feed as it is now is not known to say this, so it may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
   'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or holds it for packages that nothing of this workspace uses. What is told is from records of this workspace that name it.',
-  'advisory:of_another_feed': 'An earlier feed, made from another source, stated this last, and the feed as it is now says nothing of it. How old the word is, and whether it was changed since, is not known here.',
+  'advisory:of_another_feed': 'An earlier feed stated this last. The feed as it is now says nothing of it: it is from another source, or does not say from which. How old the word is, and whether it was changed since, is not known here.',
   'advisory:of_unnamed_source': 'The feed that stated this last did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
-  'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
+  'advisory:others_go_by_it': 'More than one advisory goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
   'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',
   'repositories:once_not_looked_for': 'A repository in which a result was in doubt because of it only before, or of which only a finding that is gone named it, is not looked for, so there may be one that is not told of here.',

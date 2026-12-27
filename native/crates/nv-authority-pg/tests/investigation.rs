@@ -1015,7 +1015,7 @@ async fn an_advisory_of_what_others_use_is_unknown_here() -> Outcome {
     world
         .publish(&alice, &a, 1, 20, &[lodash, minimist], &[])
         .await?;
-    world.publish(&alice, &c, 1, 20, &[lodash], &[]).await?;
+    world.publish(&alice, &c, 1, 20, &[minimist], &[]).await?;
     world.publish(&bob, &b, 1, 20, &[left_pad], &[]).await?;
     world.settle().await?;
 
@@ -1034,6 +1034,12 @@ async fn an_advisory_of_what_others_use_is_unknown_here() -> Outcome {
     for other in ["GHSA-aaaa", "GHSA-dddd", "left-pad", "request"] {
         assert!(!whole.contains(other), "{other} says what others use");
     }
+    let of_one = world.followed(&alice, shared, Some(&c)).await?;
+    assert_eq!(
+        of_one.root, "advisory:GHSA-cccc",
+        "of one repository, the first that names something of it"
+    );
+    assert_eq!(joined(&of_one, "goes_by"), [""; 0]);
     let of_bob = world.followed(&bob, shared, None).await?;
     assert_eq!(of_bob.root, "advisory:GHSA-aaaa");
     assert!(!gaps(&of_bob).contains(&("advisory", "others_go_by_it")));
@@ -1042,7 +1048,7 @@ async fn an_advisory_of_what_others_use_is_unknown_here() -> Outcome {
         (&alice, "GHSA-nobody", None),
         (&bob, "GHSA-bbbb", None),
         (&bob, "GHSA-dddd", None),
-        (&alice, "GHSA-cccc", Some(c.as_str())),
+        (&alice, "GHSA-bbbb", Some(c.as_str())),
     ] {
         let read = world.asked(who, Start::Advisory { id, asset }).await?;
         assert_eq!(read, Err(Refused::Unknown), "{id}");
@@ -1062,6 +1068,96 @@ async fn an_advisory_of_what_others_use_is_unknown_here() -> Outcome {
         joined(&told, "goes_by"),
         ["advisory GHSA-cccc > advisory GHSA-bbbb"]
     );
+    world.end().await
+}
+
+/// The advisory, going by that name as well.
+fn going_by(mut record: Value, name: &str) -> Value {
+    if let Some(aliases) = record.get_mut("aliases") {
+        *aliases = json!([name]);
+    }
+    record
+}
+
+/// A record that names nothing of hers is in the feed for what others use. So
+/// she is told what she would be if the feed had none: where a finding of hers
+/// cites a name that it goes by, and where it named a version of hers before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_record_says_of_what_others_use_is_not_told() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, b] = [hers, his].map(|of| of.into_iter().next().unwrap_or_default());
+    // An advisory has another spelling of hers than her lockfile.
+    let [stream, left_pad]: [States<'_>; 2] =
+        ["JSONStream", "left-pad"].map(|name| (name, "1.0.0", "lock"));
+    let found = [of_package("cites-it", true)];
+    world.publish(&alice, &a, 1, 20, &[stream], &found).await?;
+    world.publish(&bob, &b, 1, 20, &[left_pad], &[]).await?;
+    let of_his = |id: &str, changed: u32| advisory(id, changed, "left-pad", "0", "9.0.0");
+
+    let mut before: Option<Vec<Investigation>> = None;
+    let cited = format!("CVE-{RUNTIME}");
+    let record = going_by(of_his("PYSEC-2026-7", 1), &cited);
+    for (n, records) in [(1, vec![]), (2, vec![record])] {
+        world.feed(n, &records).await?;
+        let told = world.followed(&alice, &cited, None).await?;
+        assert!(gaps(&told).contains(&("repositories", "not_compared")));
+        world.settle().await?;
+        let mut answers = Vec::new();
+        for start in [
+            Start::Advisory {
+                id: &cited,
+                asset: None,
+            },
+            Start::Advisory {
+                id: &cited,
+                asset: Some(&a),
+            },
+            Start::Finding {
+                asset: &a,
+                finding: "cites-it",
+            },
+        ] {
+            let mut told = world.asked(&alice, start).await?.map_err(fail)?;
+            sound(&told);
+            told.as_of = String::new();
+            answers.push(told);
+        }
+        if let Some(before) = &before {
+            assert_eq!(before, &answers, "as if the feed had none");
+        }
+        before = Some(answers);
+    }
+    let of_bob = world.followed(&bob, &cited, None).await?;
+    assert_eq!(of_bob.root, "advisory:PYSEC-2026-7");
+
+    let (id, name) = ("GHSA-moved", "CVE-2026-90003");
+    let of_hers =
+        |changed: u32, fixed: &str| going_by(advisory(id, changed, "jsonstream", "0", fixed), name);
+    for (n, record, state) in [
+        (3, of_hers(1, "9.0.0"), "in_feed"),
+        (4, going_by(of_his(id, 2), name), "not_in_feed"),
+        (5, of_hers(3, "0.5.0"), "in_feed"),
+    ] {
+        world.feed(n, &[record]).await?;
+        world.settle().await?;
+        for asked in [id, name] {
+            let told = world.followed(&alice, asked, None).await?;
+            sound(&told);
+            assert_eq!(told.root, format!("advisory:{id}"), "feed {n}, {asked}");
+            let root = told.nodes.iter().find(|node| node.id == told.root);
+            let root = root.ok_or("where the question starts")?;
+            assert_eq!(root.state.as_deref(), Some(state), "feed {n}, {asked}");
+            let unsaid = gaps(&told).contains(&("advisory", "not_in_feed"));
+            assert_eq!(unsaid, state == "not_in_feed", "feed {n}, {asked}");
+            let whole = serde_json::to_string(&told)?;
+            assert!(!whole.contains("left-pad"), "feed {n}, {asked}");
+            let version = told.nodes.iter().find(|node| node.kind == "dependency");
+            let version = version.ok_or("the version that it named")?;
+            assert_eq!(version.until.is_some(), n > 3, "feed {n}, {asked}");
+        }
+    }
     world.end().await
 }
 

@@ -153,7 +153,7 @@ export const kindLabel = (kind: Kind, count = 1): string => KIND_WORDS[kind][cou
 
 /* A state in a word or two. That of an earlier result, and of an answer about one, also goes by what it came to: assurance-model.ts says those. */
 const STATE_WORDS: Readonly<Partial<Record<Kind, (state: string) => string>>> = Object.freeze({
-  advisory: from({ in_feed: 'In the feed', not_in_feed: 'Not in the feed', withdrawn: 'Withdrawn' }),
+  advisory: from({ in_feed: 'In the feed', not_in_feed: 'Not known from the feed', withdrawn: 'Withdrawn' }),
   dependency: from({ affected: 'Affected', possible: 'May be affected', ended: 'No longer so' }),
   repository: from({ listed: 'Listed by GitHub', removed: 'No longer listed by GitHub' }),
   scan: from({ succeeded: 'Finished' }),
@@ -272,7 +272,7 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What an advisory says, how it is rated and whether it was withdrawn are told as they were stated last. What was stated before is not kept.',
   'advisory:not_covered': 'The feed as it is now is not known to cover what the advisory names here, so this may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
-  'advisory:not_in_feed': 'The feed of advisories does not hold it. What is told here is from records of this workspace that name it.',
+  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or holds it for packages that nothing of this workspace uses. What is told is from records of this workspace that name it.',
   'advisory:of_another_feed': 'An earlier feed, made from another source, stated this last, and the feed as it is now says nothing of it. How old the word is, and whether it was changed since, is not known here.',
   'advisory:of_unnamed_source': 'The feed that stated this last did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
   'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',

@@ -2304,6 +2304,27 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         assert_eq!(answer.status, status, "{asked}");
     }
     assert_eq!(gate.plane("GET", posture, None).await?.status, 401);
+    // Of one workspace only so many wait. While what they read is held, one too many is told so, and not when they give up.
+    let mut owner = gate.scratch.owner().await?;
+    let mut held = owner.begin().await?;
+    sqlx::query("LOCK TABLE nv_asset_repositories IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await?;
+    let begun = std::time::Instant::now();
+    let mut asking = tokio::task::JoinSet::new();
+    for _ in 0..5 {
+        let (plane, cookie) = (gate.plane, alice_cookie.clone());
+        asking.spawn(async move {
+            let answer = http(plane, "GET", posture, Some(&cookie), &[], "").await;
+            answer.map_or(0, |answer| answer.status)
+        });
+    }
+    let first = asking.join_next().await.ok_or("one of them")??;
+    assert_eq!((first, begun.elapsed().as_millis() < 1_500), (503, true));
+    held.rollback().await?;
+    let rest = asking.join_all().await;
+    assert!(rest.contains(&200), "the others have their turn: {rest:?}");
+    owner.close().await?;
     // Of one repository only that one is told, and only to its own workspace.
     let of_alpha = format!("{posture}{of_alpha}");
     let one = gate.plane("GET", &of_alpha, Some(&alice_cookie)).await?;

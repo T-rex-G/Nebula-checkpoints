@@ -456,7 +456,7 @@ function watchStore() {
  * that is not one of these.
  */
 function assuranceStore() {
-  const [payments, website] = REPOSITORIES;
+  const [payments, website, , , docs] = REPOSITORIES;
   const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
   const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
   const records = [];
@@ -514,29 +514,36 @@ function assuranceStore() {
     const known = one => (due && one.state === 'current' ? { ...one, state: null, since: null } : one);
     const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known(all ? one : { ...one, restsOn: [], changes: [] }));
     return {
-      assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
+      assetId, fullName: payments.fullName, access: true, counted: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
     };
   };
   const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
-    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
+    assetId: website.assetId, fullName: website.fullName, access: true, counted: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
     claims: [{
       claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
       outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',
       evidence: { scanId: scan(20), record: null }, restsOn: [], state: 'current', since: at(1), because: [], replacedBy: null, changes: []
     }]
   };
+  /* A repository that was scanned and given up since: what was checked of it is kept, and no page counts it. */
+  const [passed] = other.claims;
+  const given = {
+    ...other, assetId: docs.assetId, fullName: docs.fullName, access: false, counted: false,
+    claims: [{ ...passed, claimId: '3d1b2c3d-0000-4000-8000-000000000098', outcome: 'pass', evidence: { scanId: scan(50), record: null }, state: 'unknown', because: [{ why: 'access_ended' }] }]
+  };
   const store = (url, method = 'GET', body = null) => {
     const where = new URL(url, 'http://fixture.test').pathname;
     const said = assets => ({ status: 200, body: { feed, assets, advisories, truncated: false } });
     if (where === '/api/code-security/v1/assurance') {
-      const answer = said([told(payments.assetId, false), other]);
+      const answer = said([told(payments.assetId, false), other, given]);
       if (due === 1) review();
       else if (due) due -= 1;
       return answer;
     }
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance`) return said([told(payments.assetId, true)]);
     if (where === `/api/code-security/v1/assets/${website.assetId}/assurance`) return said([other]);
+    if (where === `/api/code-security/v1/assets/${docs.assetId}/assurance`) return said([given]);
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance/records` && method === 'POST') {
       if (body.schema !== 'nebulavisory.qualification/1') {
         return { status: 400, body: { code: 'ASSURANCE_RECORD_INVALID', error: 'This is not a qualification record in the form that is read here.' } };

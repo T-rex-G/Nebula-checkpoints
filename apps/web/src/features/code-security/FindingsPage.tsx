@@ -796,15 +796,16 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   /*
    * A finding opened: its detail brought into view under the top bar, gliding only for a reader who allows motion,
    * and its heading focused, so a screen reader says what opened. A decision reloads the list, not this. One opened by
-   * the address is focused once the findings are read.
+   * the address is focused once it is there, which may be only with the rest of its repository's findings.
    */
-  const ready = standing.kind === 'ready';
+  const { standing: read, rest } = useNarrowed(send, standing.kind === 'ready' ? standing.value : null, filters.assetId);
+  const isThere = Boolean(selected && read?.tracked.some(one => keyOf(one) === selected && (!scope || scope.categories.includes(one.category))));
   useEffect(() => {
-    if (!selected || !ready) return;
+    if (!selected || !isThere) return;
     if (!sideBySide() || !opened.current) document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() && opened.current ? 'smooth' : 'auto' });
     document.getElementById('wsFindingTitle')?.focus({ preventScroll: true });
     opened.current = true;
-  }, [selected, ready]);
+  }, [selected, isThere]);
   const back = (): void => {
     const was = selected;
     setSelected(null);
@@ -814,7 +815,6 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
       row?.focus({ preventScroll: true });
     });
   };
-  const { standing: read, rest } = useNarrowed(send, standing.kind === 'ready' ? standing.value : null, filters.assetId);
   if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
   if (!read) return <Reading what="Reading the workspace's findings…" />;
   const value = scope ? { ...read, tracked: read.tracked.filter(one => scope.categories.includes(one.category)) } : read;

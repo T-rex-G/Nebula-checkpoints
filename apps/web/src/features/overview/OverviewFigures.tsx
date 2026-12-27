@@ -7,7 +7,7 @@
  * tone, what is not confirmed is striped in it, a decision is counted in ink, and what is not current is said in words.
  * Every figure that counts records leads to those records, with the repository the page is of.
  */
-import { useId } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import type { ReactElement, ReactNode, RefObject } from 'react';
 
 import { Callout, Stat, StatusMark, ToneIcon, When, formatInstant } from '../assets/AssetPages.tsx';
@@ -15,23 +15,39 @@ import type { Held, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
 import { SeverityMark } from '../code-security/FindingsPage.tsx';
+import { UNASKED } from '../code-security/assurance-model.ts';
 import { SEVERITIES, secondsText, severityLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
 import { assetCoverageWord, assetStatusLook, staleLine } from '../code-security/standing-model.ts';
 import { ChangeChart } from './ChangeChart.tsx';
 import {
   METRICS, NO_VIEW, WINDOWS, activityLink, advisoryFigures, assuranceFigures, assuranceLink, changeFigures, changeSentence, coverageFigures, dayBars, dependenciesLink, feedSentence, findingsLink,
-  followedFigures, followedSentence, lookFirst, openFigures
+  followedFigures, followedSentence, lookFirst, openFigures, reviewLink, scanLink
 } from './posture-model.ts';
 import type { ChangeFigures, OpenFigures, Posture, PostureRow, View } from './posture-model.ts';
 
 /* What every part is given: the answer, the view that it is of, its repositories, and how a link is made. */
 interface Part { readonly posture: Posture; readonly view: View; readonly rows: readonly PostureRow[]; readonly link: PageLinkOf }
 
-function Card({ id, title, to, className = '', children }: { readonly id: string; readonly title: string; readonly to?: ReactNode; readonly className?: string; readonly children: ReactNode }): ReactElement {
+/*
+ * What has the focus can go with a later answer, as a count that is none by then or a line that was dealt with. The focus
+ * then goes on at the card's heading, before it falls to the document. While React changes the page it tells of no blur,
+ * so what had the focus is still known afterwards.
+ */
+export function Card({ id, title, to, className = '', children }: { readonly id: string; readonly title: string; readonly to?: ReactNode; readonly className?: string; readonly children: ReactNode }): ReactElement {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focused = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    /* Whoever left it behind and reads elsewhere is not moved there. */
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  });
+  /* A window that is left tells of a blur too, and what had the focus has it still. */
   return (
-    <section className={`ws-card ${className}`.trim()} aria-labelledby={id}>
-      <div className="ws-card-head"><h2 className="ws-card-title" id={id}>{title}</h2>{to}</div>
+    <section className={`ws-card ${className}`.trim()} aria-labelledby={id} onFocus={event => { focused.current = event.target; }}
+      onBlur={event => { if (document.activeElement !== event.target) focused.current = null; }}>
+      <div className="ws-card-head"><h2 className="ws-card-title" id={id} ref={heading} tabIndex={-1}>{title}</h2>{to}</div>
       {children}
     </section>
   );
@@ -107,7 +123,7 @@ function OpenSplit({ figures }: { readonly figures: OpenFigures }): ReactElement
       </div>
       <p className="ws-row-meta ws-keys">
         <span><span className="ws-key-mark" data-key="sure" aria-hidden="true" />{figures.confirmed} confirmed</span>
-        <span><span className="ws-key-mark" data-key="unsure" aria-hidden="true" />{figures.open - figures.confirmed} to be confirmed, however grave</span>
+        <span><span className="ws-key-mark" data-key="unsure" aria-hidden="true" />{things(figures.open - figures.confirmed, 'needs', 'need')} validation, however grave</span>
       </p>
     </div>
   );
@@ -204,7 +220,7 @@ export function ChangeCard({ posture, view, link }: Omit<Part, 'rows'>): ReactEl
   const least = leastOf(figures.atLeast);
   const fresh = figures.new.critical + figures.new.serious + figures.new.warning;
   return (
-    <Card id="wsChangedTitle" title={`What changed in ${posture.days} days`} className="ws-changed" to={link(activityLink(view, 'scan'), 'Each result')}>
+    <Card id="wsChangedTitle" title={`What changed in ${posture.days} days`} className="ws-changed" to={link(activityLink(view, 'scan'), 'Scans in Activity')}>
       <dl className="ws-stats ws-tiles">
         {figures.compared ? (
           <>
@@ -232,7 +248,7 @@ export function AdvisoryCard({ posture, view, rows, link }: Part): ReactElement 
       {/* Where no repository was ever compared with a feed, none named is not nothing found. */}
       {posture.advisories.feed?.asOf && figures.compared ? (
         <dl className="ws-stats">
-          <Stat label="Affected" detail={`${figures.grave} rated critical or high${inUse ? `; in ${things(inUse, 'repository', 'repositories')}` : ''}`}>{least}{figures.affected}</Stat>
+          <Stat label="Affected" detail={`${inUse ? `in ${things(inUse, 'repository', 'repositories')}; ` : ''}${figures.grave} rated critical or high`}>{least}{figures.affected}</Stat>
           <Stat label="Maybe affected" detail="The version is not certain">{least}{figures.possible}</Stat>
           <Stat label="Began" detail={`in ${posture.days} days; ${figures.ended} ended`}>{figures.begun}</Stat>
         </dl>
@@ -246,33 +262,40 @@ export function AssuranceCard({ posture, view, link }: Omit<Part, 'rows'>): Reac
   const figures = assuranceFigures(posture);
   const least = leastOf(figures.atLeast);
   const asked = posture.assurance.flatMap(one => (one.reviewedAt ? [one.reviewedAt] : [])).sort()[0];
+  const never = posture.assurance.filter(one => !one.reviewedAt).length;
+  const isWritten = posture.assurance.every(one => one.asked);
+  /* Something changed under those that are asked about again: until they were, they neither stand nor are in doubt. */
+  const { unasked } = figures;
+  const isAsking = unasked === figures.all;
+  const doubts = listed([[figures.failed, 'failed'], [figures.again, 'to check again']]);
   return (
     <Card id="wsReliedTitle" title="Earlier results" to={link(assuranceLink(view), 'Assurance')}>
       {figures.all ? (
         <>
           <dl className="ws-stats">
-            <Stat label="Still stand" detail={`of ${figures.all}${figures.stated ? `; ${figures.stated} by a record alone` : ''}`}>{least}{figures.holds}</Stat>
-            <Stat label="In doubt" detail={listed([[figures.failed, 'failed'], [figures.again, 'to check again']]) || 'None failed or changed'}>{least}{figures.failed + figures.again}</Stat>
+            <Stat label="Still stand" detail={`of ${figures.all}${figures.stated ? `; ${figures.stated} by a record alone` : ''}${unasked ? `; ${unasked} being asked about` : ''}`}>{isAsking ? 'Not known yet' : <>{least}{figures.holds}</>}</Stat>
+            <Stat label="In doubt" detail={doubts || (unasked ? `${unasked} being asked about` : 'None failed or changed')}>{isAsking ? 'Not known yet' : <>{least}{figures.failed + figures.again}</>}</Stat>
             <Stat label="Not known" detail="Not seen, or not asked yet">{least}{figures.open}</Stat>
           </dl>
           <p className="ws-text ws-muted">
             {figures.atLeast ? `Of ${things(figures.repositories, 'repository', 'repositories')} alone: this answer has no room for the others. ` : ''}
-            {asked ? <>Last asked about at <When at={asked} /> or later.</> : 'They have not been asked about yet.'} What a record states was not checked here.
+            {asked ? <>Last asked about at <When at={asked} /> or later{never ? `; what was checked of ${things(never, 'repository', 'repositories')} was not asked about yet` : ''}.</> : 'They have not been asked about yet.'}{' '}
+            What a record states was not checked here.
           </p>
         </>
-      ) : <p className="ws-text ws-muted">No check has a result yet, so nothing can be relied on or not.</p>}
+      ) : <p className="ws-text ws-muted">{isWritten ? 'No check has a result yet, so nothing can be relied on or not.' : 'Something was checked, and what that came to is being written down.'}</p>}
     </Card>
   );
 }
 
-export function FollowedCard({ posture, rows, link }: Omit<Part, 'view'>): ReactElement {
+export function FollowedCard({ posture, view, rows, link }: Part): ReactElement {
   const figures = followedFigures(posture, rows);
   const { scans } = posture;
   const [half, most] = [scans.p50Seconds, scans.p95Seconds];
   const waits = listed([[scans.running, 'running'], [scans.queued, 'waiting']]);
   const others = listed([[figures.paused, 'paused'], [figures.lost, 'ended on their own']]);
   return (
-    <Card id="wsFollowedTitle" title="Automatic scans" to={link('/workspace/security/code', 'Code review')}>
+    <Card id="wsFollowedTitle" title="Automatic scans" to={link(reviewLink(view), 'Code review')}>
       <dl className="ws-stats">
         {posture.looks || !figures.active ? <Stat label="Followed" detail={`of ${figures.of} selected${others ? `; ${others}` : ''}`}>{figures.active}</Stat>
           : <Stat label="Followed" detail={`On for ${figures.active} of ${figures.of} selected${others ? `; ${others}` : ''}`}>None at present</Stat>}
@@ -289,29 +312,49 @@ export function FollowedCard({ posture, rows, link }: Omit<Part, 'view'>): React
 const NOTHING_COUNTED = 'No result, nothing counted';
 /* The columns that count findings: each severity, and all that are open. */
 const COUNTED_COLUMNS = [...SEVERITIES, 'open'].length;
+/* Results that something has changed under are asked about again, and until they were none is said to stand: that is told as such, and not as none that stands. */
 const reliedText = ({ relied }: PostureRow, isCut: boolean): string => {
   if (!relied) return isCut ? 'Not told here' : 'Nothing checked';
   const bad = relied.failed + relied.again;
   const all = bad + relied.holds + relied.unasked + relied.unknown;
-  return bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}`;
+  if (!all) return relied.asked ? 'Nothing checked' : 'Being written down';
+  const asking = relied.unasked ? `${relied.unasked} ${UNASKED.label.toLowerCase()}` : '';
+  if (relied.unasked === all) return asking;
+  return `${bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}`}${asking ? `, ${asking}` : ''}`;
 };
 const advisoryText = ({ known }: PostureRow): string => {
   if (!known) return 'Not compared';
-  return `${listed([[known.affected, 'named'], [known.possible, 'possible']]) || 'None named'}${known.current && known.all ? '' : ', not up to date'}`;
+  const named = listed([[known.affected, 'named'], [known.possible, 'possible']]);
+  return `${named && !known.all ? 'At least ' : ''}${named || 'None named'}${known.current ? '' : ', not up to date'}`;
 };
 
-function LatestScan({ row }: { readonly row: PostureRow }): ReactElement {
+const ofRow = (row: PostureRow): View => ({ ...NO_VIEW, assetId: row.assetId });
+/*
+ * Where the latest scan stands, and of what the counts beside it are where that is not the whole of it: an earlier
+ * result, or one that is not whole. That one leads to its scan, which says what was left out and why: files that it did
+ * not reach, or, where it read every eligible one, another limit.
+ */
+function LatestScan({ row, link }: { readonly row: PostureRow; readonly link: PageLinkOf }): ReactElement {
+  const { latest, result } = row;
+  const toScan = (text: string): ReactElement | null => (result ? link(scanLink(row.assetId, result.scanId), text, `${text} in ${row.fullName}: see that scan`) : null);
   return (
     <span className="ws-cell-stack">
       <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
-      {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} /></span> : null}
+      {latest ? <span className="ws-row-meta"><When at={latest.requestedAt} /></span> : null}
       {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Counted from an earlier scan')}</span> : null}
+      {result?.finishedAt && result.scanId !== latest?.scanId ? <span className="ws-row-meta">Result of <When at={result.finishedAt} /></span> : null}
+      {result && !row.complete ? (
+        <span className="ws-row-meta">
+          {result.coverage.read < result.coverage.eligible
+            ? <>{result.coverage.read.toLocaleString('en')} of {result.coverage.eligible.toLocaleString('en')} eligible files read. {toScan('What it did not reach')} is not counted.</>
+            : <>Every eligible file was read. {toScan('What else limits this result')}.</>}
+        </span>
+      ) : null}
     </span>
   );
 }
 
 export function RepositoryCard({ posture, rows, link }: Omit<Part, 'view'>): ReactElement {
-  const ofRow = (row: PostureRow): View => ({ ...NO_VIEW, assetId: row.assetId });
   /* The ways to what is counted of one: each count, said with whose it is. */
   const open = (row: PostureRow, text: string): ReactElement => link(findingsLink(ofRow(row), {}), text, `${text}${text.endsWith('open') ? '' : ' open'} in ${row.fullName}: see them`);
   const named = (row: PostureRow, text = advisoryText(row)): ReactNode => (row.known ? link(dependenciesLink(ofRow(row)), text, `${text}, advisories in ${row.fullName}: see its dependencies`) : text);
@@ -331,7 +374,7 @@ export function RepositoryCard({ posture, rows, link }: Omit<Part, 'view'>): Rea
           {rows.map(row => (
             <tr key={row.assetId}>
               <th scope="row"><RepoName name={row.fullName} /></th>
-              <td><LatestScan row={row} /></td>
+              <td><LatestScan row={row} link={link} /></td>
               {row.open ? (
                 <>
                   {SEVERITIES.map(severity => <td key={severity} className="ws-num"><SeverityMark severity={severity} zero={!row.open?.[severity]}>{row.open?.[severity]}</SeverityMark></td>)}
@@ -347,7 +390,7 @@ export function RepositoryCard({ posture, rows, link }: Omit<Part, 'view'>): Rea
         {rows.map(row => (
           <li key={row.assetId} className="ws-mini">
             <p className="ws-row-title"><RepoName name={row.fullName} /></p>
-            <LatestScan row={row} />
+            <LatestScan row={row} link={link} />
             {row.open ? (
               <p className="ws-mini-counts">
                 {row.openTotal ? open(row, `${row.openTotal} open`) : <span>None open</span>}

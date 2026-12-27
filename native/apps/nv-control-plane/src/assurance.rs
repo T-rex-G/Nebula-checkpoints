@@ -14,9 +14,8 @@
 //! could not be asked again is not said to stand meanwhile: the store sees to
 //! that when it is read, whether this loop runs or not.
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -31,7 +30,7 @@ use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{LONGEST, Record};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{AcquireError, Notify, Semaphore, SemaphorePermit};
+use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use crate::advisory_feed::EVERY;
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
@@ -67,41 +66,64 @@ const PATIENT: Duration = Duration::from_secs(2);
 const IN_LINE: usize = 4;
 /// And of all of them together no more than half of the plane's places: what
 /// changed for many at once is asked about by many at once, and the scan
-/// workers, GitHub's deliveries and the activity are answered meanwhile.
+/// workers, GitHub's deliveries and the activity are answered meanwhile. The
+/// last of these are kept for whoever has nothing under way: two that ask
+/// often would else keep every other one out.
 const ALL_IN_LINE: usize = 8;
+const FOR_OTHERS: usize = ALL_IN_LINE / 2;
 static LINE: Semaphore = Semaphore::const_new(ALL_IN_LINE);
 
-/// The way of a workspace to its answers.
+/// The way of one workspace to its answers.
 struct Lane {
-    line: Semaphore,
-    reads: Semaphore,
+    line: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
 }
-static LANES: [Lane; 32] = [const {
-    Lane {
-        line: Semaphore::const_new(IN_LINE),
-        reads: Semaphore::const_new(1),
-    }
-}; 32];
+/// Each for as long as an answer of its workspace is under way.
+static LANES: Mutex<BTreeMap<String, Weak<Lane>>> = Mutex::new(BTreeMap::new());
 
-/// The lane of a workspace: its own, or one it shares with a few others.
-fn lane(workspace: &str) -> Option<&'static Lane> {
-    let mut hasher = DefaultHasher::new();
-    workspace.hash(&mut hasher);
-    let place = hasher
-        .finish()
-        .checked_rem(u64::try_from(LANES.len()).ok()?)?;
-    LANES.get(usize::try_from(place).ok()?)
+/// The lane of a workspace, which it shares with no other: whether it has
+/// something under way is said of it alone.
+fn lane(workspace: &str) -> Arc<Lane> {
+    let mut lanes = LANES.lock().unwrap_or_else(PoisonError::into_inner);
+    lanes.retain(|_, lane| lane.strong_count() > 0);
+    let known = lanes.get(workspace).and_then(Weak::upgrade);
+    known.unwrap_or_else(|| {
+        let lane = Arc::new(Lane {
+            line: Arc::new(Semaphore::new(IN_LINE)),
+            reads: Arc::new(Semaphore::new(1)),
+        });
+        lanes.insert(workspace.to_owned(), Arc::downgrade(&lane));
+        lane
+    })
+}
+
+/// A place among the answers that are read, until it is dropped.
+pub(crate) struct Place {
+    _own: [OwnedSemaphorePermit; 2],
+    _all: [SemaphorePermit<'static>; 2],
+    _lane: Arc<Lane>,
 }
 
 /// A place in the lane of a workspace, and then one among the answers that are
 /// read; none where its line or that of all is full, or nobody made way in time.
-pub(crate) async fn place_for(workspace: &str) -> Option<[SemaphorePermit<'static>; 4]> {
-    let lane = lane(workspace)?;
-    let (waits, all) = (lane.line.try_acquire().ok()?, LINE.try_acquire().ok()?);
-    let turn =
-        async { Ok::<_, AcquireError>([lane.reads.acquire().await?, READS.acquire().await?]) };
-    let [own, read] = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
-    Some([waits, all, own, read])
+pub(crate) async fn place_for(workspace: &str) -> Option<Place> {
+    let lane = lane(workspace);
+    let is_first = lane.line.available_permits() == IN_LINE;
+    if !is_first && LINE.available_permits() <= FOR_OTHERS {
+        return None;
+    }
+    let waits = Arc::clone(&lane.line).try_acquire_owned().ok()?;
+    let all = LINE.try_acquire().ok()?;
+    let turn = async {
+        let own = Arc::clone(&lane.reads).acquire_owned().await?;
+        Ok::<_, AcquireError>((own, READS.acquire().await?))
+    };
+    let (own, read) = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
+    Some(Place {
+        _own: [waits, own],
+        _all: [all, read],
+        _lane: lane,
+    })
 }
 
 /// The repositories that could not be asked about: when last, and how often in a row.
@@ -381,15 +403,10 @@ mod tests {
         tokio::task::yield_now().await;
         let begun = Instant::now();
         assert!(place_for("one").await.is_none());
-        let elsewhere = (0..100)
-            .map(|n| n.to_string())
-            .find(|name| {
-                !lane(name)
-                    .zip(lane("one"))
-                    .is_some_and(|(a, b)| std::ptr::eq(a, b))
-            })
-            .ok_or("another lane")?;
-        assert!(place_for(&elsewhere).await.is_some());
+        // Whatever another is called, it has a way of its own.
+        for other in (0..64).map(|n| format!("another {n}")) {
+            assert!(place_for(&other).await.is_some(), "{other}");
+        }
         assert!(begun.elapsed() < PATIENT / 2, "neither waited");
         drop(own);
         for one in waiting {
@@ -397,18 +414,8 @@ mod tests {
         }
         assert!(place_for("one").await.is_some());
 
-        let mut many: Vec<String> = Vec::new();
-        for name in (0..500).map(|n| n.to_string()) {
-            let taken = many.iter().any(|one| {
-                lane(one)
-                    .zip(lane(&name))
-                    .is_some_and(|(a, b)| std::ptr::eq(a, b))
-            });
-            if !taken {
-                many.push(name);
-            }
-        }
-        let (some, rest) = many.split_at_checked(ALL_IN_LINE).ok_or("lanes")?;
+        let many: Vec<String> = (0..=ALL_IN_LINE).map(|n| format!("many {n}")).collect();
+        let (some, rest) = many.split_at_checked(ALL_IN_LINE).ok_or("names")?;
         let asked: Vec<_> = some
             .iter()
             .cloned()
@@ -424,6 +431,26 @@ mod tests {
         }
         assert_eq!(answered, ALL_IN_LINE, "each had its turn");
         assert!(place_for(rest.first().ok_or("one more")?).await.is_some());
+
+        // Two that ask as often as they are let keep no third out.
+        let mut names = many.into_iter();
+        let mut next = || names.next().ok_or("a lane");
+        let (often, too, seldom) = (next()?, next()?, next()?);
+        let reading = [place_for(&often).await, place_for(&too).await];
+        assert!(reading.iter().all(Option::is_some));
+        let again = [often, too].map(|name| vec![name; IN_LINE]).concat();
+        let more: Vec<_> = again
+            .into_iter()
+            .map(|name| tokio::spawn(async move { place_for(&name).await.is_some() }))
+            .collect();
+        tokio::task::yield_now().await;
+        let third = tokio::spawn(async move { place_for(&seldom).await.is_some() });
+        tokio::task::yield_now().await;
+        drop(reading);
+        assert!(third.await.map_err(|_| "it ended")?, "it had its turn");
+        for one in more {
+            one.await.map_err(|_| "it ended")?;
+        }
         Ok(())
     }
 }

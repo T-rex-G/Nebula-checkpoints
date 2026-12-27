@@ -4,8 +4,9 @@
  * One question followed, as the web reads and tells it (apps/web/src/features/neural/investigation-model.ts,
  * investigation-graph.ts and neural-address.ts, ADR-129): a document of the plane's own shape is taken whole and
  * anything else is refused; everything the plane can write has a word; a moment shows what was so then and says where
- * that is not told; two moments are compared without a word more than the answer gives; a record keeps its place on the
- * map while newer answers come; and an address brings back the question as it was looked at, or is not taken.
+ * that is not told; two moments are compared without a word more than the answer gives; what it comes to is said no surer
+ * than it is known; a record keeps its place on the map while newer answers come; and an address brings back the question
+ * as it was looked at, or is not taken.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -68,15 +69,18 @@ for (const nothing of [null, [], 'text', {}]) assert.equal(model.readInvestigati
 /* ---- Everything the plane can write has a word ---- */
 
 const SOURCE = path.join(__dirname, '../native/crates/nv-authority-pg/src');
-const plane = [path.join(SOURCE, 'investigation.rs'), ...fs.readdirSync(path.join(SOURCE, 'investigation')).map(file => path.join(SOURCE, 'investigation', file))].map(file => fs.readFileSync(file, 'utf8')).join('\n');
+const source = [path.join(SOURCE, 'investigation.rs'), ...fs.readdirSync(path.join(SOURCE, 'investigation')).map(file => path.join(SOURCE, 'investigation', file))].map(file => fs.readFileSync(file, 'utf8')).join('\n');
+/* A name that stands for a word, as `const FOLLOWS: &str = "followed"` does, read as that word. */
+const words = new Map([...source.matchAll(/const ([A-Z_]+): &str = "([a-z_]+)";/g)].map(([, name, word]) => [name, word]));
+const plane = source.replace(/\b[A-Z][A-Z_]+\b/g, name => (words.has(name) ? `"${words.get(name)}"` : name));
 const all = (pattern, of = plane) => [...of.matchAll(pattern)].map(match => match.slice(1).join(':'));
 /* The names given to facts([("name", value), ...]). */
 const facts = new Set(all(/facts\(\[([\s\S]*?)\n\s*\]\)/g).flatMap(block => all(/\(\s*"([A-Za-z]+)",/g, block)));
 assert.ok(facts.size >= 60 && facts.has('touched'), `the plane's facts are found in its source: ${facts.size}`);
 assert.deepEqual([...facts].filter(name => !Object.hasOwn(model.FACTS, name)), [], 'a fact without a word');
 assert.deepEqual(Object.keys(model.FACTS).filter(name => !facts.has(name)), [], 'a word for a fact that nobody writes');
-/* The first word given to link(), and the four that are chosen before they are given to it. */
-const relations = new Set([...all(/\blink\(\s*"([a-z_]+)"/g), ...all(/"(became|followed_by|shown_by|then)"/g)]);
+/* The first word given to link(), and the six that are chosen before they are given to it. */
+const relations = new Set([...all(/\blink\(\s*"([a-z_]+)"/g), ...all(/"(became|followed_by|shown_by|then|names|may_name)"/g)]);
 assert.deepEqual([...relations].sort(), [...model.RELATION_NAMES].sort(), 'each relation is known here, and only those');
 for (const relation of relations) {
   const { out, back, step } = model.relationWords(relation, 'claim');
@@ -118,6 +122,17 @@ assert.ok(!at(dependency.until).has(dependency.id), 'at the moment it ended it i
 assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Holds', 'To check again', 'Holds'], 'a result is what the answer of then says');
 const before = CORRECTED.nodes.filter(one => one.at).map(one => one.at).sort()[0];
 assert.ok(!at(before).has(claim.id), 'a result is not there before it was written down');
+/* The same answer with something else in it; and in it the records of a kind, or the one of an id. */
+const otherwise = (document, change) => { const next = clone(document); change(next); return story(next); };
+const kindOf = (document, kind) => document.nodes.filter(one => one.kind === kind);
+const recordIn = (document, id) => document.nodes.find(one => one.id === id);
+const statusOf = (told, id, moment) => graph.shownAt(told, moment).nodes.find(one => one.id === id)?.status;
+/* While it is to be asked about again, what it is and since when are withheld: now that is said, and of before what was answered, or that it is not told. */
+const awaited = otherwise(CORRECTED, document => kindOf(document, 'claim').forEach(one => { one.state = 'unasked'; delete one.facts.since; }));
+const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === 'never');
+assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
+assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
+assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
 for (const { at: moment } of corrected.steps) {
   for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
 }
@@ -149,6 +164,108 @@ assert.ok(round.count.passed > 0, 'what came and went between two moments is cou
 assert.match(graph.comparedText(round), /came and went in between/);
 const { changed: none, began, ended } = graph.compared(corrected, corrected.asOf, corrected.asOf).count;
 assert.deepEqual([none, began, ended], [0, 0, 0], 'a moment beside itself shows no change');
+const changeOf = (comparison, id) => { const { change, status } = comparison.nodes.find(one => one.id === id); return [change, status]; };
+assert.deepEqual(changeOf(round, claim.id), ['same', 'Holds'], 'a result that was answered anew and says the same is as it was');
+/* The list has a group for each record of a comparison, so what the map alone would hold is in it too. */
+for (const comparison of [doubted, over, round]) assert.ok(comparison.nodes.every(one => graph.CHANGE_COLUMNS.kinds.includes(one.change)), 'each is in a group of the list');
+assert.deepEqual(graph.CHANGE_COLUMNS.kinds.map(kind => graph.CHANGE_COLUMNS.label(kind)), ['Changed', 'Began since', 'Ended since', 'As it was', 'Not told here']);
+assert.ok(['changed', 'began', 'ended'].every(graph.isChange) && !['same', 'untold'].some(graph.isChange), 'what stands out is what changed');
+/* In doubt before and after, and for the advisory too since then. */
+const reasoned = otherwise(CORRECTED, document => {
+  Object.assign(recordIn(document, answers[0].id), { state: 'stale', facts: { ...answers[0].facts, because: 'revision_moved' } });
+  recordIn(document, answers[1].id).facts.because = 'advisory_affects revision_moved';
+});
+const reasons = graph.compared(reasoned, answers[0].at, answers[1].at);
+assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'To check again, for other reasons'], 'a further reason is a change, though the word is the same');
+/* Told since when it is as it is now alone: of two moments before that nothing is known, and it is not said to be as it was. */
+const later = otherwise(CORRECTED, document => { recordIn(document, untouched.id).facts.since = CORRECTED.asOf; });
+const unknown = graph.compared(later, answers[0].at, answers[1].at);
+assert.deepEqual([changeOf(unknown, untouched.id)[0], unknown.count.untold], ['untold', 1]);
+assert.match(graph.comparedText(unknown), /How 1 earlier result stood at these moments is not told here\./);
+/* Beside now, a result is what may be said of it now. */
+assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Holds → Being asked about']);
+
+/* ---- What it comes to ---- */
+
+const comesTo = told => graph.answerText(told, when);
+const [listed] = kindOf(NAMED, 'dependency'), [payments] = kindOf(NAMED, 'repository');
+/* The same version, or another, in a repository more for each label; and for each a version that is named no more. */
+const inOthers = labels => document => labels.forEach((label, nth) => {
+  const assetId = `5a1b2c3d-0000-4000-8000-00000000010${nth}`;
+  document.nodes.push({ ...clone(payments), id: `repository:${assetId}`, label: `octo-owner/other-${nth}`, assetId }, { ...clone(listed), id: `dependency:0a1b2c3d-0000-4000-8000-00000000010${nth}`, label, assetId });
+});
+const namedTwice = document => { document.nodes.push({ ...clone(dependency), id: 'dependency:0a1b2c3d-0000-4000-8000-000000000200', facts: { ...dependency.facts, endedReason: 'restated' } }); };
+const gap = (part, reason) => document => { document.unknown.push({ part, reason, assetId: null }); };
+const notCompared = gap('repositories', 'not_compared');
+const noAccess = document => { kindOf(document, 'repository').forEach(one => { one.facts.access = false; }); };
+const nothingListed = document => {
+  const ids = new Set(kindOf(document, 'dependency').map(one => one.id));
+  document.nodes = document.nodes.filter(one => !ids.has(one.id));
+  document.edges = document.edges.filter(one => !ids.has(one.source) && !ids.has(one.target));
+};
+for (const [what, told, said] of [
+  ['a version in one repository', story(NAMED), /^It names node@26\.15\.0 in octo-owner\/payments-api\. /],
+  ['one version in four repositories is one', otherwise(NAMED, inOthers([listed.label, listed.label, listed.label])), /^It names node@26\.15\.0 in 4 repositories\. /],
+  ['two in four are two', otherwise(NAMED, inOthers([listed.label, listed.label, 'node@26.14.0'])), /^It names 2 versions in 4 repositories\. /],
+  ['one that was named twice is one', otherwise(CORRECTED, namedTwice), /^It names no version that is listed here now\. It named node@26\.15\.0 before\. /],
+  ['another repository is still to be compared', otherwise(NAMED, notCompared), /^It names node@26\.15\.0 at least in octo-owner\/payments-api\. /],
+  ['and nothing is named', otherwise(CORRECTED, notCompared), /^Whether it names a version that is listed here now is not known yet\. It named node@26\.15\.0 in octo-owner\/payments-api until /],
+  ['or ever was', otherwise(NAMED, document => { nothingListed(document); notCompared(document); }), /^Whether it names a version that a scan listed here is not known yet\. /],
+  ['the repository may not be read any more', otherwise(NAMED, noAccess), /^It names no version of a repository that may be read now\. As last known, it names node@26\.15\.0 in octo-owner\/payments-api, which may not be read now\. /],
+  ['one of two may not be', otherwise(NAMED, document => { inOthers(['node@26.14.0'])(document); recordIn(document, payments.id).facts.access = false; }),
+    /^It names node@26\.14\.0 in octo-owner\/other-0\. As last known, it names node@26\.15\.0 in octo-owner\/payments-api, which may not be read now\. /]
+]) assert.match(comesTo(told), said, what);
+/* Results that had it among their reasons before are no longer in doubt only where they stand. */
+const former = states => otherwise(CORRECTED, document => {
+  const those = kindOf(document, 'claim').filter(one => one.facts.touched === 'before');
+  assert.equal(those.length, states.length, 'the fixture holds as many such results');
+  those.forEach((one, nth) => {
+    one.state = states[nth];
+    if (one.state !== 'replaced') return;
+    const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid' } };
+    document.nodes.push(newer);
+    document.edges.push({ ...clone(document.edges.find(edge => edge.relation === 'claimed')), id: `replaced_by:${one.id}>${newer.id}`, source: one.id, target: newer.id, relation: 'replaced_by' });
+  });
+});
+for (const [states, said] of [
+  [['current', 'current'], '2 earlier results were in doubt because of it, and are no longer.'],
+  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and a newer check has taken its place: it failed.'],
+  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and newer checks have taken their place: 2 failed.'],
+  [['unasked', 'unasked'], '2 earlier results were in doubt because of it, and are being asked about.'],
+  [['stale', 'unknown'], '2 earlier results had it among their reasons, and do not stand now for other reasons.']
+]) {
+  const told = comesTo(former(states));
+  assert.ok(told.includes(said), `${states.join(' and ')}: ${told}`);
+  if (!states.includes('current')) assert.doesNotMatch(told, /and (is|are) no longer\./, `${states.join(' and ')}: none is said to be no longer in doubt`);
+}
+
+/* What the service is still to settle: a page that shows it asks again by itself. */
+assert.ok(NAMED.unknown.some(one => one.reason === 'once_not_looked_for'));
+assert.equal(graph.isAwaited(story(NAMED)), false, 'what is never looked for is not waited for');
+assert.equal(graph.isAwaited(awaited), true, 'a result that is to be asked about again');
+for (const [part, reason] of [['repositories', 'not_compared'], ['claims', 'not_asked'], ['claims', 'not_compared']]) assert.equal(graph.isAwaited(otherwise(NAMED, gap(part, reason))), true, `${part} ${reason}`);
+
+/* ---- Another advisory of the same id, a version it may name, and one named twice ---- */
+
+const [start] = NAMED.nodes, OTHER = 'advisory:PYSEC-2026-1';
+const relation = (document, name, like) => ({ ...clone(document.edges.find(one => one.relation === 'names')), id: `${name}:${like.join('>')}`, relation: name, source: like[0], target: like[1] });
+const beside = otherwise(NAMED, document => {
+  document.nodes.push({ ...clone(start), id: OTHER, label: 'PYSEC-2026-1' });
+  document.edges.push({ ...relation(document, 'goes_by', [start.id, OTHER]), at: null, until: null });
+  Object.assign(document.edges.find(one => one.relation === 'names' && one.target === listed.id), { id: `may_name:${start.id}>${listed.id}`, relation: 'may_name' });
+  Object.assign(recordIn(document, listed.id), { state: 'possible', facts: { ...listed.facts, match: 'possible', uncertain: 'declared' } });
+});
+const seen = graph.shownAt(beside, null);
+assert.deepEqual(seen.nodes.filter(one => one.kind === 'advisory').map(one => one.label), [start.label, 'PYSEC-2026-1'], 'the other stands beside the one that is followed');
+assert.deepEqual([OTHER, listed.id].map(id => pathBetween(seen.nodes, seen.edges, start.id, id).edges[0].words.step), ['goes by the same id as', 'may name']);
+assert.match(comesTo(beside), /^It may name node@26\.15\.0 in octo-owner\/payments-api\. Whether it does is not known\. /);
+/* A part that is named, then is not, and is named again has a relation for each time. */
+const again = otherwise(CORRECTED, document => {
+  const held = document.edges.find(one => one.relation === 'names' && one.target.startsWith('part:'));
+  document.edges.push({ ...clone(held), id: held.id.replace('@2', '@4'), evidence: { ...held.evidence, key: held.evidence.key.replace('/2', '/4') }, at: CORRECTED.asOf, until: null });
+});
+const namedAt = moment => graph.shownAt(again, moment).edges.filter(one => one.relation === 'names' && one.target.startsWith('part:')).map(one => one.evidence.key.split('/')[1]);
+assert.deepEqual([answers[1].at, answers[2].at, CORRECTED.asOf].map(namedAt), [['2'], [], ['4']], 'each is there only in its own time');
 
 /* ---- In order ---- */
 

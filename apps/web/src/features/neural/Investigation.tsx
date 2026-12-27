@@ -8,9 +8,10 @@
  * further. Its lanes, words, moments and places are investigation-graph.ts's. How it is looked at is one state, kept in
  * the address (neural-address.ts) and the same in all three views.
  *
- * While it is open the page follows the activity and reads again when something of it is recorded. What is shown stays
- * until the answer is there, each record at its place; a read that fails takes nothing away and is said; an answer that
- * there is nothing here for the reader any more takes all of it away, and says why.
+ * While it is open the page follows the activity and reads again when something of it is recorded, and a few times by
+ * itself while something of it is still to be settled. What is shown stays until the answer is there, each record at its
+ * place; a read that fails takes nothing away and is said; an answer that there is nothing here for the reader any more
+ * takes all of it away, and says why.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject } from 'react';
@@ -18,19 +19,20 @@ import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject 
 import { byDay, dayHeading, followingView, localDay } from '../activity/activity-model.ts';
 import type { ActivityEvent, Following } from '../activity/activity-model.ts';
 import { useLiveActivity, useSoon } from '../activity/use-live-activity.ts';
-import { failureText } from '../assets/assets-model.ts';
+import { codeOf, failureText } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
-import { Callout, Failed, Reading, StatusChip, When, formatInstant, loaded, useHeld, useInTurn, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Reading, StatusChip, When, formatInstant, loaded, useHeld, useInTurn, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SeverityMark } from '../code-security/FindingsPage.tsx';
 import { SEVERITIES, severityLabel } from '../code-security/scan-model.ts';
+import { useAskAgain } from '../code-security/use-ask-again.ts';
 import {
-  CHANGE_COLUMNS, NO_PLACES, NO_STORY_FILTERS, STORY_GRID, answerText, around, columnsOf, compared, comparedText, entriesOf, isCut, layoutPlaces, narrowLabel, narrowed, placesOf, shownAt, storyFiltersSet, storyOf,
-  unfollowed
+  CHANGE_COLUMNS, NO_PLACES, NO_STORY_FILTERS, STORY_GRID, answerText, around, columnsOf, compared, comparedText, entriesOf, isAwaited, isChange, isCut, layoutPlaces, narrowLabel, narrowed, placesOf, shownAt,
+  storyFiltersSet, storyOf, unfollowed
 } from './investigation-graph.ts';
 import type { ComparedNode, Comparison, Entry, InvestigationNode, Lane, Places, Story, StoryFilters } from './investigation-graph.ts';
 import { KINDS, NARROWED_BY, boundText, gapText, investigationPath, kindLabel, readInvestigation } from './investigation-model.ts';
-import type { Gap, Investigation as Answers, Kind, Question } from './investigation-model.ts';
+import type { Gap, Investigation as Answers, InvestigationRecord, Kind, Question } from './investigation-model.ts';
 import { NEAR, NEURAL_PAGE, OPENED_MAX, investigateAdvisory, investigationAddress, investigationSearch } from './neural-address.ts';
 import type { InvestigationAddress, Near, View } from './neural-address.ts';
 import { Choice, KindToggles, LIST_ROWS, NeuralFilters, NeuralKey, NeuralView, PathTo, RecordDetail, RecordRow, Rest, returnTo, searchSaid, sideBySide, usualView } from './NeuralViews.tsx';
@@ -49,9 +51,11 @@ const NOT_FOUND = 404;
 const SIGNED_OUT = 401;
 const REFUSED = 403;
 const NOTHING_HERE: ReadonlySet<number> = new Set([SIGNED_OUT, REFUSED, NOT_FOUND]);
+/* A sign-in that is only to be confirmed again, as the account does by itself, is not over: a read refused for that is one that failed. */
+const TO_CONFIRM = 'ACCOUNT_REVERIFY';
 const take = (answer: Answer | null): Loaded<Answered> => {
   const path = answer && 'path' in answer ? String(answer.path) : '';
-  if (answer && NOTHING_HERE.has(answer.status)) return { kind: 'ready', value: { path, investigation: null, refused: answer } };
+  if (answer && NOTHING_HERE.has(answer.status) && codeOf(answer.body) !== TO_CONFIRM) return { kind: 'ready', value: { path, investigation: null, refused: answer } };
   const read = loaded(answer, readInvestigation, 'The answer about it could not be read, so nothing of it is shown.');
   return read.kind === 'ready' ? { kind: 'ready', value: { path, investigation: read.value, refused: null } } : read;
 };
@@ -67,29 +71,36 @@ function useAnswer(send: Send, path: string) {
   return { value, at, busy, again, failure: value ? null : said, stale: value ? failed : null };
 }
 
-/* A repository followed further, by an answer of its own: said with how it went, and given up again here. */
-function FollowedFurther({ send, question, assetId, name, told, onAnswer, onLeave }: {
-  readonly send: Send; readonly question: Question; readonly assetId: string; readonly name: string; readonly told: number;
-  readonly onAnswer: (assetId: string, answer: Answers | null) => void; readonly onLeave: (assetId: string) => void;
+/* What is held of a repository followed further: its answer, or why there is none. It has neither while it is read. */
+interface Further { readonly answer: Answers | null; readonly problem: string | null }
+/* A repository followed further, by an answer of its own about the same advisory: said with how it went, and given up again here. */
+function FollowedFurther({ send, root, assetId, name, told, onHeard, onLeave }: {
+  readonly send: Send; readonly root: InvestigationRecord; readonly assetId: string; readonly name: string; readonly told: number;
+  readonly onHeard: (assetId: string, further: Further | null) => void; readonly onLeave: (assetId: string) => void;
 }): ReactElement {
-  const { value, busy, failure, stale, again } = useAnswer(send, investigationPath(question, assetId));
+  const { value, busy, failure, stale, again } = useAnswer(send, investigationPath({ of: 'advisory', id: root.label }, assetId));
   const last = useRef(told);
   useEffect(() => { if (last.current !== told) { last.current = told; again(); } }, [told, again]);
-  const investigation = value?.investigation ?? null;
-  useEffect(() => onAnswer(assetId, investigation), [assetId, investigation, onAnswer]);
-  useEffect(() => () => onAnswer(assetId, null), [assetId, onAnswer]);
-  const problem = failure ?? stale ?? (value?.refused ? `${failureText(value.refused)} Nothing of it is shown.` : null);
+  const read = value?.investigation ?? null;
+  /* Where several go by one id, the one that has to do with this repository may be another. */
+  const answer = read?.root === root.id ? read : null;
+  const other = read && !answer ? 'What is told of it alone is about another advisory that goes by the same id, and is not shown here.' : null;
+  const problem = failure ?? stale ?? (value?.refused ? `${failureText(value.refused)} Nothing of it is shown.` : other);
+  const heard = busy && !answer ? null : problem;
+  useEffect(() => onHeard(assetId, { answer, problem: heard }), [assetId, answer, heard, onHeard]);
+  useEffect(() => () => onHeard(assetId, null), [assetId, onHeard]);
   return (
     <li className="ws-story-followed">
-      <span><b>{name}</b>{problem ? `: ${problem}` : null}{busy && !investigation && !problem ? ': reading…' : null}</span>
-      {failure || stale ? <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Try again: ${name}`} aria-disabled={busy || undefined} onClick={() => { if (!busy) again(); }}>Try again</button> : null}
+      <span role="status"><b>{name}</b>{problem ? `: ${problem}` : null}{busy && !answer && !problem ? ': reading…' : null}</span>
+      {problem ? <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Try again: ${name}`} aria-disabled={busy || undefined} onClick={() => { if (!busy) again(); }}>Try again</button> : null}
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Stop following ${name}`} onClick={() => onLeave(assetId)}>Stop following</button>
     </li>
   );
 }
 
-/* The records whose coming changes what an answer holds. */
+/* The records whose coming changes what an answer holds, and the two that may bring a repository into it beside what an advisory comes to name. */
 const CHANGING: ReadonlySet<string> = new Set(['advisory', 'assurance', 'triage', 'scan', 'watch']);
+const BRINGING: ReadonlySet<string> = new Set(['record_taken', 'published']);
 
 /* ---- A moment, and another to compare it with ---- */
 
@@ -102,11 +113,13 @@ function momentsWith({ steps }: Story, at: string | null): readonly { readonly a
   return [...steps, { at, said: before && after ? 'between two changes' : beside }].sort((a, b) => a.at.localeCompare(b.at));
 }
 /* What an earlier moment cannot show, as the answer says it, and what it leaves out. */
-const LASTING: ReadonlySet<string> = new Set(['kept_as_it_is_now', 'no_collector']);
+const LASTING: ReadonlySet<string> = new Set(['kept_as_it_is_now', 'no_collector', 'once_not_looked_for']);
 function notThen(story: Story): readonly string[] {
   const kept = story.unknown.filter(one => LASTING.has(one.reason)).map(gapText);
-  const hasFindings = story.of === 'advisory' && story.records.some(one => one.kind === 'finding');
-  return hasFindings ? [...kept, 'What had been decided of a finding by then is told where that finding is followed alone.'] : kept;
+  const asLast = 'Where a finding is, how grave and how sure it is, and how often it was found are as the latest scan that has it says.';
+  if (story.of === 'finding') return [...kept, asLast];
+  const latest = 'Of findings only those of the latest scan are told.';
+  return story.records.some(one => one.kind === 'finding') ? [...kept, latest, asLast, 'What had been decided of one by then is told where that finding is followed alone.'] : [...kept, latest];
 }
 
 /* The two moments of a comparison, the earlier first: where only one is named the other is now. */
@@ -148,7 +161,7 @@ function Moments({ story, at, against, comparison, onChange }: {
 /* ---- What is left out ---- */
 
 /* What a reader has to know before believing the rest; the others are folded. */
-const LAID_OPEN: ReadonlySet<string> = new Set(['access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'repositories:none_named']);
+const LAID_OPEN: ReadonlySet<string> = new Set(['access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'advisory:others_go_by_it', 'repositories:not_compared']);
 function Gaps({ story }: { readonly story: Story }): ReactElement | null {
   const say = (one: Gap): string => `${one.assetId && story.names.size > 1 ? `${story.names.get(one.assetId) ?? 'A repository'}: ` : ''}${gapText(one)}`;
   const isOpen = ({ part, reason }: Gap): boolean => LAID_OPEN.has(`${part}:${reason}`);
@@ -166,15 +179,17 @@ function Gaps({ story }: { readonly story: Story }): ReactElement | null {
   );
 }
 
-/* What was cut at its bound, and the way to follow one repository more. */
-function Bounds({ story, opened, onFollow, children }: { readonly story: Story; readonly opened: readonly string[]; readonly onFollow: (assetId: string) => void; readonly children: ReactNode }): ReactElement | null {
+/* What was cut at its bound, and the way to follow one repository more, one at a time. */
+function Bounds({ story, opened, reading, onFollow, children }: {
+  readonly story: Story; readonly opened: readonly string[]; readonly reading: boolean; readonly onFollow: (assetId: string) => void; readonly children: ReactNode;
+}): ReactElement | null {
   const cut = story.limits.filter(one => one.truncated && one.part !== 'followed');
-  const rest = unfollowed(story), next = rest[0];
-  if (!cut.length && !next && !opened.length) return null;
+  const rest = unfollowed(story), next = rest.find(one => !opened.includes(one.assetId ?? ''));
+  if (!cut.length && !rest.length && !opened.length) return null;
   const all = story.names.size;
   return (
     <Callout tone="warning">
-      {next ? (
+      {rest.length ? (
         <p className="ws-text">
           {all - rest.length} of {isCut(story, 'repositories') ? `more than ${all}` : all} repositories are followed to their scans, findings and results. Of the others only what is named in them is told.
         </p>
@@ -182,7 +197,9 @@ function Bounds({ story, opened, onFollow, children }: { readonly story: Story; 
       {cut.length ? <p className="ws-text">Not all of it is here: this holds {cut.map(boundText).join('; ')}.</p> : null}
       {children}
       {next?.assetId && opened.length < OPENED_MAX ? (
-        <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => onFollow(next.assetId ?? '')}>Follow one more: {next.label}</button></div>
+        <div className="ws-actions">
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={reading || undefined} onClick={() => { if (!reading) onFollow(next.assetId ?? ''); }}>Follow one more: {next.label}</button>
+        </div>
       ) : null}
       {next && opened.length >= OPENED_MAX ? <p className="ws-text">No more are followed at once. Choose one of them under Repository to see it alone.</p> : null}
     </Callout>
@@ -266,11 +283,11 @@ const RELATION_CHOICES = Object.freeze([{ value: ALL, label: 'Recorded and infer
 /* A record told from its like: an answer and a recorded event by what they say, every other by its name. */
 const nameOf = (node: InvestigationNode): string => (node.what === 'standing' || node.what === 'event' ? [node.status, node.label, node.what === 'event' ? node.detail : ''].filter(Boolean).join(' · ') : node.label);
 
-/* Why there is nothing here: what was asked about, and what that may mean. */
+/* Why there is nothing here: what was asked about, and what that may mean. Of an advisory it is said of this workspace alone, for the service does not tell whether its feed has one that nothing here has to do with. */
 function goneText(question: Question, repo: string | null, refused: Answer): string {
   if (refused.status !== NOT_FOUND) return `${failureText(refused)} What was shown of it is not kept here.`;
-  if (question.of === 'finding') return 'This workspace holds no such finding, or no longer: its repository may have been given up, or the scans that had it are not kept any more.';
-  return `Neither the feed of advisories nor any record ${repo ? 'of that repository' : 'of this workspace'} names ${question.id}. That is not a clean result: it may be written otherwise, or not be known here yet.`;
+  if (question.of === 'finding') return 'None of the latest scans of its repository has this finding, or this workspace does not hold that repository, or not any more. What earlier scans found and what was decided of it is kept.';
+  return `${repo ? 'This workspace does not hold that repository, or nothing of it' : 'Nothing in this workspace'} has to do with ${question.id}: no version that a scan listed, no finding of its latest scans, no record and no earlier result. That is not a clean result: the id may be written otherwise, and what is still to be compared with the feed is not known yet.`;
 }
 
 export function Investigation({ deps, link, workspaceId, start, takesFocus }: {
@@ -284,42 +301,53 @@ export function Investigation({ deps, link, workspaceId, start, takesFocus }: {
   const { question, repo, opened, at, against, filters, query, near } = shown;
   const path = investigationPath(question, repo);
   const main = useAnswer(send, path);
-  const [further, setFurther] = useState<ReadonlyMap<string, Answers>>(new Map());
+  const [further, setFurther] = useState<ReadonlyMap<string, Further>>(new Map());
   const [told, setTold] = useState(0);
   const { again: mainAgain } = main;
   const again = useCallback((): void => { mainAgain(); setTold(n => n + 1); }, [mainAgain]);
-  const keepAnswer = useCallback((assetId: string, answer: Answers | null): void => setFurther(now => {
-    if ((now.get(assetId) ?? null) === answer) return now;
+  const keep = useCallback((assetId: string, one: Further | null): void => setFurther(now => {
     const next = new Map(now);
-    if (answer) next.set(assetId, answer); else next.delete(assetId);
+    if (one) next.set(assetId, one); else next.delete(assetId);
     return next;
   }), []);
   const ids = { title: useId(), search: useId() };
   const card = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
+  const toTitle = useCallback((): void => title.current?.focus(), []);
+  const toDetail = useCallback((): void => card.current?.querySelector<HTMLElement>('.ws-neural-detail h3')?.focus(), []);
   const [usual] = useState(usualView);
   const [said, setSaid] = useState('');
   const view = shown.view ?? usual;
 
-  const answer = main.value?.investigation ?? null;
-  const story = useMemo(() => (answer ? storyOf(answer, opened.flatMap(one => further.get(one) ?? [])) : null), [answer, opened, further]);
-  useEffect(() => { if (takesFocus) title.current?.focus(); }, [takesFocus]);
+  const answer = main.value?.investigation ?? null, refused = main.value?.refused ?? null;
+  const story = useMemo(() => (answer ? storyOf(answer, opened.flatMap(one => further.get(one)?.answer ?? [])) : null), [answer, opened, further]);
+  useEffect(() => { if (takesFocus) toTitle(); }, [takesFocus, toTitle]);
+  /* Another question, or an answer that there is nothing here any more, takes away what had the focus with the records: it goes on at the title, and not at the top of the page. */
+  const had = useRef(false);
+  useEffect(() => {
+    if (had.current && !story && document.activeElement === document.body) toTitle();
+    had.current = story !== null;
+  }, [story, toTitle]);
   const leaves = useWayBack(card, story !== null);
   useRecordAddress(investigationSearch(shown), shown.node, nodeIn, sideBySide);
   useReturn(main, again);
 
-  /* A burst of records is one read. An advisory asked of the whole workspace may come to name a version of any repository in it. */
+  /* A burst of records is one read. Of one repository those of it count; of the whole workspace those of a repository that is told of, and those that may bring in another. */
   const soon = useSoon(again);
-  const concerns = (event: ActivityEvent): boolean => CHANGING.has(event.stage)
-    && ((event.assetId !== null && (story?.names.has(event.assetId) ?? false)) || (question.of === 'advisory' && repo === null && event.stage === 'advisory'));
+  const [heard, setHeard] = useState(0);
+  const alone = question.of === 'finding' ? question.assetId : repo;
+  const concerns = ({ stage, reason, assetId }: ActivityEvent): boolean => CHANGING.has(stage)
+    && (alone ? assetId === alone : stage === 'advisory' || BRINGING.has(reason) || (assetId !== null && (story?.names.has(assetId) ?? false)));
   const following = useLiveActivity(main.value ? workspaceId : null, null, {
-    onOpen: again, onStale: again, onEvents: events => { if (events.some(concerns)) soon([]); }
+    onOpen: again, onStale: again, onEvents: events => { if (events.some(concerns)) { setHeard(n => n + 1); soon([]); } }
   });
+  /* What is awaited may come to nothing new, and then nobody tells of it. A read that failed is the reader's to ask for again. */
+  useAskAgain(story !== null && isAwaited(story) && !main.busy && !main.stale, `${heard} ${path}`, again);
 
   const isOpen = story?.records.some(one => one.id === shown.node) ?? false;
   return (
     <section className="ws-card ws-neural ws-story" aria-labelledby={ids.title} ref={card} data-detail={isOpen ? 'true' : 'false'} onClickCapture={leaves}>
-      <Head question={question} story={story} titleId={ids.title} title={title} link={link} />
+      <Head question={question} repo={repo} story={story} titleId={ids.title} title={title} link={link} />
       {story ? (
         <div className="ws-fresh">
           <p className="ws-row-meta" role="status">{main.busy ? 'Reading again…' : <>As of <When at={story.asOf} isExact />{main.stale ? ', could not be read again' : null}</>}</p>
@@ -329,15 +357,25 @@ export function Investigation({ deps, link, workspaceId, start, takesFocus }: {
       ) : null}
       {story && main.stale ? <Callout tone="serious" alert><p className="ws-text">{main.stale} What is shown is of the moment above, and may no longer be so.</p></Callout> : null}
       {!main.value && !main.failure ? <Reading what="Following it through the records…" /> : null}
-      {main.failure ? <Failed said={main.failure} retry={again} busy={main.busy} /> : null}
-      {main.value?.refused ? <Callout tone="info" alert><p className="ws-text">{goneText(question, repo, main.value.refused)}</p></Callout> : null}
+      {main.failure ? <LeavesFocus to={toTitle}><Failed said={main.failure} retry={again} busy={main.busy} /></LeavesFocus> : null}
+      {refused ? (
+        <LeavesFocus to={toTitle}>
+          <Callout tone="info" alert>
+            <p className="ws-text">{goneText(question, repo, refused)}{main.stale ? ` ${main.stale}` : null}</p>
+            <div className="ws-actions">
+              <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={main.busy || undefined} onClick={() => { if (!main.busy) again(); }}>{main.busy ? 'Trying again…' : 'Try again'}</button>
+              {question.of === 'advisory' && repo ? wholeOf(question.id, link) : null}
+            </div>
+          </Callout>
+        </LeavesFocus>
+      ) : null}
       {story ? (
-        <Told key={path} {...{ story, path, shown, change, view, ids, link, title }} reading={main.busy} said={said} say={setSaid}
+        <Told key={path} {...{ story, path, shown, change, view, ids, link, further, again, toTitle, toDetail }} reading={main.busy} said={said} say={setSaid}
           followed={opened.length ? (
             <ul className="ws-story-further" aria-label="Repositories followed further">
               {opened.map(one => (
-                <FollowedFurther key={one} send={send} question={question} assetId={one} name={story.names.get(one) ?? 'A repository that this address names'} told={told} onAnswer={keepAnswer}
-                  onLeave={assetId => { change({ opened: opened.filter(other => other !== assetId) }); title.current?.focus(); }} />
+                <FollowedFurther key={one} send={send} root={story.root} assetId={one} name={story.names.get(one) ?? 'A repository that this address names'} told={told} onHeard={keep}
+                  onLeave={assetId => { change({ opened: opened.filter(other => other !== assetId) }); toTitle(); }} />
               ))}
             </ul>
           ) : null} />
@@ -351,9 +389,12 @@ function Live({ following }: { readonly following: Following }): ReactElement {
   return <span title={sentence}><StatusChip look={look}>{label}</StatusChip><span className="ws-sr">. {sentence}</span></span>;
 }
 
-/* What is asked, and what it comes to. */
-function Head({ question, story, titleId, title, link }: {
-  readonly question: Question; readonly story: Story | null; readonly titleId: string; readonly title: RefObject<HTMLHeadingElement | null>; readonly link: PageLinkOf;
+/* The way from an advisory asked of one repository to the same question of all of them. */
+const wholeOf = (id: string, link: PageLinkOf): ReactElement => link(investigateAdvisory(id), 'Ask it of the whole workspace', `Ask it of the whole workspace: ${id}`);
+
+/* What is asked, and what it comes to: of one repository alone, where that is all that was asked. */
+function Head({ question, repo, story, titleId, title, link }: {
+  readonly question: Question; readonly repo: string | null; readonly story: Story | null; readonly titleId: string; readonly title: RefObject<HTMLHeadingElement | null>; readonly link: PageLinkOf;
 }): ReactElement {
   const root = useMemo(() => (story ? shownAt(story, null).nodes.find(one => one.id === story.root.id) ?? null : null), [story]);
   const asked = question.of === 'advisory' ? question.id : 'A finding';
@@ -368,6 +409,7 @@ function Head({ question, story, titleId, title, link }: {
         {root?.severity ? <p className="ws-row-meta"><SeverityMark severity={root.severity}>{root.detail}</SeverityMark></p> : null}
         {root && isAdvisory ? <p className="ws-row-meta">{[summary, aliases && `also ${String(aliases)}`].filter(Boolean).join(' · ')}{feedName ? <> · by {String(feedName)}, as of <When at={String(feedAsOf)} /></> : null}</p> : null}
       </div>
+      {story && repo && question.of === 'advisory' ? <p className="ws-row-meta">Asked of {story.names.get(repo) ?? 'one repository'} alone. {wholeOf(question.id, link)}</p> : null}
       {story ? <p className="ws-story-answer">{answerText(story, formatInstant)}</p> : null}
       {isAdvisory ? <p className="ws-row-meta">An advisory names a version. It does not say that the fault can be reached in what is built here, and neither does this page.</p> : null}
     </div>
@@ -375,10 +417,10 @@ function Head({ question, story, titleId, title, link }: {
 }
 
 /* The records behind it, as they are looked at. */
-function Told({ story, path, shown, change, view, ids, link, title, reading, said, say, followed }: {
+function Told({ story, path, shown, change, view, ids, link, further, again, toTitle, toDetail, reading, said, say, followed }: {
   readonly story: Story; readonly path: string; readonly shown: InvestigationAddress; readonly change: (next: Partial<InvestigationAddress>) => void; readonly view: View;
-  readonly ids: { readonly title: string; readonly search: string }; readonly link: PageLinkOf; readonly title: RefObject<HTMLHeadingElement | null>; readonly reading: boolean;
-  readonly said: string; readonly say: (said: string) => void; readonly followed: ReactNode;
+  readonly ids: { readonly title: string; readonly search: string }; readonly link: PageLinkOf; readonly further: ReadonlyMap<string, Further>; readonly again: () => void;
+  readonly toTitle: () => void; readonly toDetail: () => void; readonly reading: boolean; readonly said: string; readonly say: (said: string) => void; readonly followed: ReactNode;
 }): ReactElement {
   const { question, repo, opened, at, against, filters, query, near } = shown;
   /* The rows given out so far: a newer answer adds to them. */
@@ -422,19 +464,22 @@ function Told({ story, path, shown, change, view, ids, link, title, reading, sai
     key: path, layout: layoutPlaces(nodes, columns, rows), grid: STORY_GRID, keep: one => { framed.current = one; }, kept: () => framed.current
   }), [path, nodes, columns, rows]);
 
-  const choose = useCallback((id: string): void => {
+  const choose = useCallback((id: string, more = ''): void => {
     const next = everything.nodes.find(one => one.id === id);
     change({ node: id, toward: null, byRule: false });
-    if (next) say(`Chosen: ${next.word.toLowerCase()} ${next.label}.`);
+    if (next) say(`Chosen: ${next.word.toLowerCase()} ${next.label}.${more}`);
   }, [everything, change, say]);
+  /* Beside the records the detail comes after every row of theirs: the row of the one chosen, pressed again, leads to it. */
+  const pick = useCallback((id: string): void => { if (id === shown.node) toDetail(); else choose(id, sideBySide() ? ' Press it again to go to its detail.' : ''); }, [shown.node, toDetail, choose]);
   const leave = (): void => {
     change({ node: null, toward: null, byRule: false, near: ALL });
     say('Nothing is chosen.');
     returnTo(shown.node, ids.search);
   };
   const narrow = (next: Partial<StoryFilters>): void => change({ filters: { ...filters, ...next } });
-  /* Following one more, or none of the others, takes away what was pressed: the focus goes on at the title. */
-  const follow = (assetId: string): void => { change({ opened: [...opened, assetId] }); title.current?.focus(); };
+  /* One that is followed already, and could not be read, is asked for again. */
+  const follow = (assetId: string): void => { if (opened.includes(assetId)) again(); else change({ opened: [...opened, assetId] }); };
+  const isComing = opened.some(one => !further.get(one)?.answer && !further.get(one)?.problem);
 
   const findings = seen.nodes.filter(one => one.what === 'finding');
   const states = NARROWED_BY.map(key => ({ value: key, label: narrowLabel(key), count: seen.nodes.filter(one => one.state === key).length })).filter(one => one.count > 0 || one.value === filters.state);
@@ -443,26 +488,31 @@ function Told({ story, path, shown, change, view, ids, link, title, reading, sai
   const latest = story.steps.at(-1)?.at;
   const opening = useRef(story.asOf);
   const isChanged = latest !== undefined && latest > opening.current && against !== opening.current;
-  const changedNodes = useMemo(() => (comparison ? (nodes as readonly ComparedNode[]).flatMap(one => (one.change ? [{ ...one, kind: one.change }] : [])) : []), [comparison, nodes]);
-  const repositories = [...story.names].sort(([, a], [, b]) => a.localeCompare(b)).map(([value, label]) => ({ value, label }));
+  const comparedNodes = useMemo(() => (comparison ? (nodes as readonly ComparedNode[]).map(one => ({ ...one, kind: one.change })) : []), [comparison, nodes]);
+  /* The one asked of alone is a choice, whatever its answer names. */
+  const repositories = [...new Map([...(repo ? [[repo, 'The repository asked for'] as const] : []), ...story.names])].sort(([, a], [, b]) => a.localeCompare(b)).map(([value, label]) => ({ value, label }));
   /* With nothing chosen or searched for, a comparison has what changed stand out. */
-  const changed = useMemo(() => (changedNodes.length && !matches ? new Set(changedNodes.map(one => one.id)) : null), [changedNodes, matches]);
-  const wide = { view, selected: shown.node, onSelect: choose, matches, path: lit ?? changed, lines, edges };
+  const changed = useMemo(() => {
+    const those = comparedNodes.filter(one => isChange(one.change));
+    return those.length && !matches ? new Set(those.map(one => one.id)) : null;
+  }, [comparedNodes, matches]);
+  const wide = { view, selected: shown.node, onSelect: pick, matches, path: lit ?? changed, lines, edges };
+  /* What is pressed here may go, or lead to another of its kind: the focus goes on at the title. */
   return (
     <>
       <Gaps story={story} />
-      <Bounds story={story} opened={opened} onFollow={follow}>{followed}</Bounds>
+      <Bounds story={story} opened={opened} reading={isComing} onFollow={assetId => { follow(assetId); toTitle(); }}>{followed}</Bounds>
       {isChanged ? (
         <Callout tone="info">
           <p className="ws-text">Something of it has changed since this page was opened.</p>
-          <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => change({ at: null, against: opening.current })}>See what changed</button></div>
+          <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => { change({ at: null, against: opening.current }); toTitle(); }}>See what changed</button></div>
         </Callout>
       ) : null}
       <Moments story={story} at={at} against={against} comparison={comparison} onChange={change} />
       <NeuralFilters searchId={ids.search} query={query} placeholder="A name, state, path or commit" onQuery={next => change({ query: next })} set={storyFiltersSet(filters) + (repo ? 1 : 0)} view={view}
         onView={next => change({ view: next })} onClear={() => change({ query: '', filters: NO_STORY_FILTERS, repo: null })}>
         {question.of === 'advisory' ? (
-          <Choice label="Repository" value={repo ?? ALL} onChange={value => change({ repo: value === ALL ? null : value, opened: [], node: null, toward: null, near: ALL })}
+          <Choice label="Repository (asked at once)" value={repo ?? ALL} onChange={value => change({ repo: value === ALL ? null : value, opened: [], node: null, toward: null, near: ALL })}
             options={[{ value: ALL, label: 'All that it names' }, ...repositories]} />
         ) : null}
         {findings.length > 1 || filters.severity !== ALL ? (
@@ -474,7 +524,7 @@ function Told({ story, path, shown, change, view, ids, link, title, reading, sai
         <KindToggles kinds={kinds} isShown={kind => !filters.hidden.has(kind)} label={kindLabel} count={kind => unhidden.filter(one => one.what === kind).length}
           onToggle={kind => narrow({ hidden: new Set(KINDS.filter(one => (one === kind) !== filters.hidden.has(one))) })} />
       </NeuralFilters>
-      {shown.node && !node && !reading ? (
+      {shown.node && !node && !reading && !isComing ? (
         <Callout tone="info">
           <p className="ws-text">The record this address names is not in this answer. It may be of a repository that is not followed here, or not be kept any more.</p>
           <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={leave}>Go on without it</button></div>
@@ -483,17 +533,17 @@ function Told({ story, path, shown, change, view, ids, link, title, reading, sai
       <p className="ws-row-meta ws-story-then" role="status">{nodes.length ? searchSaid(query, matches?.size ?? 0) : 'No record is there under these filters at this moment.'}</p>
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
       <div className="ws-neural-body" data-detail={node ? 'true' : 'false'}>
-        {view === 'timeline' ? <StoryTimeline entries={entries} undated={against ? [] : listed.filter(one => !one.at && !one.until)} selected={shown.node} onSelect={choose} onMoment={moment => change({ at: moment, against: null })} /> : null}
-        {view === 'list' && comparison ? <NeuralView {...wide} columns={CHANGE_COLUMNS} nodes={changedNodes} /> : null}
+        {view === 'timeline' ? <StoryTimeline entries={entries} undated={against ? [] : listed.filter(one => !one.at && !one.until)} selected={shown.node} onSelect={pick} onMoment={moment => change({ at: moment, against: null })} /> : null}
+        {view === 'list' && comparison ? <NeuralView {...wide} columns={CHANGE_COLUMNS} nodes={comparedNodes} /> : null}
         {view === 'map' || (view === 'list' && !comparison) ? <NeuralView<Lane, InvestigationNode> {...wide} columns={columns} nodes={nodes} fixed={fixed} /> : null}
         {node ? (
           <RecordDetail kind={node.word} node={node} back="Back to the records" onBack={leave} onSelect={choose} nameOf={one => nameOf(one as InvestigationNode)}
             open={<WayOut node={node} story={story} link={link} />} relations={relationsOf(pool.nodes, filters.inferred ? pool.edges : pool.edges.filter(edge => edge.basis !== 'inferred'), node.id)}
             unlinked="Nothing in this answer is joined to it."
-            actions={<Beside {...{ node, story, at, opened, near }} isHere={here !== null} isCompared={comparison !== null} onFollow={follow} onNear={next => change({ near: next })} />}>
+            actions={<Beside {...{ node, story, at, opened, further, near, toDetail }} isHere={here !== null} isCompared={comparison !== null} isListed={view !== 'map'} onFollow={follow} onNear={next => change({ near: next })} />}>
             {go => (node.id === story.root.id && !shown.toward ? null : (
               <PathTo nodes={pool.nodes} columns={columns} choices={pool.nodes.filter(one => one.id !== node.id)} toward={from} onToward={next => change({ toward: next === story.root.id ? null : next, byRule: false })}
-                path={way} reading={reading} byRule={shown.byRule} onByRule={() => change({ byRule: true })} onSelect={go} wordOf={one => one.word} nameOf={nameOf} />
+                path={way} reading={reading || isComing} byRule={shown.byRule} onByRule={() => change({ byRule: true })} onSelect={go} wordOf={one => one.word} nameOf={nameOf} />
             ))}
           </RecordDetail>
         ) : null}
@@ -511,27 +561,38 @@ function WayOut({ node, story, link }: { readonly node: InvestigationNode; reado
 }
 
 /* What stands before the facts of a record: that it is not there at the moment looked at, or that its repository is not followed; and how much is shown around it. */
-function Beside({ node, story, at, opened, near, isHere, isCompared, onFollow, onNear }: {
-  readonly node: InvestigationNode; readonly story: Story; readonly at: string | null; readonly opened: readonly string[]; readonly near: Near; readonly isHere: boolean; readonly isCompared: boolean;
-  readonly onFollow: (assetId: string) => void; readonly onNear: (near: Near) => void;
+function Beside({ node, story, at, opened, further, near, toDetail, isHere, isCompared, isListed, onFollow, onNear }: {
+  readonly node: InvestigationNode; readonly story: Story; readonly at: string | null; readonly opened: readonly string[]; readonly further: ReadonlyMap<string, Further>; readonly near: Near;
+  readonly toDetail: () => void; readonly isHere: boolean; readonly isCompared: boolean; readonly isListed: boolean; readonly onFollow: (assetId: string) => void; readonly onNear: (near: Near) => void;
 }): ReactElement {
   const label = useId();
-  const isFollowed = !unfollowed(story).some(one => one.id === node.id);
+  const assetId = unfollowed(story).find(one => one.id === node.id)?.assetId ?? null;
+  /* On a narrow screen the detail alone is in sight, so how a repository followed from it is read is said in it. */
+  const isAsked = assetId !== null && opened.includes(assetId), problem = isAsked ? further.get(assetId)?.problem ?? null : null, isReading = isAsked && !problem;
   return (
     <>
       {isHere ? null : (
         <Callout tone="info">
-          <p className="ws-text">{isCompared ? 'It is there at neither of the two moments' : <>It is not there as of {at ? <When at={at} isExact /> : 'this moment'}</>}. What is told of it here is all that is kept.</p>
+          {isCompared && node.what === 'standing' ? <p className="ws-text">An answer is not compared for itself: its result says from what to what it went.</p> : (
+            <p className="ws-text">{isCompared ? 'It is there at neither of the two moments' : <>It is not there as of {at ? <When at={at} isExact /> : 'this moment'}</>}. What is told of it here is all that is kept.</p>
+          )}
         </Callout>
       )}
-      {isFollowed || !node.assetId || opened.length >= OPENED_MAX ? null : (
-        <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => onFollow(node.assetId ?? '')}>Follow it to its scans, findings and results</button></div>
-      )}
+      <p className="ws-row-meta ws-story-then" role="status">{isReading ? 'Reading its scans, findings and results…' : problem}</p>
+      {assetId && (isAsked || opened.length < OPENED_MAX) ? (
+        <LeavesFocus to={toDetail}>
+          <div className="ws-actions">
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={isReading || undefined} onClick={() => { if (!isReading) onFollow(assetId); }}>{problem ? 'Try again' : 'Follow it to its scans, findings and results'}</button>
+          </div>
+        </LeavesFocus>
+      ) : null}
       <div className="ws-story-near">
         <span className="ws-field-label" id={label}>Show around it</span>
         <div className="ws-toggles" role="group" aria-labelledby={label}>
           {([ALL, ...NEAR] as const).map(one => <button key={one} type="button" className="ws-toggle" aria-pressed={near === one} onClick={() => onNear(one)}>{NEAR_WORDS[one]}</button>)}
         </div>
+        {/* A screen reader is told so when the row is chosen. */}
+        {isListed ? <p className="ws-row-meta" aria-hidden="true">Its row, pressed again, leads the keyboard here.</p> : null}
       </div>
     </>
   );

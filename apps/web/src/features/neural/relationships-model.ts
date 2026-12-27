@@ -142,7 +142,8 @@ const RECORDS: Readonly<Record<string, string>> = Object.freeze({
   nv_asset_site_policies: 'the monitoring policy', nv_asset_site_observations: 'the observation',
   /* An investigation's (investigation-model.ts). */
   nv_asset_advisories: 'the comparison of its packages with the feed', nv_assurance_claims: 'the earlier result', nv_assurance_records: 'the qualification record',
-  nv_assurance_components: 'the parts that the record states', nv_assurance_needs: 'what the result is recorded to rest on', nv_assurance_changes: 'the answer about the result'
+  nv_assurance_components: 'the parts that the record states', nv_assurance_needs: 'what the result is recorded to rest on', nv_assurance_changes: 'the answer about the result',
+  nv_assurance_standings: 'the record of where the result stands', nv_advisories: 'the advisory as the feed has it'
 });
 export const recordWords = (record: string): string => own(RECORDS, record) ?? words(record);
 

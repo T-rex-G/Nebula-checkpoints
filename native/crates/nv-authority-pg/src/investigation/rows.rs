@@ -13,6 +13,14 @@ use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
 
+/// How many advisories that go by one id are read.
+const GOES_BY: i64 = 10;
+/// How many of the latest answers of a repository are looked through for an
+/// advisory that nothing else joins to it.
+const LOOKED_BACK: i64 = 2000;
+/// Whether the reasons of the answer `t` name the advisory `$2`.
+const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advisory', $2::text))";
+
 /// An advisory as the feed has it now.
 pub(super) struct AdvisoryRow {
     pub id: String,
@@ -125,19 +133,24 @@ pub(super) async fn moment(c: &mut sqlx::PgConnection) -> Result<String, sqlx::E
     .await
 }
 
-/// The feed's advisory of this id, or else the first that goes by it too.
-pub(super) async fn advisory(
+/// The feed's advisories of this id, or that go by it too: its own first, and
+/// of the others one that was withdrawn last. An id that another goes by is
+/// nobody's alone: two databases may each have a record of one weakness, and
+/// name other versions by it.
+pub(super) async fn advisories(
     c: &mut sqlx::PgConnection,
     asked: &str,
-) -> Result<Option<AdvisoryRow>, sqlx::Error> {
+) -> Result<Vec<AdvisoryRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT advisory_id, aliases, severity, summary, to_char(modified AT TIME ZONE 'UTC', {TIME}) AS modified,
                 to_char(withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn
-           FROM nv_advisories WHERE advisory_id = $1 OR $1 = ANY(aliases) ORDER BY advisory_id <> $1, advisory_id LIMIT 1"
+           FROM nv_advisories WHERE advisory_id = $1 OR $1 = ANY(aliases)
+          ORDER BY advisory_id <> $1, withdrawn IS NOT NULL, advisory_id LIMIT {GOES_BY}"
     )))
     .bind(asked)
-    .fetch_optional(c)
+    .fetch_all(c)
     .await?
+    .iter()
     .map(|row| {
         Ok(AdvisoryRow {
             id: row.try_get("advisory_id")?,
@@ -148,7 +161,29 @@ pub(super) async fn advisory(
             withdrawn: row.try_get("withdrawn")?,
         })
     })
-    .transpose()
+    .collect()
+}
+
+/// Those of these advisories that name a version of this workspace, or named
+/// one, or that are about a part of one of its records.
+pub(super) async fn touching(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+    ids: &[&str],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT one.id FROM unnest($3::text[]) AS one(id)
+          WHERE EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = one.id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))
+             OR EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
+                         WHERE p.advisory_id = one.id AND o.workspace_id = $1::uuid AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))",
+    )
+    .bind(workspace)
+    .bind(asset)
+    .bind(ids)
+    .fetch_all(c)
+    .await?;
+    Ok(ids.into_iter().collect())
 }
 
 fn match_of(row: &PgRow) -> Result<MatchRow, sqlx::Error> {
@@ -173,8 +208,9 @@ fn match_of(row: &PgRow) -> Result<MatchRow, sqlx::Error> {
     })
 }
 
-/// The versions of this workspace that the advisory names or named, those it
-/// names now first; and whether there are more.
+/// The versions of this workspace that the advisory names or named: those of
+/// repositories that may be read first, since what is kept of one given up is
+/// judged no more, and of these what it names now; and whether there are more.
 pub(super) async fn matches(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -187,7 +223,7 @@ pub(super) async fn matches(
                 to_char(o.since AT TIME ZONE 'UTC', {TIME}) AS since, to_char(o.ended_at AT TIME ZONE 'UTC', {TIME}) AS ended_at
            FROM nv_asset_advisories o JOIN nv_asset_repositories r ON r.asset_id = o.asset_id AND r.workspace_id = $1::uuid
           WHERE o.workspace_id = $1::uuid AND o.advisory_id = $2 AND ($3::uuid IS NULL OR o.asset_id = $3::uuid)
-          ORDER BY o.ended_at IS NOT NULL, o.state, r.full_name, o.asset_id, o.ecosystem, o.name, o.version, o.since DESC, o.judgement_id LIMIT $4"
+          ORDER BY {ACCESS} DESC, o.ended_at IS NOT NULL, o.state, r.full_name, o.asset_id, o.ecosystem, o.name, o.version, o.since DESC, o.judgement_id LIMIT $4"
     )))
     .bind(workspace)
     .bind(id)
@@ -205,8 +241,30 @@ pub(super) async fn matches(
     Ok((rows, more))
 }
 
+/// Whether a repository of this workspace that is none of these has a version
+/// that the advisory names or named.
+pub(super) async fn elsewhere(
+    c: &mut sqlx::PgConnection,
+    [workspace, id]: [&str; 2],
+    named: &[String],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = $2 AND o.asset_id <> ALL($3::uuid[]))",
+    )
+    .bind(workspace)
+    .bind(id)
+    .bind(named)
+    .fetch_one(c)
+    .await
+}
+
 /// The repositories of which a record states a package that the advisory is
-/// about, and then those whose latest result has a finding that names it.
+/// about, and then those of which a finding of the latest result names it.
+///
+/// Those that may be read come first. Of the records', then those of which a
+/// result has the advisory among its reasons, and of these one that a newer
+/// took the place of after one that stands: so where only a few are followed,
+/// a result in doubt is among them wherever there is one.
 pub(super) async fn told_of(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -215,37 +273,99 @@ pub(super) async fn told_of(
     ids: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
     let over = i64::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i64::MAX);
-    let mut told: Vec<String> = sqlx::query_scalar(
-        "SELECT r.asset_id::text FROM nv_asset_repositories r
-          WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-            AND EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
-                         WHERE p.advisory_id = $2 AND o.asset_id = r.asset_id AND o.workspace_id = $1::uuid)
-          ORDER BY r.full_name, r.asset_id LIMIT $4",
-    )
+    let mut told: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH stated AS MATERIALIZED (
+           SELECT r.asset_id, r.full_name, {ACCESS} AS access FROM nv_asset_repositories r
+            WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
+              AND EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
+                           WHERE p.advisory_id = $2 AND o.asset_id = r.asset_id AND o.workspace_id = $1::uuid))
+         SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
+           SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_standings t
+            WHERE t.workspace_id = $1::uuid AND t.asset_id = stated.asset_id AND {NAMES_IT}) doubted
+          ORDER BY stated.access DESC, doubted.place NULLS LAST, stated.full_name, stated.asset_id LIMIT $4"
+    )))
     .bind(workspace)
     .bind(id)
     .bind(asset)
     .bind(over)
     .fetch_all(&mut *c)
     .await?;
-    let cited: Vec<String> = sqlx::query_scalar(
-        "WITH newest AS MATERIALIZED (
-           SELECT DISTINCT ON (s.asset_id) s.asset_id, s.scan_id FROM nv_code_scans s
-            WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($3::uuid IS NULL OR s.asset_id = $3::uuid)
-            ORDER BY s.asset_id, s.finished_at DESC, s.scan_id)
-         SELECT newest.asset_id::text FROM newest JOIN nv_asset_repositories r ON r.asset_id = newest.asset_id AND r.workspace_id = $1::uuid
-          WHERE EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n
-                         WHERE n.workspace_id = $1::uuid AND n.scan_id = newest.scan_id AND n.advisory_id = ANY($2::text[]))
-          ORDER BY r.full_name, newest.asset_id LIMIT $4",
-    )
+    told.extend(cited(c, workspace, asset, ids, 1).await?);
+    Ok(told)
+}
+
+/// The repositories of which a finding names one of these advisories, by its
+/// own id or by its CVE, in one of so many of the latest results.
+async fn cited(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+    ids: &[String],
+    results: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.asset_id::text FROM nv_asset_repositories r
+          WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
+            AND EXISTS (SELECT 1 FROM (SELECT s.scan_id FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id AND s.state = 'succeeded'
+                                        ORDER BY s.finished_at DESC, s.scan_id LIMIT $5) latest
+                          JOIN nv_code_scan_finding_advisories n ON n.scan_id = latest.scan_id
+                         WHERE n.workspace_id = $1::uuid AND (n.advisory_id = ANY($2::text[]) OR n.cve = ANY($2::text[])))
+          ORDER BY {ACCESS} DESC, r.full_name, r.asset_id LIMIT $4"
+    )))
     .bind(workspace)
     .bind(ids)
     .bind(asset)
-    .bind(over)
+    .bind(i64::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i64::MAX))
+    .bind(results)
+    .fetch_all(c)
+    .await
+}
+
+/// The repositories that something of before joins to the advisory, asked
+/// where nothing of now does: one of the latest results had a finding that
+/// names it, or a result had it among its reasons. An advisory that was
+/// corrected may name another package by now, and what it had put in doubt is
+/// still told.
+pub(super) async fn told_once(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    id: &str,
+    asset: Option<&str>,
+    ids: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut told = cited(c, workspace, asset, ids, RESULTS).await?;
+    let doubted: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.asset_id::text FROM nv_asset_repositories r
+          WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
+            AND EXISTS (SELECT 1 FROM (SELECT h.because FROM nv_assurance_changes h WHERE h.workspace_id = $1::uuid AND h.asset_id = r.asset_id
+                                        ORDER BY h.at DESC LIMIT {LOOKED_BACK}) t WHERE {NAMES_IT})
+          ORDER BY {ACCESS} DESC, r.full_name, r.asset_id LIMIT $4"
+    )))
+    .bind(workspace)
+    .bind(id)
+    .bind(asset)
+    .bind(i64::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i64::MAX))
     .fetch_all(&mut *c)
     .await?;
-    told.extend(cited);
+    told.extend(doubted);
     Ok(told)
+}
+
+/// Those of these claims that had the advisory among their reasons at any
+/// time, whether or not that answer is among those that are told.
+pub(super) async fn doubted(
+    c: &mut sqlx::PgConnection,
+    id: &str,
+    claims: &[&str],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT t.claim_id::text FROM nv_assurance_changes t WHERE t.claim_id = ANY($1::uuid[]) AND {NAMES_IT}"
+    )))
+    .bind(claims)
+    .bind(id)
+    .fetch_all(c)
+    .await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// Those of these repositories that are this workspace's.
@@ -357,7 +477,8 @@ pub(super) async fn results(
 }
 
 /// The findings of a result that name one of these advisories, or that are
-/// about one of these versions, the gravest first and one past the bound.
+/// about one of these versions, the gravest first and one past the bound; and
+/// whether there were more to look at than were.
 ///
 /// When each was first seen is looked for in every result before, from the
 /// first on, and so of those alone that are told.
@@ -366,22 +487,32 @@ pub(super) async fn about(
     [workspace, asset, scan]: [&str; 3],
     ids: &[String],
     versions: &HashSet<String>,
-) -> Result<Vec<FindingRow>, sqlx::Error> {
+) -> Result<(Vec<FindingRow>, bool), sqlx::Error> {
     let gravest = "CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, f.path NULLS LAST, f.line NULLS LAST, f.finding_id";
-    let asked = sqlx::query(sqlx::AssertSqlSafe(format!(
+    // Of a package's findings those of another version are passed over here; whether the package is the one is compared below.
+    let numbers: Vec<String> = versions
+        .iter()
+        .filter_map(|one| Some(one.rsplit_once('@')?.1.to_lowercase()))
+        .collect();
+    let mut asked = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH f AS MATERIALIZED (
            SELECT f.finding_id, f.severity, f.path, f.line, f.evidence -> 'subject' AS subject,
-                  EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.scan_id = f.scan_id AND n.finding_id = f.finding_id AND n.advisory_id = ANY($3::text[])) AS cites
+                  EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.scan_id = f.scan_id AND n.finding_id = f.finding_id
+                             AND (n.advisory_id = ANY($3::text[]) OR n.cve = ANY($3::text[]))) AS cites
              FROM nv_code_scan_findings f WHERE f.workspace_id = $1::uuid AND f.scan_id = $2::uuid)
          SELECT f.finding_id, f.cites, (f.subject ->> 'ecosystem') || '/' || (f.subject ->> 'package') || '@' || (f.subject ->> 'version') AS subject
-           FROM f WHERE f.cites OR (f.subject ->> 'package') IS NOT NULL ORDER BY f.cites DESC, {gravest} LIMIT $4"
+           FROM f WHERE f.cites OR lower(f.subject ->> 'version') = ANY($5::text[]) ORDER BY f.cites DESC, {gravest} LIMIT $4"
     )))
     .bind(workspace)
     .bind(scan)
     .bind(ids)
-    .bind(ASKED)
+    .bind(ASKED.saturating_add(1))
+    .bind(numbers)
     .fetch_all(&mut *c)
     .await?;
+    let most = usize::try_from(ASKED).unwrap_or(usize::MAX);
+    let more = asked.len() > most;
+    asked.truncate(most);
     // By id: the version it is about, as any spelling has it, and whether it names the advisory.
     let mut told: HashMap<String, (Option<String>, bool)> = HashMap::new();
     for row in &asked {
@@ -395,7 +526,7 @@ pub(super) async fn about(
         }
     }
     let chosen: Vec<&String> = told.keys().collect();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.path, f.line,
                 to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, held.disposition
            FROM nv_code_scan_findings f
@@ -434,21 +565,20 @@ pub(super) async fn about(
             disposition: row.try_get("disposition")?,
         })
     })
-    .collect()
+    .collect::<Result<_, sqlx::Error>>()?;
+    Ok((rows, more))
 }
 
-/// When each claim of the repository was written: later than what it is of was
+/// When each of these claims was written: later than what it is of was
 /// observed, since a result is asked about after it is published.
 pub(super) async fn written(
     c: &mut sqlx::PgConnection,
-    [workspace, asset]: [&str; 2],
+    claims: &[&str],
 ) -> Result<HashMap<String, String>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT claim_id::text AS claim_id, to_char(recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM nv_assurance_claims
-          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid"
+        "SELECT claim_id::text AS claim_id, to_char(recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM nv_assurance_claims WHERE claim_id = ANY($1::uuid[])"
     )))
-    .bind(workspace)
-    .bind(asset)
+    .bind(claims)
     .fetch_all(c)
     .await?
     .iter()
@@ -503,7 +633,8 @@ pub(super) async fn decisions(
 /// time, so that what a workspace recorded in all is never gone through. A
 /// record of another kind may lie in that same second, and is told by what it
 /// does not count; one from when the next change was written on is of that. Of
-/// a finding only a record that names it is taken.
+/// a finding only a record that names it is taken, and of a decision one that
+/// says the same was decided: two may be made within one second.
 pub(super) async fn recorded(
     c: &mut sqlx::PgConnection,
     [workspace, principal, asset]: [&str; 3],
@@ -512,7 +643,7 @@ pub(super) async fn recorded(
 ) -> Result<Vec<EventRow>, sqlx::Error> {
     let of = |value: fn(&Moment) -> &str| moments.iter().map(value).collect::<Vec<&str>>();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT m.node, e.* FROM unnest($4::text[], $5::text[]::timestamptz[], $6::text[], $8::text[]::timestamptz[]) WITH ORDINALITY AS m(node, at, stage, until, place)
+        "SELECT m.node, e.* FROM unnest($4::text[], $5::text[]::timestamptz[], $6::text[], $8::text[]::timestamptz[], $9::text[]) WITH ORDINALITY AS m(node, at, stage, until, said, place)
           CROSS JOIN LATERAL (
             SELECT a.audit_id::text AS event_id, a.stage, a.decision, a.reason,
                    CASE WHEN a.actor_principal_id IS NULL THEN '{service}' WHEN a.actor_principal_id = $3::uuid THEN '{you}' ELSE '{member}' END AS actor,
@@ -520,7 +651,7 @@ pub(super) async fn recorded(
               FROM nv_asset_audit a
              WHERE a.workspace_id = $1::uuid AND a.at >= m.at AND a.at < LEAST(m.at + interval '5 seconds', m.until) AND a.asset_id = $2::uuid AND a.stage = m.stage
                AND (m.stage <> 'advisory' OR a.advisories_begun IS NOT NULL) AND (m.stage <> 'assurance' OR a.claims_changed IS NOT NULL)
-               AND ($7::text IS NULL OR a.finding_id = $7)
+               AND ($7::text IS NULL OR a.finding_id = $7) AND (m.said IS NULL OR a.reason = m.said)
              ORDER BY a.at, a.audit_id LIMIT 1) e
           ORDER BY m.place",
         service = actor::SERVICE,
@@ -535,6 +666,7 @@ pub(super) async fn recorded(
     .bind(of(|one| one.stage))
     .bind(finding)
     .bind(moments.iter().map(|one| one.until.as_deref()).collect::<Vec<_>>())
+    .bind(moments.iter().map(|one| one.said.as_deref()).collect::<Vec<_>>())
     .fetch_all(c)
     .await?
     .iter()

@@ -15,7 +15,7 @@ use nv_authority_pg::assurance::Record;
 use nv_authority_pg::dependencies::Quotas;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::investigation::{
-    Edge, FOLLOWED, Investigation, Node, RECORDED_WITH, REPOSITORIES, Start,
+    Edge, FOLLOWED, Investigation, MATCHES, Node, RECORDED_WITH, REPOSITORIES, SPELLED_WITH, Start,
 };
 use nv_authority_pg::relationships::Basis;
 use nv_manifests::advisory::Advisory;
@@ -123,6 +123,14 @@ impl World {
         for asset in due.map_err(fail)? {
             self.store.review(&asset, CORRELATION).await.map_err(fail)?;
         }
+        Ok(())
+    }
+
+    /// What an advisory named, and what was answered, up to now was an hour earlier.
+    async fn an_hour_goes_by(&mut self) -> Outcome {
+        let earlier = "UPDATE nv_asset_advisories SET since = since - interval '1 hour', ended_at = ended_at - interval '1 hour';
+             UPDATE nv_assurance_changes SET at = at - interval '1 hour'";
+        sqlx::raw_sql(earlier).execute(&mut self.owner).await?;
         Ok(())
     }
 
@@ -524,7 +532,25 @@ async fn an_advisory_is_followed_to_what_it_put_in_doubt_and_no_further() -> Out
         .collect();
     assert_eq!(
         inferred,
-        BTreeSet::from([("recorded_with", Some(RECORDED_WITH))])
+        BTreeSet::from([
+            ("recorded_with", Some(RECORDED_WITH)),
+            ("rests_on", Some(SPELLED_WITH)),
+        ])
+    );
+    // And what a reason says is held by the answer that has the reason.
+    let held: BTreeSet<_> = told
+        .edges
+        .iter()
+        .filter(|edge| edge.rule == Some(SPELLED_WITH) || edge.target.starts_with("part:"))
+        .map(|edge| (edge.relation, edge.evidence.record))
+        .collect();
+    assert_eq!(
+        held,
+        BTreeSet::from([
+            ("names", "nv_assurance_changes"),
+            ("rests_on", "nv_assurance_changes"),
+            ("rests_on", "nv_assurance_needs"),
+        ])
     );
     // Not the answer before, which had been replaced when that was recorded; nor the record's own arrival.
     assert_eq!(
@@ -547,7 +573,7 @@ async fn an_advisory_is_followed_to_what_it_put_in_doubt_and_no_further() -> Out
         "{known:?}"
     );
 
-    // By another id it goes by it is the same question, and of one repository that it does not name it says so.
+    // By another id it goes by it is the same question.
     let again = world.followed(&alice, &alias, None).await?;
     let ids = |told: &Investigation| -> Vec<String> {
         told.nodes.iter().map(|node| node.id.clone()).collect()
@@ -556,9 +582,9 @@ async fn an_advisory_is_followed_to_what_it_put_in_doubt_and_no_further() -> Out
         (again.root.clone(), ids(&again)),
         (told.root.clone(), ids(&told))
     );
-    let only = world.followed(&alice, RUNTIME, Some(&c)).await?;
-    assert_eq!(kinds(&only), BTreeMap::from([("advisory", 1)]));
-    assert!(gaps(&only).contains(&("repositories", "none_named")));
+    // Of one repository that nothing joins to it, it is unknown, as one that no feed has.
+    let only = world.asked(&alice, ask(Some(&c))).await?;
+    assert_eq!(only, Err(Refused::Unknown));
 
     // It is corrected: the version is named no longer, the claim is given back, and what was so stays with its times.
     world.feed(3, &[runtime(3, "26.15.0")]).await?;
@@ -735,6 +761,14 @@ async fn a_finding_is_followed_to_where_it_was_seen_and_what_was_decided() -> Ou
     world.decide(&alice, &a, "flow", "open", None).await?;
     let told = world.asked(&alice, start).await?.map_err(fail)?;
     world.agrees(&alice, &a, &told).await?;
+    assert_eq!(
+        joined(&told, "recorded_with"),
+        [
+            "event triage:accepted_risk > decision accepted_risk",
+            "event triage:open > decision open",
+        ],
+        "each by its own record, though both were made within a second"
+    );
     let decided: Vec<_> = told
         .nodes
         .iter()
@@ -766,6 +800,24 @@ async fn a_finding_is_followed_to_where_it_was_seen_and_what_was_decided() -> Ou
         [format!("finding Synthetic: names-it > advisory {alias}")]
     );
     assert_eq!(kinds(&told).get("place"), Some(&1));
+    assert!(gaps(&told).contains(&("advisory", "kept_as_it_is_now")));
+
+    // Among more that are gone than the findings' page tells of it is found by its id.
+    world.publish(&alice, &a, 5, 0, &[], &[]).await?;
+    sqlx::query(
+        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict,
+                                           title, why, fix, path, line, evidence)
+         SELECT s.scan_id, s.workspace_id, 'other-' || n, s.asset_id, s.commit_sha, s.engine_version, s.ruleset, 'SEC-001', 'security', 'critical', 'proven',
+                'Synthetic', 'why', 'fix', 'src/a.js', 8, NULL
+           FROM nv_code_scans s, generate_series(1, 1001) AS n WHERE s.asset_id = $1::uuid AND s.commit_sha = $2",
+    )
+    .bind(&a)
+    .bind(format!("{:040x}", 4))
+    .execute(&mut world.owner)
+    .await?;
+    let told = world.asked(&alice, start(&a, "flow")).await?;
+    let told = told.map_err(fail)?;
+    assert_eq!(root(&told)?.state.as_deref(), Some("no_longer_found"));
 
     for (who, asset, finding) in [
         (&bob, &a, "flow"),
@@ -822,6 +874,47 @@ async fn what_is_past_a_bound_is_said_and_can_be_asked_for() -> Outcome {
     assert_eq!(bounds.get("repositories"), Some(&(REPOSITORIES, true)));
     assert_eq!(bounds.get("followed"), Some(&(FOLLOWED, true)));
 
+    // Where all of that would be too much for one answer the last of them are named alone, and the first never is.
+    let whole = serde_json::to_vec(&told)?.len();
+    let less = whole.saturating_sub(1);
+    for (limit, left) in [
+        (whole, FOLLOWED),
+        (less, FOLLOWED.saturating_sub(1)),
+        (1, 1),
+    ] {
+        let cut = told.clone().within(limit);
+        sound(&cut);
+        let of = |kind: &'static str| cut.nodes.iter().filter(move |node| node.kind == kind);
+        assert_eq!(
+            (of("repository").count(), of("dependency").count()),
+            (REPOSITORIES, REPOSITORIES)
+        );
+        let followed = of("repository").filter(|node| flag(node, "followed") == Some(true));
+        let names: Vec<&str> = followed.map(|node| node.label.as_str()).collect();
+        assert_eq!(names.first(), Some(&"octo-7/repo-1"));
+        let count = |part: &str| {
+            cut.limits
+                .iter()
+                .find(|one| one.part == part)
+                .map(|one| one.read)
+        };
+        assert_eq!(count("followed"), Some(names.len()));
+        for (part, kind) in [
+            ("claims", "claim"),
+            ("standings", "standing"),
+            ("findings", "finding"),
+        ] {
+            assert_eq!(
+                count(part).unwrap_or_default(),
+                of(kind).count(),
+                "{part} of {}",
+                names.len()
+            );
+        }
+        assert_eq!(names.len(), left, "{names:?}");
+        assert!(limit == 1 || serde_json::to_vec(&cut)?.len() <= limit);
+    }
+
     let left = repositories
         .iter()
         .find(|node| flag(node, "followed") == Some(false));
@@ -858,5 +951,405 @@ async fn what_is_past_a_bound_is_said_and_can_be_asked_for() -> Outcome {
     let version = version.ok_or("the version that was stated")?;
     assert_eq!(fact(version, "endedReason"), "not_declared");
     assert_eq!(stated(&later), Some((None, version.until.clone())));
+    world.end().await
+}
+
+/// The names of the repositories that a document tells of, in its order, and
+/// of each whether it is followed.
+fn repositories(told: &Investigation) -> Vec<(&str, bool)> {
+    let of = told.nodes.iter().filter(|node| node.kind == "repository");
+    of.map(|node| (node.label.as_str(), flag(node, "followed") == Some(true)))
+        .collect()
+}
+
+/// The times of each relation of that kind to a record of that kind, in their order.
+fn times<'a>(told: &'a Investigation, relation: &str, target: &str) -> Vec<[Option<&'a str>; 2]> {
+    let of = |edge: &&Edge| edge.relation == relation && edge.target.starts_with(target);
+    let edges = told.edges.iter().filter(of);
+    edges
+        .map(|edge| [edge.at.as_deref(), edge.until.as_deref()])
+        .collect()
+}
+
+/// That the feed has an advisory says that somebody here names its package. So
+/// for whoever does not it is unknown, as one that no feed has; and of several
+/// that go by one id only those are told that something here is joined to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_advisory_of_what_others_use_is_unknown_here() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, c] = [0, 1].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let b = his.first().cloned().unwrap_or_default();
+    // Four records of one weakness, each about another package.
+    let shared = "CVE-2026-90001";
+    let one_of = |id: &str, package: &str, changed: u32| {
+        let mut record = advisory(id, changed, package, "0", "9.0.0");
+        if let Some(aliases) = record.get_mut("aliases") {
+            *aliases = json!([shared]);
+        }
+        record
+    };
+    let records = [
+        one_of("GHSA-aaaa", "left-pad", 1),
+        one_of("GHSA-bbbb", "lodash", 1),
+        one_of("GHSA-cccc", "minimist", 1),
+        one_of("GHSA-dddd", "request", 1),
+    ];
+    world.feed(1, &records).await?;
+    let [lodash, minimist, left_pad]: [States<'_>; 3] =
+        ["lodash", "minimist", "left-pad"].map(|name| (name, "1.0.0", "lock"));
+    world
+        .publish(&alice, &a, 1, 20, &[lodash, minimist], &[])
+        .await?;
+    world.publish(&alice, &c, 1, 20, &[lodash], &[]).await?;
+    world.publish(&bob, &b, 1, 20, &[left_pad], &[]).await?;
+    world.settle().await?;
+
+    let told = world.followed(&alice, shared, None).await?;
+    sound(&told);
+    assert_eq!(
+        told.root, "advisory:GHSA-bbbb",
+        "the first that names something of hers"
+    );
+    assert_eq!(
+        joined(&told, "goes_by"),
+        ["advisory GHSA-bbbb > advisory GHSA-cccc"]
+    );
+    assert!(gaps(&told).contains(&("advisory", "others_go_by_it")));
+    let whole = serde_json::to_string(&told)?;
+    for other in ["GHSA-aaaa", "GHSA-dddd", "left-pad", "request"] {
+        assert!(!whole.contains(other), "{other} says what others use");
+    }
+    let of_bob = world.followed(&bob, shared, None).await?;
+    assert_eq!(of_bob.root, "advisory:GHSA-aaaa");
+    assert!(!gaps(&of_bob).contains(&("advisory", "others_go_by_it")));
+    for (who, id, asset) in [
+        (&alice, "GHSA-aaaa", None),
+        (&alice, "GHSA-nobody", None),
+        (&bob, "GHSA-bbbb", None),
+        (&bob, "GHSA-dddd", None),
+        (&alice, "GHSA-cccc", Some(c.as_str())),
+    ] {
+        let read = world.asked(who, Start::Advisory { id, asset }).await?;
+        assert_eq!(read, Err(Refused::Unknown), "{id}");
+    }
+
+    // One that is withdrawn comes after one that stands, and is told beside it.
+    let mut gone = one_of("GHSA-bbbb", "lodash", 2);
+    if let Some(record) = gone.as_object_mut() {
+        record.insert("withdrawn".to_owned(), json!("2026-12-02T00:00:00Z"));
+    }
+    world.feed(2, &[gone]).await?;
+    world.settle().await?;
+    let told = world.followed(&alice, shared, None).await?;
+    sound(&told);
+    assert_eq!(told.root, "advisory:GHSA-cccc");
+    assert_eq!(
+        joined(&told, "goes_by"),
+        ["advisory GHSA-cccc > advisory GHSA-bbbb"]
+    );
+    world.end().await
+}
+
+/// Where only a few are followed it is those that tell the most: of those a
+/// record joins to the advisory, one with a result in doubt before one whose
+/// result was replaced, and that before the others; and one that may not be
+/// read any more after all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_that_are_followed_are_those_in_doubt_and_still_read() -> Outcome {
+    let mut world = World::new().await?;
+    let many = FOLLOWED.saturating_add(3);
+    let (alice, hers) = world.owner_of(7, u64::try_from(many)?).await?;
+    let [.., replaced, doubted] = hers.as_slice() else {
+        return Err("more than two".into());
+    };
+    world.feed(1, &[]).await?;
+    let observed = world.ago(72 * 60).await?;
+    for asset in &hers {
+        let node = if [replaced, doubted].contains(&asset) {
+            "26.15.0"
+        } else {
+            "26.15.1"
+        };
+        world.state(&alice, asset, &build(&observed, node)).await?;
+    }
+    world.settle().await?;
+    world.feed(2, &[runtime(2, "26.15.1")]).await?;
+    world.settle().await?;
+    let later = world.ago(60).await?;
+    world
+        .state(&alice, replaced, &build(&later, "26.15.1"))
+        .await?;
+    world.settle().await?;
+
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    let names = repositories(&told);
+    let first: Vec<_> = names.iter().take(3).copied().collect();
+    assert_eq!(
+        first,
+        [
+            ("octo-7/repo-9", true),
+            ("octo-7/repo-8", true),
+            ("octo-7/repo-1", true)
+        ]
+    );
+    assert_eq!(
+        (names.len(), names.iter().filter(|(_, is)| *is).count()),
+        (many, FOLLOWED)
+    );
+    let server = "Synthetic: server.tests";
+    assert_eq!(
+        became(&told, server),
+        [
+            "current",
+            "stale by it",
+            "current",
+            "stale by it",
+            "replaced by it"
+        ]
+    );
+
+    // Given up, it is told of last, as what it was last known to be, though of no other a version is named now; and it is
+    // followed when it is asked for alone.
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, doubted, 1, 1, &states, &[]).await?;
+    world.settle().await?;
+    let (p, w) = (&alice.principal, &alice.workspace);
+    let ended = world.store.deselect(p, w, doubted, CORRELATION).await;
+    ended.map_err(fail)?.map_err(fail)?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    assert_eq!(repositories(&told).last(), Some(&("octo-7/repo-9", false)));
+    assert_eq!(
+        joined(&told, "names").first().map(String::as_str),
+        Some("advisory GHSA-runtime0 > dependency node@26.15.0")
+    );
+    let ended = |told: &Investigation| {
+        let mut of = told.unknown.iter().filter(|one| one.part == "access");
+        of.next().and_then(|one| one.asset_id.clone())
+    };
+    assert_eq!(ended(&told).as_ref(), Some(doubted));
+    let alone = world.followed(&alice, RUNTIME, Some(doubted)).await?;
+    sound(&alone);
+    assert_eq!(repositories(&alone), [("octo-7/repo-9", true)]);
+    assert_eq!(ended(&alone).as_ref(), Some(doubted));
+    world.end().await
+}
+
+/// What was so once is told where nothing of now says it: a finding that the
+/// latest result has no more, by its advisory's own id or by its CVE; and a
+/// result that an advisory had put in doubt which names another package by
+/// now. One that names a part again is told for each time, and a doubt that
+/// many later answers have followed is not denied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_so_once_is_not_denied() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let [a, c] = [0, 1].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let found = [of_package("names-it", true)];
+    world.publish(&alice, &a, 1, 40, &[], &found).await?;
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 2, 20, &states, &[]).await?;
+    sqlx::query("UPDATE nv_code_scan_finding_advisories SET cve = 'CVE-2026-90002'")
+        .execute(&mut world.owner)
+        .await?;
+    for id in [format!("CVE-{RUNTIME}"), "CVE-2026-90002".to_owned()] {
+        for asset in [None, Some(a.as_str())] {
+            let told = world.followed(&alice, &id, asset).await?;
+            sound(&told);
+            assert_eq!(repositories(&told), [("octo-7/repo-1", true)], "{id}");
+            assert!(gaps(&told).contains(&("findings", "none_names_it")));
+        }
+    }
+
+    // A record alone says what this one runs on.
+    let server = "Synthetic: server.tests";
+    let observed = world.ago(72 * 60).await?;
+    world
+        .state(&alice, &c, &build(&observed, "26.15.0"))
+        .await?;
+    world.feed(1, &[]).await?;
+    world.settle().await?;
+    world.feed(2, &[runtime(2, "26.15.1")]).await?;
+    world.settle().await?;
+    world.an_hour_goes_by().await?;
+    let elsewhere = advisory(RUNTIME, 3, "another", "0", "1.0.0");
+    world.feed(3, &[elsewhere]).await?;
+    world.settle().await?;
+    world.an_hour_goes_by().await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    assert_eq!(
+        repositories(&told),
+        [("octo-7/repo-1", true), ("octo-7/repo-2", true)],
+        "the one with the older finding, and the one with the result"
+    );
+    assert_eq!(became(&told, server), ["current", "stale by it", "current"]);
+    let once = ("repositories", "once_not_looked_for");
+    assert!(!gaps(&told).contains(&once), "{:?}", gaps(&told));
+
+    // Named again, it is told for each time, and each ends where an answer no longer says so. Another that names the same
+    // changes the answer, and it is the same time all the same.
+    let again = runtime(4, "26.15.1");
+    world.feed(4, std::slice::from_ref(&again)).await?;
+    world.settle().await?;
+    world.an_hour_goes_by().await?;
+    let other = advisory("GHSA-other000", 5, "node", "26.0.0", "26.15.1");
+    world.feed(5, &[again, other]).await?;
+    world.settle().await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    let whens: Vec<_> = told
+        .nodes
+        .iter()
+        .filter(|node| flag(node, "namesIt") == Some(true) && fact(node, "claim") == server)
+        .map(|node| [node.at.as_deref(), node.until.as_deref()])
+        .collect();
+    let [first, second, third] = whens.as_slice() else {
+        return Err(format!("three answers say so: {whens:?}").into());
+    };
+    let [begun, _] = second;
+    assert_eq!((second.last(), third.last()), (third.first(), Some(&None)));
+    assert_eq!(times(&told, "names", "part:"), [*first, [*begun, None]]);
+    // A scan's result rested on the version as it was named at the time, and not on what was named before or since.
+    let ended = |id: &str| {
+        told.nodes
+            .iter()
+            .any(|node| node.id == id && node.until.is_some())
+    };
+    let rests: Vec<_> = told
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == "rests_on" && edge.target.starts_with("dependency:"))
+        .map(|edge| (edge.until.is_some(), ended(&edge.target)))
+        .collect();
+    assert_eq!(rests, [(true, true), (false, false)]);
+    // A version is named now: what was so only once in another is not looked for, which is said where that is asked.
+    let alone = world.followed(&alice, RUNTIME, Some(&a)).await?;
+    assert!(gaps(&told).contains(&once) && !gaps(&alone).contains(&once));
+
+    // Corrected, and then asked about more often than is told of one result.
+    world.feed(6, &[runtime(6, "26.15.0")]).await?;
+    world.settle().await?;
+    for _ in 0..11 {
+        for read in ["now() - interval '6 minutes'", "now()"] {
+            let read = format!("UPDATE nv_advisory_feed SET read_at = {read}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(read))
+                .execute(&mut world.owner)
+                .await?;
+            world.store.review(&c, CORRELATION).await.map_err(fail)?;
+        }
+    }
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    let answers = became(&told, server);
+    assert_eq!(answers.len(), 20);
+    assert!(
+        !answers.iter().any(|one| one.ends_with("by it")),
+        "{answers:?}"
+    );
+    assert_eq!(fact(claim(&told, server)?, "touched"), "before");
+    let cut = told.limits.iter().find(|one| one.part == "standings");
+    assert_eq!(cut.map(|one| one.truncated), Some(true));
+    world.end().await
+}
+
+/// What is still to be compared is not said to be unnamed; what may be is not
+/// said to be; and nothing is dated before it was known. That a part of what
+/// is named was cut off is said of the repositories too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_not_known_yet_is_not_said() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 3).await?;
+    let [a, b, c] = [0, 1, 2].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let node = |version, how| -> States<'_> { ("node", version, how) };
+    world.feed(1, &[runtime(1, "26.15.1")]).await?;
+    let before = [of_package("names-it", false)];
+    let states = [node("26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 40, &states, &before).await?;
+    let ask = Start::Advisory {
+        id: RUNTIME,
+        asset: None,
+    };
+    assert_eq!(world.asked(&alice, ask).await?, Err(Refused::Unknown));
+    world.settle().await?;
+    let known = [of_package("names-it", true)];
+    world.publish(&alice, &a, 2, 20, &states, &known).await?;
+    let ranged = [node("26.0.0", "range")];
+    world.publish(&alice, &b, 1, 20, &ranged, &[]).await?;
+    let waits = ("repositories", "not_compared");
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    assert!(gaps(&told).contains(&waits), "{:?}", gaps(&told));
+    world.settle().await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    assert!(!gaps(&told).contains(&waits), "{:?}", gaps(&told));
+    assert_eq!(
+        (joined(&told, "names"), joined(&told, "may_name")),
+        (
+            vec!["advisory GHSA-runtime0 > dependency node@26.15.0".to_owned()],
+            vec!["advisory GHSA-runtime0 > dependency node@26.0.0".to_owned()],
+        )
+    );
+    // It was found from the first result on, and names the advisory in the second.
+    let second = format!("scan {:040x}", 2);
+    let scan = told
+        .nodes
+        .iter()
+        .find(|node| name(&told, &node.id) == second && node.asset_id.as_deref() == Some(&a));
+    let done = scan.and_then(|node| node.at.as_deref());
+    let finding = told.nodes.iter().find(|node| node.kind == "finding");
+    let first = finding.and_then(|node| node.at.as_deref());
+    assert!(first < done);
+    assert_eq!(times(&told, "found", "finding:"), [[done, None]]);
+    assert_eq!(times(&told, "cites", "advisory:"), [[done, None]]);
+    let about = told
+        .edges
+        .iter()
+        .find(|edge| edge.relation == "about" && edge.source.starts_with("finding:"));
+    assert_eq!(about.and_then(|edge| edge.at.as_deref()), first);
+    // A finding's own document says the same, from the result that has it.
+    let start = Start::Finding {
+        asset: &a,
+        finding: "names-it",
+    };
+    let of_it = world.asked(&alice, start).await?.map_err(fail)?;
+    assert_eq!(times(&of_it, "cites", "advisory:"), [[done, None]]);
+
+    // So many versions of one that no other is reached.
+    let cap = usize::try_from(MATCHES)?;
+    let versions: Vec<String> = (1..=cap.saturating_add(1))
+        .map(|n| format!("26.1.{n}"))
+        .collect();
+    let states: Vec<States<'_>> = versions.iter().map(|one| node(one, "lock")).collect();
+    world.publish(&alice, &a, 3, 1, &states, &[]).await?;
+    world
+        .publish(&alice, &c, 1, 1, &[node("26.15.0", "lock")], &[])
+        .await?;
+    world.settle().await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    sound(&told);
+    let cut = |told: &Investigation, part: &str| {
+        let one = told.limits.iter().find(|one| one.part == part);
+        one.map(|one| one.truncated)
+    };
+    assert_eq!(repositories(&told).len(), 1);
+    assert_eq!(
+        (
+            cut(&told, "matches"),
+            cut(&told, "repositories"),
+            cut(&told, "followed")
+        ),
+        (Some(true), Some(true), Some(true))
+    );
+    let alone = world.followed(&alice, RUNTIME, Some(&a)).await?;
+    assert_eq!(
+        (cut(&alone, "matches"), cut(&alone, "repositories")),
+        (Some(true), Some(false)),
+        "nobody asked about another"
+    );
     world.end().await
 }

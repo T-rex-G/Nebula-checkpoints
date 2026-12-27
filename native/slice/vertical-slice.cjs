@@ -63,6 +63,7 @@ const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-ch
 const { followAssurance } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
+const { followInvestigation } = require('./investigation.cjs');
 const { watchOverview } = require('./overview.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -924,6 +925,14 @@ async function main() {
     /* 9. The first page follows an advisory as well, and counts nothing of a repository once its access has ended (ADR-128). */
     const advised = await overviewPage.advised({ file: advisories, scans: async () => (await rowsOf('SELECT count(*)::int AS scans, sum(files_served)::int AS files FROM nv_code_scans'))[0] });
     console.log(`slice overview: ${JSON.stringify({ advisoryInPlaceToSeenMs: advised.seenMs })}`);
+    /* 10. One advisory, and one finding, followed through the records they touch (ADR-129), on a page left open to the end. */
+    const neural = await first.context.newPage();
+    pages.push(neural);
+    await openShell(neural, shell, owner.state);
+    const investigation = await followInvestigation({
+      file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', finding: target.findingId, page: neural, eventually, query: rowsOf, restart, accessible, shoot
+    });
+    console.log(`slice investigation: ${JSON.stringify({ advisoryInPlaceToSeenMs: investigation.seenMs, records: investigation.records, relations: investigation.relations })}`);
 
     if (MEASURE) {
       const child = pid => execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(line => [Number.parseInt(line, 10), line]);
@@ -1007,6 +1016,7 @@ async function main() {
     assert.deepEqual([(await ask(watchPath, { cookie: owner.cookie })).body.events.length, (await scansNow()).length], [events.length + 2, before], 'a push after that is not kept, and brings nothing');
     await shoot(first.page, 'disconnected');
     await overviewPage.ended();
+    await investigation.over();
     /* Its records are kept, and Neural says they are history: what it holds today is not known. */
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
     await first.page.locator('.ws-neural-part summary').click();
@@ -1016,7 +1026,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, an advisory and a finding followed, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

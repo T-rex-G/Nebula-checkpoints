@@ -2009,6 +2009,12 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   await expect(advisories).toHaveCount(3);
   await noGraveViolation(page);
   await shoot(page, info, 'known-advisories');
+  /* One that names nothing here any more goes while its link has the focus: that goes on at the heading. */
+  await come.getByRole('link', { name: /^Investigate GHSA-synt-hetc-0004 / }).focus();
+  answer = { ...answer, known: { ...answer.known, found: [lodash, padding] } };
+  await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c5' }] } });
+  await expect(come).toHaveCount(0);
+  await expect(section.getByRole('heading', { name: 'Known advisories' })).toBeFocused();
 });
 
 /* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
@@ -2627,14 +2633,18 @@ test('a page of earlier results that stays open says what is so by now, and what
   await again.click();
   await expect(reasons).toHaveText([/^GHSA-a names lodash 4\.17\.15/]);
 
-  /* An advisory that names what a scan listed is a result of its own: the page hears of it. */
+  /* An advisory that names what a scan listed is a result of its own: the page hears of it. The link of a reason that is another by then has the focus, which goes on at its card. */
   await expect.poll(async () => (await streams(page)).at(-1)?.url).toBe(FOLLOWING);
+  await reasons.getByRole('link', { name: /^Investigate GHSA-a / }).focus();
+  because = [named('GHSA-b', '4.17.20')];
   const before = lists;
   await tell(page, 'activity', { data: { events: [{
     at: '2026-12-20T10:19:58Z', stage: 'advisory', decision: 'record', reason: 'advisories_named', actor: 'service', assetId: payments.assetId, fullName: payments.fullName, scanId: null,
     eventId: 'e0a1b2c3-0000-4000-8000-0000000000d7', scanStage: null, findingId: null, advisories: { begun: 1, ended: 0 }
   }] } });
   await expect.poll(() => lists).toBeGreaterThan(before);
+  await expect(reasons).toHaveText([/^GHSA-b names lodash 4\.17\.20/]);
+  await expect(card.getByRole('heading', { level: 2 })).toBeFocused();
 
   /* A repository that was selected since is there once the page is read again. */
   await expect(page.getByRole('region', { name: added.fullName, exact: true })).toHaveCount(0);
@@ -3694,4 +3704,492 @@ test('reports, activity and neural reflow at 320 pixels and on a phone held side
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     }
   }
+});
+
+/* ---- One question followed: an advisory or a finding (NX-8, ADR-129) ---------------------------------------------- */
+
+const INVESTIGATION = '/api/code-security/v1/investigation';
+const ADVISORY = 'GHSA-synt-hetc-node';
+const following = (rest = '') => `/workspace/neural?investigate=advisory%3A${ADVISORY}${rest}`;
+const story = page => page.getByRole('region', { name: ADVISORY, exact: true });
+/* The answers a test gives in turn, the last one from then on; each is a document, or a status that refuses, with its code where that tells something. */
+async function serveInvestigation(page, ...answers) {
+  const asked = [];
+  await page.route(url => url.pathname === INVESTIGATION, route => {
+    asked.push(new URL(route.request().url()).search);
+    const next = answers[Math.min(asked.length, answers.length) - 1];
+    const [status, code = 'X'] = [next].flat();
+    return route.fulfill(typeof status === 'number' ? { status, contentType: 'application/json', body: JSON.stringify({ code, error: 'x' }) } : { status: 200, contentType: 'application/json', body: JSON.stringify(next) });
+  });
+  return asked;
+}
+const { named: NAMED, corrected: CORRECTED } = fixtures.INVESTIGATIONS;
+const recordOf = (kind, of = () => true, document = CORRECTED) => document.nodes.find(one => one.kind === kind && of(one));
+const row = (page, id) => page.locator(`[data-record="${id}"]`);
+const lane = (card, name) => card.getByRole('region', { name });
+
+test('an advisory is followed from its address: what it comes to, every record in its lane, and the same after a reload', async ({ page }, info) => {
+  const asked = [];
+  page.on('request', request => { const where = new URL(request.url()); if (where.pathname.startsWith('/api/')) asked.push(where.pathname); });
+  await openPopulated(page, following('&view=list'));
+  const card = story(page);
+  await expect(card).toContainText('It names node@26.15.0 in octo-owner/payments-api.');
+  await expect(card).toContainText('2 earlier results are in doubt because of it.');
+  await expect(card).toContainText('It does not say that the fault can be reached in what is built here, and neither does this page.');
+  expect(asked.filter(where => where === INVESTIGATION).length, 'one answer holds all of it').toBe(1);
+  expect(asked.filter(where => where.endsWith('/relationships')), 'and nothing of the hub is asked for').toEqual([]);
+  /* The list says what each lane is and how many it holds, and says each record's state in words. */
+  const list = card.locator('.ws-neural-list');
+  for (const [name, says] of [['Versions it names, 2', 'Affected'], ['Results it put in doubt, 2', 'To check again'], ['What became of them, 4', 'Because an advisory names a version it rests on'], ['Not named in any of its reasons, 3', 'about all packages at once']]) {
+    await expect(lane(list, name)).toContainText(says);
+  }
+  expect(await list.locator('.ws-neural-row').count(), 'every record of the answer is in the list').toBe(NAMED.nodes.length);
+  await noGraveViolation(page);
+  await shoot(page, info, 'investigation-list');
+
+  /* A record chosen is in the address, with its facts, each relation and what holds it; a reload opens the same. */
+  const doubted = recordOf('claim', one => one.facts.touched === 'now' && !one.facts.stated, NAMED);
+  await row(page, doubted.id).click();
+  const detail = card.getByRole('complementary', { name: doubted.label });
+  await expect(detail.locator('.ws-chip').first()).toHaveText('To check again');
+  await expect(detail).toContainText('Observed');
+  await expect(detail).toContainText('Held by');
+  await expect(page).toHaveURL(new RegExp(`node=${encodeURIComponent(doubted.id)}`));
+  const there = page.url();
+  await page.reload();
+  await expect(detail).toBeVisible();
+  expect(page.url()).toBe(there);
+  await noGraveViolation(page);
+  await noSidewaysScroll(page);
+  await shoot(page, info, 'investigation-detail');
+
+  /* Why it is here: from the advisory on, step by step, each with the record that says so. */
+  const way = detail.getByRole('list', { name: /^Path in \d+ steps?$/ });
+  await expect(way.getByRole('button').first()).toHaveText(`Advisory: ${ADVISORY}`);
+  await expect(way.getByRole('button').last()).toHaveText(`Earlier result: ${doubted.label}`);
+  await expect(way).toContainText('Held by');
+  await expect(way).not.toContainText('Inferred');
+});
+
+test('an investigation\'s map marks the way to the record chosen, and holds what the list holds', async ({ page }, info) => {
+  test.skip(isPhone(info), 'The map is the wide screen\'s; a phone has the list first.');
+  const doubted = recordOf('claim', one => one.facts.touched === 'now' && !one.facts.stated, NAMED);
+  await openPopulated(page, following(`&view=map&node=${encodeURIComponent(doubted.id)}`));
+  const card = story(page);
+  await expect(card.locator('.ws-neural-svg')).toHaveAttribute('aria-hidden', 'true');
+  await expect(card.locator('.ws-neural-node')).toHaveCount(NAMED.nodes.length);
+  await expect(card.locator('.ws-neural-node[data-selected]')).toHaveCount(1);
+  expect(await card.locator('.ws-neural-edge[data-lit="way"]').count()).toBeGreaterThan(0);
+  await expect(card.locator('.ws-neural-edge[data-basis="verified"]'), 'nothing here was verified').toHaveCount(0);
+  /* An icon on a card is an icon, and not a picture. */
+  const sizes = await card.locator('.ws-neural-svg svg').evaluateAll(all => all.map(one => one.getBoundingClientRect()).map(({ width, height }) => Math.max(width, height)));
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(20);
+  await noGraveViolation(page);
+  await shoot(page, info, 'investigation-map');
+  /* The record stays chosen from one view to the next. */
+  await card.getByRole('button', { name: 'List', exact: true }).click();
+  await expect(row(page, doubted.id)).toHaveAttribute('aria-pressed', 'true');
+  await card.getByRole('button', { name: 'Timeline', exact: true }).click();
+  await expect(row(page, doubted.id).first()).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('an investigation shows what was so at a moment, in order, and what cannot be gone back to', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, CORRECTED);
+  await page.goto(following('&view=list'));
+  const card = story(page);
+  const version = recordOf('dependency'), result = recordOf('claim', one => one.facts.touched === 'before' && !one.facts.stated);
+  const chip = row(page, result.id).locator('.ws-chip');
+  await expect(row(page, version.id)).toContainText('Advisory corrected');
+  await expect(chip).toHaveText('Holds');
+  /* Back one instant at a time, from now to before the advisory was heard of. */
+  const [earlier, later] = [card.getByRole('button', { name: 'Earlier', exact: true }), card.getByRole('button', { name: 'Later', exact: true })];
+  await expect(later).toHaveAttribute('aria-disabled', 'true');
+  const seen = [];
+  const read = async () => seen.push([await row(page, version.id).count(), (await chip.count()) ? await chip.innerText() : 'not there']);
+  const instants = [...new Set(CORRECTED.nodes.flatMap(one => [one.at, one.until]).filter(Boolean))].length;
+  for (let nth = 0; nth < instants; nth += 1) {
+    await earlier.click();
+    await read();
+  }
+  await expect(earlier).toHaveAttribute('aria-disabled', 'true');
+  await expect(earlier, 'the button that did it keeps the focus').toBeFocused();
+  expect(seen, 'from the correction back to the first scan').toEqual([[0, 'Holds'], [0, 'To check again'], [1, 'To check again'], [1, 'Holds'], [0, 'Holds'], [0, 'Holds'], [0, 'not there']]);
+  /* Said beside the moment, and not only among what is folded. */
+  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What it said before is not kept.' });
+  await expect(beside).toBeVisible();
+  await expect(beside).toContainText('What is deployed is seen by nobody here');
+  await expect(beside).toContainText('so there may be one that is not told of here.');
+  await expect(beside).toContainText('Of findings only those of the latest scan are told.');
+  await expect(beside).toContainText('Where a finding is, how grave and how sure it is, and how often it was found are as the latest scan that has it says.');
+  /* A moment is in the address, and the select goes to any of them. */
+  await expect(page).toHaveURL(/[?&]at=2026-12-18T09%3A41%3A12Z/);
+  await card.getByRole('combobox', { name: 'As of' }).selectOption(version.at);
+  await expect(row(page, version.id)).toContainText('Affected');
+  await page.reload();
+  await expect(row(page, version.id)).toContainText('Affected');
+  await shoot(page, info, 'investigation-moment');
+  /* A record opened says of which moment it is told, also where its detail takes the place of all the rest. */
+  await card.getByRole('combobox', { name: 'As of' }).selectOption(recordOf('standing', one => one.state === 'stale').at);
+  await row(page, result.id).click();
+  await expect(card.getByRole('complementary', { name: result.label }).locator('.ws-chip').first()).toHaveText('To check again');
+  await expect(card.getByText(/^As it was .+: 2 results to check again/)).toBeVisible();
+});
+
+test('two moments of an investigation are compared: what changed says from what to what, and what came and went between is not lost', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, CORRECTED);
+  const version = recordOf('dependency'), result = recordOf('claim', one => one.facts.touched === 'before' && !one.facts.stated);
+  const [first, doubted] = [recordOf('record').at, recordOf('standing', one => one.state === 'stale').at];
+  await page.goto(following(`&view=list&at=${encodeURIComponent(doubted)}&with=${encodeURIComponent(first)}`));
+  const card = story(page);
+  await expect(card.getByRole('region', { name: 'Changed, 2' })).toContainText('Holds → To check again');
+  await expect(card.getByRole('region', { name: /^Began since/ })).toContainText('Began: affected');
+  await expect(row(page, result.id)).toBeVisible();
+  await expect(card.getByRole('region', { name: /^Ended since/ })).toHaveCount(0);
+  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('Nothing ended.');
+  /* What is as it was is in the list as well, for there is no other way to it by keyboard: the results that were never in doubt are. */
+  const untouched = CORRECTED.nodes.filter(one => one.kind === 'claim' && one.facts.touched === 'never' && one.at <= first);
+  expect(untouched.length).toBeGreaterThan(0);
+  for (const { id } of untouched) await expect(card.getByRole('region', { name: /^As it was, / }).locator(`[data-record="${id}"]`)).toBeVisible();
+  await shoot(page, info, 'investigation-compared');
+  /* Now against before the advisory: both results stand at both moments, and the version named in between is said. */
+  await card.getByRole('combobox', { name: 'As of' }).selectOption('');
+  await expect(card.getByRole('status').filter({ hasText: 'began' })).toContainText('came and went in between: the timeline has them.');
+  await card.getByRole('button', { name: 'Timeline', exact: true }).click();
+  await expect(row(page, version.id)).toHaveCount(2);
+  await expect(row(page, version.id).last()).toContainText('ended');
+  /* An answer that is in force is not said to be at neither moment. */
+  await row(page, recordOf('standing', one => one.state === 'current' && one.until === null).id).click();
+  const detail = card.getByRole('complementary');
+  await expect(detail).toContainText('An answer is not compared for itself: its result says from what to what it went.');
+  await expect(detail).not.toContainText('at neither of the two moments');
+});
+
+test('an open investigation reads once more after a burst, keeps each record where it stood, and says what changed', async ({ page }, info) => {
+  /* A burst is over after a second and a half, and not at some time within three. */
+  await page.addInitScript(() => { Math.random = () => 0; });
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  const asked = await serveInvestigation(page, NAMED, NAMED, CORRECTED);
+  await page.goto(following(isPhone(info) ? '&view=list' : '&view=map'));
+  const card = story(page);
+  await expect(card).toContainText('It names node@26.15.0 in octo-owner/payments-api.');
+  await expect.poll(async () => (await streams(page)).at(-1)?.url).toBe(FOLLOWING);
+  await tell(page, 'open');
+  await expect.poll(() => asked.length, 'what came before the stream opened is read once').toBe(2);
+  const places = () => card.locator('.ws-neural-node').evaluateAll(all => Object.fromEntries(all.map(one => [one.dataset.node, one.getAttribute('transform')])));
+  const camera = () => card.locator('.ws-neural-camera').first().evaluate(one => one.style.transform);
+  const [before, held] = isPhone(info) ? [{}, null] : [await places(), await camera()];
+  const [payments, other] = fixtures.REPOSITORIES;
+  const event = (stage, assetId, nth, reason = stage === 'advisory' ? 'advisory_changed' : 'claims_changed') => ({ at: '2026-12-20T10:19:58Z', stage, decision: 'record', reason, actor: 'service', assetId, fullName: 'x/y', scanId: null,
+    eventId: `e0a1b2c3-0000-4000-8000-0000000000e${nth}`, scanStage: null, findingId: null });
+  /* What is of a repository that it does not tell of changes nothing, once a burst would be over. */
+  await tell(page, 'activity', { data: { events: [event('triage', other.assetId, 1), event('assurance', other.assetId, 5)] } });
+  await page.waitForTimeout(1_800);
+  await settled(page);
+  expect(asked.length).toBe(2);
+  /* Three records at once are one read. */
+  await tell(page, 'activity', { data: { events: [event('advisory', payments.assetId, 2), event('assurance', payments.assetId, 3)] } });
+  await tell(page, 'activity', { data: { events: [event('assurance', payments.assetId, 4)] } });
+  await expect(card).toContainText('It names no version that is listed here now.');
+  await settled(page);
+  expect(asked.length).toBe(3);
+  if (!isPhone(info)) {
+    const after = await places();
+    for (const [id, place] of Object.entries(before)) expect(after[id], `${id} stands where it stood`).toBe(place);
+    expect(Object.keys(after).length).toBe(CORRECTED.nodes.length);
+    expect(await camera(), 'and the map is not moved').toBe(held);
+  }
+  await expect(card).toContainText('Something of it has changed since this page was opened.');
+  await card.getByRole('button', { name: 'See what changed' }).click();
+  await expect(card.getByRole('combobox', { name: 'Compared with' })).toHaveValue(NAMED.asOf);
+  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('2 changed');
+  await expect(card.getByRole('heading', { name: ADVISORY }), 'the button that did it is gone').toBeFocused();
+  /* A record added to a repository that is not told of may bring it in, and so may a scan of it. */
+  await tell(page, 'activity', { data: { events: [event('assurance', other.assetId, 6, 'record_taken')] } });
+  await expect.poll(() => asked.length).toBe(4);
+  await settled(page);
+  await tell(page, 'activity', { data: { events: [event('scan', other.assetId, 7, 'published')] } });
+  await expect.poll(() => asked.length).toBe(5);
+});
+
+test('a read again that fails keeps the last answer and says so; an answer that access has ended takes it away', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const asked = await serveInvestigation(page, 503, NAMED, 503, [401, 'ACCOUNT_REVERIFY'], NAMED, 404, 503, NAMED);
+  await page.goto(following('&view=list'));
+  const card = story(page), title = card.getByRole('heading', { name: ADVISORY });
+  const again = card.getByRole('button', { name: 'Read again: this investigation' });
+  const read = async times => { await expect.poll(() => asked.length).toBe(times); await expect(again).not.toHaveAttribute('aria-disabled', 'true'); };
+  /* The first read may fail too: when it comes, the button that asked for it is gone, and the focus goes on. */
+  await card.getByRole('button', { name: 'Try again' }).click();
+  await expect(lane(card, 'Versions it names, 2')).toBeVisible();
+  await expect(title).toBeFocused();
+  await again.click();
+  await expect(card.getByRole('alert')).toContainText('What is shown is of the moment above, and may no longer be so.');
+  await expect(card).toContainText('could not be read again');
+  await expect(lane(card, 'Versions it names, 2'), 'what was read stays').toBeVisible();
+  await shoot(page, info, 'investigation-stale');
+  /* A sign-in that is only to be confirmed again, as after a night, has ended nothing. */
+  await read(3);
+  await again.click();
+  await read(4);
+  await expect(card.getByRole('alert')).toContainText('What is shown is of the moment above, and may no longer be so.');
+  await expect(lane(card, 'Versions it names, 2'), 'nor does that take it away').toBeVisible();
+  await again.click();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await again.click();
+  await expect(card.getByRole('alert')).toContainText(`Nothing in this workspace has to do with ${ADVISORY}`);
+  await expect(card.getByRole('alert')).toContainText('what is still to be compared with the feed is not known yet');
+  await expect(card.locator('.ws-neural-row'), 'nothing of the old picture is left').toHaveCount(0);
+  await expect(card).not.toContainText('node@26.15.0');
+  await expect(card).not.toContainText('payments-api');
+  await expect(title, 'the button that asked is gone with the records').toBeFocused();
+  /* It can be asked once more where it is said, and whether that could be read is said there too. */
+  const retry = card.getByRole('button', { name: 'Try again' });
+  await retry.click();
+  await expect(card.getByRole('alert')).toContainText('is not known yet. x');
+  await expect(retry).toBeFocused();
+  await retry.click();
+  await expect(lane(card, 'Versions it names, 2')).toBeVisible();
+  await expect(title).toBeFocused();
+});
+
+test('an answer that was cut says what is left out, and follows one repository more when asked', async ({ page }, info) => {
+  const cut = structuredClone(NAMED);
+  const second = fixtures.REPOSITORIES[1];
+  const [repository] = cut.nodes.filter(one => one.kind === 'repository');
+  cut.nodes.push({ ...structuredClone(repository), id: `repository:${second.assetId}`, label: second.fullName, assetId: second.assetId, facts: { access: true, followed: false } });
+  cut.limits = cut.limits.map(one => (one.part === 'followed' ? { ...one, read: 1, truncated: true } : one));
+  const own = structuredClone(NAMED);
+  own.nodes = [own.nodes[0], { ...structuredClone(cut.nodes.at(-1)), facts: { access: true, followed: true } }, { ...structuredClone(recordOf('claim', one => one.facts.touched === 'never', NAMED)), id: 'claim:0a1b2c3d-0000-4000-8000-00000000abcd', assetId: second.assetId, label: 'Its packages were read' }];
+  own.edges = [];
+  /* Asked of the second repository alone, another advisory of the same id may be the one that has to do with it. */
+  const others = structuredClone(own);
+  Object.assign(others.nodes[0], { id: 'advisory:PYSEC-2026-1', label: 'PYSEC-2026-1' });
+  others.root = others.nodes[0].id;
+  await openPopulated(page, '/workspace');
+  const asked = [];
+  /* The answer about the second repository alone: held back until it is let go, refused, or about the other. */
+  let held = null, isDown = false, isOther = false;
+  await page.route(url => url.pathname === INVESTIGATION, async route => {
+    const { searchParams } = new URL(route.request().url());
+    const isOwn = searchParams.get('assetId') === second.assetId;
+    asked.push(searchParams.get('assetId'));
+    if (isOwn && held) await held;
+    if (isOwn && isDown) await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'X', error: 'The service is full.' }) });
+    else await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(isOwn ? (isOther ? others : own) : cut) });
+  });
+  await page.goto(following('&view=list'));
+  const card = story(page);
+  const opened = () => new URL(page.url()).searchParams.get('open');
+  await expect(card).toContainText('1 of 2 repositories are followed to their scans, findings and results.');
+  await expect(card).toContainText('At least 2 earlier results are in doubt because of it.');
+  await card.getByRole('button', { name: `Follow one more: ${second.fullName}` }).click();
+  await expect(card.getByText('Its packages were read')).toBeVisible();
+  await expect(card.getByRole('heading', { name: ADVISORY })).toBeFocused();
+  expect(asked).toEqual([null, second.assetId]);
+  await expect.poll(opened).toBe(second.assetId);
+  await shoot(page, info, 'investigation-followed');
+  await card.getByRole('button', { name: `Stop following ${second.fullName}` }).click();
+  await expect(card.getByText('Its packages were read')).toHaveCount(0);
+
+  /* From its own detail, which alone is in sight on a phone: how it is read is said there, it is asked for again there, and it is one of those followed all the while. */
+  isDown = true;
+  await row(page, `repository:${second.assetId}`).click();
+  const detail = card.getByRole('complementary', { name: second.fullName }), told = detail.getByRole('status').first();
+  await detail.getByRole('button', { name: 'Follow it to its scans, findings and results' }).click();
+  await expect(told).toHaveText('The service is full.');
+  const times = () => asked.filter(one => one === second.assetId).length, before = times();
+  [isDown, isOther] = [false, true];
+  await detail.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(times).toBe(before + 1);
+  await expect(told).toHaveText('What is told of it alone is about another advisory that goes by the same id, and is not shown here.');
+  await expect(card.getByText('Its packages were read')).toHaveCount(0);
+  expect(opened()).toBe(second.assetId);
+  isOther = false;
+  await detail.getByRole('button', { name: 'Try again' }).click();
+  await expect(detail.getByRole('button', { name: /^(Try again|Follow it)/ })).toHaveCount(0);
+  await expect(detail.getByRole('heading', { name: second.fullName }), 'the button is gone, and the focus is not').toBeFocused();
+
+  /* A record that the address names may be of a repository whose answer is still to come: until then it is not said to be missing. */
+  let release;
+  held = new Promise(resolve => { release = resolve; });
+  await page.goto(following(`&view=list&open=${second.assetId}&node=claim%3A0a1b2c3d-0000-4000-8000-00000000abcd`));
+  await expect(card).toContainText('1 of 2 repositories are followed');
+  await expect(card).not.toContainText('The record this address names is not in this answer.');
+  release();
+  await expect(card.getByRole('complementary', { name: 'Its packages were read' })).toBeVisible();
+  held = null;
+
+  /* Neither button makes a narrow page scroll sideways. */
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const [rest, name] of [['', /^Follow one more: /], [`&node=repository%3A${second.assetId}`, 'Follow it to its scans, findings and results']]) {
+    await page.goto(following(`&view=list${rest}`));
+    await expect(card.getByRole('button', { name })).toBeVisible();
+    await noSidewaysScroll(page);
+  }
+});
+
+test('an investigation is gone through by keyboard alone, and leads out and back to the same place', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/neural');
+  /* Asked for by its id, as a person types one. */
+  const field = page.getByRole('textbox', { name: 'The advisory\'s id' });
+  await field.fill('not an id');
+  await field.press('Enter');
+  await expect(page.getByRole('region', { name: 'Follow one advisory' }).getByRole('status')).toContainText('An advisory\'s id begins with a letter');
+  await field.fill('ghsa-synt-hetc-node');
+  await field.press('Enter');
+  const card = story(page);
+  await expect(card.getByRole('heading', { name: ADVISORY })).toBeFocused();
+  await expect(page).toHaveURL(/investigate=advisory%3AGHSA-synt-hetc-node$/);
+  const list = card.getByRole('button', { name: 'List', exact: true });
+  await list.focus();
+  await page.keyboard.press('Enter');
+  const version = recordOf('dependency', () => true, NAMED);
+  await row(page, version.id).focus();
+  await page.keyboard.press('Enter');
+  const detail = card.getByRole('complementary', { name: version.label });
+  if (isPhone(info)) await expect(detail.getByRole('heading', { name: version.label })).toBeFocused();
+  else {
+    await expect(row(page, version.id)).toBeFocused();
+    /* Pressed again it leads to the detail, which would else be as many steps away as there are rows after it. */
+    await expect(card.getByText(/^Chosen: .+ Press it again to go to its detail\.$/)).toBeAttached();
+    await expect(detail.getByText('Its row, pressed again, leads the keyboard here.')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(detail.getByRole('heading', { name: version.label })).toBeFocused();
+  }
+  /* From one record to the next by its relation: the detail that takes its place has the focus. */
+  const next = detail.locator('.ws-neural-relations .ws-link-button').first();
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(card.getByRole('complementary').getByRole('heading', { level: 3 })).toBeFocused();
+  await page.goBack();
+  /* Out to the page of its own, and back to the link that led there. */
+  await page.goto(following(`&view=list&node=${encodeURIComponent(version.id)}`));
+  const out = card.getByRole('link', { name: `Open it in Dependencies: ${version.label}` });
+  await expect(out).toHaveAttribute('href', /\/workspace\/security\/code\/dependencies\?repo=5a1b2c3d-0000-4000-8000-000000000001&package=node$/);
+  await out.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/workspace\/security\/code\/dependencies\?repo=5a1b2c3d-0000-4000-8000-000000000001/);
+  await expect(heading(page)).toHaveText('Dependencies');
+  await page.goBack();
+  await expect(out).toBeFocused();
+  /* And out of the record: to the row it was chosen from. */
+  await card.getByRole('button', { name: 'Back to the records' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(row(page, version.id)).toBeFocused();
+});
+
+test('an investigation fits a phone and says nothing of an attack', async ({ page }, info) => {
+  test.skip(isPhone(info), 'the sizes are set here; once is enough');
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, CORRECTED);
+  const DENIED = /attack|exploit|vulnerab|\bsecure\b|\bsafe\b|protected|\bfixed by\b|repaired/i;
+  for (const [width, height] of [[390, 844], [320, 640], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    for (const view of ['list', 'timeline', 'map']) {
+      await page.goto(following(`&view=${view}`));
+      const card = story(page);
+      await expect(card).toContainText('It names no version that is listed here now.');
+      await card.locator('details').evaluateAll(all => all.forEach(one => { one.open = true; }));
+      await noSidewaysScroll(page);
+      expect(await card.innerText()).not.toMatch(DENIED);
+      expect((await card.innerText()).match(/reached/g)?.length, 'reaching is spoken of once, to say that nothing here speaks of it').toBe(1);
+    }
+  }
+  /* Each record's own words, too. */
+  for (const { id } of CORRECTED.nodes) {
+    await page.goto(following(`&view=list&node=${encodeURIComponent(id)}`));
+    await expect(story(page).getByRole('complementary')).toBeVisible();
+    expect(await story(page).getByRole('complementary').innerText(), id).not.toMatch(DENIED);
+  }
+});
+
+test('an investigation asks again for what is still to be settled, and tells of another advisory that goes by the same id', async ({ page }) => {
+  const [root] = NAMED.nodes;
+  const waiting = structuredClone(NAMED);
+  const other = { ...structuredClone(root), id: 'advisory:PYSEC-2026-1', label: 'PYSEC-2026-1' };
+  waiting.nodes.push(other);
+  waiting.edges.push({ ...structuredClone(waiting.edges.find(one => one.relation === 'names')), id: `goes_by:${root.id}>${other.id}`, relation: 'goes_by', target: other.id, at: null, until: null,
+    evidence: { record: 'nv_advisories', key: other.label, path: `${INVESTIGATION}?advisory=${other.label}` } });
+  waiting.unknown.push({ part: 'repositories', reason: 'not_compared', assetId: null }, { part: 'advisory', reason: 'others_go_by_it', assetId: null });
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  const asked = await serveInvestigation(page, waiting, waiting, NAMED);
+  await page.clock.install();
+  await page.goto(following('&view=list'));
+  const card = story(page);
+  await expect(card).toContainText('It names node@26.15.0 at least in octo-owner/payments-api.');
+  await expect(card.getByText('Dependencies says of which repository.')).toBeVisible();
+  await expect(card.getByText('More than one advisory of the feed goes by the id that was asked for')).toBeVisible();
+  await row(page, other.id).click();
+  await expect(card.getByRole('complementary').getByRole('link', { name: `Investigate this advisory: ${other.label}` })).toHaveAttribute('href', `/workspace/neural?investigate=advisory%3A${other.label}`);
+  await card.getByRole('button', { name: 'Back to the records' }).click();
+  /* A comparison that comes to nothing new is recorded nowhere, so nobody tells of it. */
+  expect(asked.length).toBe(1);
+  await page.clock.runFor(6000);
+  await expect.poll(() => asked.length).toBe(2);
+  await settled(page);
+  await page.clock.runFor(12_000);
+  await expect.poll(() => asked.length).toBe(3);
+  await expect(card).toContainText('It names node@26.15.0 in octo-owner/payments-api.');
+  await page.clock.runFor(200_000);
+  await settled(page);
+  expect(asked.length, 'nothing is waited for any more').toBe(3);
+});
+
+test('an advisory asked of one repository says so and leads to all of them, and asking of another loses no focus', async ({ page }) => {
+  const [payments, other] = fixtures.REPOSITORIES;
+  await openPopulated(page, following(`&repo=${payments.assetId}&view=list`));
+  const card = story(page), title = card.getByRole('heading', { name: ADVISORY });
+  await expect(card).toContainText(`Asked of ${payments.fullName} alone.`);
+  await expect(card.getByRole('link', { name: `Ask it of the whole workspace: ${ADVISORY}` })).toHaveAttribute('href', `/workspace/neural?investigate=advisory%3A${ADVISORY}`);
+  /* A choice asks at once, and takes the select away with what was told: the focus goes on at the title. */
+  const repository = card.getByRole('combobox', { name: 'Repository (asked at once)' });
+  for (const [from, to] of [[payments.assetId, 'all'], ['all', payments.assetId]]) {
+    await openFilters(card);
+    await expect(repository).toHaveValue(from);
+    await repository.focus();
+    await repository.selectOption(to);
+    await expect(title).toBeFocused();
+  }
+  await expect(card).toContainText('alone.');
+  await openFilters(card);
+  await card.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(title).toBeFocused();
+  await expect(card).not.toContainText('alone.');
+  /* What nothing of a repository has to do with is said of that repository, and not of the feed; and the way on is to all of them. */
+  await page.goto(following(`&repo=${other.assetId}`));
+  await expect(card.getByRole('alert')).toContainText(`This workspace does not hold that repository, or nothing of it has to do with ${ADVISORY}`);
+  await expect(card.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await noGraveViolation(page);
+  await card.getByRole('link', { name: /^Ask it of the whole workspace/ }).click();
+  await expect(card).toContainText('It names node@26.15.0 in octo-owner/payments-api.');
+  /* A finding that no scan of late has is said to be that, and not to be nobody's. */
+  await page.goto(`/workspace/neural?investigate=finding%3A${payments.assetId}%2Ff-gone`);
+  await expect(page.getByRole('region', { name: 'A finding' }).getByRole('alert')).toContainText('None of the latest scans of its repository has this finding');
+  await expect(page.getByRole('region', { name: 'A finding' }).getByRole('alert')).toContainText('What earlier scans found and what was decided of it is kept.');
+});
+
+test('an advisory and a finding are followed from where they are told', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const of = id => `/workspace/neural?investigate=advisory%3A${id}&repo=${payments.assetId}`;
+  await openPopulated(page, `/workspace/security/code/dependencies?repo=${payments.assetId}`);
+  const known = page.getByRole('region', { name: payments.fullName, exact: true }).getByRole('list', { name: `Known advisories in ${payments.fullName}` });
+  await expect(known.getByRole('link', { name: /^Investigate / }).first()).toHaveAttribute('href', /\/workspace\/neural\?investigate=advisory%3A[A-Za-z0-9-]+&repo=5a1b2c3d-0000-4000-8000-000000000001$/);
+  await page.goto(`/workspace/findings?status=all&finding=${payments.assetId}%2Ff-sql-orders`);
+  const follow = page.getByRole('link', { name: 'Investigate: SQL query built from request input' });
+  await expect(follow).toHaveAttribute('href', `/workspace/neural?investigate=finding%3A${payments.assetId}%2Ff-sql-orders`);
+  await follow.click();
+  const card = page.getByRole('region', { name: 'SQL query built from request input' });
+  await expect(card).toContainText('2 of the latest 3 scans have it. It was reopened');
+  await noGraveViolation(page);
+  /* A reason of Assurance that names an advisory leads there, in the repository it is of. */
+  const store = fixtures.assuranceStore();
+  store.affect();
+  store.review();
+  await page.route(url => url.pathname.includes('/assurance'), (route, request) => { const answer = store(request.url(), request.method()); return answer ? route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) }) : route.fallback(); });
+  await page.goto(`/workspace/security/code/assurance?repo=${payments.assetId}`);
+  await expect(page.getByRole('link', { name: `Investigate ${ADVISORY} in ${payments.fullName}` })).toHaveAttribute('href', of(ADVISORY));
 });

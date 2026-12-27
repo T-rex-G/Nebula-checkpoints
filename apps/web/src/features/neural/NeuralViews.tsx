@@ -676,7 +676,7 @@ export function NeuralKey({ bases, view, way }: { readonly bases: readonly (keyo
     <p className="ws-text ws-muted ws-neural-key">
       {bases.map(one => <span key={one}><span className="ws-neural-key-line" data-basis={one} aria-hidden="true" /> {BASIS_WORDS[one]}: {BASIS_MEANS[one]}</span>)}
       {way && view === 'map' ? <span><span className="ws-neural-key-line" data-lit="way" aria-hidden="true" /> {way}</span> : null}
-      {view === 'map' ? <span>{hint} The list and the timeline hold the same records for the keyboard.</span> : null}
+      {view === 'map' ? <span>{hint} The list holds the same records for the keyboard.</span> : null}
     </p>
   );
 }

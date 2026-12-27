@@ -48,8 +48,8 @@ export function investigationPath(question: Question, repo: string | null): stri
 /* ---- What the plane writes ---- */
 
 export const RELATION_NAMES = Object.freeze([
-  'names', 'states', 'scanned_by', 'read', 'listed', 'found', 'cites', 'about', 'decided', 'shown_by', 'then', 'claimed', 'made_from', 'part_of', 'rests_on', 'became', 'because',
-  'followed_by', 'replaced_by', 'recorded_with'
+  'names', 'may_name', 'goes_by', 'states', 'scanned_by', 'read', 'listed', 'found', 'cites', 'about', 'decided', 'shown_by', 'then', 'claimed', 'made_from', 'part_of', 'rests_on', 'became',
+  'because', 'followed_by', 'replaced_by', 'recorded_with'
 ] as const);
 export type Relation = (typeof RELATION_NAMES)[number];
 /* The states of each kind; a kind with none has no state. */
@@ -240,6 +240,8 @@ export const factsOf = (one: Pick<InvestigationRecord, 'kind' | 'facts'>): reado
  */
 export const RELATIONS: Readonly<Record<Relation, RelationWords>> = Object.freeze({
   names: { out: 'Names', back: 'Named by', step: 'names' },
+  may_name: { out: 'May name', back: 'May be named by', step: 'may name' },
+  goes_by: { out: 'Goes by the same id as', back: 'Goes by the same id as', step: 'goes by the same id as' },
   states: { out: 'States in its files', back: 'Stated in the files of', step: 'states in its files' },
   scanned_by: { out: 'Scanned by', back: 'Scan of', step: 'was scanned by' },
   read: { out: 'Read', back: 'Read by', step: 'read' },
@@ -268,8 +270,10 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What the advisory says, how it is rated and whether it was withdrawn are as the feed has them now. What it said before is not kept.',
   'advisory:not_in_feed': 'The feed of advisories does not hold it. What is told here is from records of this workspace that name it.',
+  'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
-  'repositories:none_named': 'Nothing known here is named by it. That is not a clean result: a feed and a scan say nothing of what they do not hold.',
+  'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',
+  'repositories:once_not_looked_for': 'A repository in which a result was in doubt because of it only before, or of which only a finding that is gone named it, is not looked for, so there may be one that is not told of here.',
   'findings:no_result': 'No scan of it has succeeded, so its findings are not known.',
   'findings:none_names_it': 'No finding of its latest scan names the advisory or is about a version that it names. A new advisory makes no finding by itself, since the code is not read again for it.',
   'claims:none': 'No earlier result of it is known here.',

@@ -748,11 +748,13 @@ pub(crate) async fn tracked(
 ///
 /// The first is counted in one reading of the history. `COALESCE` keeps the
 /// question whether a finding is listed a look into a table in memory: as a
-/// join the planner would search the history for each of them.
+/// join the planner would search the history for each of them. One that is
+/// asked for by its id is found however many others there are.
 pub(crate) async fn gone(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
+    finding: Option<&str>,
 ) -> Result<Vec<Resolved>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "{scopes}, recent AS (
@@ -767,7 +769,7 @@ pub(crate) async fn gone(
                 ORDER BY s.finished_at DESC, s.scan_id LIMIT {HISTORY} + 1) b
          ), gone AS MATERIALIZED (
             SELECT b.asset_id, pf.finding_id, min(b.place) AS place
-              FROM recent b JOIN nv_code_scan_findings pf ON pf.scan_id = b.scan_id
+              FROM recent b JOIN nv_code_scan_findings pf ON pf.scan_id = b.scan_id AND ($3::text IS NULL OR pf.finding_id = $3)
              GROUP BY b.asset_id, pf.finding_id
             HAVING min(b.place) > 1
          ), listed AS MATERIALIZED (
@@ -810,6 +812,7 @@ pub(crate) async fn gone(
     )))
     .bind(workspace)
     .bind(asset)
+    .bind(finding)
     .fetch_all(&mut *c)
     .await?
     .iter()
@@ -838,7 +841,7 @@ impl AssetStore {
             Box::pin(async move {
                 let mut tracked = tracked(c, &w, a.as_deref()).await?;
                 let tracked_truncated = past(&mut tracked, MAX_TRACKED);
-                let mut resolved = gone(c, &w, a.as_deref()).await?;
+                let mut resolved = gone(c, &w, a.as_deref(), None).await?;
                 let resolved_truncated = past(&mut resolved, MAX_RESOLVED);
                 let assets_scanned: i64 = sqlx::query_scalar(
                     "SELECT count(DISTINCT asset_id) FROM nv_code_scans

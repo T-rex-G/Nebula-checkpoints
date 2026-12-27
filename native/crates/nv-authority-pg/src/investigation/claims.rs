@@ -6,19 +6,23 @@
 //! else: a claim that rests on a version which the advisory names is not said
 //! to be in doubt before the service has asked about it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
 use super::nodes::said;
 use super::rows::{MatchRow, ScanRow, subject};
-use super::{Advised, CLAIMS, Graph, Moment, Node, link, node, of_asset};
+use super::{
+    Advised, CLAIMS, Edge, Graph, Moment, Node, SPELLED_WITH, again, link, node, of_asset,
+};
 use crate::assurance::{Assured, Change, ClaimView, DEPENDENCIES, PACKAGES, Part};
 use crate::assurance_view::MOST_CHANGES;
-use crate::relationships::{Evidence, evidence, facts, text};
+use crate::relationships::{Basis, Evidence, evidence, facts, text};
 
 /// The most of what a claim rests on that is told beside it.
 const RESTS_ON: usize = 12;
+/// The reason of an advisory that may name a part and is not known to.
+const MAY: &str = "advisory_may_affect";
 
 /// How an advisory is joined to a claim, by the claim's own reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,12 +61,21 @@ fn names(because: &Value, advisory: &str) -> bool {
     naming(because, advisory).next().is_some()
 }
 
-fn touch(claim: &ClaimView, advisory: &str) -> Touch {
+/// Whether one of these reasons has the advisory name what `reason` has it name.
+fn says_so(because: &Value, advisory: &str, reason: &Value) -> bool {
+    let of =
+        |one: &Value| ["why", "layer", "kind", "name", "then"].map(|key| one.get(key).cloned());
+    naming(because, advisory).any(|one| of(one) == of(reason))
+}
+
+/// How the advisory touched a claim. `doubted` are those that any answer ever
+/// put in doubt by it: only the latest answers of a claim are told, and one of
+/// before those counts as well.
+fn touch(claim: &ClaimView, doubted: &HashSet<String>, advisory: &str) -> Touch {
     if names(&claim.because, advisory) && claim.replaced_by.is_none() {
         return Touch::Now;
     }
-    let before = |one: &Change| names(&one.because, advisory);
-    if names(&claim.because, advisory) || claim.changes.iter().any(before) {
+    if doubted.contains(&claim.claim_id) {
         return Touch::Before;
     }
     if [DEPENDENCIES, PACKAGES].contains(&claim.key.as_str()) {
@@ -74,8 +87,8 @@ fn touch(claim: &ClaimView, advisory: &str) -> Touch {
 
 /// Whether a claim is told of: every one that nothing took the place of, and
 /// of the others those that the advisory had put in doubt.
-pub(super) fn is_told(claim: &ClaimView, advisory: &str) -> bool {
-    claim.replaced_by.is_none() || touch(claim, advisory) == Touch::Before
+pub(super) fn is_told(claim: &ClaimView, doubted: &HashSet<String>) -> bool {
+    claim.replaced_by.is_none() || doubted.contains(&claim.claim_id)
 }
 
 fn held(claim: &ClaimView, asset: &str) -> Evidence {
@@ -166,24 +179,43 @@ fn claim(
     g.edge(link("made_from", [&id, &from], held, at));
 }
 
+/// One time that an advisory was among a claim's reasons for one part: the
+/// answer that said so first, when that was, and when a later one did not.
+struct Period<'a> {
+    reason: &'a Value,
+    seq: i32,
+    at: &'a str,
+    until: Option<&'a str>,
+}
+
+impl Period<'_> {
+    fn of(&self, key: &str) -> Option<&str> {
+        self.reason.get(key).and_then(Value::as_str)
+    }
+
+    /// The answer that says so.
+    fn held(&self, claim: &ClaimView, asset: &str) -> Evidence {
+        evidence(
+            "nv_assurance_changes",
+            format!("{}/{}", claim.claim_id, self.seq),
+            of_asset(asset, "assurance"),
+        )
+    }
+}
+
 /// The part of a record that a reason is about, which the claim rests on and
-/// the advisory names: from when it was first put in doubt by it until a later
-/// answer does not name it.
-fn part(
-    g: &mut Graph,
-    [asset, advisory]: [&str; 2],
-    one: &ClaimView,
-    reason: &Value,
-    at: [Option<&str>; 2],
-) {
-    let of = |key: &str| reason.get(key).and_then(Value::as_str);
-    let (Some(record), Some(layer), Some(kind), Some(name)) =
-        (&one.evidence.record, of("layer"), of("kind"), of("name"))
-    else {
+/// the advisory names, or may name, for that time.
+fn part(g: &mut Graph, [asset, advisory]: [&str; 2], one: &ClaimView, period: &Period<'_>) {
+    let (Some(record), Some(layer), Some(kind), Some(name)) = (
+        &one.evidence.record,
+        period.of("layer"),
+        period.of("kind"),
+        period.of("name"),
+    ) else {
         return;
     };
     let id = format!("part:{}/{layer}/{kind}/{name}", record.record_id);
-    let version = of("then");
+    let version = period.of("then");
     let rests = one
         .rests_on
         .iter()
@@ -214,8 +246,14 @@ fn part(
     let key = format!("{}/{layer}/{kind}/{name}", one.claim_id);
     let held = evidence("nv_assurance_needs", key, path());
     g.edge(link("rests_on", [&claim, &id], held, submitted));
-    let held = evidence("nv_assurance_changes", one.claim_id.clone(), path());
-    g.edge(link("names", [advisory, &id], held, at));
+    let relation = if period.of("why") == Some(MAY) {
+        "may_name"
+    } else {
+        "names"
+    };
+    let at = [Some(period.at), period.until];
+    let edge = link(relation, [advisory, &id], period.held(one, asset), at);
+    g.edge(again(edge, period.seq));
 }
 
 /// Every answer to whether the claim stands, the first that is kept first:
@@ -230,7 +268,7 @@ fn standings(
 ) -> Vec<Moment> {
     let changes: Vec<&Change> = one.changes.iter().rev().collect();
     let claim = format!("claim:{}", one.claim_id);
-    let mut before: Option<String> = None;
+    let mut before: Option<(String, &Change)> = None;
     let mut moments = Vec::new();
     for (nth, change) in changes.iter().enumerate() {
         let id = format!("standing:{}/{}", one.claim_id, change.seq);
@@ -269,55 +307,77 @@ fn standings(
                 of_asset(asset, "assurance"),
             )
         };
-        let from = before.as_deref();
+        let from = before.as_ref().map(|(from, _)| from.as_str());
         let relation = from.map_or("became", |_| "followed_by");
         g.edge(link(relation, [from.unwrap_or(&claim), &id], held(), at));
         if isolated {
             g.edge(link("because", [&id, advised.node], held(), at));
-            // What it is about: until the first later answer that does not name the advisory.
-            let ended = rest
-                .iter()
-                .find(|next| !names(&next.because, advised.id))
-                .map(|next| next.at.as_str());
-            for reason in naming(&change.because, advised.id) {
-                let at = [Some(change.at.as_str()), ended];
-                part(g, [asset, advised.node], one, reason, at);
-                rests_on_version(g, asset, one, reason, matches, at);
+        }
+        for reason in naming(&change.because, advised.id) {
+            let says = |other: &Change| says_so(&other.because, advised.id, reason);
+            // Told once, by the answer that said so first, until the first later one that does not.
+            if before.as_ref().is_some_and(|(_, last)| says(last)) {
+                continue;
             }
+            let period = Period {
+                reason,
+                seq: change.seq,
+                at: &change.at,
+                until: rest
+                    .iter()
+                    .find(|next| !says(next))
+                    .map(|next| next.at.as_str()),
+            };
+            part(g, [asset, advised.node], one, &period);
+            rests_on_version(g, asset, one, &period, matches);
         }
         moments.push(Moment {
             node: id.clone(),
             at: change.at.clone(),
             until: until.map(str::to_owned),
             stage: "assurance",
+            said: None,
         });
-        before = Some(id);
+        before = Some((id, change));
     }
     moments
 }
 
 /// A scan's claim rests on all of its packages; its reason says which of them
-/// the advisory names, and that one is here already.
+/// the advisory names, and the version that it named at that time is here
+/// already. The reason names no record of it: that it is this one is a rule.
 fn rests_on_version(
     g: &mut Graph,
     asset: &str,
     one: &ClaimView,
-    reason: &Value,
+    period: &Period<'_>,
     matches: &[&MatchRow],
-    at: [Option<&str>; 2],
 ) {
-    let of = |key: &str| reason.get(key).and_then(Value::as_str);
     if one.evidence.scan_id.is_none() {
         return;
     }
-    let (Some(kind), Some(name), Some(version)) = (of("kind"), of("name"), of("then")) else {
+    let (Some(kind), Some(name), Some(version)) =
+        (period.of("kind"), period.of("name"), period.of("then"))
+    else {
         return;
     };
     let named = subject(kind, name, version);
-    for version in matches.iter().filter(|one| one.subject() == named) {
-        let ends = [format!("claim:{}", one.claim_id), version.node()];
-        let ends = [ends[0].as_str(), ends[1].as_str()];
-        g.edge(link("rests_on", ends, held(one, asset), at));
+    let then = |one: &&&MatchRow| {
+        let ended = one.ended_at.as_deref();
+        period.until.is_none_or(|until| one.since.as_str() <= until)
+            && ended.is_none_or(|ended| ended >= period.at)
+    };
+    let of = matches.iter().filter(|one| one.subject() == named);
+    for version in of.filter(then) {
+        let claim = format!("claim:{}", one.claim_id);
+        let at = [Some(period.at), period.until];
+        let ends = [claim.as_str(), &version.node()];
+        let rests = link("rests_on", ends, period.held(one, asset), at);
+        g.edge(Edge {
+            basis: Basis::Inferred,
+            rule: Some(SPELLED_WITH),
+            ..again(rests, period.seq)
+        });
     }
 }
 
@@ -342,7 +402,7 @@ pub(super) fn of_results(
     }
     let told = made.len().min(CLAIMS);
     let more = made.len() > told || of.truncated;
-    g.limit("claims", told, CLAIMS, more);
+    g.limit("claims", Some(asset), [told, CLAIMS], more);
     if made.is_empty() {
         g.unknown("claims", "none", Some(asset));
     }
@@ -354,6 +414,7 @@ pub(super) fn told(
     g: &mut Graph,
     of: &Assured,
     advised: &Advised<'_>,
+    doubted: &HashSet<String>,
     matches: &[&MatchRow],
     written: &HashMap<String, String>,
 ) -> Vec<Moment> {
@@ -361,13 +422,13 @@ pub(super) fn told(
     let mut claims: Vec<(Touch, &ClaimView)> = of
         .claims
         .iter()
-        .filter(|one| is_told(one, advised.id))
-        .map(|one| (touch(one, advised.id), one))
+        .filter(|one| is_told(one, doubted))
+        .map(|one| (touch(one, doubted, advised.id), one))
         .collect();
     claims.sort_by_key(|(touched, _)| *touched);
-    let more = claims.len() > CLAIMS;
+    let more = claims.len() > CLAIMS || of.truncated;
     claims.truncate(CLAIMS);
-    g.limit("claims", claims.len(), CLAIMS, more || of.truncated);
+    g.limit("claims", Some(asset), [claims.len(), CLAIMS], more);
     if claims.is_empty() {
         g.unknown("claims", "none", Some(asset));
     }
@@ -388,12 +449,19 @@ pub(super) fn told(
             let at = one.changes.iter().find(|one| one.state == "replaced");
             let at = [at.map(|one| one.at.as_str()), None];
             let ends = [ends[0].as_str(), ends[1].as_str()];
-            g.edge(link("replaced_by", ends, held(one, asset), at));
+            let held = evidence(
+                "nv_assurance_standings",
+                one.claim_id.clone(),
+                of_asset(asset, "assurance"),
+            );
+            g.edge(link("replaced_by", ends, held, at));
         }
         if *touched <= Touch::Before {
             moments.extend(standings(g, asset, advised, one, matches));
-            let earlier = one.changes.last().is_some_and(|first| first.seq > 1);
-            g.limit("standings", one.changes.len(), most, earlier);
+            // Each has a first answer: where that is not told, no more is than what is.
+            let earlier = one.changes.last().is_none_or(|first| first.seq > 1);
+            let told = [one.changes.len(), most];
+            g.limit("standings", Some(asset), told, earlier);
         }
     }
     moments

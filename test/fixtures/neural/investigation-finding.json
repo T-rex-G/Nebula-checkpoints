@@ -207,6 +207,21 @@
    }
   },
   {
+   "id": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "kind": "event",
+   "label": "triage:open",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "you",
+    "reason": "open",
+    "stage": "triage"
+   }
+  },
+  {
    "id": "event:60897530-314f-4335-ac84-2db63b8c644f",
    "kind": "event",
    "label": "triage:accepted_risk",
@@ -482,6 +497,36 @@
    "until": "2026-12-19T08:30:44Z"
   },
   {
+   "id": "about:event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41>decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "source": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "target": "decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record in the activity that says the same was decided of this finding, within five seconds of the decision. The record names the finding and not the decision.",
+   "at": "2026-12-19T08:30:44Z",
+   "until": null
+  },
+  {
    "id": "about:event:60897530-314f-4335-ac84-2db63b8c644f>repository:5a1b2c3d-0000-4000-8000-000000000001",
    "source": "event:60897530-314f-4335-ac84-2db63b8c644f",
    "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
@@ -497,9 +542,9 @@
    "until": null
   },
   {
-   "id": "recorded_with:event:60897530-314f-4335-ac84-2db63b8c644f>decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "id": "recorded_with:event:60897530-314f-4335-ac84-2db63b8c644f>decision:da10baac-fa94-4416-967a-eeab804c9f8d",
    "source": "event:60897530-314f-4335-ac84-2db63b8c644f",
-   "target": "decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "target": "decision:da10baac-fa94-4416-967a-eeab804c9f8d",
    "relation": "recorded_with",
    "basis": "inferred",
    "evidence": {
@@ -507,7 +552,7 @@
     "key": "60897530-314f-4335-ac84-2db63b8c644f",
     "path": "/api/assets/v1/activity"
    },
-   "rule": "The first record about this finding in the activity, within five seconds of the decision. The record names the finding and not the decision.",
+   "rule": "The first record in the activity that says the same was decided of this finding, within five seconds of the decision. The record names the finding and not the decision.",
    "at": "2026-12-18T14:02:11Z",
    "until": null
   },

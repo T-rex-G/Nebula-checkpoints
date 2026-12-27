@@ -780,17 +780,17 @@
    "until": "2026-12-20T06:05:11Z"
   },
   {
-   "id": "rests_on:claim:64d40c5b-ea9b-4250-a7b2-070476303450>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "id": "rests_on:claim:64d40c5b-ea9b-4250-a7b2-070476303450>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0@2",
    "source": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
    "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
    "relation": "rests_on",
-   "basis": "observed",
+   "basis": "inferred",
    "evidence": {
-    "record": "nv_assurance_claims",
-    "key": "64d40c5b-ea9b-4250-a7b2-070476303450",
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/2",
     "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
    },
-   "rule": null,
+   "rule": "The version that the result's reason names, in any spelling of its package's name, where the advisory named it in this repository at that time. The reason says the package and the version and names no other record.",
    "at": "2026-12-19T06:05:16Z",
    "until": "2026-12-20T06:05:11Z"
   },
@@ -881,18 +881,18 @@
     "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
    },
    "rule": null,
-   "at": "2026-12-18T09:41:12Z",
+   "at": "2026-12-18T16:20:31Z",
    "until": null
   },
   {
-   "id": "names:advisory:GHSA-synt-hetc-node>part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "id": "names:advisory:GHSA-synt-hetc-node>part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node@2",
    "source": "advisory:GHSA-synt-hetc-node",
    "target": "part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
    "relation": "names",
    "basis": "observed",
    "evidence": {
     "record": "nv_assurance_changes",
-    "key": "7004e7ed-d800-408d-91e3-287510b04f3b",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/2",
     "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
    },
    "rule": null,
@@ -1104,6 +1104,11 @@
   }
  ],
  "unknown": [
+  {
+   "part": "repositories",
+   "reason": "once_not_looked_for",
+   "assetId": null
+  },
   {
    "part": "deployed",
    "reason": "no_collector",

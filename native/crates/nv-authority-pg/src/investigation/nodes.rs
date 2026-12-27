@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::rows::{AdvisoryRow, EventRow, FindingRow, MatchRow, RepositoryRow, ScanRow};
-use super::{API, Edge, FINDINGS, Graph, Node, link, node, of_asset};
+use super::{API, Edge, FINDINGS, FOLLOWS, Graph, Node, link, node, of_asset};
 use crate::advisories::Standing as Feed;
 use crate::relationships::{Basis, evidence, facts, text};
 
@@ -49,13 +49,22 @@ pub(super) fn advisory(
     own
 }
 
+/// Another advisory of the feed that goes by the id that was asked for, joined
+/// to the one that is followed.
+pub(super) fn goes_by(g: &mut Graph, root: &str, one: &AdvisoryRow, feed: Option<&Feed>) {
+    let id = advisory(g, &one.id, Some(one), feed);
+    let path = format!("{API}/investigation?advisory={}", one.id);
+    let held = evidence("nv_advisories", one.id.clone(), path);
+    g.edge(link("goes_by", [root, &id], held, [None, None]));
+}
+
 /// A repository, and whether its scans, findings and claims were read.
 pub(super) fn repository(g: &mut Graph, one: &RepositoryRow, followed: bool) {
     g.node(Node {
         state: Some(one.presence.clone()),
         facts: facts([
             ("access", Some(Value::from(one.access))),
-            ("followed", Some(Value::from(followed))),
+            (FOLLOWS, Some(Value::from(followed))),
         ]),
         ..node(
             format!("repository:{}", one.asset_id),
@@ -69,7 +78,8 @@ pub(super) fn repository(g: &mut Graph, one: &RepositoryRow, followed: bool) {
     }
 }
 
-/// A version that the advisory names or named, joined to it and to its repository.
+/// A version that the advisory names or named, joined to it and to its
+/// repository. Of one that is affected only maybe it is said that it may.
 pub(super) fn dependency(g: &mut Graph, advisory: &str, one: &MatchRow) {
     let id = one.node();
     let ended = one.ended_at.as_deref();
@@ -107,7 +117,12 @@ pub(super) fn dependency(g: &mut Graph, advisory: &str, one: &MatchRow) {
         )
     };
     let since = Some(one.since.as_str());
-    g.edge(link("names", [advisory, &id], held(), [since, ended]));
+    let names = if one.state == "possible" {
+        "may_name"
+    } else {
+        "names"
+    };
+    g.edge(link(names, [advisory, &id], held(), [since, ended]));
     // Since when it is stated was not looked for; that it is no longer is one of the reasons to end.
     let stated = ended.filter(|_| one.ended_reason.as_deref() == Some("not_declared"));
     let repository = format!("repository:{}", one.asset_id);
@@ -159,13 +174,16 @@ pub(super) fn scans(g: &mut Graph, asset: &str, rows: &[ScanRow], asked: bool) {
 }
 
 /// The findings of the latest result that name the advisory, or that are
-/// about a version it names.
+/// about a version it names. When each came to be is of all results. That it
+/// was found, and that it names the advisory, is told of this one, as of when
+/// it was `done`: an earlier one may have had it without that.
 pub(super) fn findings(
     g: &mut Graph,
     [asset, scan]: [&str; 2],
+    done: Option<&str>,
     advisory: &str,
     matches: &[&MatchRow],
-    rows: &[FindingRow],
+    (rows, more): &(Vec<FindingRow>, bool),
 ) {
     for one in rows.iter().take(FINDINGS) {
         let about: Vec<String> = matches
@@ -194,13 +212,15 @@ pub(super) fn findings(
                 format!("{API}/scans/{scan}"),
             )
         };
-        let at = [one.first_seen.as_deref(), None];
         let of = format!("scan:{scan}");
-        g.edge(link("found", [&of, &id], held("nv_code_scan_findings"), at));
+        let found = held("nv_code_scan_findings");
+        g.edge(link("found", [&of, &id], found, [done, None]));
         if one.cites {
             let held = held("nv_code_scan_finding_advisories");
-            g.edge(link("cites", [&id, advisory], held, at));
+            g.edge(link("cites", [&id, advisory], held, [done, None]));
         }
+        // What it is about is part of what it is.
+        let at = [one.first_seen.as_deref(), None];
         for version in &about {
             let held = held("nv_code_scan_findings");
             g.edge(link("about", [&id, version], held, at));
@@ -210,7 +230,8 @@ pub(super) fn findings(
         g.unknown("findings", "none_names_it", Some(asset));
     }
     let told = rows.len().min(FINDINGS);
-    g.limit("findings", told, FINDINGS, rows.len() > told);
+    let more = *more || rows.len() > told;
+    g.limit("findings", Some(asset), [told, FINDINGS], more);
 }
 
 /// The activity's records of what changed. That one is of the other is the

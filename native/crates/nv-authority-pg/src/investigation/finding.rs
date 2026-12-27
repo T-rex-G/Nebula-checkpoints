@@ -46,7 +46,7 @@ async fn stands(
             occurrences: Some(one.occurrences),
         }));
     }
-    let gone = gone(c, workspace, Some(asset)).await?;
+    let gone = gone(c, workspace, Some(asset), Some(id)).await?;
     Ok(gone
         .into_iter()
         .find(|one| one.finding_id == id)
@@ -198,11 +198,13 @@ fn decisions(g: &mut Graph, asset: &str, [id, as_of]: [&str; 2], rows: &[Decisio
         );
         let at = [Some(one.decided_at.as_str()), until];
         g.edge(link("decided", [id, &node_id], held, at));
+        // Its record says what was decided, so the next decision's is not taken for it, however soon that came.
         moments.push(Moment {
             node: node_id,
             at: one.decided_at.clone(),
-            until: newer.map(str::to_owned),
+            until: None,
             stage: "triage",
+            said: Some(one.disposition.clone()),
         });
         newer = Some(&one.decided_at);
     }
@@ -239,7 +241,7 @@ pub(super) async fn from(
     let mut g = Graph::default();
     nodes::repository(&mut g, repository, true);
     nodes::scans(&mut g, asset, &results, true);
-    g.limit("results", results.len(), most, more);
+    g.limit("results", None, [results.len(), most], more);
     let root = finding(&mut g, asset, &one, &stands, &results);
     places(&mut g, asset, &root, last, &one);
 
@@ -247,25 +249,31 @@ pub(super) async fn from(
     let mut decided = rows::decisions(c, [workspace, principal, asset], id).await?;
     let more = decided.len() > most;
     decided.truncate(most);
-    g.limit("decisions", decided.len(), most, more);
+    g.limit("decisions", None, [decided.len(), most], more);
     let moments = decisions(&mut g, asset, [&root, &as_of], &decided);
     let events = rows::recorded(c, [workspace, principal, asset], &moments, Some(id)).await?;
     nodes::events(&mut g, asset, &events, DECIDED_WITH);
 
     let feed = feed_now(c).await?;
     for cited in &one.advisories {
-        let known = rows::advisory(c, &cited.id).await?;
-        let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), feed.as_ref());
+        let known = rows::advisories(c, &cited.id).await?;
+        let node = nodes::advisory(&mut g, &cited.id, known.first(), feed.as_ref());
         let held = evidence(
             "nv_code_scan_finding_advisories",
             format!("{}/{id}", last.scan_id),
             format!("{API}/scans/{}", last.scan_id),
         );
-        let at = [Some(stands.first_seen.as_str()), None];
+        // An earlier result may have had the finding without it.
+        let at = [last.finished_at.as_deref(), None];
         g.edge(link("cites", [&root, &node], held, at));
     }
+    if !one.advisories.is_empty() {
+        g.unknown("advisory", "kept_as_it_is_now", None);
+    }
     if let Ok(assurance) = assurance_view::read(c, who, Some(asset)).await? {
-        let written = rows::written(c, [workspace, asset]).await?;
+        let of = assurance.assets.iter().flat_map(|one| &one.claims);
+        let ids: Vec<&str> = of.map(|one| one.claim_id.as_str()).collect();
+        let written = rows::written(c, &ids).await?;
         for of in &assurance.assets {
             claims::of_results(&mut g, of, &results, &written);
         }

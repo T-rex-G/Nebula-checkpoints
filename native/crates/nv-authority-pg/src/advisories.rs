@@ -387,6 +387,28 @@ fn due() -> String {
     )
 }
 
+/// Whether the feed as it is may name a version of this workspace that is not
+/// told: the latest inventory of a repository was not compared with it yet, or
+/// more was named in one than is kept. Of the repository asked for, or of each
+/// that its owner has selected.
+pub(crate) async fn unsettled(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM nv_advisory_feed f JOIN nv_asset_repositories r ON f.seq > 0 AND r.workspace_id = $1::uuid
+              AND CASE WHEN $2::uuid IS NULL THEN EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
+                       ELSE r.asset_id = $2::uuid END
+            CROSS JOIN LATERAL ({LISTED}) s LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq OR j.found > j.kept)"
+    )))
+    .bind(workspace)
+    .bind(asset)
+    .fetch_one(c)
+    .await
+}
+
 /// How many advisories name a version of the repository `r`, whose latest
 /// result is `ss`, as its last judgement left it: the count beside its findings.
 pub(crate) fn counted() -> String {

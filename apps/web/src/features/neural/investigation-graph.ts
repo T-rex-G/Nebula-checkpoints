@@ -28,9 +28,9 @@ export type Lane = 'advisory' | 'version' | 'repository' | 'scan' | 'finding' | 
 type LaneWords = readonly [lane: Lane, one: string, many: string, about: string];
 const LANES: Readonly<Record<Question['of'], readonly LaneWords[]>> = Object.freeze({
   advisory: [
-    ['advisory', 'Advisory', 'Advisories', 'Where the question starts.'],
-    ['version', 'Version it names', 'Versions it names', 'A version that a scan listed, or a part of a build that a record states, which the advisory names or named. None of them was seen deployed.'],
-    ['repository', 'Repository', 'Repositories', 'Each states such a version, or has a record or a finding that names the advisory.'],
+    ['advisory', 'Advisory', 'Advisories', 'Where the question starts, and any other that goes by the id that was asked for.'],
+    ['version', 'Version it names', 'Versions it names', 'A version that a scan listed, or a part of a build that a record states, which the advisory names, may name or named. None of them was seen deployed.'],
+    ['repository', 'Repository', 'Repositories', 'Each has or had such a version, or a record, a finding or an earlier result that has to do with the advisory.'],
     ['scan', 'Commit and scan', 'Commits and scans', 'The latest scan of each repository followed, those that a version or a result here is from, and the commits they read.'],
     ['finding', 'Finding about it', 'Findings about it', 'What the latest scan found that names the advisory, or is about a version it names.'],
     ['touched', 'Result it put in doubt', 'Results it put in doubt', 'Earlier results that have it among their reasons now, or had it before.'],
@@ -126,6 +126,11 @@ export function storyOf(main: Investigation, further: readonly Investigation[] =
 export const isCut = ({ limits }: Pick<Story, 'limits'>, part: string): boolean => limits.some(one => one.part === part && one.truncated);
 /* The repositories that are named and not followed to their scans, findings and results. */
 export const unfollowed = ({ records }: Pick<Story, 'records'>): readonly InvestigationRecord[] => records.filter(one => one.kind === 'repository' && one.facts.followed === false);
+/* What the service is still to settle. Where it comes to nothing new that is recorded nowhere, so whoever shows it has to ask again. */
+const NOT_COMPARED = 'repositories:not_compared';
+const AWAITED: ReadonlySet<string> = new Set([NOT_COMPARED, 'claims:not_asked', 'claims:not_compared']);
+const gapsOf = ({ unknown }: Pick<Story, 'unknown'>): readonly string[] => unknown.map(({ part, reason }) => `${part}:${reason}`);
+export const isAwaited = (story: Pick<Story, 'unknown' | 'records'>): boolean => gapsOf(story).some(gap => AWAITED.has(gap)) || story.records.some(one => one.kind === 'claim' && one.state === 'unasked');
 
 /* ---- Moments ---- */
 
@@ -170,15 +175,20 @@ const THEN: Readonly<Record<string, Verdict>> = Object.freeze({
   [NOT_YET]: { label: 'Not asked about yet', look: RING }, [UNTOLD]: { label: 'Not told here', look: DASH }, [ABSENT]: { label: 'Not in the scan of then', look: RING }
 });
 
-/* A result is what the answer about it says at that moment. Where only the latest change is told, it is that from then on, and before then it is not told here. */
+/* What was answered about a result that was in force at a moment, where that is told. */
+const answerAt = (one: InvestigationRecord, story: Story, moment: string): InvestigationRecord | undefined => story.answers.get(one.id)?.find(answer => isThere(answer, story, moment));
+/*
+ * A result is what the answer about it says at that moment, and now what may be said of it now: once something under it
+ * has changed, that is not its last answer any more. Where only the latest change is told, it is that from then on; before
+ * then, and where since when is withheld, it is not told here.
+ */
 function resultAt(one: InvestigationRecord, story: Story, moment: string): string {
-  const answers = story.answers.get(one.id) ?? [];
-  const then = answers.find(answer => isThere(answer, story, moment));
+  if (moment === story.asOf) return one.state ?? UNTOLD;
+  const then = answerAt(one, story, moment);
   if (then) return then.state ?? UNTOLD;
-  const [first] = answers, { since } = one.facts;
+  const first = story.answers.get(one.id)?.[0], { since } = one.facts;
   if (first) return first.facts.seq === 1 ? NOT_YET : UNTOLD;
-  if (typeof since !== 'string') return NOT_YET;
-  return since <= moment && one.state !== 'unasked' ? one.state ?? UNTOLD : UNTOLD;
+  return typeof since === 'string' && since <= moment && one.state !== 'unasked' ? one.state ?? UNTOLD : UNTOLD;
 }
 /* The finding asked about is what the decision in force then makes it, while the scan before then has it. Of one beside an advisory only the decision of now is known. */
 function findingAt(story: Story, moment: string): string | null {
@@ -369,18 +379,28 @@ export function shownAt(story: Story, moment: string | null): Shown {
 }
 
 const CHANGES = Object.freeze(['changed', 'began', 'ended'] as const);
-export type Change = (typeof CHANGES)[number];
-export interface ComparedNode extends InvestigationNode { readonly change: Change | null; readonly mark?: string }
+/* What a record is beside another moment: one of these, as it was, or one of which it is not told how it stood. */
+export type Change = (typeof CHANGES)[number] | 'same' | 'untold';
+export interface ComparedNode extends InvestigationNode { readonly change: Change; readonly mark?: string }
+export const isChange = (change: Change): boolean => oneOf(CHANGES, change);
 /* `passed` counts what came and went between the two moments, which neither of them shows. */
-export interface Comparison extends Shown<ComparedNode> { readonly count: Readonly<Record<Change | 'same' | 'passed', number>> }
+export interface Comparison extends Shown<ComparedNode> { readonly count: Readonly<Record<Change | 'passed', number>> }
 const CHANGE_WORDS: Readonly<Record<Change, readonly [string, string]>> = Object.freeze({
   changed: ['Changed', 'Here at both moments, with something else to be said of it at the second.'], began: ['Began since', 'Not here at the first moment, and here at the second.'],
-  ended: ['Ended since', 'Here at the first moment, and no longer at the second.']
+  ended: ['Ended since', 'Here at the first moment, and no longer at the second.'], same: ['As it was', 'Here at both moments, with the same to be said of it.'],
+  untold: ['Not told here', 'Earlier results of which this answer does not say how they stood at either moment.']
 });
-/* The groups of a comparison in the list. */
+/* The groups of a comparison in the list: what changed, and then the rest, so that the list holds what the map does. */
 export const CHANGE_COLUMNS: Columns<Change> = Object.freeze({
-  kinds: CHANGES, label: (change: Change) => CHANGE_WORDS[change][0], about: (change: Change) => CHANGE_WORDS[change][1], hub: 'changed' as const, severities: SEVERITIES
+  kinds: [...CHANGES, 'same', 'untold'] as const, label: (change: Change) => CHANGE_WORDS[change][0], about: (change: Change) => CHANGE_WORDS[change][1], hub: 'changed' as const, severities: SEVERITIES
 });
+/* A record of which the same may be said at both moments. A result may have other reasons for it by then, which is a change; that it was answered anew alone is none. */
+function asItWas(after: InvestigationNode, one: InvestigationRecord, story: Story, moments: readonly [string, string]): ComparedNode {
+  if (one.kind !== 'claim') return { ...after, change: 'same' };
+  const [then, now] = moments.map(moment => { const { because, namesIt } = answerAt(one, story, moment)?.facts ?? {}; return [resultAt(one, story, moment), because, namesIt].join(' '); });
+  if (then !== now) return { ...after, change: 'changed', status: `${after.status}, for other reasons`, mark: 'Changed: other reasons' };
+  return { ...after, change: resultAt(one, story, moments[1]) === UNTOLD ? 'untold' : 'same' };
+}
 /*
  * What began, what ended and what became something else between two moments, the earlier first. An answer about a result is
  * not compared for itself: the result says from what to what it went.
@@ -388,17 +408,20 @@ export const CHANGE_COLUMNS: Columns<Change> = Object.freeze({
 export function compared(story: Story, first: string, second: string): Comparison {
   const nodes = story.records.filter(one => one.kind !== 'standing').flatMap((one): ComparedNode[] => {
     const [before, after] = [first, second].map(moment => (isThere(one, story, moment) ? tell(one, story, moment) : null));
-    if (before && after) return [before.status === after.status ? { ...after, change: null } : { ...after, change: 'changed', status: `${before.status} → ${after.status}`, mark: `Changed: ${after.status.toLowerCase()}` }];
+    if (before && after) {
+      if (before.status === after.status) return [asItWas(after, one, story, [first, second])];
+      return [{ ...after, change: 'changed', status: `${before.status} → ${after.status}`, mark: `Changed: ${after.status.toLowerCase()}` }];
+    }
     /* What it was is said with it only of a kind that has states. */
     const then = (said: string, status: string): string => (STATES[one.kind].length && status ? `${said}: ${status.toLowerCase()}` : said);
     if (after) return [{ ...after, change: 'began', status: then('Began', after.status) }];
     return before ? [{ ...before, change: 'ended', status: then('Ended, was', before.status) }] : [];
   });
   const ids = new Set(nodes.map(one => one.id));
-  const count = (change: Change | null): number => nodes.filter(one => one.change === change).length;
+  const count = (change: Change): number => nodes.filter(one => one.change === change).length;
   const isPassed = ({ at, until }: InvestigationRecord): boolean => at !== null && at > first && until !== null && until <= second;
   return {
-    nodes, count: { changed: count('changed'), began: count('began'), ended: count('ended'), same: count(null), passed: story.records.filter(isPassed).length },
+    nodes, count: { changed: count('changed'), began: count('began'), ended: count('ended'), same: count('same'), untold: count('untold'), passed: story.records.filter(isPassed).length },
     edges: story.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target) && [first, second].some(moment => holdsAt(edge.at, edge.until ?? null, moment)))
   };
 }
@@ -409,6 +432,7 @@ export function comparedText({ count }: Comparison): string {
   return [
     some && `${some}.`, none.length === CHANGES.length ? 'Nothing changed, began or ended.' : none.length > 0 && `Nothing ${none.join(' or ')}.`,
     count.same > 0 && `${many(count.same, 'record is as it was', 'records are as they were')}.`,
+    count.untold > 0 && `How ${many(count.untold, 'earlier result', 'earlier results')} stood at these moments is not told here.`,
     count.passed > 0 && `${many(count.passed, 'thing', 'things')} came and went in between: the timeline has ${count.passed === 1 ? 'it' : 'them'}.`
   ].filter(Boolean).join(' ');
 }
@@ -530,31 +554,61 @@ export function layoutPlaces<N extends InvestigationNode>(nodes: readonly N[], c
 
 type When = (at: string) => string;
 const distinct = (list: readonly (string | null)[]): number => new Set(list).size;
-const namesText = (list: readonly InvestigationRecord[]): string => (distinct(list.map(one => one.label)) === 1 ? list[0]?.label ?? '' : `${list.length} versions`);
-function placesText(list: readonly InvestigationRecord[], story: Story): string {
-  const count = distinct(list.map(one => one.assetId));
-  return count === 1 ? story.names.get(list[0]?.assetId ?? '') ?? 'one repository' : `${count} repositories`;
+/* A version is counted once, in however many repositories it is. */
+function namesText(list: readonly InvestigationRecord[]): string {
+  const count = distinct(list.map(one => one.label));
+  return count === 1 ? list[0]?.label ?? '' : `${count} versions`;
+}
+function placesText(list: readonly InvestigationRecord[], story: Story, isMore = false): string {
+  const count = distinct(list.map(one => one.assetId)), least = isMore ? 'at least ' : '';
+  return count === 1 ? `${least}in ${story.names.get(list[0]?.assetId ?? '') ?? 'one repository'}` : `in ${least}${count} repositories`;
 }
 
-function namedText(story: Story, when: When): string {
-  const versions = story.records.filter(one => one.kind === 'dependency');
-  const [now, once] = [versions.filter(one => one.until === null), versions.filter(one => one.until !== null)];
-  const [sure, maybe] = [now.filter(one => one.facts.match === 'affected'), now.filter(one => one.facts.match === 'possible')];
-  const least = isCut(story, 'matches') || isCut(story, 'repositories') ? 'at least ' : '';
-  if (sure.length) return `It names ${namesText(sure)} in ${least}${placesText(sure, story)}${maybe.length ? `, and may name ${namesText(maybe)} in ${placesText(maybe, story)}` : ''}.`;
-  if (maybe.length) return `It may name ${namesText(maybe)} in ${least}${placesText(maybe, story)}. Whether it does is not known.`;
-  const [last] = once, ended = last ? textOf(last, 'endedReason') : null;
-  if (last && once.length === 1) return `It names no version that is listed here now. It named ${last.label} in ${placesText(once, story)} until ${when(last.until ?? '')}${isEnding(ended) ? `: ${ENDED[ended]}` : ''}.`;
-  if (once.length) return `It names no version that is listed here now. It named ${once.length} before.`;
-  return 'It names no version that a scan listed here.';
+/* What it names, or named, in the repositories that may be read; and apart from those, what was last known of the others. */
+function namedText(story: Story, when: When): readonly Part[] {
+  const versions = story.records.filter(one => one.kind === 'dependency'), once = versions.filter(one => one.until !== null), open = versions.filter(one => one.until === null);
+  const closed = new Set(story.records.filter(one => one.facts.access === false).map(one => one.assetId));
+  const now = open.filter(one => !closed.has(one.assetId)), known = open.filter(one => closed.has(one.assetId));
+  const isDue = gapsOf(story).includes(NOT_COMPARED), isMore = isDue || isCut(story, 'matches') || isCut(story, 'repositories');
+  const says = (list: readonly InvestigationRecord[], more = false): string => ([['affected', 'names'], ['possible', 'may name']] as const).flatMap(([match, word]) => {
+    const those = list.filter(one => one.facts.match === match);
+    return those.length ? [`${word} ${namesText(those)} ${placesText(those, story, more)}`] : [];
+  }).join(', and ');
+  const last = known.length > 0 && `As last known, it ${says(known)}, which may not be read now.`;
+  if (now.length) return [`It ${says(now, isMore)}.`, now.every(one => one.facts.match === 'possible') && 'Whether it does is not known.', last];
+  const listed = known.length ? 'of a repository that may be read now' : `that ${once.length ? 'is listed here now' : 'a scan listed here'}`;
+  const [only] = once, ended = only ? textOf(only, 'endedReason') : null;
+  return [
+    isDue ? `Whether it names a version ${listed} is not known yet.` : `It names no version ${listed}.`,
+    only && once.length === 1 && `It named ${only.label} ${placesText(once, story)} until ${when(only.until ?? '')}${isEnding(ended) ? `: ${ENDED[ended]}` : ''}.`,
+    once.length > 1 && `It named ${namesText(once)} before.`, last
+  ];
+}
+/* What is said of results that had it among their reasons before, by how they stand now: of one, and of more. */
+const FORMER: Readonly<Record<string, Counted>> = Object.freeze({
+  current: ['earlier result was in doubt because of it, and is no longer', 'earlier results were in doubt because of it, and are no longer'],
+  replaced: ['earlier result was in doubt because of it, and a newer check has taken its place', 'earlier results were in doubt because of it, and newer checks have taken their place'],
+  unasked: ['earlier result was in doubt because of it, and is being asked about', 'earlier results were in doubt because of it, and are being asked about'],
+  other: ['earlier result had it among its reasons, and does not stand now for other reasons', 'earlier results had it among their reasons, and do not stand now for other reasons']
+});
+/* What the checks that took these results' place came to, where all of them are told here. */
+function cameTo(results: readonly InvestigationRecord[], story: Story): string {
+  const newer = new Map(story.edges.filter(edge => edge.relation === 'replaced_by').map(edge => [edge.source, edge.target]));
+  const came = story.records.filter(one => results.some(({ id }) => newer.get(id) === one.id)).map(one => CAME[one.facts.outcome as Outcome].toLowerCase());
+  if (came.length < results.length) return '';
+  return came.length === 1 ? `: it ${came.join('')}` : `: ${[...grouped(came, one => one).values()].map(those => `${those.length} ${those[0] ?? ''}`).join(', ')}`;
 }
 function doubtText(story: Story): readonly Part[] {
   const claims = story.records.filter(one => one.kind === 'claim'), touched = (how: string): number => claims.filter(one => one.facts.touched === how).length;
-  const [now, before, never, unsaid] = [touched('now'), touched('before'), touched('never'), touched('unsaid')];
+  const [now, never, unsaid] = [touched('now'), touched('never'), touched('unsaid')];
   const least = isCut(story, 'claims') || unfollowed(story).length ? 'At least ' : '';
+  const before = grouped(claims.filter(one => one.facts.touched === 'before'), ({ state }) => (state !== null && Object.hasOwn(FORMER, state) ? state : 'other'));
   return [
     now > 0 && `${least}${many(now, 'earlier result is', 'earlier results are')} in doubt because of it.`,
-    before > 0 && `${least}${many(before, 'earlier result was', 'earlier results were')} in doubt because of it, and ${before === 1 ? 'is' : 'are'} no longer.`,
+    ...Object.entries(FORMER).map(([state, words]) => {
+      const those = before.get(state) ?? [];
+      return those.length > 0 && `${least}${many(those.length, ...words)}${state === 'replaced' ? cameTo(those, story) : ''}.`;
+    }),
     never > 0 && `${many(never, 'other result', 'other results')} never had it as a reason.`,
     unsaid > 0 && `${many(unsaid, 'result is', 'results are')} about all packages at once and ${unsaid === 1 ? 'does' : 'do'} not tell them apart.`
   ];
@@ -574,4 +628,4 @@ function foundText(story: Story, when: When): readonly Part[] {
   ];
 }
 /* What the question comes to now, in sentences: what a reader asks first, before any of it is opened. */
-export const answerText = (story: Story, when: When): string => (story.of === 'advisory' ? [namedText(story, when), ...doubtText(story)] : foundText(story, when)).filter(Boolean).join(' ');
+export const answerText = (story: Story, when: When): string => (story.of === 'advisory' ? [...namedText(story, when), ...doubtText(story)] : foundText(story, when)).filter(Boolean).join(' ');

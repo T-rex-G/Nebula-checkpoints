@@ -13,7 +13,7 @@ use nv_authority_pg::investigation::Start;
 use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
 use crate::assurance::place_for;
 use crate::mint_correlation_id;
-use crate::scans::PREFIX;
+use crate::scans::{PREFIX, STANDING_BYTES};
 
 /// Where a question starts, as the query says it: `advisory`, and `assetId`
 /// for one repository alone; or `assetId` and `findingId`. Each once at the
@@ -94,7 +94,10 @@ async fn investigation(
         .store
         .investigation(&who.principal, &who.workspace, start);
     match read.await {
-        Ok(Ok(investigation)) => finish(Json(investigation).into_response(), &correlation),
+        Ok(Ok(investigation)) => finish(
+            Json(investigation.within(STANDING_BYTES)).into_response(),
+            &correlation,
+        ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
         Err(_) => unavailable(&correlation),
     }

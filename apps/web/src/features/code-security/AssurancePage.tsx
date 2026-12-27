@@ -130,7 +130,9 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
           <ul className="ws-list" aria-label={`Why: ${claim.title}`}>
             {claim.because.map(one => (
               <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>
-                {reasonText(one, claim, formatInstant)}{one.advisory ? <> {link(investigateAdvisory(one.advisory, repository.assetId), 'Investigate', `Investigate ${one.advisory} in ${repository.fullName}`)}</> : null}
+                {reasonText(one, claim, formatInstant)}{one.advisory ? (
+                  <LeavesFocus to={onGone}> {link(investigateAdvisory(one.advisory, repository.assetId), 'Investigate', `Investigate ${one.advisory} in ${repository.fullName}`)}</LeavesFocus>
+                ) : null}
               </li>
             ))}
           </ul>

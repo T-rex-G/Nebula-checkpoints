@@ -21,8 +21,8 @@ const SHOWN = 20;
 /* Where an advisory is followed from this repository on: to the results it put in doubt, and what became of them. */
 type Follow = (advisoryId: string) => ReactElement;
 
-/* One advisory with each version of this repository that it names: what may be said of it, then where it is and since when. */
-function Advisory({ group: { first, matches }, follow }: { readonly group: AdvisoryGroup; readonly follow: Follow }): ReactElement {
+/* One advisory with each version of this repository that it names: what may be said of it, then where it is and since when. It goes when it names none any more, and `goOn` then says where the focus goes. */
+function Advisory({ group: { first, matches }, follow, goOn }: { readonly group: AdvisoryGroup; readonly follow: Follow; readonly goOn: () => void }): ReactElement {
   const severity = advisorySeverity(first);
   return (
     <li className="ws-mini">
@@ -40,7 +40,7 @@ function Advisory({ group: { first, matches }, follow }: { readonly group: Advis
           </li>
         ))}
       </ul>
-      <div className="ws-actions">{follow(first.advisoryId)}</div>
+      <LeavesFocus to={goOn}><div className="ws-actions">{follow(first.advisoryId)}</div></LeavesFocus>
     </li>
   );
 }
@@ -55,7 +55,7 @@ function Standing({ groups, label, follow, goOn }: { readonly groups: readonly A
       <ShareBar name="Advisories by the severity they were given" shares={ratings(groups)} chosen={rating} onChoose={setRating} />
       {found.length ? (
         <ul className="ws-cards" aria-label={label}>
-          {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.advisoryId} group={one} follow={follow} />)}
+          {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.advisoryId} group={one} follow={follow} goOn={goOn} />)}
         </ul>
       ) : <p className="ws-text ws-muted">None of those listed was given that severity.</p>}
       {found.length > SHOWN ? (

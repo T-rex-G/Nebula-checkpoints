@@ -28,7 +28,10 @@
  * listed changes with it, with no scan made (ADR-125). A record of this
  * repository's own build is added, an advisory recalls the results that rest
  * on its runtime and no other, and the patched build brings them back, with
- * the plane killed in between (ADR-127). Both accounts follow
+ * the plane killed in between (ADR-127). The workspace's first page is left
+ * open through all of it (ADR-128): it follows the push, an advisory and the
+ * end of the access by itself, and its figures are those of the other pages.
+ * Both accounts follow
  * the activity through all of it (ADR-124): each is told of every record of
  * its own workspace and of no other, and a session ended ends its stream. A signed delivery
  * through the server's webhook narrows the installation; an unsigned one
@@ -61,6 +64,7 @@ const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-ch
 const { followAssurance } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
+const { watchOverview } = require('./overview.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -465,6 +469,8 @@ async function main() {
       `a live chip pulses three times and stops, and a chip that is not live does not pulse: ${JSON.stringify(chip)}`);
     await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
     await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
+    /* What few ask for is one press away: the scan's times, and what the broker recorded beside what the scanner reports. */
+    for (const line of ['Its times and its rules', 'As the broker recorded']) await first.page.locator('summary', { hasText: line }).click();
     const shown = await first.page.locator('#wsMain').innerText();
     assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
     assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
@@ -477,16 +483,14 @@ async function main() {
     const coverageChip = first.page.locator('section[aria-labelledby="wsCoverageTitle"] .ws-chip[data-tone]');
     assert(/^(Complete|Incomplete)$/.test((await coverageChip.innerText()).trim()), `the coverage chip says whether coverage is complete: ${await coverageChip.innerText()}`);
     assert.equal(await coverageChip.locator('svg').count(), 1, 'the coverage chip has its glyph');
-    /* Where the scan stands, in steps: at its result, said as Finished; how long from request to finish; how much was read, its numbers beside a meter. */
-    const steps = await first.page.evaluate(() => ({
-      current: [...document.querySelectorAll('.ws-steps [aria-current="step"]')].map(one => one.textContent.trim()),
-      states: [...document.querySelectorAll('.ws-steps .ws-step')].map(one => one.dataset.state),
+    /* A scan with a result has gone through every step, and its chip says so in a word; how long from request to finish; how much was read, its numbers beside a meter. */
+    const measures = await first.page.evaluate(() => ({
+      steps: document.querySelectorAll('.ws-steps').length,
       meters: document.querySelectorAll('.ws-meter').length,
       hidden: [...document.querySelectorAll('.ws-meter')].every(one => one.getAttribute('aria-hidden') === 'true')
     }));
-    assert.deepEqual(steps.current, ['Finished'], `the scan is at its result, said as Finished: ${JSON.stringify(steps)}`);
-    assert.deepEqual(steps.states, ['done', 'done', 'current'], `a finished scan was queued and ran: ${JSON.stringify(steps)}`);
-    assert(steps.meters >= 1 && steps.hidden, `coverage has a meter, hidden beside its numbers: ${JSON.stringify(steps)}`);
+    assert.equal(measures.steps, 0, `a finished scan draws no steps: ${JSON.stringify(measures)}`);
+    assert(measures.meters >= 1 && measures.hidden, `coverage has a meter, hidden beside its numbers: ${JSON.stringify(measures)}`);
     assert(/Request to finish/i.test(shown) && /Eligible files read\s*\d+ of \d+/i.test(shown), `the scan's time and what it read are said in numbers:\n${shown}`);
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
@@ -578,7 +582,7 @@ async function main() {
     await shoot(first.page, 'reports');
     await first.page.goto('/workspace');
     await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
-    await first.page.getByText('in 1 repository scanned').waitFor();
+    await first.page.getByText('in 1 repository with a result', { exact: false }).waitFor();
     /* The page's heading took focus from the page, so a screen reader says it, and draws no ring; the next control, reached by a key, does. */
     const heading = await first.page.evaluate(() => ({ heading: document.activeElement.matches('h1.ws-title:focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
     assert.deepEqual(heading, { heading: true, ring: 'none' }, 'the page\'s heading has focus and draws no ring');
@@ -836,10 +840,15 @@ async function main() {
     const live = await first.context.newPage();
     pages.push(live);
     await openShell(live, shell, owner.state);
-    await live.goto('/workspace/activity');
+    await live.goto('/workspace/activity?show=all');
     await live.getByText('New records appear here as they are written', { exact: false }).waitFor();
     await eventually('both streams', async () => following.owner.opened && following.other.opened);
     const recordedFrom = Date.now();
+    /* The first page, in a page of its own, left open to the end as well (ADR-128). */
+    const front = await first.context.newPage();
+    pages.push(front);
+    await openShell(front, shell, owner.state);
+    const overviewPage = await watchOverview({ ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: front, eventually, accessible, shoot });
 
     await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
     const own = first.page.getByRole('region', { name: 'Automatic scans' });
@@ -874,6 +883,7 @@ async function main() {
     await own.getByRole('listitem').first().waitFor();
     await accessible(first.page, 'Code Security, automatic scans');
     await shoot(first.page, 'automatic-scans');
+    await overviewPage.pushed();
 
     /* A move no push told of: the look finds it, and says so. */
     const untold = await commitNow([plain, moved, { path: 'src/more.js', content: 'export const more = 1;\n' }]);
@@ -914,6 +924,9 @@ async function main() {
     });
     console.log(`slice earlier results: ${JSON.stringify(recall)}`);
     await packages.close();
+    /* 9. The first page follows an advisory as well, and counts nothing of a repository once its access has ended (ADR-128). */
+    const advised = await overviewPage.advised({ file: advisories, scans: async () => (await rowsOf('SELECT count(*)::int AS scans, sum(files_served)::int AS files FROM nv_code_scans'))[0] });
+    console.log(`slice overview: ${JSON.stringify({ advisoryInPlaceToSeenMs: advised.seenMs })}`);
 
     if (MEASURE) {
       const child = pid => execFileSync('ps', ['-o', 'pid=,args=', '--ppid', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(line => [Number.parseInt(line, 10), line]);
@@ -1010,6 +1023,7 @@ async function main() {
     assert.equal((await push(survived, 'a'.repeat(40))).status, 202);
     assert.deepEqual([(await ask(watchPath, { cookie: owner.cookie })).body.events.length, (await scansNow()).length], [events.length + 2, before], 'a push after that is not kept, and brings nothing');
     await shoot(first.page, 'disconnected');
+    await overviewPage.ended();
     /* Its records are kept, and Neural says they are history: what it holds today is not known. */
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
     await first.page.locator('.ws-neural-part summary').click();

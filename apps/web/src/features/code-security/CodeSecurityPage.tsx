@@ -28,7 +28,8 @@ import {
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, readChecked, readStanding, staleLine } from './standing-model.ts';
+import { filtersSearch } from './findings-address.ts';
+import { NO_FILTERS, assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, newOpenOf, readChecked, readStanding, staleLine } from './standing-model.ts';
 import type { AssetAssessment } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import { RepositoryWatch } from './RepositoryWatch.tsx';
@@ -48,10 +49,11 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   );
 }
 
-function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
+/* `to` is where the finding is looked into and decided about; none where the scan shown is not the one that its repository's findings are counted from. */
+function FindingItem({ finding, to, link }: { readonly finding: Finding; readonly to: string | null; readonly link: PageLinkOf }): ReactElement {
   return (
     <li className="ws-finding" data-tone={finding.severity}>
-      <p className="ws-row-title">{finding.title}</p>
+      <p className="ws-row-title">{to ? link(to, finding.title) : finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
         <span aria-hidden="true"> · </span>{categoryLabel(finding.category)}
@@ -89,14 +91,47 @@ function ScanSteps({ scan }: { readonly scan: Scan }): ReactElement {
   );
 }
 
-function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
+/* A severity with more findings than this is laid open on request, below the graver ones. */
+const MOST_LAID_OPEN = 20;
+/*
+ * What a scan found, the gravest first. Where it is the result that its repository's findings are counted from, each leads to its own page; `isEarlier`
+ * where they are counted from another. Until the findings are read neither is known, and neither is said.
+ */
+function ScanFindings({ detail, countedOf, isEarlier, link }: {
+  readonly detail: ScanDetail; readonly countedOf: string | null; readonly isEarlier: boolean; readonly link: PageLinkOf;
+}): ReactElement | null {
+  const groups = groupFindings(detail.findings);
+  if (!groups.length) return null;
+  const at = (finding: string | null): string => `/workspace/findings${filtersSearch({ ...NO_FILTERS, assetId: countedOf ?? NO_FILTERS.assetId }, finding)}`;
+  return (
+    <section className="ws-block" aria-labelledby="wsFindingsTitle">
+      <div className="ws-block-head">
+        <h2 className="ws-section-title" id="wsFindingsTitle">Findings</h2>
+        {countedOf ? <div className="ws-actions">{link(at(null), 'Search and decide in Findings')}</div> : null}
+      </div>
+      {isEarlier ? <p className="ws-text ws-muted">This repository&apos;s findings are counted from another scan, so what was found here is told as it was then.</p> : null}
+      {groups.map((group, nth) => (
+        <details className="ws-group ws-ids" key={group.severity} open={nth === 0 || group.findings.length <= MOST_LAID_OPEN}>
+          <summary><SeverityMark severity={group.severity}>{group.label}</SeverityMark> {group.findings.length}</summary>
+          <ul className="ws-rows" aria-label={`${group.label} findings`}>
+            {group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} link={link} to={countedOf ? at(`${countedOf}/${finding.findingId}`) : null} />)}
+          </ul>
+        </details>
+      ))}
+    </section>
+  );
+}
+
+function ScanView({ detail, asset, visible, cancelling, cancelError, onCancel, link }: {
   readonly detail: ScanDetail; readonly visible: boolean; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
+  /* Its repository as the findings have it; null until they are read. */
+  readonly asset: AssetAssessment | null; readonly link: PageLinkOf;
 }): ReactElement {
-  const { scan, findings, coverage, broker } = detail;
+  const counted = asset?.latestSucceeded?.scanId ?? null;
+  const { scan, coverage, broker } = detail;
   const summary = resultSummary(detail);
   const why = scanReasonText(scan.reason);
   const statement = coverage ? coverageStatement(coverage) : null;
-  const groups = groupFindings(findings);
   const took = elapsedText(scan.requestedAt, scan.finishedAt);
   const attempt = attemptText(scan);
   const where = stageText(scan);
@@ -118,33 +153,40 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
             */}
           <StatusChip key={scan.scanId} look={scanLook(scan.state)} live={isActive(scan.state) && visible}>{stateLabel(scan.state)}</StatusChip>
         </div>
-        <ScanSteps scan={scan} />
+        {/* A scan that finished with a result went through all three, and says so in one word. */}
+        {scan.state === 'succeeded' ? null : <ScanSteps scan={scan} />}
         {where ? <p className="ws-text">{where}</p> : null}
         {held ? <Callout tone="info"><p className="ws-text">{held}</p></Callout> : null}
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
           <Stat label={triggerText(scan.trigger) ? 'Queued on its own' : 'Requested'} detail={triggerText(scan.trigger)}><When at={scan.requestedAt} /></Stat>
-          {scan.startedAt ? <Stat label="Started"><When at={scan.startedAt} /></Stat> : null}
-          {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
           {attempt ? <Stat label="Attempt">{attempt}</Stat> : null}
-          {waited ? <Stat label="Queued for">{waited}</Stat> : null}
           {ahead ? <Stat label="In the queue">{ahead}</Stat> : null}
           {ran ? <Stat label={scan.finishedAt || scan.lapsedAt ? 'Ran for' : 'Running for'}>{ran}</Stat> : null}
-          {/* From the request: the time in the queue is in it. */}
-          {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {isActive(scan.state) && scan.lastProgressAt ? <Stat label="Last progress"><When at={scan.lastProgressAt} /></Stat> : null}
           {lapseOf(scan) === 'waiting' && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
-          {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
-          {broker ? (
-            <Stat label="Ruleset">
-              <details className="ws-commit">
-                <summary><span className="ws-mono ws-id">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
-                <code className="ws-mono">{broker.rulesetDigest}</code>
-              </details>
-            </Stat>
-          ) : null}
         </dl>
+        {scan.startedAt || broker ? (
+          <details className="ws-ids">
+            <summary>Its times and its rules</summary>
+            <dl className="ws-stats">
+              {waited ? <Stat label="Queued for">{waited}</Stat> : null}
+              {scan.startedAt ? <Stat label="Started"><When at={scan.startedAt} /></Stat> : null}
+              {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
+              {/* From the request: the time in the queue is in it. */}
+              {took ? <Stat label="Request to finish">{took}</Stat> : null}
+              {broker ? (
+                <Stat label="Ruleset">
+                  <details className="ws-commit">
+                    <summary><span className="ws-mono ws-id">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
+                    <code className="ws-mono">{broker.rulesetDigest}</code>
+                  </details>
+                </Stat>
+              ) : null}
+            </dl>
+          </details>
+        ) : null}
         {scan.state !== 'succeeded' || why ? (
           <p className="ws-text ws-muted">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
         ) : null}
@@ -161,6 +203,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
         ) : null}
         {cancelError ? <Callout tone="critical" alert>{cancelError}</Callout> : null}
       </section>
+      <ScanFindings detail={detail} countedOf={asset && counted === scan.scanId ? asset.assetId : null} isEarlier={counted !== null && counted !== scan.scanId} link={link} />
       {statement ? (
         <section className="ws-block" aria-labelledby="wsCoverageTitle">
           <div className="ws-block-head">
@@ -180,9 +223,9 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
             {statement.details.map(line => <li key={line}>{line}</li>)}
           </ul>
           {coverage && coverage.classes ? (
-            <>
-              <h3 className="ws-subtitle">By class of file, as the scanner counts</h3>
-              <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record above, not each class.</p>
+            <details className="ws-ids">
+              <summary>By class of file, as the scanner counts</summary>
+              <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record, not each class.</p>
               <table className="ws-table ws-table-narrow">
                 <caption className="ws-sr">Files of each class in the tree and how many the scanner says it was given, as the scanner counts them</caption>
                 <thead><tr><th scope="col">Class</th><th scope="col" className="ws-num">In the tree</th><th scope="col" className="ws-num">Released</th></tr></thead>
@@ -196,27 +239,14 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
                 </tbody>
               </table>
               {coverage.ineligible && ineligibleLine(coverage.ineligible) ? <p className="ws-text ws-muted">{ineligibleLine(coverage.ineligible)}</p> : null}
-            </>
+            </details>
           ) : null}
           {broker ? (
-            <>
-              <h3 className="ws-subtitle">As the broker recorded</h3>
+            <details className="ws-ids">
+              <summary>As the broker recorded</summary>
               <ul className="ws-list">{brokerLines(broker).map(line => <li key={line}>{line}</li>)}</ul>
-            </>
+            </details>
           ) : null}
-        </section>
-      ) : null}
-      {groups.length ? (
-        <section className="ws-block" aria-labelledby="wsFindingsTitle">
-          <h2 className="ws-section-title" id="wsFindingsTitle">Findings</h2>
-          {groups.map(group => (
-            <section className="ws-group" key={group.severity} aria-labelledby={`wsSeverity-${group.severity}`}>
-              <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>
-                {group.label} <SeverityMark severity={group.severity}>{group.findings.length}</SeverityMark>
-              </h3>
-              <ul className="ws-rows">{group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} />)}</ul>
-            </section>
-          ))}
         </section>
       ) : null}
     </>
@@ -229,9 +259,19 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
  * one shows its scans below.
  */
 const REPOSITORIES_ID = 'wsCodeReposTitle';
-function RepositorySummary({ rows, chosen, onChoose, link }: {
+function RepositorySummary({ rows, newOpen, chosen, onChoose, link }: {
   readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void; readonly link: PageLinkOf;
+  /* How many open findings of a repository its result before did not have; null where none was compared. */
+  readonly newOpen: (assetId: string) => number | null;
 }): ReactElement {
+  /* What the result changed, and nothing where it could not be told. */
+  const newOf = ({ assetId, fullName }: RepositoryRow): ReactElement | null => {
+    const fresh = newOpen(assetId);
+    if (fresh === null) return null;
+    if (!fresh) return <span className="ws-row-meta">Nothing new and open since the result before</span>;
+    const text = `${fresh} new since the result before`;
+    return <span className="ws-row-meta">{link(`/workspace/findings${filtersSearch({ ...NO_FILTERS, assetId, trend: 'new' }, null)}`, text, `${text}: ${fullName}`)}</span>;
+  };
   /* What is known of its packages now, which may have changed since the result was made (ADR-125). */
   const knownOf = (row: RepositoryRow): ReactElement | null => {
     const text = row.known ? countText(row.known) : null;
@@ -254,6 +294,7 @@ function RepositorySummary({ rows, chosen, onChoose, link }: {
       <span className="ws-cell-stack">
         <span>{coverage.read.toLocaleString()} of {coverage.eligible.toLocaleString()} eligible files<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></span>
         {coverage.limits.length ? <span className="ws-row-meta">Limits: {coverage.limits.map(limitShort).join(', ')}</span> : null}
+        {newOf(row)}
         {knownOf(row)}
       </span>
     );
@@ -565,7 +606,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
       {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} /> : null}
       <NotReadAgain said={assessment.failed} of={REPOSITORIES_ID} retry={readAgain} />
       {summaryRows && summaryRows.length ? (
-        <RepositorySummary rows={summaryRows} chosen={chosen} link={link} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
+        <RepositorySummary rows={summaryRows} chosen={chosen} link={link} newOpen={assetId => (assessment.loaded.kind === 'ready' ? newOpenOf(assessment.loaded.value, assetId) : null)} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
       ) : null}
       <section className="ws-block" aria-labelledby="wsScanStartTitle">
         <h2 className="ws-sr" id="wsScanStartTitle">Start a scan</h2>
@@ -618,7 +659,9 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
       </section>
       {open && detail.loaded.kind === 'loading' ? <Reading what="Reading this scan…" /> : null}
       {open && detail.loaded.kind === 'failed' ? <Failed said={detail.loaded.said} retry={() => setDetailAgain(n => n + 1)} /> : null}
-      {shown ? <ScanView detail={shown} visible={visible} cancelling={cancelling} cancelError={cancelError} onCancel={one => { void cancel(one); }} /> : null}
+      {shown ? (
+        <ScanView detail={shown} asset={chosenAsset} visible={visible} cancelling={cancelling} cancelError={cancelError} link={link} onCancel={one => { void cancel(one); }} />
+      ) : null}
     </>
   );
 }

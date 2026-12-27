@@ -275,7 +275,8 @@ const countOrNull = (value: unknown): value is number | null => value === null |
 /* The plane's UTC instant: "2026-12-20T09:45:30Z" matches; "2026-12-20 09:45" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-20T09%3A45%3A30Z%0A2026-12-20%2009%3A45 */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-const instantOrNull = (value: unknown): value is string | null => value === null || (typeof value === 'string' && INSTANT.test(value));
+export const isInstant = (value: unknown): value is string => typeof value === 'string' && INSTANT.test(value) && !Number.isNaN(Date.parse(value));
+export const instantOrNull = (value: unknown): value is string | null => value === null || isInstant(value);
 const SLA_MAX_DAYS = 365;
 const isSlaDays = (value: unknown): value is number => isCount(value) && value >= 1 && value <= SLA_MAX_DAYS;
 
@@ -315,7 +316,7 @@ export function readHead(one: unknown): Head | null | undefined {
   return { branch: one.branch, sha: one.sha, checkedAt: one.checkedAt };
 }
 
-function readAssessment(one: unknown): AssetAssessment | null {
+export function readAssessment(one: unknown): AssetAssessment | null {
   if (!isRecord(one) || !isText(one.assetId) || !isText(one.fullName) || typeof one.defaultBranch !== 'string' || !isText(one.presence)) return null;
   if (typeof one.selected !== 'boolean' || typeof one.authorityCurrent !== 'boolean') return null;
   const latestScan = one.latestScan === null ? null : readScanRecord(one.latestScan);
@@ -767,6 +768,12 @@ export function assetChoices(findings: readonly Tracked[]): readonly { readonly 
   findings.forEach(one => seen.set(one.assetId, one.fullName));
   return [...seen].map(([assetId, fullName]) => ({ assetId, fullName })).sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
+/* Those with a finding that is listed, and the one the list is narrowed to whether it has one or not: a filter that is in force is always shown and can be undone. */
+export function repositoryChoices({ tracked, assets }: Pick<Standing, 'tracked' | 'assets'>, narrowed: string): ReturnType<typeof assetChoices> {
+  const choices = assetChoices(tracked);
+  if (narrowed === NO_FILTERS.assetId || choices.some(one => one.assetId === narrowed)) return choices;
+  return [...choices, { assetId: narrowed, fullName: assets.find(one => one.assetId === narrowed)?.fullName ?? 'The repository in the address' }];
+}
 export function categoryChoices(findings: readonly Tracked[]): readonly { readonly category: string; readonly label: string }[] {
   return [...new Set(findings.map(one => one.category))].map(category => ({ category, label: categoryLabel(category) }))
     .sort((a, b) => a.label.localeCompare(b.label));
@@ -811,6 +818,16 @@ export function summarise(standing: Standing): Summary {
 const NOT_COMPARED: ReadonlySet<Trend> = new Set(['first_scan', 'first_reported']);
 export const comparableOpen = (standing: Standing): number =>
   standing.tracked.filter(one => statusOf(one) === 'open' && !NOT_COMPARED.has(one.trend)).length;
+/*
+ * How many open findings a repository's result has that no result before it had. Null where that is not known, which is not none: no finding of it
+ * was compared, the answer has not all of them, or there is none that is new and an open one that came back or was first reported by other rules.
+ */
+export function newOpenOf(standing: Standing, assetId: string): number | null {
+  const own = standing.tracked.filter(one => one.assetId === assetId);
+  if (!own.some(one => !NOT_COMPARED.has(one.trend)) || shortAssets(standing).includes(assetId)) return null;
+  const open = own.filter(one => statusOf(one) === 'open');
+  return open.filter(one => one.trend === 'new').length || (open.every(one => one.trend === 'persisting') ? 0 : null);
+}
 
 export interface SplitPart { readonly severity: Severity; readonly count: number }
 

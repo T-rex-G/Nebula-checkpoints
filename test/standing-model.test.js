@@ -107,6 +107,18 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   /* Nor is one first reported after a scan that read less or ran other rules; one back again was compared, and is not new. */
   const mixed = model.readStanding(answer([finding({ findingId: 'r', trend: 'first_reported' }), finding({ findingId: 'b', trend: 'returned' })]));
   assert.deepEqual([model.comparableOpen(mixed), model.summarise(mixed).newOpen], [1, 0]);
+  /* What is new in one repository: none is a figure only where something was compared, and one decided about since is not open. */
+  const here = finding({}).assetId;
+  const counted = list => [here, 'elsewhere'].map(id => model.newOpenOf(model.readStanding(answer(list)), id));
+  assert.deepEqual(counted([finding({ findingId: 'n', trend: 'new' }), finding({ findingId: 'm', trend: 'new', disposition: decided('false_positive') }), finding({ findingId: 'k', trend: 'persisting' })]), [1, null]);
+  assert.deepEqual(counted([finding({ findingId: 'k', trend: 'persisting' }), finding({ findingId: 'e', trend: 'first_scan', assetId: 'elsewhere' })]), [0, null]);
+  /* One that came back is not in the result before, and of one first reported by other rules that is not known: neither is told as nothing. */
+  for (const trend of ['returned', 'first_reported']) {
+    const kept = finding({ findingId: 'k', trend: 'persisting' });
+    assert.deepEqual(counted([kept, finding({ findingId: 'r', trend })]), [null, null], trend);
+    assert.deepEqual(counted([kept, finding({ findingId: 'r', trend, disposition: decided('false_positive') })]), [0, null], `${trend}, and decided about`);
+    assert.deepEqual(counted([kept, finding({ findingId: 'r', trend }), finding({ findingId: 'n', trend: 'new' })]), [1, null], `${trend}, beside one that is new`);
+  }
   for (const trend of model.TRENDS) assert.ok(model.trendLabel(trend));
   assert.equal(model.summarise(firsts).open, 3);
   /* The split of what is open: most severe first, no part for a severity with none, and the parts make up the whole. */

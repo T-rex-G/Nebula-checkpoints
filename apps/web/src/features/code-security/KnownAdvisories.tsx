@@ -5,42 +5,53 @@
 import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
-import { Callout, LeavesFocus, Stat, StatusChip, When } from '../assets/AssetPages.tsx';
+import { Callout, LeavesFocus, StatusChip, When } from '../assets/AssetPages.tsx';
 import { kindLabel } from './dependencies-model.ts';
 import {
-  JUDGED_WHAT, advisorySeverity, endedCount, endedText, feedProblem, knownLimits, knownVerdict, sinceText, stateText, versionText
+  JUDGED_WHAT, advisorySeverity, byAdvisory, endedCount, endedText, feedProblem, knownLimits, knownVerdict, ratingOf, ratings, sinceText, stateText, versionText
 } from './known-model.ts';
-import type { Known, KnownAdvisory } from './known-model.ts';
+import type { AdvisoryGroup, Known, Rating } from './known-model.ts';
+import { ShareBar } from './ShareBar.tsx';
 
 /* As many as are read at a glance; the rest are asked for. */
 const SHOWN = 20;
 
-function Advisory({ one }: { readonly one: KnownAdvisory }): ReactElement {
-  const severity = advisorySeverity(one);
+/* One advisory with each version of this repository that it names: what may be said of it, then where it is and since when. */
+function Advisory({ group: { first, matches } }: { readonly group: AdvisoryGroup }): ReactElement {
+  const severity = advisorySeverity(first);
   return (
     <li className="ws-mini">
       <p className="ws-row-title">
-        <span className="ws-mono">{one.name} {versionText(one)}</span>{' '}
-        <StatusChip look={severity.look}>{severity.label}</StatusChip>
+        <StatusChip look={severity.look}>{severity.label}</StatusChip>{' '}
+        <span className="ws-mono">{first.advisoryId}</span>{first.aliases.length ? ` (${first.aliases.join(', ')})` : ''}{first.summary ? `: ${first.summary}` : ''}
       </p>
-      <p className="ws-text"><span className="ws-mono">{one.advisoryId}</span>{one.aliases.length ? ` (${one.aliases.join(', ')})` : ''}{one.summary ? `: ${one.summary}` : ''}</p>
-      <p className="ws-text">{stateText(one)}</p>
-      <p className="ws-row-meta">
-        {one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span>
-      </p>
-      <p className="ws-row-meta">Known since <When at={one.since} />, {sinceText(one)}.{one.stated ? '' : ' Not read again.'}</p>
+      <ul className="ws-list">
+        {matches.map(one => (
+          <li key={one.judgementId}>
+            <span className="ws-mono">{one.name} {versionText(one)}</span>. {stateText(one)}{' '}
+            <span className="ws-row-meta">
+              {one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span>. Known since <When at={one.since} />, {sinceText(one)}.{one.stated ? '' : ' Not read again.'}
+            </span>
+          </li>
+        ))}
+      </ul>
     </li>
   );
 }
 
-/* The gravest first, as the service lists them. The button may go while it is held, since the page reads again by itself: `goOn` then says where focus goes. */
-function Standing({ found, label, goOn }: { readonly found: readonly KnownAdvisory[]; readonly label: string; readonly goOn: () => void }): ReactElement {
+/* The gravest first, as the service lists them, or those of one severity. The button may go while it is held, since the page reads again by itself: `goOn` then says where focus goes. */
+function Standing({ groups, label, goOn }: { readonly groups: readonly AdvisoryGroup[]; readonly label: string; readonly goOn: () => void }): ReactElement {
   const [all, setAll] = useState(false);
+  const [rating, setRating] = useState<Rating | null>(null);
+  const found = rating ? groups.filter(one => ratingOf(one) === rating) : groups;
   return (
     <>
-      <ul className="ws-cards" aria-label={label}>
-        {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.judgementId} one={one} />)}
-      </ul>
+      <ShareBar name="Advisories by the severity they were given" shares={ratings(groups)} chosen={rating} onChoose={setRating} />
+      {found.length ? (
+        <ul className="ws-cards" aria-label={label}>
+          {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.advisoryId} group={one} />)}
+        </ul>
+      ) : <p className="ws-text ws-muted">None of those listed was given that severity.</p>}
       {found.length > SHOWN ? (
         <LeavesFocus to={goOn}>
           <div className="ws-actions">
@@ -76,22 +87,17 @@ export function KnownAdvisories({ known, fullName }: { readonly known: Known | n
   if (!known?.feed) return null;
   const { feed, judged, found, ended } = known;
   const problem = feedProblem(feed);
+  const limits = knownLimits(known);
   return (
     <>
       <h4 className="ws-subtitle" ref={heading} tabIndex={-1}>Known advisories</h4>
-      {feed.asOf ? (
-        <dl className="ws-stats">
-          <Stat label="Feed">{feed.name}</Stat>
-          <Stat label="As of"><When at={feed.asOf} /></Stat>
-          {judged ? <Stat label="Judged"><When at={judged.judgedAt} /></Stat> : null}
-        </dl>
-      ) : null}
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       <p className="ws-summary">{knownVerdict(known)}</p>
-      <ul className="ws-list">{knownLimits(known).map(line => <li key={line}>{line}</li>)}</ul>
-      {judged ? <p className="ws-text ws-muted">{JUDGED_WHAT}</p> : null}
-      {found.length ? <Standing found={found} label={`Known advisories in ${fullName}`} goOn={() => heading.current?.focus()} /> : null}
+      {feed.asOf ? <p className="ws-row-meta">By {feed.name}, as of <When at={feed.asOf} />{judged ? <>; judged <When at={judged.judgedAt} /></> : null}.</p> : null}
+      {limits.length ? <ul className="ws-list">{limits.map(line => <li key={line}>{line}</li>)}</ul> : null}
+      {found.length ? <Standing groups={byAdvisory(found)} label={`Known advisories in ${fullName}`} goOn={() => heading.current?.focus()} /> : null}
       {ended.length ? <Ended known={known} /> : null}
+      {judged ? <details className="ws-ids"><summary>Which versions are judged, and which are not</summary><p className="ws-text ws-muted">{JUDGED_WHAT}</p></details> : null}
     </>
   );
 }

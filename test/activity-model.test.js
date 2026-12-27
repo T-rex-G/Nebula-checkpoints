@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, isStep, withKeys, arrivals, arrivalsText, shownText,
   activityPath, activityStream, readFollowed, followingView, withNewer, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
 const { addressFilters } = require('../apps/web/src/features/code-security/findings-address.ts');
@@ -201,6 +201,18 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
   assert.equal(narrowed(withKeys(events), { ...NO_FACETS, decision: 'record' }).length, counts.record, 'a filter shows as many as its figure says');
 }
 
+/* A step on the way is told from what came of it; a refusal, a changed result and a record of a kind not known here never pass for a step. */
+{
+  const scan = over => event({ stage: 'scan', actor: 'service', scanId: ASSET, ...over });
+  const same = { ...CHANGE, added: 0, gone: 0 };
+  const steps = [scan({ reason: 'tree_listed' }), scan({ stage: 'admission', decision: 'allow', reason: 'admitted' }), event({ stage: 'verify', decision: 'allow', reason: 'verified' }), scan({ reason: 'published', change: same })];
+  const news = [event({ stage: 'connect', decision: 'allow', reason: 'verified' }), scan({ reason: 'attempts_spent' }), scan({ stage: 'admission', decision: 'deny', reason: 'admitted' }), scan({ reason: 'published', change: null }),
+    scan({ reason: 'published', change: { ...same, added: 1 } }), scan({ reason: 'published', change: { ...same, gone: 1 } }), scan({ reason: 'published', change: { ...same, alike: false } }),
+    event(), event({ stage: 'advisory', reason: 'advisory_changed' }), event({ stage: 'later', reason: 'something_else' })];
+  assert.deepEqual(steps.map(isStep), steps.map(() => true));
+  assert.deepEqual(news.map(isStep), news.map(() => false));
+}
+
 /* Keys: each record's own id, so alike events are told apart and a read with newer records above keeps every key the read before gave. */
 {
   const keysOf = events => withKeys(events).map(one => one.key);
@@ -222,6 +234,8 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
 
 /* What a read again says it found: a figure for no more than was read. */
 assert.equal(arrivalsText(0, 12, false), 'Nothing new since the last read.');
+assert.equal(arrivalsText(0, 12, false, 2), 'Nothing new is listed since the last read; 2 steps on the way were recorded.', 'what is not listed is not told as marked in the list');
+assert.equal(arrivalsText(1, 12, false, 2), '1 new since the last read.');
 assert.equal(arrivalsText(1, 12, false), '1 new since the last read.');
 assert.equal(arrivalsText(3, 3, false), '3 new since the last read.', 'every record is new, and the plane returned all it holds');
 assert.equal(arrivalsText(MAX_EVENTS, MAX_EVENTS, true), `${MAX_EVENTS} or more new since the last read.`, 'every record is new and the plane holds more: more may have come');
@@ -333,6 +347,28 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.equal(olderStillApplies(asked, { ...asked }), true);
   assert.equal(olderStillApplies(asked, { ...asked, generation: 4 }), false, 'a newer read replaced the list');
   assert.equal(olderStillApplies(asked, { ...asked, path: '/v1/activity' }), false, 'the filter changed');
+}
+
+/* What the page's address narrows it to (NX-8, ADR-128): the same view again, and nothing that it could not have written itself. */
+{
+  const { listedOf, stepsText, viewAddress, viewNamed } = require('../apps/web/src/features/activity/activity-model.ts');
+  const PLAIN = { facets: NO_FACETS, scanId: null, everything: false };
+  assert.deepEqual(viewNamed(''), PLAIN);
+  assert.equal(viewAddress(PLAIN), '', 'the plain address is the plain view');
+  for (const view of [
+    { ...PLAIN, everything: true }, { ...PLAIN, scanId: SCAN }, { facets: { stage: 'scan', decision: 'deny', assetId: ASSET }, scanId: null, everything: false },
+    { facets: { ...NO_FACETS, decision: 'record' }, scanId: SCAN, everything: true }
+  ]) assert.deepEqual(viewNamed(viewAddress(view)), view, viewAddress(view));
+  for (const untrusted of [
+    '?decision=toString', '?decision=constructor', '?decision=Deny', '?stage=__proto__', '?stage=nothing-of-the-kind', '?repo=../../admin', `?repo=${ASSET}%2F..`, '?scan=%3Cscript%3E', '?show=everything'
+  ]) assert.deepEqual(viewNamed(untrusted), PLAIN, untrusted);
+  /* Steps on the way are left out and counted; of one scan, or where every record is asked for, none is. */
+  const events = [
+    event({ stage: 'scan', reason: 'attempt_started' }), event({ stage: 'scan', reason: 'published', change: { ...CHANGE } }), event({ stage: 'scan', decision: 'deny', reason: 'attempt_started' }), event()
+  ];
+  assert.deepEqual([listedOf(events, PLAIN).listed.length, listedOf(events, PLAIN).steps], [3, 1], 'what was refused is never a step');
+  for (const view of [{ ...PLAIN, everything: true }, { ...PLAIN, scanId: SCAN }]) assert.deepEqual(listedOf(events, view), { listed: events, steps: 0 });
+  assert.deepEqual([stepsText(1), stepsText(4)], ['1 step on the way is not listed: Every record has it.', '4 steps on the way are not listed: Every record has them.']);
 }
 
 console.log('activity model tests passed');

@@ -81,6 +81,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/code-security/v1/scans/:scanId', 'allow'],
   ['POST', '/api/code-security/v1/scans/:scanId/cancel', 'allow'],
   ['GET', '/api/code-security/v1/findings', 'allow'],
+  ['GET', '/api/code-security/v1/posture', 'allow'],
   ['GET', '/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'allow'],
   ['POST', '/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'allow'],
   ['GET', '/api/code-security/v1/assurance', 'allow'],

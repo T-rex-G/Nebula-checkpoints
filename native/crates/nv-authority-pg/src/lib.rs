@@ -53,6 +53,7 @@ pub mod findings;
 pub mod head;
 pub mod inventory;
 pub mod lookups;
+pub mod posture;
 pub mod relationships;
 pub mod role;
 pub mod scans;

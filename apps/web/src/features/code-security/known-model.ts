@@ -174,6 +174,18 @@ const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonl
 const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
 export const advisorySeverity = (one: KnownAdvisory): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
 
+/* Each advisory once, with every version of the repository that it names, in the order the service lists them: the gravest first. */
+export interface AdvisoryGroup { readonly advisoryId: string; readonly first: KnownAdvisory; readonly matches: readonly KnownAdvisory[] }
+export const byAdvisory = (found: readonly KnownAdvisory[]): readonly AdvisoryGroup[] =>
+  found.filter((one, at) => found.findIndex(other => other.advisoryId === one.advisoryId) === at)
+    .map(first => ({ advisoryId: first.advisoryId, first, matches: found.filter(one => one.advisoryId === first.advisoryId) }));
+/* By the severity each was given; one that was given none is not said to be harmless. */
+export const RATINGS = Object.freeze([...SEVERITIES, 'unrated'] as const);
+export type Rating = (typeof RATINGS)[number];
+export const ratingOf = ({ first }: AdvisoryGroup): Rating => first.severity ?? 'unrated';
+export const ratings = (groups: readonly AdvisoryGroup[]): readonly { readonly key: Rating; readonly label: string; readonly look: Look; readonly count: number }[] =>
+  RATINGS.map(key => ({ key, ...(key === 'unrated' ? UNRATED : SEVERITY_VIEW[key]), count: groups.filter(one => ratingOf(one) === key).length }));
+
 const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'resolved by a lockfile', pin: 'required exactly', range: 'where its declared range starts' });
 /* Which version, and how it is known: "4.17.20, resolved by a lockfile". Nobody here sees what is installed or deployed. */
 export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;

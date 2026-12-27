@@ -5,27 +5,28 @@
  * Uranus makes from manifests, lockfiles and pipelines. Every statement is the service's own (dependencies-model.ts):
  * nothing reads as clean unless every package was checked with a complete answer.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import type { ActivityEvent } from '../activity/activity-model.ts';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  SOURCES, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, consentBody, consentPath, coverageLines, dependenciesPath, isCycloneDx, isGranted,
-  kindLabel, lookupsLine, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
+  SOURCES, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, isCycloneDx, isGranted, isNamed,
+  judgedOf, kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
 } from './dependencies-model.ts';
-import type { Check, CheckKind, Component, Consent, Dependencies, Source } from './dependencies-model.ts';
+import type { Check, CheckKind, Consent, Dependencies, NamedComponent, Naming, Source } from './dependencies-model.ts';
 import { FindingsPage, download } from './FindingsPage.tsx';
 import type { FindingsScope } from './FindingsPage.tsx';
 import { KnownAdvisories } from './KnownAdvisories.tsx';
-import { isAwaited } from './known-model.ts';
+import { advisorySeverity, isAwaited } from './known-model.ts';
 import { shortCommit } from './scan-model.ts';
+import { ShareBar } from './ShareBar.tsx';
 import { findingsPath, readStanding } from './standing-model.ts';
 import { useAskAgain } from './use-ask-again.ts';
 
@@ -97,10 +98,15 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
   );
 }
 
-function AdvisoryCell({ component, consent }: { readonly component: Component; readonly consent: Consent | null }): ReactElement {
+/* What the deployment's own feed says of a version, then what a third party said where one was asked: two sources, each under its own name. */
+function AdvisoryCell({ component, consent }: { readonly component: NamedComponent; readonly consent: Consent | null }): ReactElement {
   return (
     <span className="ws-cell-stack">
-      <StatusChip look={advisoryLook(component)}>{checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
+      {component.named.map(one => {
+        const { label, look } = advisorySeverity(one);
+        return <StatusChip key={one.judgementId} look={look}>{label}, {one.uncertain ? 'may be affected' : 'affected'}: {one.advisoryId}</StatusChip>;
+      })}
+      <StatusChip look={advisoryLook(component)}>OSV: {checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
       {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
     </span>
   );
@@ -132,11 +138,96 @@ function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d:
   );
 }
 
+/* As many packages as are drawn at once; more are asked for. */
+const PACKAGES_SHOWN = 50;
+const LONGEST_SEARCH = 100;
+const EVERY = 'every';
+
+/* The packages kept: found by a word, by ecosystem or by whether an advisory names them, and so many at a time. `sought` is the word they are first found by. */
+function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: string }): ReactElement {
+  const { consent, fullName } = d;
+  const [text, setText] = useState(sought);
+  const [ecosystem, setEcosystem] = useState(EVERY);
+  const [naming, setNaming] = useState<Naming | null>(null);
+  const [most, setMost] = useState(PACKAGES_SHOWN);
+  const [textId, ecosystemId] = [useId(), useId()];
+  const counted = useRef<HTMLParagraphElement>(null);
+  const all = useMemo(() => namedComponents(d), [d]);
+  const ecosystems = useMemo(() => [...new Set(all.map(one => one.ecosystem))].sort((a, b) => a.localeCompare(b)), [all]);
+  /* One that a new scan has no package of narrows nothing: the control that would undo it goes with it. */
+  const only = ecosystems.includes(ecosystem) ? ecosystem : EVERY;
+  const found = useMemo(() => matching(all, text).filter(one => only === EVERY || one.ecosystem === only), [all, text, only]);
+  const judged = judgedOf(d);
+  const chosen = naming ? found.filter(one => namingOf(one, judged !== null) === naming) : found;
+  const shown = chosen.slice(0, most);
+  const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
+  return (
+    <>
+      <div className="ws-toolbar">
+        <div className="ws-field">
+          <label className="ws-field-label" htmlFor={textId}>Find a package</label>
+          <input id={textId} type="search" className="ws-input" value={text} maxLength={LONGEST_SEARCH} onChange={event => { setText(event.currentTarget.value); setMost(PACKAGES_SHOWN); }} />
+        </div>
+        {ecosystems.length > 1 ? (
+          <div className="ws-field">
+            <label className="ws-field-label" htmlFor={ecosystemId}>Ecosystem</label>
+            <select id={ecosystemId} className="ws-select" value={only} onChange={event => { setEcosystem(event.target.value); setMost(PACKAGES_SHOWN); }}>
+              <option value={EVERY}>Any</option>
+              {ecosystems.map(one => <option key={one} value={one}>{one}</option>)}
+            </select>
+          </div>
+        ) : null}
+      </div>
+      <ShareBar name="Packages by whether an advisory names them" shares={namings(found, judged)} chosen={naming} onChoose={key => { setNaming(key); setMost(PACKAGES_SHOWN); }} />
+      <p className="ws-text ws-muted" role="status" ref={counted} tabIndex={-1}>
+        {shown.length < chosen.length ? `The first ${shown.length} of ${chosen.length} are listed.` : `${chosen.length} of ${all.length} ${all.length === 1 ? 'package is' : 'packages are'} listed.`}
+      </p>
+      {shown.length ? (
+        <>
+          <table className="ws-table ws-table-packages ws-only-wide">
+            <caption className="ws-sr">Packages in {fullName}, with their advisory, licence and registry checks</caption>
+            <thead>
+              <tr>
+                <th scope="col">Package and version</th><th scope="col">Dependency</th><th scope="col">Advisories</th><th scope="col">Licence</th><th scope="col">Registry</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map(one => (
+                <tr key={one.ordinal}>
+                  <th scope="row"><span className="ws-mono">{one.name} {one.version}</span><span className="ws-row-meta ws-under">{one.ecosystem}, in <span className="ws-mono">{one.path}</span></span></th>
+                  <td>{kindLabel(one)}</td><td><AdvisoryCell component={one} consent={consent} /></td><td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <ul className="ws-cards ws-only-narrow" aria-label={`Packages in ${fullName}`}>
+            {shown.map(one => (
+              <li key={one.ordinal} className="ws-mini">
+                <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
+                <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span></p>
+                <p className="ws-row-meta">Advisories: <AdvisoryCell component={one} consent={consent} /></p>
+                <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
+                <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {shown.length < chosen.length ? (
+        <LeavesFocus to={() => counted.current?.focus()}>
+          <div className="ws-actions">
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setMost(now => now + PACKAGES_SHOWN)}>Show {Math.min(PACKAGES_SHOWN, chosen.length - shown.length)} more</button>
+          </div>
+        </LeavesFocus>
+      ) : null}
+    </>
+  );
+}
+
 /* The inventory of the latest succeeded scan: where it is from, how far it was checked, and each package. */
-function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies }): ReactElement {
+function Inventory({ send, d, isOpen, sought }: { readonly send: Send; readonly d: Dependencies; readonly isOpen: boolean; readonly sought: string }): ReactElement {
   const { scan, components, consent } = d;
   const lookups = lookupsLine(d.lookups);
-  const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
   return (
     <>
       <h4 className="ws-subtitle">Packages</h4>
@@ -160,37 +251,10 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
         </>
       ) : null}
       {components.length ? (
-        <>
-          <table className="ws-table ws-only-wide">
-            <caption className="ws-sr">Packages in {d.fullName}, with their advisory, licence and registry checks</caption>
-            <thead>
-              <tr>
-                <th scope="col">Package</th><th scope="col">Version</th><th scope="col">Ecosystem</th><th scope="col">Dependency</th>
-                <th scope="col">Found in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th><th scope="col">Registry</th>
-              </tr>
-            </thead>
-            <tbody>
-              {components.map(one => (
-                <tr key={one.ordinal}>
-                  <th scope="row" className="ws-mono">{one.name}</th><td className="ws-mono">{one.version}</td><td>{one.ecosystem}</td><td>{kindLabel(one)}</td>
-                  <td className="ws-mono">{one.path}</td><td><AdvisoryCell component={one} consent={consent} /></td>
-                  <td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <ul className="ws-cards ws-only-narrow" aria-label={`Packages in ${d.fullName}`}>
-            {components.map(one => (
-              <li key={one.ordinal} className="ws-mini">
-                <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
-                <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span></p>
-                <p className="ws-row-meta">Advisories (OSV): <AdvisoryCell component={one} consent={consent} /></p>
-                <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
-                <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>
-              </li>
-            ))}
-          </ul>
-        </>
+        <details className="ws-ids" open={isOpen}>
+          <summary>Each package: {components.length}</summary>
+          <div className="ws-opened"><Packages d={d} sought={sought} /></div>
+        </details>
       ) : null}
     </>
   );
@@ -201,7 +265,11 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
  * something of it was recorded; what is shown stays until the next answer, and a read again that fails is said above
  * it, with a way to ask again.
  */
-function RepositoryDependencies({ send, row, told }: { readonly send: Send; readonly row: RepositoryRow; readonly told: number }): ReactElement {
+function RepositoryDependencies({ send, row, told, isOpen, sought }: {
+  readonly send: Send; readonly row: RepositoryRow; readonly told: number;
+  /* Whether its packages are laid open from the start, where it is the one that was asked for or the only one, and the word they are found by. */
+  readonly isOpen: boolean; readonly sought: string;
+}): ReactElement {
   const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
   const [stale, setStale] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -230,9 +298,12 @@ function RepositoryDependencies({ send, row, told }: { readonly send: Send; read
       {state.kind === 'ready' ? (
         <>
           {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}
-          <ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} />
           <KnownAdvisories known={state.value.known} fullName={row.fullName} />
-          <Inventory send={send} d={state.value} />
+          <Inventory send={send} d={state.value} isOpen={isOpen} sought={sought} />
+          <details className="ws-ids">
+            <summary>Third parties that may be asked about its packages: {consentWord(state.value.consent)}</summary>
+            <div className="ws-opened"><ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} /></div>
+          </details>
         </>
       ) : null}
     </section>
@@ -244,8 +315,17 @@ const changesPackages = (event: ActivityEvent): boolean => event.stage === 'advi
 
 function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
-  /* The one the address named when the page opened comes first, so it is among those shown whatever its place; the findings below change the address. */
-  const [named] = useState(() => new URLSearchParams(window.location.search).get('repo'));
+  /*
+   * The repository the address named when the page opened comes first, so it is among those shown whatever its place, and
+   * a package named with it is looked for there. Both are read then and not later: the findings below change the address.
+   */
+  const [{ named, sought }] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return { named: params.get('repo'), sought: params.get('package')?.slice(0, LONGEST_SEARCH) ?? '' };
+  });
+  /* Where there are more repositories than are shown, the one that the reader asked for since. */
+  const [asked, ask] = useState<string | null>(null);
+  const askId = useId();
   const [rows, setRows] = useState<Loaded<readonly RepositoryRow[]>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   /* How often each repository was told of; under '' how often all are to be read again. */
@@ -267,13 +347,26 @@ function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly
   if (rows.kind === 'loading') return <Reading what="Reading the workspace's repositories…" />;
   if (rows.kind === 'failed') return <Failed said={rows.said} retry={() => setAttempt(n => n + 1)} />;
   if (!rows.value.length) return <p className="ws-text ws-muted">No repository is selected, so no package has been listed or checked.</p>;
-  const shown = [...rows.value.filter(row => row.assetId === named), ...rows.value.filter(row => row.assetId !== named)].slice(0, DEPENDENCY_REPOSITORIES);
+  const first = asked ?? named;
+  const shown = packagesFirst(rows.value, first).slice(0, DEPENDENCY_REPOSITORIES);
   return (
     <>
       {rows.value.length > shown.length ? (
-        <Callout tone="info"><p className="ws-text">Showing the first {shown.length} of {rows.value.length} repositories; the others are not shown here.</p></Callout>
+        <Callout tone="info">
+          <p className="ws-text">Showing {shown.length} of {rows.value.length} repositories: first those that an advisory names, then those with the most findings open.</p>
+          <div className="ws-field">
+            <label className="ws-field-label" htmlFor={askId}>Show one of the others first</label>
+            <select id={askId} className="ws-select" value={asked ?? ''} onChange={event => ask(event.target.value || null)}>
+              <option value="">None</option>
+              {[...rows.value].sort((a, b) => a.fullName.localeCompare(b.fullName)).map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
+            </select>
+          </div>
+        </Callout>
       ) : null}
-      {shown.map(row => <RepositoryDependencies key={row.assetId} send={send} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} />)}
+      {shown.map(row => (
+        <RepositoryDependencies key={row.assetId} send={send} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} isOpen={shown.length === 1 || row.assetId === first}
+          sought={row.assetId === named ? sought : ''} />
+      ))}
     </>
   );
 }

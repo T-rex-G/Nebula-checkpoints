@@ -352,8 +352,16 @@ async function main() {
     };
     assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
 
+    /*
+     * What was asked in the last minute, by the open pages and by this run alike: an account has 300 a minute for all of
+     * them (rate-admission.ts). A page that is refused keeps what it has and waits for its reader, so once half of that
+     * is used the run looks less often itself, and the pages keep their room.
+     */
+    const requests = [];
+    const lately = () => { while (requests[0] < Date.now() - 60000) requests.shift(); return requests.length; };
     /* The server, as the page and GitHub reach it. */
     const ask = async (route, { cookie, method = 'GET', body, headers = {} } = {}) => {
+      requests.push(Date.now());
       const sent = { 'x-nv': '1', ...headers };
       if (cookie) sent.cookie = cookie;
       if (body !== undefined && !sent['content-type']) sent['content-type'] = 'application/json';
@@ -391,6 +399,7 @@ async function main() {
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
     const open = async who => {
       const context = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' });
+      context.on('request', request => { if (request.url().startsWith(`${ORIGIN}/api/`)) requests.push(Date.now()); });
       /* Nothing leaves this machine: the identity provider's scripts and anything else not on loopback are refused. */
       await context.route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => route.abort());
       await context.addCookies([{ name: 'nv_account', value: who.value, domain: 'localhost', path: '/', httpOnly: true, secure: false, sameSite: 'Strict' }]);
@@ -793,8 +802,7 @@ async function main() {
         const found = await look();
         if (found) return found;
         if (Date.now() >= deadline) throw new Error(`${what} never came: ${JSON.stringify([await watchNow(), await scansNow()])}`);
-        /* Twice a second: the pages count against the same 300 a minute. */
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise(resolve => setTimeout(resolve, lately() > 150 ? 2000 : 500));
       }
     };
     /* The run's own database, as its own superuser. */

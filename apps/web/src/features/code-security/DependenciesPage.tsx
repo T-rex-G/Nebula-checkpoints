@@ -18,7 +18,7 @@ import type { RepositoryRow } from '../overview/workspace-overview.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
   SOURCES, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, isCycloneDx, isGranted, isNamed,
-  kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
+  judgedOf, kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
 } from './dependencies-model.ts';
 import type { Check, CheckKind, Consent, Dependencies, NamedComponent, Naming, Source } from './dependencies-model.ts';
 import { FindingsPage, download } from './FindingsPage.tsx';
@@ -102,9 +102,10 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
 function AdvisoryCell({ component, consent }: { readonly component: NamedComponent; readonly consent: Consent | null }): ReactElement {
   return (
     <span className="ws-cell-stack">
-      {component.named.map(one => (
-        <StatusChip key={one.judgementId} look={advisorySeverity(one).look}>{one.uncertain ? 'May be affected' : 'Affected'}: {one.advisoryId}</StatusChip>
-      ))}
+      {component.named.map(one => {
+        const { label, look } = advisorySeverity(one);
+        return <StatusChip key={one.judgementId} look={look}>{label}, {one.uncertain ? 'may be affected' : 'affected'}: {one.advisoryId}</StatusChip>;
+      })}
       <StatusChip look={advisoryLook(component)}>OSV: {checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
       {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
     </span>
@@ -156,7 +157,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
   /* One that a new scan has no package of narrows nothing: the control that would undo it goes with it. */
   const only = ecosystems.includes(ecosystem) ? ecosystem : EVERY;
   const found = useMemo(() => matching(all, text).filter(one => only === EVERY || one.ecosystem === only), [all, text, only]);
-  const judged = d.known?.judged ?? null;
+  const judged = judgedOf(d);
   const chosen = naming ? found.filter(one => namingOf(one, judged !== null) === naming) : found;
   const shown = chosen.slice(0, most);
   const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
@@ -352,7 +353,7 @@ function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly
     <>
       {rows.value.length > shown.length ? (
         <Callout tone="info">
-          <p className="ws-text">Showing {shown.length} of {rows.value.length} repositories: first those that an advisory names, then those with the gravest findings open.</p>
+          <p className="ws-text">Showing {shown.length} of {rows.value.length} repositories: first those that an advisory names, then those with the most findings open.</p>
           <div className="ws-field">
             <label className="ws-field-label" htmlFor={askId}>Show one of the others first</label>
             <select id={askId} className="ws-select" value={asked ?? ''} onChange={event => ask(event.target.value || null)}>

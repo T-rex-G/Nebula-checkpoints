@@ -25,7 +25,7 @@ const SCANNED = Object.freeze({ evidence: { scanId: 's1', record: null }, restsO
 const reason = (why, more = {}) => ({ why, ...more });
 const NAMED =Object.freeze({ id: 'GHSA-node', aliases: ['CVE-2026-1'], severity: 'high', summary: 'Synthetic.', withdrawn: false });
 const repository = (claims, more = {}) => ({
-  assetId: ASSET, fullName: 'octo/payments', access: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', recorded: true, claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
+  assetId: ASSET, fullName: 'octo/payments', access: true, counted: true, asked: true, reviewedAt: '2026-12-21T11:00:05Z', recorded: true, claims, parts: [part('installed', '26.15.0'), part('deployed', null)],
   uncompared: false, truncated: false, partsTruncated: false, ...more
 });
 const answer = (claims, more = {}) => ({ feed: null, truncated: false, advisories: [NAMED], assets: [repository(claims)], ...more });
@@ -46,7 +46,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   ];
   for (const more of wrong) assert.equal(model.readAssurance(answer([claim(), claim(more)])), null, JSON.stringify(more));
   for (const more of [{ truncated: 'no' }, { feed: 'none' }, { advisories: [{ id: 'x' }] }, { assets: null }]) assert.equal(model.readAssurance(answer([], more)), null, JSON.stringify(more));
-  for (const more of [{ asked: undefined }, { asked: 1 }, { truncated: null }, { partsTruncated: undefined }, { uncompared: undefined }, { recorded: undefined }, { access: 'yes' }]) assert.equal(model.readAssurance(answer([], { assets: [repository([], more)] })), null, JSON.stringify(more));
+  for (const more of [{ asked: undefined }, { asked: 1 }, { truncated: null }, { partsTruncated: undefined }, { uncompared: undefined }, { recorded: undefined }, { counted: undefined }, { access: 'yes' }]) assert.equal(model.readAssurance(answer([], { assets: [repository([], more)] })), null, JSON.stringify(more));
   /* A result that is said to stand while the service says it has not asked is no answer. */
   assert.equal(model.readAssurance(answer([], { assets: [repository([claim()], { asked: false })] })), null);
   assert(model.readAssurance(answer([], { assets: [repository([claim({ state: null, since: null })], { asked: false })] })));
@@ -249,7 +249,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
 
 /* All of a workspace's results at once (NX-8, ADR-128): each counted once, a record's word apart from this service's, and what asks for something first. */
 {
-  const { STANDINGS, byUrgency, standingNamed, standingOf, standingText, standings } = model;
+  const { STANDINGS, byUrgency, countedText, standingNamed, standingOf, standingText, standings } = model;
   const [stale, waiting, failed, unasked, unsure, stated, held, replaced] = read(
     claim({ claimId: 'a', state: 'stale', because: [AFFECTED] }), claim({ claimId: 'b', state: 'requalifying', because: [AFFECTED] }), claim({ claimId: 'c', outcome: 'fail' }),
     claim({ claimId: 'd', state: null, since: null }), claim({ claimId: 'e', state: 'unknown', because: [reason('source_missing')] }), claim({ claimId: 'f' }),
@@ -263,7 +263,16 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(new Set(Object.values(looks)).size, STANDINGS.length, 'no two look alike');
   assert.deepEqual([looks.holds, looks.stated], ['good check', 'neutral dot'], 'what a record says never wears the mark of what was checked here');
   assert.deepEqual(standings(all).filter(({ isUnsure }) => isUnsure).map(({ key }) => key), ['unknown']);
-  assert.equal(standingText(all), '2 of 7 earlier results still stand, 1 of them by a record\'s word alone.');
+  assert.equal(standingText(all), '2 of 7 earlier results still stand, 1 of them by a record\'s word alone; 1 is being asked about.');
+  /* What is being asked about is not said to stand, and not that it does not. */
+  assert.equal(standingText([{ claims: [unasked] }]), 'The only earlier result is being asked about, and until that is done none is said to stand.');
+  assert.match(standingText([{ claims: [unasked, { ...unasked, claimId: 'i' }, replaced] }]), /^All 2 earlier results are being asked about, /);
+  /* What was checked of a repository that was given up is in no figure, and that it is there is said. */
+  const [kept, left] = [{ claims: [held, stale], counted: true }, { claims: [held], counted: false }];
+  assert.equal(countedText([kept]), standingText([kept]));
+  assert.equal(countedText([kept, left]), '1 of 2 earlier results still stands. 1 repository is no longer selected or listed: what was checked of it is kept below, and not counted.');
+  assert.equal(countedText([left, left]), '2 repositories are no longer selected or listed: what was checked of them is kept below, and not counted.');
+  assert.equal(countedText([]), standingText([]));
   assert.equal(standingText([{ claims: [stated] }]), 'The only earlier result still stands, by a record\'s word alone.');
   assert.equal(standingText([{ claims: [held, stale] }]), '1 of 2 earlier results still stands.');
   assert.equal(standingText([{ claims: [failed, stale] }]), 'None of 2 earlier results still stands.');

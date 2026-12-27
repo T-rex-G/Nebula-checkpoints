@@ -188,6 +188,8 @@ pub struct Assured {
     pub full_name: String,
     /// Whether the workspace may still read it.
     pub access: bool,
+    /// Whether it is selected and still listed, as every figure counts it.
+    pub counted: bool,
     /// Whether its claims were asked about with everything as it is now. Where
     /// they were not, none is said to stand: its state is none until it is
     /// asked about again.

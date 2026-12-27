@@ -190,7 +190,7 @@ test('the overview says where security stands, what to look at first and what ch
   /* How grave and how sure are told apart, and time apart from both. */
   await expect(posture.getByRole('list', { name: 'Open findings' }).getByRole('listitem')).toHaveText([/^Critical1.*1 confirmed$/, /^Serious3.*1 confirmed$/, /^Warning1.*0 confirmed$/, /^Past due1.*1 with no day known$/]);
   await expect(posture).toContainText('2 confirmed');
-  await expect(posture).toContainText('3 to be confirmed');
+  await expect(posture).toContainText('3 need validation');
   /* Coverage counted once per repository. */
   await expect(posture).toContainText('1 read in full');
   await expect(posture).toContainText('2 last scan did not finish');
@@ -200,7 +200,7 @@ test('the overview says where security stands, what to look at first and what ch
   await expect(first.first()).toContainText('Critical, confirmed. First found');
   await expect(first.nth(1)).toContainText('The last scan of 2 repositories did not finish');
   const changed = page.getByRole('region', { name: 'What changed in 30 days' });
-  await expect(changed).toContainText('13 of 15 results were compared with the one before; 1 was a first result');
+  await expect(changed).toContainText('12 of 15 results were compared with the one before; 1 was a first result');
   await expect(changed).toContainText('Not the same as repaired');
   await expect(page.getByRole('region', { name: 'Known advisories' })).toContainText('A feed says nothing of what it does not hold.');
   await expect(page.getByRole('region', { name: 'Earlier results' })).toContainText('of 4; 2 by a record alone');
@@ -209,6 +209,12 @@ test('the overview says where security stands, what to look at first and what ch
   await expect(repositories).toContainText('Counted from an earlier scan: a newer scan did not finish with a result');
   await expect(repositories).toContainText('Last scan failed');
   await expect(repositories).toContainText('Scanning');
+  /* The counts are of an earlier result, and of a part: when it was, how much it read, and where what it did not reach is told. */
+  const partly = repositories.locator('tr, .ws-mini').filter({ hasText: 'octo-owner/website' }).filter({ visible: true });
+  await expect(partly).toContainText('Result of');
+  await expect(partly).toContainText('1,200 of 1,904 eligible files read. What it did not reach is not counted.');
+  await expect(partly.getByRole('link', { name: 'What the counted result did not reach in octo-owner/website: see its findings' })).toHaveAttribute('href', /\/workspace\/findings\?repo=/);
+  await expect(repositories.getByText('eligible files read').filter({ visible: true }), 'and one that read everything says nothing of it').toHaveCount(1);
   const steps = page.getByRole('region', { name: 'Next steps' });
   await expect(steps).toContainText('3 of 5 done');
   await expect(steps.locator('[aria-current="step"]')).toContainText('Review findings');
@@ -249,7 +255,7 @@ test('the overview\'s figures open the records they count, over the days and of 
   await repository.selectOption({ label: payments.fullName });
   await expect(page).toHaveURL(new RegExp(`/workspace\\?days=90&repo=${payments.assetId}$`));
   await expect(posture).toContainText('4 open findings in 1 repository with a result');
-  await expect(page.getByRole('region', { name: 'What changed in 90 days' })).toContainText('14 of 15 results were compared');
+  await expect(page.getByRole('region', { name: 'What changed in 90 days' })).toContainText('13 of 15 results were compared');
   /* What is the whole workspace's is not shown as one repository's. */
   await expect(page.getByRole('region', { name: 'Next steps' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Domains & sites' })).toHaveCount(0);
@@ -312,13 +318,16 @@ test('the overview never shows one view\'s figures as another\'s, and says when 
   await expect(posture).toContainText('5 open findings');
 });
 
+/* An answer about the first page after which nothing is to come that nobody tells of, so that the page asks for nothing by itself: the packages of each repository are compared with the feed as it is now. */
+const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, ...one.known, current: true, all: true } })) });
+
 test('the overview moves when a scan is published or an advisory changes, and says of which moment it is', async ({ page }) => {
   await followable(page);
   await openPopulated(page, '/workspace');
   await leave(page);
   const [payments] = fixtures.REPOSITORIES;
   const cursor = '1766226000123450_00000000-0000-0000-0000-000000000000';
-  let told = body => body;
+  let told = atRest;
   let reads = 0;
   await page.route(url => url.pathname === '/api/assets/v1/activity', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fixtures.ACTIVITY, liveCursor: cursor }) }));
   await page.route(url => url.pathname === '/api/code-security/v1/posture', route => {
@@ -333,7 +342,7 @@ test('the overview moves when a scan is published or an advisory changes, and sa
   await tell(page, 'open');
   /* The scan's steps come in a burst: one read is of them all, and the critical finding is no longer found. */
   const critical = one => one.severity === 'critical';
-  told = body => ({ ...body, asOf: '2026-12-20T10:21:00Z', open: body.open.filter(one => !critical(one)), first: body.first.filter(one => !critical(one)) });
+  told = body => ({ ...atRest(body), asOf: '2026-12-20T10:21:00Z', open: body.open.filter(one => !critical(one)), first: body.first.filter(one => !critical(one)) });
   const event = n => ({ at: '2026-12-20T10:20:58Z', stage: 'scan', decision: 'record', reason: n ? 'published' : 'tree_listed', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
     scanId: '9c1b2c3d-0000-4000-8000-000000000012', eventId: `e0a1b2c3-0000-4000-8000-0000000000b${n}`, scanStage: null, findingId: null });
   await tell(page, 'activity', { data: { events: [event(0)] } });
@@ -393,14 +402,15 @@ test('what the overview could not read again is said, and the focus goes on when
   await openPopulated(page, '/workspace');
   let failing = false;
   const refused = { status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' }) };
-  for (const path of ['/api/assets/v1/activity', '/api/code-security/v1/posture']) await page.route(url => url.pathname === path, route => (failing === path ? route.fulfill(refused) : route.fallback()));
+  const others = ['/api/assets/v1/activity', '/api/assets/v1/overview'];
+  for (const path of others) await page.route(url => url.pathname === path, route => (failing ? route.fulfill(refused) : route.fallback()));
   const alert = page.getByRole('alert');
   const again = page.getByRole('button', { name: 'Read again: the figures' });
   await expect(page.getByRole('region', { name: 'Recent changes' })).toBeVisible();
-  /* The figures are of now and the latest records are not: that is said, and they stay. */
-  failing = '/api/assets/v1/activity';
+  /* The figures are of now, and two of the other parts are not: each is said by its name, and what is shown of them stays. */
+  failing = true;
   await again.click();
-  await expect(alert).toContainText('What is shown of it is from the read before.');
+  await expect(alert).toHaveText(new RegExp(['Connected assets', 'Recent changes'].map(name => `${name}: Connected assets are unavailable right now\\. What is shown of it is from the read before\\.`).join(' ')));
   await expect(page.getByRole('region', { name: 'Recent changes' }).getByRole('listitem').first()).toBeVisible();
   failing = false;
   await alert.getByRole('button', { name: 'Try again' }).focus();
@@ -416,6 +426,57 @@ test('what the overview could not read again is said, and the focus goes on when
   await expect.poll(() => reads, { timeout: 12_000 }).toBe(2);
   await page.waitForTimeout(9000);
   expect(reads).toBe(2);
+});
+
+test('what is about to be known is asked for again, and what had the focus and is gone leaves it at its card', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  await leave(page);
+  const [payments, website] = fixtures.REPOSITORIES;
+  /* One repository's results wait to be asked about, and what came of another's is not written down yet. */
+  let told = body => ({ ...atRest(body), assurance: body.assurance.map(one => (one.assetId === payments.assetId ? { ...one, asked: false, holds: 0, stated: 0, unasked: 3, unknown: 0 }
+    : { ...one, asked: false, reviewedAt: null, holds: 0, stated: 0, failed: 0, again: 0, unasked: 0, unknown: 0 })) });
+  let reads = 0;
+  await page.route(url => url.pathname === '/api/code-security/v1/posture', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(told(structuredClone(fixtures.answer(route.request().url()).body))) });
+    reads += 1;
+  });
+  const region = name => page.getByRole('region', { name });
+  const row = name => region('Open findings by repository').locator('tr, .ws-mini').filter({ hasText: name }).filter({ visible: true });
+  await page.clock.install();
+  await page.goto('/workspace');
+  await expect(row(payments.fullName)).toContainText(/3 being asked about/i);
+  await expect(row(website.fullName)).toContainText(/being written down/i);
+  await expect(region('Earlier results')).toContainText('what was checked of 1 repository was not asked about yet');
+  expect(reads).toBe(1);
+  /* Nothing is recorded where asking changed nothing: the page asks by itself, and no more once there is nothing to come. */
+  told = atRest;
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(2);
+  await expect(row(payments.fullName)).toContainText(/2 of 3 stand, 2 as stated/i);
+  await page.clock.runFor(60_000);
+  await settled(page);
+  expect(reads, 'and no more').toBe(2);
+  /* A count that is none by the next answer leads nowhere any more: whoever was at it is at the heading of its card, and not at the top of the page. */
+  const again = page.getByRole('button', { name: 'Read again: the figures' });
+  const posture = region('Security posture');
+  await posture.getByRole('link', { name: '1 open, critical: see them' }).focus();
+  told = body => ({ ...atRest(body), open: body.open.filter(one => one.severity !== 'critical'), first: body.first.filter(one => one.severity !== 'critical') });
+  await again.evaluate(button => button.click());
+  await expect(posture.getByRole('listitem').first()).toHaveText(/^Critical0/);
+  await expect(posture.getByRole('heading', { name: 'Security posture' })).toBeFocused();
+  /* So is whoever was at a line of what to look at that was dealt with. */
+  const look = region('Look at first');
+  await look.getByRole('link').last().focus();
+  told = body => ({ ...atRest(body), first: [] });
+  await again.evaluate(button => button.click());
+  await expect(look.getByRole('listitem')).toHaveCount(2);
+  await expect(look.getByRole('heading', { name: 'Look at first' })).toBeFocused();
+  /* And where no card with figures is left, at the button that reads again. */
+  await region('Known advisories').getByRole('link').first().focus();
+  told = body => ({ ...atRest(body), assets: body.assets.map(one => ({ ...one, selected: false })), open: [], first: [], assurance: [] });
+  await again.evaluate(button => button.click());
+  await expect(region('Known advisories')).toHaveCount(0);
+  await expect(again).toBeFocused();
 });
 
 test('a list that was cut is read whole for the repository it is narrowed to, and says so where it is not', async ({ page }) => {
@@ -437,6 +498,11 @@ test('a list that was cut is read whole for the repository it is narrowed to, an
   await expect(page.locator('.ws-finding-row')).toHaveCount(1);
   await expect(page.locator('.ws-finding-row')).toContainText(website.fullName);
   expect(asked.filter(Boolean)).toEqual([website.assetId]);
+  /* So does the finding that the first page names: it opens once it is there, and its heading has the focus. */
+  await page.goto('/workspace');
+  await page.getByRole('region', { name: 'Look at first' }).getByRole('link', { name: 'Private key committed to the repository' }).click();
+  await expect(page.locator('#wsFindingTitle')).toHaveText('Private key committed to the repository');
+  await expect(page.locator('#wsFindingTitle')).toBeFocused();
   /* Of the others it still knows what it was told, and does not say that there is no more. */
   await page.goto('/workspace/findings?severity=warning&q=nothing-is-called-this');
   await expect(page.getByRole('main')).toContainText(/None of the first \d+ findings that the service returned matches these filters\. There are more/);
@@ -493,7 +559,7 @@ test('the overview fits every width with all of it open, and is read and worked 
   await changed.getByText('These days as a table').focus();
   await page.keyboard.press('Enter');
   await expect(changed.getByRole('row')).toHaveCount(12);
-  await expect(changed.getByRole('row').filter({ hasText: 'Not known' })).toHaveCount(1);
+  await expect(changed.getByRole('row').filter({ hasText: 'Not known' }), 'a day with a first result alone, and one of which no result could be compared').toHaveCount(2);
   await page.getByRole('button', { name: '7 days' }).focus();
   await page.keyboard.press('Space');
   await expect(page.getByRole('region', { name: 'What changed in 7 days' })).toBeVisible();
@@ -1177,7 +1243,7 @@ test('a package is found among many by a word, by its ecosystem or by an advisor
   await expect(page.getByRole('region', { name: website.fullName }).getByRole('searchbox')).toBeHidden();
   /* What an advisory names comes first, whoever said it, and of the rest it is said that none known here names them. */
   await expect(rows.first()).toContainText('lodash');
-  await expect(rows.first()).toContainText('Affected: GHSA-35jh-r3h4-6jhm');
+  await expect(rows.first(), 'how grave it is stands in words, and not in a colour alone').toContainText('High, affected: GHSA-35jh-r3h4-6jhm');
   await expect(packages.getByRole('status')).toHaveText('The first 50 of 123 are listed.');
   const more = packages.getByRole('button', { name: 'Show 50 more' });
   await more.click();
@@ -1227,16 +1293,26 @@ test('a scan leads from each finding to where it is decided, and only where the 
 
 test('results are narrowed by whether they stand, in the address, and a record\'s word is counted apart', async ({ page }) => {
   await openPopulated(page, '/workspace');
-  const [payments, website] = fixtures.REPOSITORIES;
+  const [payments, website, , , docs] = fixtures.REPOSITORIES;
   await page.goto('/workspace/security/code/assurance');
   const summary = page.getByRole('region', { name: 'What can be relied on now' });
-  await expect(summary).toContainText('2 of 4 earlier results still stand, by a record\'s word alone.');
+  /* As many as the first page counts: what was checked of a repository that was given up is told after the others, and is in no figure. */
+  await expect(summary).toContainText('2 of 4 earlier results still stand, by a record\'s word alone. 1 repository is no longer selected or listed: what was checked of it is kept below, and not counted.');
+  const given = page.getByRole('region', { name: docs.fullName });
+  await expect(given).toContainText('It is no longer selected, or its installation no longer lists it. What was checked of it is kept, and is in no figure.');
+  await expect(page.locator('main section.ws-card').last()).toHaveAccessibleName(docs.fullName);
   const kinds = summary.getByRole('group', { name: 'Results by whether they stand' });
   await expect(kinds.getByRole('button')).toHaveText(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 2', 'Hold 0']);
   await kinds.getByRole('button', { name: /^Hold as stated/ }).click();
   await expect(page).toHaveURL(/\/assurance\?state=stated$/);
   await expect(page.getByRole('region', { name: payments.fullName }).locator('.ws-claims > li')).toHaveCount(2);
   await expect(page.getByRole('region', { name: website.fullName })).toHaveCount(0);
+  await expect(given, 'the bar counts none of its results, so narrowing by it shows none').toHaveCount(0);
+  await page.goto(`/workspace/security/code/assurance?repo=${docs.assetId}&state=stated`);
+  await expect(summary.locator('.ws-summary')).toHaveText('1 repository is no longer selected or listed: what was checked of it is kept below, and not counted.');
+  await expect(kinds).toHaveCount(0);
+  await expect(given.locator('.ws-claims > li')).toHaveCount(1);
+  await page.goto('/workspace/security/code/assurance?state=stated');
   await page.reload();
   await expect(kinds.getByRole('button', { name: /^Hold as stated/ })).toHaveAttribute('aria-pressed', 'true');
   await summary.getByRole('combobox', { name: 'Repository' }).selectOption({ label: website.fullName });

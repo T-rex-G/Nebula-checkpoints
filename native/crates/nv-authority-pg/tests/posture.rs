@@ -15,7 +15,8 @@ use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::Record;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::posture::{
-    AdvisoryCount, Followed, MAX_COMPARED, MAX_FIRST, MAX_SOUGHT, Posture, Scans, WINDOWS,
+    AdvisoryCount, Followed, MAX_COMPARED, MAX_FIRST, MAX_MOVED, MAX_SOUGHT, Posture, Scans,
+    WINDOWS,
 };
 use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
@@ -82,6 +83,13 @@ fn day_number(text: &str) -> Result<i64, Failure> {
 }
 
 impl World {
+    /// So many hours ago, by the database's clock.
+    async fn ago(&mut self, hours: i32) -> Result<String, Failure> {
+        let ago = "SELECT to_char((now() - $1 * interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
+        let ago = sqlx::query_scalar(ago).bind(hours);
+        Ok(ago.fetch_one(&mut self.owner).await?)
+    }
+
     async fn clock(&mut self) -> Result<i64, Failure> {
         let now = sqlx::query_scalar("SELECT extract(epoch FROM now())::int8");
         Ok(now.fetch_one(&mut self.owner).await?)
@@ -1087,9 +1095,7 @@ async fn an_earlier_result_is_counted_once_and_of_what_is_counted() -> Outcome {
         };
         world.publish_all(&alice, asset, &[result]).await?;
         for hours in [5, 3] {
-            let ago = "SELECT to_char((now() - $1 * interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
-            let ago = sqlx::query_scalar(ago).bind(hours);
-            let record = Record::read(&record(ago.fetch_one(&mut world.owner).await?))?;
+            let record = Record::read(&record(world.ago(hours).await?))?;
             let taken = world.store.take_record(p, w, asset, record, CORRELATION);
             taken.await.map_err(fail)?.map_err(fail)?;
             world.store.review(asset, CORRELATION).await.map_err(fail)?;
@@ -1120,6 +1126,15 @@ async fn an_earlier_result_is_counted_once_and_of_what_is_counted() -> Outcome {
         (2, true, 2),
         "two of the record, some of the scan, and two that others took the place of"
     );
+    // The page of earlier results is told of all three, and which of them is in the figures.
+    let every = world.store.assurance(p, w, None).await;
+    let every = every.map_err(fail)?.map_err(fail)?.assets;
+    let told: Vec<_> = every
+        .iter()
+        .map(|one| (&one.asset_id, one.counted))
+        .collect();
+    assert_eq!((told.len(), told.first()), (3, Some(&(kept, true))));
+    assert_eq!(told.iter().filter(|(_, counted)| *counted).count(), 1);
     let posture = world.of(&alice, 30).await?;
     let [relied] = posture.assurance.as_slice() else {
         return Err("the claims of the one repository that is counted".into());
@@ -1129,9 +1144,26 @@ async fn an_earlier_result_is_counted_once_and_of_what_is_counted() -> Outcome {
         (relied.stated, relied.holds),
         (2, i64::try_from(stated + seen)?)
     );
-    // Asked for alone, every claim there ever was of it is read, and those that others took the place of are in no count.
+    // Asked for alone it is told the same. So it is while a newer record waits to be asked about: those it takes the place
+    // of are not marked as that before, and are in no count all the same.
     let alone = world.asked(&alice, Some(kept), 30).await?.map_err(fail)?;
     assert_eq!(alone.assurance, posture.assurance);
+    let newer = Record::read(&record(world.ago(1).await?))?;
+    let taken = world
+        .store
+        .take_record(p, w, kept, newer, CORRELATION)
+        .await;
+    taken.map_err(fail)?.map_err(fail)?;
+    let waiting = world.of(&alice, 30).await?;
+    let alone = world.asked(&alice, Some(kept), 30).await?.map_err(fail)?;
+    assert_eq!(alone.assurance, waiting.assurance);
+    let [relied] = alone.assurance.as_slice() else {
+        return Err("the claims of the one repository that was asked for".into());
+    };
+    assert_eq!(
+        (relied.asked, relied.holds, relied.unasked),
+        (false, 0, i64::try_from(stated + seen)?)
+    );
     for asset in [removed, given_up] {
         assert_eq!(open(&posture, asset), counts([]));
         assert!(posture.first.iter().all(|one| one.asset_id != *asset));
@@ -1198,6 +1230,138 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
     world.scan(&alice, other, 4, true, &[]).await?;
     world.store.judge(other, CORRELATION).await.map_err(fail)?;
     assert_eq!(counted(world.of(&alice, 7).await?), (vec![], 0, 1));
+    // One that only lost its place among those that are kept may name what it did: that is not an end.
+    world
+        .set("UPDATE nv_asset_advisories SET ended_reason = 'not_kept'".to_owned())
+        .await?;
+    assert_eq!(counted(world.of(&alice, 7).await?), (vec![], 0, 0));
+    world.end().await
+}
+
+/// What a check came to, and whether it can be relied on, are counted apart:
+/// one that passed and stands, one that failed, one that could not say, and
+/// one that rests on what has changed since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_kind_of_earlier_result_is_counted_as_what_it_is() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let asset = hers.first().ok_or("a repository")?;
+    let part = |name: &str, version: &str| json!({ "layer": "installed", "kind": "toolchain", "name": name, "version": version, "foundIn": "a synthetic build" });
+    let check = |key: &str, outcome: &str, name: &str| {
+        json!({
+            "key": key, "title": "Synthetic", "scope": "All of it.", "outcome": outcome, "freshDays": 30,
+            "engine": { "name": "node", "version": "1", "digest": null }, "restsOn": [{ "layer": "installed", "kind": "toolchain", "name": name }],
+        })
+    };
+    let record = |observed_at: String, parts: &[Value], checks: &[Value]| {
+        json!({
+            "schema": "nebulavisory.qualification/1", "name": "Release gate", "revision": "a".repeat(40), "artifact": null,
+            "observedAt": observed_at, "policy": { "id": "release-gate", "version": 1 }, "components": parts, "claims": checks,
+        })
+    };
+    let before = record(
+        world.ago(5).await?,
+        &[part("zlib", "1")],
+        &[check("changed.since", "pass", "zlib")],
+    );
+    let now = record(
+        world.ago(3).await?,
+        &[part("zlib", "2"), part("rust", "1")],
+        &[
+            check("stands", "pass", "rust"),
+            check("failed", "fail", "rust"),
+            check("unsaid", "unknown", "rust"),
+        ],
+    );
+    for one in [&before, &now] {
+        let (p, w) = (&alice.principal, &alice.workspace);
+        let taken = world
+            .store
+            .take_record(p, w, asset, Record::read(one)?, CORRELATION);
+        taken.await.map_err(fail)?.map_err(fail)?;
+    }
+    world.store.review(asset, CORRELATION).await.map_err(fail)?;
+    let posture = world.of(&alice, 7).await?;
+    let [one] = posture.assurance.as_slice() else {
+        return Err("the one repository".into());
+    };
+    assert_eq!(
+        (
+            one.holds,
+            one.stated,
+            one.failed,
+            one.again,
+            one.unknown,
+            one.unasked
+        ),
+        (1, 1, 1, 1, 1, 0)
+    );
+    world.end().await
+}
+
+/// Of more repositories than are told of, and more results that changed
+/// something than are looked at, it is said that there are more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_there_is_more_of_is_said_to_be_a_part() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 51).await?;
+    let now = world.clock().await?;
+    let made = |ago: i64, id: String| Made {
+        at: now - ago,
+        took: 60,
+        whole: true,
+        rules: 0,
+        dated: true,
+        found: Found::from([(id, ("warning", "confirmed"))]),
+    };
+    for asset in &hers {
+        let only = [made(40 * DAY, "one".to_owned())];
+        world.publish_all(&alice, asset, &only).await?;
+    }
+    let posture = world.of(&alice, 7).await?;
+    assert_eq!(
+        (posture.assurance.len(), posture.assurance_truncated),
+        (50, true)
+    );
+    assert!(!posture.changes.moved_truncated);
+    // One that is in no figure takes no place among those that are told of, though it may still be read.
+    let removed = posture.assurance.first().ok_or("the first by name")?;
+    let mut others = hers.iter().filter(|one| **one != removed.asset_id);
+    let asset = others.next().ok_or("another repository")?;
+    let alone = world.asked(&alice, Some(asset), 7).await?.map_err(fail)?;
+    assert_eq!(
+        (alone.assurance.len(), alone.assurance_truncated),
+        (1, false)
+    );
+    world
+        .set(format!(
+            "UPDATE nv_asset_repositories SET presence = 'removed' WHERE asset_id = '{}'",
+            removed.asset_id
+        ))
+        .await?;
+    let without = world.of(&alice, 7).await?.assurance;
+    assert_eq!(without.len(), 50);
+    assert!(without.iter().all(|one| one.asset_id != removed.asset_id));
+
+    // Each of these found another one than the one before, and holds no more than that.
+    let many = MAX_MOVED + 5;
+    let mut before = None;
+    for n in 0..=many {
+        let next = made((many - n) * 60 + 60, format!("f{n}"));
+        let place = usize::try_from(n)? + 1;
+        world
+            .publish(&alice, asset, place, before.as_ref(), &next)
+            .await?;
+        before = Some(next);
+    }
+    let posture = world.of(&alice, 7).await?;
+    assert_eq!(
+        told(&posture),
+        times([("warning gone", MAX_MOVED), ("warning new", MAX_MOVED)])
+    );
+    assert!(posture.changes.moved_truncated);
+    let added: i64 = posture.changes.days.iter().map(|day| day.added).sum();
+    assert_eq!(added, many, "how many there were is told all the same");
     world.end().await
 }
 
@@ -1208,8 +1372,10 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
     let mut world = World::new().await?;
-    let (alice, hers) = world.owner_of(7, 1).await?;
-    let asset = hers.first().ok_or("a repository")?;
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let [asset, young] = hers.as_slice() else {
+        return Err("two repositories".into());
+    };
     let now = world.clock().await?;
     let made = |n: i64, findings: i64| Made {
         at: now - (900 - n) * 3_600 - 300,
@@ -1255,9 +1421,10 @@ async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
         times([("critical gone", some), ("critical new", some)])
     );
     assert!(posture.changes.moved_truncated);
+    // Thirty days are twenty-nine whole ones and what has passed of today, which may be a minute.
     let added: i64 = posture.changes.days.iter().map(|day| day.added).sum();
     assert!(
-        added >= 60 * 700,
+        added >= 60 * 28 * 24,
         "what each result says of itself is told of all"
     );
     assert_eq!(
@@ -1271,6 +1438,13 @@ async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
         .publish(&alice, asset, 899, history.last(), &last)
         .await?;
     history.push(last);
+    // And another repository, of which nothing is old enough to be near its day.
+    let of_young = [("s", "serious", "confirmed"), ("w", "warning", "confirmed")];
+    let of_young = Made {
+        found: found(&of_young),
+        ..made(890, 0)
+    };
+    world.publish_all(&alice, young, &[of_young]).await?;
     let (posture, standing) = read(plane).await?;
     assert_eq!((looked(&history), told(&posture)), (0, times([])));
     assert!(posture.changes.moved_truncated);
@@ -1281,7 +1455,13 @@ async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
         due(&posture, asset),
         Due::from([("critical".to_owned(), [0, 0, 450 - sought])])
     );
-    assert_eq!(standing.tracked.len(), 450);
+    let none = |severity: &str| (severity.to_owned(), [0, 0, 0]);
+    assert_eq!(
+        due(&posture, young),
+        Due::from([none("serious"), none("warning")]),
+        "what needs no search is known, whatever the searches of another took"
+    );
+    assert_eq!(standing.tracked.len(), 452);
     assert!(standing.tracked.iter().all(|one| one.occurrences == 1));
     world.end().await
 }

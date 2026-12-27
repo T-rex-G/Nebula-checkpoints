@@ -390,19 +390,46 @@ async fn newest(
 /// became, and what its builds are made of.
 pub(crate) async fn read(
     c: &mut sqlx::PgConnection,
+    who: [&str; 2],
+    asset: Option<&str>,
+) -> Result<Result<Assurance, Refused>, sqlx::Error> {
+    told(c, who, asset, asset.is_some()).await
+}
+
+/// Whether the repository `r` is in the figures of its workspace: selected, and
+/// still listed by its installation, as `posture.rs` counts it. One that was
+/// given up keeps its earlier results, and they are in no figure.
+const COUNTED: &str = "(r.presence = 'listed' AND COALESCE(r.asset_id IN (SELECT g.asset_id FROM nv_asset_grants g
+                         WHERE g.workspace_id = $1::uuid AND ($2::uuid IS NULL OR g.asset_id = $2::uuid) AND g.state = 'verified'), false))";
+
+/// The same of the newest claims alone, for whoever counts them. Of one
+/// repository too: a claim is marked as replaced when it is next asked about,
+/// and until then the older ones would be counted beside those that took
+/// their place.
+pub(crate) async fn newest_of(
+    c: &mut sqlx::PgConnection,
+    who: [&str; 2],
+    asset: Option<&str>,
+) -> Result<Result<Assurance, Refused>, sqlx::Error> {
+    told(c, who, asset, false).await
+}
+
+async fn told(
+    c: &mut sqlx::PgConnection,
     [workspace, principal]: [&str; 2],
     asset: Option<&str>,
+    whole: bool,
 ) -> Result<Result<Assurance, Refused>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at, {ACCESS} AS access,
-                COALESCE(v.withheld, false) AS withheld,
+                COALESCE(v.withheld, false) AS withheld, {COUNTED} AS counted,
                 EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) AS recorded
            FROM nv_asset_repositories r LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = COALESCE($2::uuid, r.asset_id)
             AND ($2 IS NOT NULL OR EXISTS (SELECT 1 FROM nv_assurance_claims o WHERE o.asset_id = r.asset_id)
                  OR EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id)
                  OR EXISTS (SELECT 1 FROM nv_code_scans s WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'))
-          ORDER BY 4 DESC, r.full_name, r.asset_id LIMIT $3"
+          ORDER BY counted DESC, access DESC, r.full_name, r.asset_id LIMIT $3"
     )))
     .bind(workspace)
     .bind(asset)
@@ -419,7 +446,7 @@ pub(crate) async fn read(
         .collect::<Result<_, _>>()?;
 
     let who = [workspace, principal];
-    let (mut claimed, of) = if asset.is_some() {
+    let (mut claimed, of) = if whole {
         (claims(c, who, &assets, true).await?, assets.len())
     } else {
         newest(c, who, &assets).await?
@@ -427,7 +454,7 @@ pub(crate) async fn read(
     let truncated = more || of < assets.len();
     assets.truncate(of);
     let mut seen = Vec::new();
-    if let Some(asset) = asset {
+    if let Some(asset) = asset.filter(|_| whole) {
         let ids: Vec<&str> = claimed
             .values()
             .flatten()
@@ -472,6 +499,7 @@ pub(crate) async fn read(
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
                 access: row.try_get("access")?,
+                counted: row.try_get("counted")?,
                 asked,
                 reviewed_at: row.try_get("reviewed_at")?,
                 uncompared: uncompared.contains(&asset_id) && !claims.iter().any(needs_none),

@@ -60,6 +60,8 @@ export interface Claim {
 }
 export interface AssuredRepository {
   readonly assetId: string; readonly fullName: string; readonly access: boolean;
+  /* Whether it is selected and still listed, and so in the figures: what was checked of one that was given up is kept and in none of them. */
+  readonly counted: boolean;
   /* Whether its results were asked about with everything as it is now, and when they last were. */
   readonly asked: boolean; readonly reviewedAt: string | null;
   /* Whether a record says what a build of it is made of. What that is, what each result rests on and what became of it are told of one repository alone. */
@@ -142,14 +144,14 @@ function readClaim(one: unknown): Claim | undefined {
 
 function readAsset(one: unknown): AssuredRepository | undefined {
   if (!isRecord(one)) return undefined;
-  const { assetId, fullName, access, asked, reviewedAt, recorded, uncompared, truncated, partsTruncated } = one;
+  const { assetId, fullName, access, counted, asked, reviewedAt, recorded, uncompared, truncated, partsTruncated } = one;
   const claims = every(one.claims, readClaim);
   const parts = every(one.parts, readPart);
   if (!isText(assetId) || !isText(fullName) || !isBool(access) || !isBool(asked) || !textOrNull(reviewedAt) || !isBool(truncated) || !isBool(partsTruncated)) return undefined;
-  if (!claims || !parts || !isBool(recorded) || !isBool(uncompared)) return undefined;
+  if (!claims || !parts || !isBool(counted) || !isBool(recorded) || !isBool(uncompared)) return undefined;
   /* Where not everything was asked about, nothing stands, or the answer is not one. */
   if (!asked && claims.some(claim => claim.state === 'current')) return undefined;
-  return { assetId, fullName, access, asked, reviewedAt, recorded, uncompared, claims, parts, truncated, partsTruncated };
+  return { assetId, fullName, access, counted, asked, reviewedAt, recorded, uncompared, claims, parts, truncated, partsTruncated };
 }
 
 function readNamed(one: unknown): NamedAdvisory | undefined {
@@ -195,7 +197,7 @@ const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.f
   unknown: { label: 'Not known', look: NOT_KNOWN },
   replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
 });
-const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
+export const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
 
 export function verdictOf({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict {
   if (state === null) return UNASKED;
@@ -399,13 +401,22 @@ const claimsOf = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): r
 export const standings = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly (Verdict & { readonly key: Standing; readonly count: number; readonly isUnsure: boolean })[] =>
   STANDINGS.map(key => ({ key, ...STANDING_VIEW[key], isUnsure: key === 'unknown', count: claimsOf(repositories).filter(one => standingOf(one) === key).length }));
 
-/* All of them in a sentence, with whose word it is where that is a record's alone. */
+/* All of them in a sentence, with whose word it is where that is a record's alone. One that is being asked about is not said to stand, nor that it does not. */
 export function standingText(repositories: readonly Pick<AssuredRepository, 'claims'>[]): string {
-  const { holds: held, stated, all } = tally(claimsOf(repositories));
+  const { holds: held, stated, unasked, all } = tally(claimsOf(repositories));
   if (!all) return 'No check has a result yet, so nothing can be relied on or not.';
+  if (unasked === all) return `${all === 1 ? 'The only earlier result is' : `All ${all} earlier results are`} being asked about, and until that is done none is said to stand.`;
   const whose = stated ? `, ${stated === held ? 'by a record\'s word alone' : `${stated} of them by a record's word alone`}` : '';
   if (all === 1) return `The only earlier result ${held ? 'still stands' : 'does not stand now'}${whose}.`;
-  return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}.`;
+  return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}${unasked ? `; ${unasked} ${unasked === 1 ? 'is' : 'are'} being asked about` : ''}.`;
+}
+/* The same over a page that also tells of repositories that are in no figure: how many those are, and that what is said is not of them. */
+export function countedText(repositories: readonly Pick<AssuredRepository, 'claims' | 'counted'>[]): string {
+  const counted = repositories.filter(one => one.counted);
+  const left = repositories.length - counted.length;
+  if (!left) return standingText(counted);
+  const kept = `${left === 1 ? '1 repository is' : `${left} repositories are`} no longer selected or listed: what was checked of ${left === 1 ? 'it' : 'them'} is kept below, and not counted.`;
+  return counted.length ? `${standingText(counted)} ${kept}` : kept;
 }
 
 /* The repositories in the order they are read in: the one that asks for something first, then by name. */

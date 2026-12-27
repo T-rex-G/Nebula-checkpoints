@@ -18,6 +18,8 @@ const RATED = ['critical', 'high', 'moderate', 'low', null];
 /*
  * Results, the earliest first: the day, whose (its place in the fixture's repositories), whether it was the first, could
  * be compared with the one before it or could not, and what it changed: how many of a severity are new, back or gone.
+ * The last one of each could not be compared, as the plane decides it from what the scan says of itself: a source did
+ * not answer in full, and a part was read. What such a one changed is known here alone, and is in no figure.
  */
 const HISTORY = [
   { day: '2026-10-06', repo: 0, how: 'first', starts: { serious: 1, warning: 2 }, moved: [] },
@@ -38,7 +40,7 @@ const HISTORY = [
   { day: '2026-12-18', repo: 0, how: 'compared', moved: [['new', 'serious', 1]] },
   { day: '2026-12-18', repo: 0, how: 'compared', moved: [['new', 'warning', 3]] },
   { day: '2026-12-20', repo: 1, how: 'not compared', moved: [] },
-  { day: '2026-12-20', repo: 0, how: 'compared', moved: [['new', 'critical', 1], ['new', 'serious', 1], ['gone', 'serious', 1]] }
+  { day: '2026-12-20', repo: 0, how: 'not compared', moved: [['new', 'critical', 1], ['new', 'serious', 1], ['gone', 'serious', 1]] }
 ];
 
 const sum = numbers => numbers.reduce((all, one) => all + one, 0);
@@ -69,9 +71,9 @@ function openOf(tracked, slaOf) {
 }
 
 function changesOf(results, decisions) {
-  const alike = results.filter(one => one.how === 'compared');
-  const moves = alike.flatMap(one => one.moved);
-  const count = (list, how) => sum(list.flatMap(one => one.moved).filter(([what]) => how.includes(what)).map(([, , many]) => many));
+  const movedBy = list => list.filter(one => one.how === 'compared').flatMap(one => one.moved);
+  const moves = movedBy(results);
+  const count = (list, how) => sum(movedBy(list).filter(([what]) => how.includes(what)).map(([, , many]) => many));
   return {
     days: grouped(results, one => one.day).map(list => ({
       day: list[0].day, results: list.length, compared: list.filter(one => one.how === 'compared').length, added: count(list, ['new', 'back']), gone: count(list, ['gone'])

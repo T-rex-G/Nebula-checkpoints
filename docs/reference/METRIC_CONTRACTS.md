@@ -1,8 +1,9 @@
 # Metric contracts of the workspace's first page
 
 What each figure on the Overview is, what it is counted from, out of what, over which time, and what it does not say
-(ADR-128). The page shows a short form of this under "How these figures are counted"
-(`apps/web/src/features/overview/posture-model.ts`, `METRICS`); `test/posture-model.test.js` holds the two together.
+(ADR-128). The page explains each figure in short under "How these figures are counted"
+(`apps/web/src/features/overview/posture-model.ts`, `METRICS`). Those words stand here word for word, as the first
+paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 ## What holds for all of them
 
@@ -14,6 +15,7 @@ What each figure on the Overview is, what it is counted from, out of what, over 
   workspace does not hold is refused (404) before anything is counted. Someone who is not the owner is refused (403).
 - **Which repositories.** Those that are selected and that their installation still lists. One that was given up keeps
   its history and is in no figure; how many had results in the days shown and are counted no more is said (`leftOut`).
+  The Assurance page counts the same ones (`counted`), and tells of the others below its figures.
 - **Days.** 7, 30 or 90, each a day of UTC, today included. Times on the page are in the reader's own time zone, which
   the page names. Figures of what stands now do not depend on the days chosen.
 - **Not known is not nought.** A repository without a result has no counts. A day without a result has no bar. A feed that
@@ -25,8 +27,15 @@ What each figure on the Overview is, what it is counted from, out of what, over 
   finding is new or came back is looked for in every earlier result of its repository, and so is how long one has been
   known that the result of before its day does not have: each for at most 250,000 pairs of a finding and a result. Where
   a bound was met the answer says so, and the page says "at least", or "not told here" of a repository that is left out.
+- **Where a figure leads.** A figure of what stands now leads to the list that it counts, narrowed to the same, and that
+  list is as long as the figure says. A figure of what changed has no list of its own: Activity tells of the scans.
 
 ## Open findings
+
+**On the page:** Findings of each repository's latest result with no decision that still holds them aside.
+**Out of:** All findings of those results.
+**When:** As of the moment above, whatever days are chosen.
+**Does not say:** How likely a finding is to be used. Severity says how grave it would be, confirmed says how sure the engine is.
 
 | | |
 | --- | --- |
@@ -35,10 +44,15 @@ What each figure on the Overview is, what it is counted from, out of what, over 
 | Out of | All findings of those results. Each finding has one id in a repository, so scanning again does not count it twice. |
 | Time | As of `asOf`. The days chosen do not change it. |
 | Freshness | The result's own time, on each repository's row. A repository is "not current" when a newer scan did not finish or is under way, the branch has moved, or the result is over 30 days old. |
-| Coverage | A result that read part of a repository counts for what it read; the row says that it was a part. |
-| Does not say | How likely it is that a finding is used. Severity is how grave it would be; confirmed or to be confirmed is how sure the engine is. |
+| Coverage | A result that read part of a repository counts for what it read. The row says how many of the eligible files that were, and that what it did not reach is not counted. |
+| Does not say | How likely it is that a finding is used. Severity is how grave it would be; confirmed or needing validation is how sure the engine is. |
 
 ## Past due
+
+**On the page:** Open findings first seen longer ago than their repository gives to act on their severity.
+**Out of:** Open findings whose repository names its days.
+**When:** As of the moment above.
+**Does not say:** Anything of a finding whose days are not known. Those are counted apart.
 
 | | |
 | --- | --- |
@@ -47,10 +61,15 @@ What each figure on the Overview is, what it is counted from, out of what, over 
 | Out of | Open findings of repositories whose latest result names its days. |
 | Time | As of `asOf`. |
 | Freshness | As for open findings. |
-| Coverage | Findings without known days are counted apart (`undated`), never as on time, and so are those whose history was too long to be looked through (see Bounds). Where that is all of them the figure is "not known", not 0. |
+| Coverage | Findings without known days are counted apart (`undated`), never as on time, and so are those whose history was too long to be looked through (see Bounds). One with no result old enough is on time without a search. Where the days of none are known the figure is "not known", not 0. |
 | Does not say | Whether anyone has started on a finding. |
 
 ## Read in full
+
+**On the page:** Selected repositories whose latest scan read every eligible file.
+**Out of:** Repositories that are selected and still listed.
+**When:** At the latest scan of each. One that is over 30 days old, or older than its branch, is counted as not current.
+**Does not say:** Files that no rule reads, and what a repository does not hold.
 
 | | |
 | --- | --- |
@@ -64,17 +83,27 @@ What each figure on the Overview is, what it is counted from, out of what, over 
 
 ## New, back and no longer found
 
+**On the page:** Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.
+**Out of:** Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources, each of which answered in full.
+**When:** In the days chosen, by the day in UTC on which the result was finished.
+**Does not say:** Why a finding went. A renamed file or a changed line gives a finding another name.
+
 | | |
 | --- | --- |
 | Counts | "New": a result has it and no earlier one had. "Back": a result has it, the one before had not, and an earlier one had. "No longer found": the one before had it. A finding that comes and goes is counted each time. |
 | Source | `coverage.change` of each result, which is written when it is published, and the findings of the two results. |
-| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources asked. First results and those that cannot be compared are counted beside it. |
+| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources asked and none of them left without a whole answer, and the earlier one already kept what it changed. First results and those that cannot be compared are counted beside it. |
 | Time | The days chosen, by the day on which a result was finished. |
 | Freshness | Today is one of the days and is not over. |
-| Coverage | A failed or partial scan takes nothing away: it is not compared, so what was known before it stays. |
+| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor no longer found. The repository's row says so, and its findings list it as not seen. |
 | Does not say | That a finding was repaired. A renamed file or a changed line gives a finding another id. Decisions are counted apart, and a decision is not a repair. |
 
 ## Followed automatically
+
+**On the page:** Repositories whose owner turned automatic scans on, while that approval stands and is not paused.
+**Out of:** Repositories that are selected and still listed.
+**When:** As of the moment above; when each was last asked about is said beside it.
+**Does not say:** That a branch has not moved since it was last asked about.
 
 | | |
 | --- | --- |
@@ -88,6 +117,11 @@ What each figure on the Overview is, what it is counted from, out of what, over 
 
 ## Scan time
 
+**On the page:** How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.
+**Out of:** Scans that finished with a result in the days chosen, with how many there were.
+**When:** In the days chosen.
+**Does not say:** Scans that failed or were stopped, which are counted beside it.
+
 | | |
 | --- | --- |
 | Counts | Seconds from when a scan was asked for to its result: the most that half of them took, and the most that 95 of 100 took. |
@@ -100,24 +134,34 @@ What each figure on the Overview is, what it is counted from, out of what, over 
 
 ## Known advisories
 
+**On the page:** Advisories of this deployment's feed that name a version in use, each once, however many repositories it names.
+**Out of:** Packages listed by each repository's latest scan.
+**When:** By the feed's own date and each repository's latest scan.
+**Does not say:** Whether the fault can be reached, and anything that the feed does not hold.
+
 | | |
 | --- | --- |
 | Counts | Advisories of this deployment's own feed that name a version which a repository states, each once, however many versions and repositories it names; how many repositories those are is said beside it. "May be affected" is kept apart: a range alone names the version, or it cannot be read. |
 | Source | `nv_asset_advisories` that have not ended, and `nv_advisories` for the severity its database gives. |
 | Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`). |
-| Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. |
-| Freshness | The feed's own date, whether it is over a week old, and whether anything still reads it. |
+| Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended: it may name what it did. |
+| Freshness | The feed's own date, whether it is over a week old, whether anything still reads it, and where a later file was not taken, why. |
 | Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan. Where none was ever compared with one there is no figure. |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |
 
 ## Results that stand
 
+**On the page:** The newest result of each check that passed, with nothing it rests on known to have changed.
+**Out of:** The newest result of every check.
+**When:** As it was last decided. What was not asked about since something changed is counted as not known.
+**Does not say:** That a result stated in a record was checked here.
+
 | | |
 | --- | --- |
 | Counts | The newest result of each check that passed and that nothing known has since put in doubt. How many of those rest on an owner's record, and were not checked here, is said beside it. |
 | Source | `nv_assurance_claims` and what became of them (ADR-127), as the Assurance page tallies them. |
-| Out of | The newest result of every check. One that something took the place of is in no count. |
+| Out of | The newest result of every check. One that something took the place of is in no count, whether or not it was asked about since. |
 | Time | As it was last decided. |
-| Freshness | When each repository's results were last asked about (`reviewedAt`). While something has changed and they have not been asked about again, none is said to stand. |
-| Coverage | Results that are not known or not asked about are counted as open. |
+| Freshness | When each repository's results were last asked about (`reviewedAt`). While something has changed and they have not been asked about again, none is said to stand, and the page asks again by itself. |
+| Coverage | Results that are not known or not asked about are counted as not known. |
 | Does not say | That what was not checked is well. |

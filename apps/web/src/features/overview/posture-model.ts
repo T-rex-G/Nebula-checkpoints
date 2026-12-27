@@ -8,9 +8,9 @@
  * never called repaired: nobody here knows why it went. What each figure is counted from, and out of what, is METRICS,
  * which the page shows and docs/reference/METRIC_CONTRACTS.md gives whole.
  */
-import { readFeed, type Feed } from '../code-security/known-model.ts';
+import { feedProblem, readFeed, type Feed } from '../code-security/known-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
-import { SEVERITIES, isCount, isRecord, isText, oneOf, severityLabel, type Severity } from '../code-security/scan-model.ts';
+import { SEVERITIES, isCount, isRecord, isText, oneOf, severityLabel, verdictLabel, type Severity } from '../code-security/scan-model.ts';
 import { NO_FILTERS, assetStanding, coverageComplete, instantOrNull, isCounted, isInstant, readAssessment, type AssetAssessment, type Filters } from '../code-security/standing-model.ts';
 import { NO_FACETS, viewAddress } from '../activity/activity-model.ts';
 import { coveragePart, coverageSplit, type CoveragePart, type RepositoryRow } from './workspace-overview.ts';
@@ -214,7 +214,7 @@ export function changeSentence(figures: ChangeFigures): string {
   if (!figures.results) return `No scan finished with a result in these days, so nothing is known to have changed or not.${without}`;
   const left = [
     figures.first ? `${figures.first} ${figures.first === 1 ? 'was a first result, with' : 'were first results, with'} nothing to compare to` : '',
-    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules or asked other sources` : ''
+    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, or the earlier one is from before changes were kept` : ''
   ].filter(Boolean);
   const compared = `${figures.compared} of ${figures.results} ${figures.results === 1 ? 'result was' : 'results were'} compared with the one before`;
   return `${compared}${left.length ? `; ${left.join('; ')}` : ''}. No longer found is not the same as repaired.${without}`;
@@ -268,12 +268,14 @@ export function advisoryFigures({ advisories }: Posture, rows: readonly Reposito
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
 export function feedSentence({ advisories: { feed } }: Posture, { compared, current, of }: AdvisoryFigures, when: (at: string) => string): string {
-  if (!feed?.asOf) return 'This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.';
+  /* That a later file was not taken, and why, is said wherever something is said by the feed. */
+  const problem = feed && feedProblem(feed);
+  if (!feed?.asOf) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
   const dated = `By the feed dated ${when(feed.asOf)}`;
-  if (!of) return `${dated}. No repository has a result yet, so none is compared with it.`;
+  if (!of) return `${dated}. No repository has a result yet, so none is compared with it.${problem ? ` ${problem}` : ''}`;
   const [waiting, never] = [of - current, of - compared];
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;
-  const old = feed.old ? ' It is more than a week old, so what came since is not known.' : '';
+  const old = `${feed.old ? ' It is more than a week old, so what came since is not known.' : ''}${problem ? ` ${problem}` : ''}`;
   if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''} A feed says nothing of what it does not hold.`;
   const waits = waiting ? ` ${each(waiting)} ${waiting === 1 ? 'has' : 'have'} yet to be compared with it as of the latest scan.` : '';
   return `${dated}.${old}${waits} A feed says nothing of what it does not hold.`;
@@ -291,6 +293,15 @@ export function followedSentence({ looks, followed: { lookedAt } }: Posture, { a
   const looked = lookedAt ? `Each was last asked about at ${when(lookedAt)} or later.` : 'At least one of them has not been asked about yet.';
   const failed = failing ? ` ${failing} could not be asked about the last time, so a push to it may not be known here.` : '';
   return `${looked}${failed}${pending ? ` ${pending} ${pending === 1 ? 'push waits' : 'pushes wait'} to be looked at.` : ''}`;
+}
+
+/*
+ * Whether something is about to be known that nothing will tell of: what comes to the same as before is recorded nowhere.
+ * Earlier results are asked about again after a change, and packages are compared with a feed that is still read.
+ */
+export function isAwaiting({ advisories: { feed }, assurance }: Posture, rows: readonly RepositoryRow[]): boolean {
+  const isRead = Boolean(feed?.asOf && feed.lookedAt);
+  return assurance.some(one => !one.asked || one.unasked > 0 || (isRead && one.uncompared && one.access)) || (isRead && rows.some(one => one.result && !one.known?.current));
 }
 
 export interface AssuranceFigures {
@@ -331,10 +342,11 @@ const placeOf = ({ fullName, path, line }: FirstFinding): string => `${fullName}
 function findingItem(one: FirstFinding, posture: Posture, when: (at: string) => string): LookItem {
   const days = posture.assets.find(asset => asset.assetId === one.assetId)?.latestSucceeded?.coverage.sla?.[one.severity];
   const isPast = days !== undefined && Date.parse(one.firstSeen) + days * DAY_MS < Date.parse(posture.asOf);
-  const sure = one.verdict === CONFIRMED ? 'confirmed' : 'to be confirmed';
+  const id = `${one.assetId}/${one.findingId}`;
+  /* Among its own repository's findings: those of a whole workspace may be more than one answer lists. */
   return {
-    id: `${one.assetId}/${one.findingId}`, title: one.title, severity: one.severity, to: `${FINDINGS}${filtersSearch(NO_FILTERS, `${one.assetId}/${one.findingId}`)}`,
-    why: `${severityLabel(one.severity)}, ${sure}${isPast ? ', past due' : ''}. First found ${when(one.firstSeen)} in ${placeOf(one)}.`
+    id, title: one.title, severity: one.severity, to: `${FINDINGS}${filtersSearch({ ...NO_FILTERS, assetId: one.assetId }, id)}`,
+    why: `${severityLabel(one.severity)}, ${verdictLabel(one.verdict).toLowerCase()}${isPast ? ', past due' : ''}. First found ${when(one.firstSeen)} in ${placeOf(one)}.`
   };
 }
 const many = (count: number, one: string, more: string): string => `${count} ${count === 1 ? one : more}`;
@@ -344,11 +356,13 @@ const many = (count: number, one: string, more: string): string => `${count} ${c
  * whatever else is open, the gravest first.
  */
 export function lookFirst(posture: Posture, view: View, rows: readonly PostureRow[], when: (at: string) => string): readonly LookItem[] {
-  const [{ grave, atLeast: isMoreNamed }, { failed, again, atLeast: isMoreRelied }, { lost, failing }] = [advisoryFigures(posture, rows), assuranceFigures(posture), followedFigures(posture, rows)];
+  const [{ grave, affected, atLeast: isMoreNamed }, { failed, again, atLeast: isMoreRelied }, { lost, failing }] = [advisoryFigures(posture, rows), assuranceFigures(posture), followedFigures(posture, rows)];
   const lapsed = rows.filter(one => one.stale.includes('authority_lapsed')).length;
   const inPart = (part: CoveragePart): readonly PostureRow[] => rows.filter(one => coveragePart(one) === part);
   const [unsuccessful, never] = [inPart('unsuccessful'), inPart('never')];
   const named = rows.filter(one => one.known?.affected);
+  /* A repository is told of by how many name it, however grave each is: in how many the grave ones are is known only where all of them are. */
+  const isSpread = named.length > 1 && grave === affected;
   const doubtful = rows.filter(one => one.relied && one.relied.failed + one.relied.again > 0);
   /* The view, or the one repository it is about: a page that shows some of them then shows that one. */
   const of = (about: readonly PostureRow[]): View => (about.length === 1 && about[0] ? { ...view, assetId: about[0].assetId } : view);
@@ -366,7 +380,7 @@ export function lookFirst(posture: Posture, view: View, rows: readonly PostureRo
     ...group(posture.looks ? failing : 0, 'unanswered', reviewLink(view), `${many(failing, 'repository', 'repositories')} could not be asked about the last time`,
       'It is still followed and is asked about again. Until then a push to it may not be known here.'),
     ...group(grave, 'advisories', dependenciesLink(of(named)),
-      least(isMoreNamed, `${many(grave, 'advisory', 'advisories')} rated critical or high ${grave === 1 ? 'names' : 'name'} a package in use${named.length > 1 ? `, in ${named.length} repositories` : ''}`),
+      least(isMoreNamed, `${many(grave, 'advisory', 'advisories')} rated critical or high ${grave === 1 ? 'names' : 'name'} a package in use${isSpread ? `, in ${named.length} repositories` : ''}`),
       'By version. Whether the fault can be reached is not said.'),
     ...group(failed + again, 'assurance', assuranceLink(of(doubtful)), least(isMoreRelied, `${many(failed + again, 'earlier result', 'earlier results')} cannot be relied on`),
       'A check failed, or something it rests on has changed since.'),
@@ -383,9 +397,9 @@ export const METRICS: readonly Metric[] = Object.freeze([
   { name: 'Open findings', counts: 'Findings of each repository\'s latest result with no decision that still holds them aside.', outOf: 'All findings of those results.', when: 'As of the moment above, whatever days are chosen.', not: 'How likely a finding is to be used. Severity says how grave it would be, confirmed says how sure the engine is.' },
   { name: 'Past due', counts: 'Open findings first seen longer ago than their repository gives to act on their severity.', outOf: 'Open findings whose repository names its days.', when: 'As of the moment above.', not: 'Anything of a finding whose days are not known. Those are counted apart.' },
   { name: 'Read in full', counts: 'Selected repositories whose latest scan read every eligible file.', outOf: 'Repositories that are selected and still listed.', when: 'At the latest scan of each. One that is over 30 days old, or older than its branch, is counted as not current.', not: 'Files that no rule reads, and what a repository does not hold.' },
-  { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that both read everything, under the same rules, with the same sources.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
-  { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
+  { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources, each of which answered in full.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
+  { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
   { name: 'Scan time', counts: 'How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.', outOf: 'Scans that finished with a result in the days chosen, with how many there were.', when: 'In the days chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
   { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names.', outOf: 'Packages listed by each repository\'s latest scan.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
-  { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as open.', not: 'That a result stated in a record was checked here.' }
+  { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as not known.', not: 'That a result stated in a record was checked here.' }
 ]);

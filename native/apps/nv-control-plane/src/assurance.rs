@@ -67,8 +67,11 @@ const PATIENT: Duration = Duration::from_secs(2);
 const IN_LINE: usize = 4;
 /// And of all of them together no more than half of the plane's places: what
 /// changed for many at once is asked about by many at once, and the scan
-/// workers, GitHub's deliveries and the activity are answered meanwhile.
+/// workers, GitHub's deliveries and the activity are answered meanwhile. The
+/// last of these are kept for whoever has nothing under way: two that ask
+/// often would else keep every other one out.
 const ALL_IN_LINE: usize = 8;
+const FOR_OTHERS: usize = ALL_IN_LINE / 2;
 static LINE: Semaphore = Semaphore::const_new(ALL_IN_LINE);
 
 /// The way of a workspace to its answers.
@@ -97,6 +100,10 @@ fn lane(workspace: &str) -> Option<&'static Lane> {
 /// read; none where its line or that of all is full, or nobody made way in time.
 pub(crate) async fn place_for(workspace: &str) -> Option<[SemaphorePermit<'static>; 4]> {
     let lane = lane(workspace)?;
+    let is_first = lane.line.available_permits() == IN_LINE;
+    if !is_first && LINE.available_permits() <= FOR_OTHERS {
+        return None;
+    }
     let (waits, all) = (lane.line.try_acquire().ok()?, LINE.try_acquire().ok()?);
     let turn =
         async { Ok::<_, AcquireError>([lane.reads.acquire().await?, READS.acquire().await?]) };
@@ -424,6 +431,26 @@ mod tests {
         }
         assert_eq!(answered, ALL_IN_LINE, "each had its turn");
         assert!(place_for(rest.first().ok_or("one more")?).await.is_some());
+
+        // Two that ask as often as they are let keep no third out.
+        let mut names = many.into_iter();
+        let mut next = || names.next().ok_or("a lane");
+        let (often, too, seldom) = (next()?, next()?, next()?);
+        let reading = [place_for(&often).await, place_for(&too).await];
+        assert!(reading.iter().all(Option::is_some));
+        let again = [often, too].map(|name| vec![name; IN_LINE]).concat();
+        let more: Vec<_> = again
+            .into_iter()
+            .map(|name| tokio::spawn(async move { place_for(&name).await.is_some() }))
+            .collect();
+        tokio::task::yield_now().await;
+        let third = tokio::spawn(async move { place_for(&seldom).await.is_some() });
+        tokio::task::yield_now().await;
+        drop(reading);
+        assert!(third.await.map_err(|_| "it ended")?, "it had its turn");
+        for one in more {
+            one.await.map_err(|_| "it ended")?;
+        }
         Ok(())
     }
 }

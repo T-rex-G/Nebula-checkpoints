@@ -6,6 +6,7 @@
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -873,6 +874,29 @@ async fn nothing_is_made_without_the_last_feed_unless_it_is_the_first() -> Outco
     std::fs::write(lab.out(), ahead.to_string())?;
     let said = run(&[]).await.err().ok_or("refused")?;
     assert!(said.contains("ahead of this machine's clock"), "{said}");
+    Ok(())
+}
+
+/// Nobody but its owner may change what the plane judges by, whatever the shell
+/// of whoever runs the command allows: that of a container may allow all.
+#[test]
+fn the_feed_is_its_owners_alone_to_change() -> Outcome {
+    let lab = Lab::new("mode")?;
+    let good = record("GHSA-good-0001", 1, &[("npm", "lodash")]);
+    lab.put("npm", &zip(&[entry(&good)], false)?)?;
+    let packages = lab.0.join("packages.txt");
+    std::fs::write(&packages, "npm/lodash\n")?;
+    let mut shell = std::process::Command::new("sh");
+    let program = env!("CARGO_BIN_EXE_nv-control-plane");
+    shell.args(["-c", "umask 0; exec \"$0\" \"$@\"", program]);
+    shell.args(["advisories", "import", "--first", "--ecosystem", "npm"]);
+    shell.args(["--as-of", AS_OF, "--from"]).arg(&lab.0);
+    shell.arg("--packages").arg(&packages);
+    let ran = shell.arg("--out").arg(lab.out()).output()?;
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    let mode = std::fs::metadata(lab.out())?.permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "{mode:o}");
     Ok(())
 }
 

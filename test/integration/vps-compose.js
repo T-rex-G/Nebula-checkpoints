@@ -299,6 +299,34 @@ async function main() {
       return 'app 4 GiB, 512 processes, 2 CPUs';
     });
 
+    /*
+     * ---- A feed of advisories (section 6) ----
+     * The guide's own file and commands, taken from its page. In the place of the source's archives stands one made
+     * record, and the package it is about is said by a file, since no repository is connected here.
+     */
+    await check('a feed of advisories as the guide says: made by the app\'s own program, taken by the plane, and closed to the server and the worker', async () => {
+      const guide = fs.readFileSync(path.join(ROOT, 'docs/operations/DEPLOY_VPS.md'), 'utf8');
+      const [, name, text] = /Write\s+`(compose\.advisories\.yaml)`[^]*?```yaml\n([^]*?)```/.exec(guide);
+      fs.writeFileSync(path.join(profile, name), text.replace(/^ {3}/gm, ''));
+      files.push('-f', name);
+      await compose(['up', '-d', '--no-build', 'app']);
+      await healthy();
+      const inApp = (script, input) => compose(['exec', '-T', 'app', 'sh', '-c', script], { input });
+      await inApp(/chown root:10001 \S+ && chmod 0750 [^\s']+/.exec(guide)[0]);
+      const [program] = /export NV_NATIVE_ASSETS_DATABASE_URL="[^\n]*"\n\s*exec bin\/nv-control-plane advisories/.exec(guide);
+      assert.equal(await inApp(`${program} packages`), '', 'no package is named where no repository is connected');
+      const [feed, made] = ['/var/lib/nv-advisories/feed.json', '/tmp/made'];
+      await inApp(`mkdir -p ${made}/npm && echo npm/lodash > ${made}/packages.txt && cat > ${made}/npm/GHSA-made-0001.json`, JSON.stringify({
+        schema_version: '1.6.0', id: 'GHSA-made-0001', modified: new Date(Date.now() - 7_200_000).toISOString(), summary: 'Synthetic: lodash',
+        affected: [{ package: { ecosystem: 'npm', name: 'lodash' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '4.17.21' }] }] }]
+      }));
+      const told = await inApp(`${program} import --first --from ${made} --loose --as-of ${new Date(Date.now() - 3_600_000).toISOString()} --ecosystem npm --packages ${made}/packages.txt --out ${feed}`);
+      assert.match(told, /feed\.json: 1 advisories in \d+ bytes, as of \S+, made \S+, 1 covered/);
+      await until('the plane takes it', async () => await superuser({ text: "SELECT name || ', ' || (SELECT count(*) FROM nv_advisories) FROM nv_advisory_feed WHERE problem IS NULL;", database: 'nebulavisory' }) === 'OSV.dev, 1');
+      for (const uid of [USERS.server, USERS.worker]) assert.match((await as(uid, 'app', 'cat', feed)).out, /Permission denied/, `uid ${uid} reads what every workspace names`);
+      assert.notEqual((await as(USERS.plane, 'app', 'sh', '-c', `echo > ${feed}`)).code, 0, 'the plane may change what it judges by');
+    });
+
     /* ---- Killed one at a time, and the daemon with them ---- */
     const kill = async service => {
       const before = await inspect(service, '{{.State.StartedAt}}');

@@ -21,6 +21,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -907,7 +908,10 @@ fn beside(out: &Path) -> Result<(PathBuf, File), String> {
     let new = format!(".{name}.{}.{}", std::process::id(), now_micros());
     let path = out.with_file_name(new);
     let mut options = OpenOptions::new();
-    let file = options.read(true).write(true).create_new(true).open(&path);
+    let options = options.read(true).write(true).create_new(true);
+    // Its owner's alone to change. The shell it is made from may allow less than this, and never more: in a container it
+    // may allow all, and the plane's own user would be able to write what it judges by.
+    let file = options.mode(0o644).open(&path);
     file.map(|file| (path.clone(), file))
         .map_err(|error| unwritten(&path, &error))
 }

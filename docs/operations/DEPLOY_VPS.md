@@ -364,8 +364,9 @@ site's owner is told that reads are suspended, and not why.
 This matters only where the deployment serves repositories. Without a feed nothing is known
 of an advisory that came after a scan, and the pages say so. The app never fetches one. You
 make the file with the app's own program, and the plane reads it again whenever it changes
-(ADR-125). No committed file turns this on. The program was tried by itself, on made
-archives. These steps have not been run in the containers.
+(ADR-125). No committed file turns this on. The program was tried by itself on made
+archives, and `test:vps-compose` runs the first two of these steps in the containers, with a
+made record in the place of the source's archives. The source itself was never asked.
 
 **Approve the source first.** OSV.dev's export gathers the records of other databases, each
 under its own licence. OSV.dev's page names Creative Commons Attribution 4.0 for GitHub's,

@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
 const { judgeBroken } = require('../scripts/uranus-lock-candidate');
 const tool = require('../scripts/uranus-program-candidate');
@@ -19,6 +20,7 @@ const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const [record, results] = [tool.RECORD, tool.RESULTS].map(readJson);
 const ROOT = path.join(__dirname, '..');
+const run = promisify(execFile);
 /* Written for the candidate: what it says of small programs, of manifests, and of a repository that is large. */
 const OWN = ['uranus-programs', 'uranus-inventory', 'uranus-program-parts', 'uranus-ruleset', 'uranus-finding-ids', 'code-audit-worker'];
 
@@ -37,9 +39,10 @@ async function main() {
   assert.equal(record.patchSha256, crypto.createHash('sha256').update(fs.readFileSync(tool.PATCH)).digest('hex'));
 
   const { root, digest, dispose } = tool.candidateOf();
+  /* All at once, and beside what follows: one after another they take as long as the matrix gives a whole program. */
+  const own = Promise.allSettled(OWN.map(name => run(process.execPath, [path.join(root, 'test', `${name}.test.js`)], { cwd: root })));
   try {
     assert.equal(digest, record.ruleset);
-    for (const name of OWN) execFileSync(process.execPath, [path.join(root, 'test', `${name}.test.js`)], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
 
     /* ---- Held out ------------------------------------------------------------------------------ */
     const now = tool.SETS.map(set => tool.judgeSet(set, { pinned: tool.readBy(ROOT, set), candidate: tool.readBy(root, set) }));
@@ -47,7 +50,9 @@ async function main() {
     assert.deepEqual(now.map(answers), results.programs.map(answers), 'the programs, as it is recorded');
     assert.deepEqual(await tool.judgeLocks(root), results.heldOut, 'the lockfiles, as it is recorded');
     assert.deepEqual(await judgeBroken(root), results.broken, 'and the broken ones');
+    assert.deepEqual((await own).flatMap(({ reason }) => (reason ? [reason.message] : [])), [], 'its own tests pass');
   } finally {
+    await own;
     dispose();
   }
 

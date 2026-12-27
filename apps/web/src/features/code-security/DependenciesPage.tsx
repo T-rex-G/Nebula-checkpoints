@@ -264,8 +264,8 @@ function Inventory({ send, d, isOpen, sought }: { readonly send: Send; readonly 
  * something of it was recorded; what is shown stays until the next answer, and a read again that fails is said above
  * it, with a way to ask again.
  */
-function RepositoryDependencies({ send, row, told, isOpen, sought }: {
-  readonly send: Send; readonly row: RepositoryRow; readonly told: number;
+function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
+  readonly send: Send; readonly link: PageLinkOf; readonly row: RepositoryRow; readonly told: number;
   /* Whether its packages are laid open from the start, where it is the one that was asked for or the only one, and the word they are found by. */
   readonly isOpen: boolean; readonly sought: string;
 }): ReactElement {
@@ -297,7 +297,7 @@ function RepositoryDependencies({ send, row, told, isOpen, sought }: {
       {state.kind === 'ready' ? (
         <>
           {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}
-          <KnownAdvisories known={state.value.known} fullName={row.fullName} />
+          <KnownAdvisories known={state.value.known} assetId={row.assetId} fullName={row.fullName} link={link} />
           <Inventory send={send} d={state.value} isOpen={isOpen} sought={sought} />
           <details className="ws-ids">
             <summary>Third parties that may be asked about its packages: {consentWord(state.value.consent)}</summary>
@@ -312,7 +312,7 @@ function RepositoryDependencies({ send, row, told, isOpen, sought }: {
 /* What a record changes of a repository's packages: a result published, or its packages judged again by the feed. */
 const changesPackages = (event: ActivityEvent): boolean => event.stage === 'advisory' || event.reason === 'published';
 
-function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly workspaceId: string }): ReactElement {
+function Repositories({ deps, link, workspaceId }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId: string }): ReactElement {
   const send = useSend(deps);
   /*
    * The repository the address named when the page opened comes first, so it is among those shown whatever its place, and
@@ -363,7 +363,7 @@ function Repositories({ deps, workspaceId }: { readonly deps: PageDeps; readonly
         </Callout>
       ) : null}
       {shown.map(row => (
-        <RepositoryDependencies key={row.assetId} send={send} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} isOpen={shown.length === 1 || row.assetId === first}
+        <RepositoryDependencies key={row.assetId} send={send} link={link} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} isOpen={shown.length === 1 || row.assetId === first}
           sought={row.assetId === named ? sought : ''} />
       ))}
     </>
@@ -381,7 +381,7 @@ export function DependenciesPage({ deps, link, scope, workspaceId }: {
           The packages each repository&apos;s latest successful scan listed from its manifests and lockfiles, and what the sources its owner allowed said
           about them. A package counts as checked only where the source answered; anything less is said as it is, never as clean.
         </p>
-        <Repositories deps={deps} workspaceId={workspaceId} />
+        <Repositories deps={deps} link={link} workspaceId={workspaceId} />
       </section>
       <FindingsPage deps={deps} link={link} scope={scope} />
     </>

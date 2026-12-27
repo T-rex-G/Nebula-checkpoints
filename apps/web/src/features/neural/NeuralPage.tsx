@@ -11,6 +11,9 @@
  * address (neural-address.ts), so a reload, Back or a link from a finding, a scan, a repository or a site opens it.
  *
  * Every read says when it was made and can be made again; one that fails takes nothing from what is shown, and says so.
+ *
+ * An address that asks one question, from an advisory or a finding, opens that alone (Investigation.tsx); an advisory's
+ * id can be typed here to ask it.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
@@ -22,21 +25,22 @@ import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, 
 import type { Held, Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { SCAN_STATES, SEVERITIES, categoryLabel, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
-import type { GraphPath } from './graph-path.ts';
 import { ASSESSMENT_COLUMNS, NO_ASSESSMENT_FILTERS, READINGS, assessmentFiltersSet, assessmentFocus, assessmentKindLabel, buildAssessmentGraph, readingLabel, visibleAssessment } from './assessment-graph.ts';
 import type { AssessmentFilters, AssessmentNode } from './assessment-graph.ts';
-import { NEURAL_PAGE, assessmentsSearch, codeSearch, neuralAddress, openedFor } from './neural-address.ts';
+import { Investigation } from './Investigation.tsx';
+import { advisoryTyped } from './investigation-model.ts';
+import { NEURAL_PAGE, assessmentsSearch, codeSearch, investigateAdvisory, investigationAddress, neuralAddress, openedFor } from './neural-address.ts';
 import type { Experience, View } from './neural-address.ts';
 import {
-  BASIS_WORDS, Choice, LIST_ROWS, NeuralFilters, NeuralKey, NeuralView, Provenance, RecordDetail, returnTo, searchSaid, sideBySide, usualView
+  Choice, KindToggles, NeuralFilters, NeuralKey, NeuralView, PathTo, RecordDetail, returnTo, searchSaid, sideBySide, usualView
 } from './NeuralViews.tsx';
 import type { Drawn } from './NeuralViews.tsx';
-import { boundText, readRelationships, relationWords, relationshipsPath, unknownText } from './relationships-model.ts';
+import { boundText, readRelationships, relationshipsPath, unknownText } from './relationships-model.ts';
 import type { Relationships } from './relationships-model.ts';
 import {
   ALL_KINDS, CODE_COLUMNS, NODE_KINDS, NO_GRAPH_FILTERS, buildWorkspaceGraph, filtersSet, focusOf, kindLabel, pathBetween, relationsOf, searchNodes, visibleGraph
 } from './workspace-graph.ts';
-import type { GraphFilters, NodeKind, ReadNote, WorkspaceEdge, WorkspaceGraph, WorkspaceNode } from './workspace-graph.ts';
+import type { GraphFilters, ReadNote } from './workspace-graph.ts';
 import { CHECKS_OFF, CLASSES, SITES_PAGE, SITES_PATH, SITE_SEVERITIES, classLabel, readAnswer, readSiteList, severityLabel as siteSeverityLabel } from '../sites/sites-model.ts';
 import type { SiteList } from '../sites/sites-model.ts';
 
@@ -97,66 +101,6 @@ function RepositoryRead({ held, onRead }: { readonly held: Held<Relationships> |
 
 /* A record or a decision is told from its like by what it is about: "Repository added: granted · octo-owner/infra". */
 const nameOf = (node: Pick<Drawn<string>, 'kind' | 'label' | 'detail'>): string => (node.kind === 'event' || node.kind === 'decision' ? `${node.label} · ${node.detail}` : node.label);
-/* A step the way its relation reads, whichever way the path walks it: "Recorded event is about the decision". */
-const stepText = (edge: WorkspaceEdge, source: WorkspaceNode, target: WorkspaceNode): string =>
-  `${kindLabel(source.kind)} ${relationWords(edge.relation).step} ${source.kind === target.kind ? 'another' : 'the'} ${kindLabel(target.kind).toLowerCase()} (${BASIS_WORDS[edge.basis].toLowerCase()})`;
-
-function PathTo({ graph, choices, toward, onToward, path, reading, byRule, onByRule, onSelect }: {
-  readonly graph: WorkspaceGraph; readonly choices: readonly WorkspaceNode[]; readonly toward: string | null; readonly onToward: (id: string | null) => void;
-  readonly path: GraphPath<WorkspaceEdge> | null; readonly byRule: boolean; readonly onByRule: () => void; readonly onSelect: (id: string) => void;
-  /* Whether more is still being read, so a record not here may yet come. */
-  readonly reading: boolean;
-}): ReactElement {
-  const id = useId();
-  const byId = new Map(graph.nodes.map(one => [one.id, one]));
-  /* Looking among inferred relations too takes away the button pressed: focus goes to what it found, or to the words that it found nothing. */
-  const found = useRef<HTMLElement | null>(null);
-  useEffect(() => { if (byRule) found.current?.focus(); }, [byRule]);
-  const hold = (element: HTMLElement | null): void => { found.current = element; };
-  const recorded = byRule ? 'Nothing read joins them, by a record or by a rule.' : 'No recorded relation joins them.';
-  const absent = reading ? 'The record this address asks for is still being read.' : 'The record this address asks for is not in what was read, so how the two are joined is not known.';
-  const known = toward !== null && byId.has(toward);
-  return (
-    <>
-      <div className="ws-field">
-        <label className="ws-field-label" htmlFor={id}>How it is joined to</label>
-        <select id={id} className="ws-select" value={toward ?? ''} onChange={event => onToward(event.target.value || null)}>
-          <option value="">Choose a record</option>
-          {NODE_KINDS.map(kind => {
-            const members = choices.filter(one => one.kind === kind);
-            return members.length ? (
-              <optgroup key={kind} label={kindLabel(kind, members.length)}>
-                {members.slice(0, LIST_ROWS).map(one => <option key={one.id} value={one.id}>{nameOf(one)}</option>)}
-                {members.length > LIST_ROWS ? <option disabled>{members.length - LIST_ROWS} more, not listed here</option> : null}
-              </optgroup>
-            ) : null;
-          })}
-        </select>
-      </div>
-      {toward && !path ? (
-        <div className="ws-neural-read">
-          <p className="ws-text ws-muted" role="status" ref={hold} tabIndex={-1}>{known ? recorded : absent}</p>
-          {byRule || !known ? null : <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onByRule}>Look among inferred relations too</button>}
-        </div>
-      ) : null}
-      {path ? (
-        <ol className="ws-neural-path" ref={hold} tabIndex={-1} aria-label={`Path in ${plural(path.edges.length, 'step')}`}>
-          {path.nodeIds.map((one, at) => {
-            const step = path.edges[at - 1];
-            const node = byId.get(one);
-            const source = step ? byId.get(step.source) : undefined, target = step ? byId.get(step.target) : undefined;
-            return (
-              <li key={one}>
-                {step && source && target ? <><span className="ws-row-meta">{stepText(step, source, target)}</span><Provenance edge={step} /></> : null}
-                <button type="button" className="ws-link-button" onClick={() => onSelect(one)}>{node ? `${kindLabel(node.kind)}: ${node.label}` : one}</button>
-              </li>
-            );
-          })}
-        </ol>
-      ) : null}
-    </>
-  );
-}
 
 /* What one opened repository's read left out, said plainly: the parts cut at their bound, and the parts not recorded. */
 function ReadNotes({ notes }: { readonly notes: readonly ReadNote[] }): ReactElement | null {
@@ -174,22 +118,6 @@ function ReadNotes({ notes }: { readonly notes: readonly ReadNote[] }): ReactEle
         </details>
       ))}
     </Callout>
-  );
-}
-
-/* Asks a kind for its plural. */
-const MANY = 2;
-/* Each kind of record, shown or not, with how many the other filters let through: a kind hidden keeps its count. */
-function KindToggles({ kinds, count, onChange }: { readonly kinds: ReadonlySet<NodeKind>; readonly count: (kind: NodeKind) => number; readonly onChange: (kinds: ReadonlySet<NodeKind>) => void }): ReactElement {
-  const label = useId();
-  const toggle = (kind: NodeKind): void => onChange(new Set(NODE_KINDS.filter(one => (one === kind) !== kinds.has(one))));
-  return (
-    <div className="ws-field ws-neural-kinds">
-      <span className="ws-field-label" id={label}>Show</span>
-      <div className="ws-toggles" role="group" aria-labelledby={label}>
-        {NODE_KINDS.map(kind => <button key={kind} type="button" className="ws-toggle" aria-pressed={kinds.has(kind)} onClick={() => toggle(kind)}>{kindLabel(kind, MANY)} <b>{count(kind)}</b></button>)}
-      </div>
-    </div>
   );
 }
 
@@ -358,7 +286,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
         <Choice label="State" value={filters.state} onChange={state => narrow({ state })}
           options={[{ value: ALL, label: 'Any' }, ...states.map(one => ({ value: one.value, label: `${one.label} (${one.count})` }))]} />
         <Choice label="Relations" value={filters.inferred ? ALL : 'recorded'} onChange={value => narrow({ inferred: value === ALL })} options={RELATION_CHOICES} />
-        <KindToggles kinds={filters.kinds} count={kind => unkinded.filter(one => one.kind === kind).length} onChange={kinds => narrow({ kinds })} />
+        <KindToggles kinds={NODE_KINDS} isShown={kind => filters.kinds.has(kind)} label={kindLabel} count={kind => unkinded.filter(one => one.kind === kind).length}
+          onToggle={kind => narrow({ kinds: new Set(NODE_KINDS.filter(one => (one === kind) !== filters.kinds.has(one))) })} />
       </NeuralFilters>
       {first ? <Reading what="Reading how this repository's records relate…" /> : null}
       {unread.map(one => <Failed key={one.assetId} said={`${one.name}: ${one.said}`} busy={one.busy} retry={() => open(one.assetId, true)} />)}
@@ -377,8 +306,9 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
             actions={node.kind === 'repository' && node.assetId ? <RepositoryRead key={node.id} held={held} onRead={() => open(node.assetId as string, true)} /> : null}
             relations={relationsOf(graph.nodes, edges, node.id)} unlinked="Nothing read is joined to it.">
             {go => (
-              <PathTo graph={graph} choices={visible.nodes.filter(one => one.id !== node.id)} toward={toward} onToward={id => { setToward(id); setByRule(false); }} path={path}
-                reading={busy || waiting.length > 0} byRule={byRule} onByRule={() => setByRule(true)} onSelect={go} />
+              <PathTo nodes={graph.nodes} columns={CODE_COLUMNS} choices={visible.nodes.filter(one => one.id !== node.id)} placeholder="Choose a record" toward={toward}
+                onToward={id => { setToward(id); setByRule(false); }} path={path} reading={busy || waiting.length > 0} byRule={byRule} onByRule={() => setByRule(true)} onSelect={go}
+                wordOf={one => kindLabel(one.kind)} nameOf={nameOf} />
             )}
           </RecordDetail>
         ) : null}
@@ -487,13 +417,53 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   );
 }
 
+/* ---- One question, followed from an advisory whose id is typed -------------------------------------------------- */
+
+function AskAdvisory({ onAsk }: { readonly onAsk: (id: string) => void }): ReactElement {
+  const ids = { title: useId(), field: useId(), help: useId() };
+  const [typed, setTyped] = useState('');
+  const [isRefused, setRefused] = useState(false);
+  const submit = (): void => {
+    const id = advisoryTyped(typed);
+    if (id) onAsk(id); else setRefused(true);
+  };
+  return (
+    <section className="ws-card ws-neural-ask" aria-labelledby={ids.title}>
+      <div>
+        <h2 className="ws-subtitle" id={ids.title}>Follow one advisory</h2>
+        <p className="ws-row-meta" id={ids.help}>To the versions it names here, the earlier results it put in doubt and what became of them. A finding is followed from its own page.</p>
+      </div>
+      <form className="ws-neural-ask-form" onSubmit={event => { event.preventDefault(); submit(); }}>
+        <label className="ws-sr" htmlFor={ids.field}>The advisory&apos;s id</label>
+        <input id={ids.field} className="ws-input" type="text" autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="GHSA-… or CVE-…" value={typed}
+          aria-invalid={isRefused || undefined} aria-describedby={ids.help} onChange={event => { setTyped(event.target.value); setRefused(false); }} />
+        <button type="submit" className="ws-btn ws-btn-primary">Investigate</button>
+      </form>
+      <p className="ws-row-meta" role="status">{isRefused ? 'An advisory\'s id begins with a letter and holds letters, figures, dots and dashes, such as GHSA-xxxx-xxxx-xxxx or CVE-2026-12345.' : ''}</p>
+    </section>
+  );
+}
+
 /* ---- The page: one experience at a time ------------------------------------------------------------------------- */
 
 const EXPERIENCES = Object.freeze([['code', 'Code Security'], ['assessments', 'Security Assessments']] as const);
 
 /* Each experience stands on its own half of the workspace's assets: only what is served is offered, and nothing is asked of the other. */
-export function NeuralPage({ deps, link, repositories, sites }: {
-  readonly deps: PageDeps; readonly link: PageLinkOf; readonly repositories: boolean; readonly sites: boolean;
+export function NeuralPage({ deps, link, repositories, sites, workspaceId }: {
+  readonly deps: PageDeps; readonly link: PageLinkOf; readonly repositories: boolean; readonly sites: boolean; readonly workspaceId: string;
+}): ReactElement {
+  /* One question of Code Security, where the address asks one; what is typed here is asked as a link to it would be. */
+  const [asked, setAsked] = useState(() => ({ address: repositories ? investigationAddress(window.location.search) : null, isTyped: false }));
+  const ask = (id: string): void => {
+    window.history.pushState(null, '', investigateAdvisory(id));
+    setAsked({ address: investigationAddress(window.location.search), isTyped: true });
+  };
+  if (asked.address) return <Investigation deps={deps} link={link} workspaceId={workspaceId} start={asked.address} takesFocus={asked.isTyped} />;
+  return <Experiences deps={deps} link={link} repositories={repositories} sites={sites} onAsk={ask} />;
+}
+
+function Experiences({ deps, link, repositories, sites, onAsk }: {
+  readonly deps: PageDeps; readonly link: PageLinkOf; readonly repositories: boolean; readonly sites: boolean; readonly onAsk: (id: string) => void;
 }): ReactElement {
   const both = repositories && sites;
   const [named, setNamed] = useState<Experience>(() => neuralAddress(window.location.search).experience);
@@ -517,6 +487,7 @@ export function NeuralPage({ deps, link, repositories, sites }: {
           </div>
         </div>
       ) : null}
+      {experience === 'code' ? <AskAdvisory onAsk={onAsk} /> : null}
       {page[experience]}
     </>
   );

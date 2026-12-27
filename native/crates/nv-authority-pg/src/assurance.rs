@@ -73,7 +73,7 @@ pub(crate) const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' 
 /// What a scan claims: that nothing grave is in the code, that it found nothing
 /// grave about a package, and that no advisory of the feed names what it lists.
 const CODE: &str = "scan.code";
-const PACKAGES: &str = "scan.packages";
+pub(crate) const PACKAGES: &str = "scan.packages";
 pub(crate) const DEPENDENCIES: &str = "scan.dependencies";
 
 /// What became of a record that was handed in.

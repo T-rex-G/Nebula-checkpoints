@@ -231,13 +231,14 @@ export function useOverview(send: Send, keep = false): { readonly standing: Load
   return { standing, reload };
 }
 
-export function formatInstant(value: string): string {
+/* An instant in the reader's own time; to the second where one minute can hold several that differ. */
+export function formatInstant(value: string, isExact = false): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: isExact ? 'medium' : 'short' });
 }
 
-export function When({ at }: { readonly at: string }): ReactElement {
-  return <time dateTime={at}>{formatInstant(at)}</time>;
+export function When({ at, isExact = false }: { readonly at: string; readonly isExact?: boolean }): ReactElement {
+  return <time dateTime={at}>{formatInstant(at, isExact)}</time>;
 }
 
 export function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {

@@ -29,6 +29,7 @@ pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
 pub mod head;
+pub mod investigation;
 pub mod lookups;
 pub mod posture;
 pub mod probe;
@@ -355,6 +356,7 @@ pub fn router_for(
             .merge(repo_watch::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
             .merge(posture::routes(assets.clone()))
+            .merge(investigation::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)

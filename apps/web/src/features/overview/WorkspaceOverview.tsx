@@ -22,7 +22,7 @@ import {
   ACTIVITY_PATH, NO_FACETS, actorLabel, decisionLabel, decisionLook, eventLink, isStep, readActivity, reasonLabel, stageLabel, viewAddress, withKeys
 } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
-import { useLiveActivity } from '../activity/use-live-activity.ts';
+import { spread, useLiveActivity, useSoon } from '../activity/use-live-activity.ts';
 import { SITES_PAGE, SITES_PATH, readSiteList } from '../sites/sites-model.ts';
 import type { SiteList } from '../sites/sites-model.ts';
 import { AdvisoryCard, AsOf, AssuranceCard, ChangeCard, FollowedCard, HowCounted, LookCard, PostureCard, RepositoryCard, ViewBar } from './OverviewFigures.tsx';
@@ -40,26 +40,6 @@ function whyNot<T>({ failed, read }: Held<T>): string | null {
   return read.kind === 'failed' ? read.said : null;
 }
 
-/* Some time from `ms` to twice as long. What changes for many workspaces at once is told to all of their pages at once, and these are not all to ask in the same moment. */
-const spread = (ms: number): number => Math.round(ms * (1 + Math.random()));
-/* What is recorded comes in bursts, as a scan's steps do: one read, a moment after the first of them, is of them all. It is told of which stages they were. */
-const SOON_MS = 1_500;
-function useSoon(run: (stages: ReadonlySet<string>) => void): (stages: readonly string[]) => void {
-  const timer = useRef<number | null>(null);
-  const heard = useRef(new Set<string>());
-  const latest = useRef(run);
-  useEffect(() => { latest.current = run; });
-  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
-  return useCallback(stages => {
-    stages.forEach(stage => heard.current.add(stage));
-    timer.current ??= window.setTimeout(() => {
-      const all = heard.current;
-      timer.current = null;
-      heard.current = new Set();
-      latest.current(all);
-    }, spread(SOON_MS));
-  }, []);
-}
 /* A read that failed is made once more without being asked for, some seconds later: when many ask at once the service turns some of them away. After that it is the reader's to ask. */
 const ONCE_MORE_MS = 4_000;
 function useOnceMore({ at, failed, read }: Held<unknown>, again: () => void): void {

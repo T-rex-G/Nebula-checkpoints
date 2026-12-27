@@ -2326,6 +2326,33 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     let his = gate.plane("GET", posture, Some(&bob_cookie)).await?;
     assert_eq!(told(&his), (200, json!(null), Some(0)));
+    // The finding followed from its own record, and nothing of it for anybody else.
+    let found = at(&standing.body, &["tracked"]).as_array();
+    let found = found.and_then(|rows| rows.first()).ok_or("the finding")?;
+    let finding = at(found, &["findingId"]).as_str().ok_or("its id")?;
+    let investigation = "/api/code-security/v1/investigation";
+    let of_finding = format!("{investigation}?assetId={alpha}&findingId={finding}");
+    let followed = gate.plane("GET", &of_finding, Some(&alice_cookie)).await?;
+    assert_eq!(followed.status, 200, "{:?}", followed.body);
+    let root = format!("finding:{alpha}/{finding}");
+    assert_eq!(
+        (
+            at(&followed.body, &["schema"]),
+            at(&followed.body, &["root"])
+        ),
+        (&json!("nv.investigation/1"), &json!(root))
+    );
+    let nowhere = format!("{investigation}?advisory=GHSA-none-none-none");
+    let [hers, his] = [&alice_cookie, &bob_cookie].map(|cookie| Some(cookie.as_str()));
+    for (asked, cookie, status) in [
+        (investigation, hers, 400),
+        (&nowhere, hers, 404),
+        (&of_finding, his, 404),
+        (&of_finding, None, 401),
+    ] {
+        let answer = gate.plane("GET", asked, cookie).await?;
+        assert_eq!(answer.status, status, "{asked}");
+    }
     // The broker's own count beside the worker's claim: every file released,
     // nothing withheld or unanswered, and the first two files' bytes twice:
     // read one at a time, then again in one batch, each read charged, each file once.
@@ -4354,8 +4381,9 @@ const SITE_ROUTES: [&str; 10] = [
     "GET /api/assets/v1/sites/ID/observations",
 ];
 /// The repository half's, as the browser or GitHub does.
-const REPOSITORY_ROUTES: [&str; 32] = [
+const REPOSITORY_ROUTES: [&str; 33] = [
     "GET /api/code-security/v1/posture",
+    "GET /api/code-security/v1/investigation",
     "GET /api/code-security/v1/assurance",
     "POST /api/code-security/v1/assurance/policies/revoke",
     "GET /api/code-security/v1/assets/ID/assurance",
@@ -4440,6 +4468,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             include_str!("../src/repo_watch.rs"),
             include_str!("../src/relationships.rs"),
             include_str!("../src/posture.rs"),
+            include_str!("../src/investigation.rs"),
             include_str!("../src/assurance.rs"),
         ])
     );

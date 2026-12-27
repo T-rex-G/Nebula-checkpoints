@@ -9,27 +9,39 @@
  *
  * Beside the views on a wide screen, the detail takes their place on a narrow one, with a way back to the record it
  * was opened from.
+ *
+ * An investigation (Investigation.tsx) draws with the same parts. What it needs beyond them is asked for by what its
+ * records and its map say of themselves, and is not there for the two experiences.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
 
 import { dayHeading, localDay } from '../activity/activity-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { Fact, StatusMark, When } from '../assets/AssetPages.tsx';
-import { CopyText } from '../code-security/FindingsPage.tsx';
+import { Fact, StatusChip, StatusMark, ToneIcon, When } from '../assets/AssetPages.tsx';
+import { CopyText, SeverityIcon, SeverityMark } from '../code-security/FindingsPage.tsx';
+import { SEVERITIES, oneOf } from '../code-security/scan-model.ts';
+import type { Severity } from '../code-security/scan-model.ts';
 import { ZOOM, zoomAround, zoomStep } from './graph-camera.ts';
 import type { CameraTarget } from './graph-camera.ts';
 import { short } from './graph-model.ts';
+import type { GraphPath } from './graph-path.ts';
 import { VIEWS } from './neural-address.ts';
 import type { View } from './neural-address.ts';
 import { recordWords, relationWords } from './relationships-model.ts';
-import { NODE_H, NODE_W, edgeLine, frameMap, layoutColumns, timelineOf } from './workspace-graph.ts';
-import type { Columned, Columns, NodeFact, Size, WorkspaceEdge } from './workspace-graph.ts';
+import { GRID, edgeLine, frameHeight, frameMap, layoutColumns, reveal, stemLine, timelineOf } from './workspace-graph.ts';
+import type { Columned, Columns, Grid, Layout, NodeFact, Size, WorkspaceEdge } from './workspace-graph.ts';
 
 /* What is drawn of a record, whichever experience it is from. */
 export type Drawn<K extends string> = Columned & {
   readonly kind: K; readonly detail: string; readonly look: Look; readonly facts: readonly NodeFact[]; readonly ids: readonly (readonly [string, string])[];
+  /* An investigation's: what may be said of it in a word or two, whether that is what can be relied on, what it is where its column holds more than one kind, and when it ended. */
+  readonly status?: string; readonly isConclusion?: boolean; readonly word?: string; readonly until?: string | null;
+  /* What its card says in the status's place, where that is too long for one. */
+  readonly mark?: string;
 };
+/* The severity a record of an investigation is drawn with, as a shape of its own. The two experiences mark theirs by its look. */
+const graveOf = ({ status, severity }: Drawn<string>): Severity | null => (status !== undefined && oneOf(SEVERITIES, severity) ? severity : null);
 
 /* From this width the detail stands beside the views (workspace.css says the same); below it, it takes their place. */
 const SIDE_BY_SIDE = '(min-width: 1100px)';
@@ -114,19 +126,106 @@ interface ViewProps<K extends string, N extends Drawn<K>> {
   readonly columns: Columns<K>; readonly nodes: readonly N[]; readonly selected: string | null; readonly onSelect: (id: string) => void;
 }
 
-function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges, selected, lit, first, onSelect }: ViewProps<K, N> & {
-  readonly edges: readonly WorkspaceEdge[]; readonly lit: ReadonlySet<string> | null; readonly first: ReadonlySet<string>;
+/*
+ * A map on which each record keeps its place, laid out by whoever draws it, under a key that is the same for as long as
+ * the places are. The camera is set once for a key, and is the reader's from then on: `keep` and `kept` hold it while
+ * another view is shown. Its cards say what may be said of a record above its name, and its lanes keep their names in sight.
+ */
+export interface Fixed<N> { readonly key: string; readonly layout: Layout<N>; readonly grid: Grid; readonly keep: (framed: Framed) => void; readonly kept: () => Framed | null }
+export interface Framed { readonly key: string; readonly size: Size; readonly camera: CameraTarget }
+/* The camera of a fixed map: set for a new key; held at the top left when the stage takes another size; and moved to a record that is chosen out of sight. */
+function useFixed<N extends Drawn<string>>(fixed: Fixed<N> | undefined, size: Size | null, selected: string | null, camera: CameraTarget, setCamera: React.Dispatch<React.SetStateAction<CameraTarget>>): void {
+  const told = useRef<Framed | null>(null);
+  useLayoutEffect(() => {
+    if (!fixed || !size) return;
+    const before = told.current ?? fixed.kept();
+    const place = fixed.layout.placed.find(one => one.node.id === selected);
+    const held = before?.key === fixed.key
+      ? { ...before.camera, panX: before.camera.panX + (before.size.width - size.width) * HALF, panY: before.camera.panY + (before.size.height - size.height) * HALF } : frameMap(size, fixed.layout.box, false);
+    const next = place ? reveal(held, size, { minX: place.x, minY: place.y, maxX: place.x + fixed.grid.width, maxY: place.y + fixed.grid.height }, fixed.layout.box) : held;
+    told.current = { key: fixed.key, size, camera: next };
+    setCamera(next);
+    /* What is laid out anew keeps the camera: only another key, another size or another record moves it. */
+  }, [fixed?.key, size, selected, setCamera]);
+  useEffect(() => {
+    if (!fixed || !told.current) return;
+    told.current = { ...told.current, camera };
+    fixed.keep(told.current);
+  }, [fixed, camera]);
+}
+
+const LINE_CHARS = 24;
+/* A name on two lines at most, broken between two words where it can be. */
+function nameLines(name: string): readonly string[] {
+  if (name.length <= LINE_CHARS) return [name];
+  const space = name.lastIndexOf(' ', LINE_CHARS);
+  const cut = space > 0 ? space : LINE_CHARS;
+  return [name.slice(0, cut), short(name.slice(cut).trim(), LINE_CHARS)];
+}
+const STATUS_Y = 19;
+const NAME_Y = 37;
+const LINE_H = 15;
+const CHIP_INSET = 6;
+const ICON = 12;
+/* A card that says what may be said of the record above its name; where that is what can be relied on, it stands in a chip. An icon is an svg of its own and fills the one it stands in. */
+function StatusCard({ node, grid }: { readonly node: Drawn<string>; readonly grid: Grid }): ReactElement {
+  const severity = graveOf(node);
+  return (
+    <>
+      <rect className="ws-neural-box" width={grid.width} height={grid.height} rx={8} />
+      {node.isConclusion ? <rect className="ws-neural-verdict" x={CHIP_INSET} y={CHIP_INSET} width={grid.width - CHIP_INSET - CHIP_INSET} height={18} rx={9} /> : null}
+      <svg className="ws-neural-icon" x={11} y={9} width={ICON} height={ICON} viewBox={`0 0 ${ICON} ${ICON}`}>{severity ? <SeverityIcon severity={severity} /> : <ToneIcon glyph={node.look.glyph} />}</svg>
+      <text className="ws-neural-status" x={29} y={STATUS_Y}>{short(node.mark || node.status || node.word || '', LINE_CHARS)}</text>
+      {nameLines(node.label).map((line, at) => <text key={line} className="ws-neural-label" x={11} y={NAME_Y + at * LINE_H}>{line}</text>)}
+    </>
+  );
+}
+
+/* The names of the lanes, at the head of the stage whatever part of the map is in it, and how many each holds that are not drawn. */
+const HEADS_H = 36;
+const HEADS_LINE = 23;
+/* How wide a letter of a lane's name is, and the fewest of them that are shown. */
+const LANE_CHAR = 6.6;
+const FEWEST = 4;
+function LaneHeads<K extends string>({ columns, counts, hidden, grid, camera, width }: {
+  readonly columns: Columns<K>; readonly counts: ReadonlyMap<string, number>; readonly hidden: Layout['hidden']; readonly grid: Grid; readonly camera: CameraTarget; readonly width: number;
+}): ReactElement {
+  const across = (grid.width + grid.columnGap) * camera.zoom;
+  const room = Math.floor((across - grid.columnGap * HALF * camera.zoom) / LANE_CHAR);
+  return (
+    <>
+      <rect className="ws-neural-heads" width={width} height={HEADS_H} />
+      {columns.kinds.map((kind, at) => {
+        const count = counts.get(kind) ?? 0, more = hidden[kind];
+        const figure = ` ${count - (more ?? 0)}${more ? ` + ${more} in the list` : ''}`;
+        return (
+          <g key={kind} className="ws-neural-camera" style={{ transform: `translate(${width * HALF + camera.panX + at * across}px, 0px)` }}>
+            <text className="ws-neural-head" y={HEADS_LINE}>{short(columns.label(kind, count), Math.max(room - figure.length, FEWEST))}<tspan className="ws-neural-head-count">{figure}</tspan></text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+/* The lines that stand out, by their ids: those of the record chosen, and those of the way to it. Without them it is each that joins two records that do. */
+export type Lines = ReadonlyMap<string, 'own' | 'way'>;
+function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges, selected, lit, lines, first, fixed, onSelect }: ViewProps<K, N> & {
+  readonly edges: readonly WorkspaceEdge[]; readonly lit: ReadonlySet<string> | null; readonly lines?: Lines | null | undefined; readonly first: ReadonlySet<string>; readonly fixed?: Fixed<N> | undefined;
 }): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size | null>(null);
   const { camera, setCamera, dragging, handlers } = useCamera(stage, size, onSelect);
-  const layout = useMemo(() => layoutColumns(nodes, columns, first), [nodes, columns, first]);
+  const given = fixed?.layout, grid = fixed?.grid ?? GRID;
+  const layout = useMemo(() => given ?? layoutColumns(nodes, columns, first), [given, nodes, columns, first]);
   const at = useMemo(() => new Map(layout.placed.map(one => [one.node.id, one])), [layout]);
-  const box = useMemo(() => ({ ...layout.box, minY: layout.box.minY + HEAD_Y - NODE_H }), [layout]);
+  const box = useMemo(() => (given ? given.box : { ...layout.box, minY: layout.box.minY + HEAD_Y - grid.height }), [given, layout, grid]);
   /* A node chosen stands in the middle across, with what it hangs from and what hangs from it either side. */
   const chosen = selected ? at.get(selected) : undefined;
-  const centre = chosen ? chosen.x + NODE_W * HALF : null;
+  const centre = chosen ? chosen.x + grid.width * HALF : null;
   const frame = useCallback((whole: boolean): CameraTarget | null => (size ? frameMap(size, box, whole, centre) : null), [size, box, centre]);
+  useFixed(fixed, size, selected, camera, setCamera);
+  const isFixed = fixed !== undefined;
   useEffect(() => {
     const element = stage.current;
     if (!element) return undefined;
@@ -137,13 +236,42 @@ function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges
     return () => watch.disconnect();
   }, []);
   /* What is shown changed, or the stage did: framed again, readably. */
-  useEffect(() => { const next = frame(false); if (next) setCamera(next); }, [frame, setCamera]);
+  useEffect(() => { const next = isFixed ? null : frame(false); if (next) setCamera(next); }, [frame, setCamera, isFixed]);
 
   const zoomBy = (factor: number): void => setCamera(now => zoomStep(now, factor));
   const width = size?.width ?? 0, height = size?.height ?? 0;
-  const heads = columns.kinds.map(kind => ({ kind, placed: layout.placed.filter(one => one.node.kind === kind) })).filter(one => one.placed.length);
+  const heads = isFixed ? [] : columns.kinds.map(kind => ({ kind, placed: layout.placed.filter(one => one.node.kind === kind) })).filter(one => one.placed.length);
+  const counts = useMemo(() => nodes.reduce((all, one) => all.set(one.kind, (all.get(one.kind) ?? 0) + 1), new Map<string, number>()), [nodes]);
+  /* Drawn once for what it holds: a camera that moves does not draw it again. */
+  const drawing = useMemo(() => (
+    <>
+      {layout.rules?.map(y => <line key={y} className="ws-neural-rule" x1={layout.box.minX} x2={layout.box.maxX} y1={y} y2={y} />)}
+      {edges.map(edge => {
+        const from = at.get(edge.source), to = at.get(edge.target);
+        if (!from || !to) return null;
+        const on = lines ? lines.has(edge.id) : !lit || (lit.has(edge.source) && lit.has(edge.target));
+        return <path key={edge.id} className="ws-neural-edge" data-basis={edge.basis} data-dim={on ? undefined : 'true'} data-lit={lines?.get(edge.id)} d={isFixed ? stemLine(from, to, grid) : edgeLine(from, to)} />;
+      })}
+      {layout.placed.map(({ node, x, y }) => (
+        <g key={node.id} className="ws-neural-node" data-node={node.id} data-tone={graveOf(node) ?? node.look.tone} data-selected={node.id === selected ? 'true' : undefined}
+          data-dim={lit && !lit.has(node.id) ? 'true' : undefined} data-match={first.has(node.id) ? 'true' : undefined} transform={`translate(${x} ${y})`}>
+          <title>{[node.label, node.status, node.detail].filter(Boolean).join('\n')}</title>
+          {isFixed ? <StatusCard node={node} grid={grid} /> : (
+            <>
+              <rect className="ws-neural-box" width={grid.width} height={grid.height} rx={8} />
+              <rect className="ws-neural-tone" width={4} height={TONE_H} x={8} y={8} rx={2} />
+              <text className="ws-neural-label" x={20} y={18}>{short(node.label, LABEL_CHARS)}</text>
+              <text className="ws-neural-sub" x={20} y={34}>{short(node.detail, DETAIL_CHARS)}</text>
+            </>
+          )}
+        </g>
+      ))}
+    </>
+  ), [layout, edges, at, lit, lines, first, selected, grid, isFixed]);
+  /* A fixed map that is low takes no more of the page than it fills. */
+  const low = fixed ? { '--ws-map-h': `${Math.ceil(frameHeight(fixed.layout.box))}px` } as CSSProperties : undefined;
   return (
-    <div className="ws-neural-stage" ref={stage} data-dragging={dragging ? 'true' : undefined}>
+    <div className="ws-neural-stage" ref={stage} style={low} data-dragging={dragging ? 'true' : undefined} data-fixed={isFixed ? 'true' : undefined}>
       <div className="ws-neural-tools" role="group" aria-label="Map view">
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label="Zoom in" disabled={camera.zoom >= ZOOM.max} onClick={() => zoomBy(ZOOM_STEP)}>+</button>
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label="Zoom out" disabled={camera.zoom <= ZOOM.min} onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
@@ -157,23 +285,9 @@ function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges
               {columns.label(kind, placed.length)} {placed.length}{layout.hidden[kind] ? ` + ${layout.hidden[kind]} in the list` : ''}
             </text>
           ))}
-          {edges.map(edge => {
-            const from = at.get(edge.source), to = at.get(edge.target);
-            if (!from || !to) return null;
-            const on = !lit || (lit.has(edge.source) && lit.has(edge.target));
-            return <path key={edge.id} className="ws-neural-edge" data-basis={edge.basis} data-dim={on ? undefined : 'true'} d={edgeLine(from, to)} />;
-          })}
-          {layout.placed.map(({ node, x, y }) => (
-            <g key={node.id} className="ws-neural-node" data-node={node.id} data-tone={node.look.tone} data-selected={node.id === selected ? 'true' : undefined}
-              data-dim={lit && !lit.has(node.id) ? 'true' : undefined} data-match={first.has(node.id) ? 'true' : undefined} transform={`translate(${x} ${y})`}>
-              <title>{`${node.label}\n${node.detail}`}</title>
-              <rect className="ws-neural-box" width={NODE_W} height={NODE_H} rx={8} />
-              <rect className="ws-neural-tone" width={4} height={TONE_H} x={8} y={8} rx={2} />
-              <text className="ws-neural-label" x={20} y={18}>{short(node.label, LABEL_CHARS)}</text>
-              <text className="ws-neural-sub" x={20} y={34}>{short(node.detail, DETAIL_CHARS)}</text>
-            </g>
-          ))}
+          {drawing}
         </g>
+        {isFixed ? <LaneHeads columns={columns} counts={counts} hidden={layout.hidden} grid={grid} camera={camera} width={width} /> : null}
       </svg>
     </div>
   );
@@ -185,18 +299,31 @@ function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges
 export const LIST_ROWS = 200;
 const rowId = (id: string): string => `[data-record="${CSS.escape(id)}"]`;
 
-function RecordRow<K extends string>({ node, kind, selected, onSelect }: { readonly node: Drawn<K>; readonly kind: string | null; readonly selected: boolean; readonly onSelect: (id: string) => void }): ReactElement {
+/* When a record came to be, and until when it was so, where it ended. */
+const Lasted = ({ at, until }: Pick<Drawn<string>, 'at' | 'until'>): ReactElement | null => (at || until ? <>{at ? <When at={at} /> : null}{until ? <> until <When at={until} /></> : null}</> : null);
+
+/* `when` stands in the time's place where a view tells it apart. */
+export function RecordRow<K extends string>({ node, kind, selected, when, onSelect }: {
+  readonly node: Drawn<K>; readonly kind: string | null; readonly selected: boolean; readonly when?: ReactNode; readonly onSelect: (id: string) => void;
+}): ReactElement {
+  const severity = graveOf(node);
+  const said = [kind, node.isConclusion ? '' : node.status, node.detail].filter(Boolean).join(' · ');
+  const dated = node.at || node.until ? <Lasted at={node.at} until={node.until} /> : null;
+  const time = when === undefined ? dated : when;
   return (
     <li>
-      <button type="button" className="ws-row-button ws-neural-row" data-tone={node.look.tone} data-record={node.id} aria-pressed={selected} onClick={() => onSelect(node.id)}>
-        <span className="ws-finding-line"><StatusMark look={node.look}>{node.label}</StatusMark></span>
-        <span className="ws-row-meta">{kind ? `${kind} · ` : ''}{node.detail}{node.at ? <> · <When at={node.at} /></> : null}</span>
+      <button type="button" className="ws-row-button ws-neural-row" data-tone={severity ?? node.look.tone} data-record={node.id} aria-pressed={selected} onClick={() => onSelect(node.id)}>
+        <span className="ws-finding-line">
+          {severity ? <SeverityMark severity={severity}>{node.label}</SeverityMark> : <StatusMark look={node.look}>{node.label}</StatusMark>}
+          {node.isConclusion ? <StatusChip look={node.look}>{node.status}</StatusChip> : null}
+        </span>
+        <span className="ws-row-meta">{said}{time ? <>{said ? ' · ' : ''}{time}</> : null}</span>
       </button>
     </li>
   );
 }
 
-const Rest = ({ count }: { readonly count: number }): ReactElement | null =>
+export const Rest = ({ count }: { readonly count: number }): ReactElement | null =>
   (count > LIST_ROWS ? <p className="ws-text ws-muted">{count - LIST_ROWS} more: narrow the filters or focus a record to see them.</p> : null);
 
 function NeuralList<K extends string, N extends Drawn<K>>({ columns, nodes, selected, onSelect }: ViewProps<K, N>): ReactElement {
@@ -205,11 +332,15 @@ function NeuralList<K extends string, N extends Drawn<K>>({ columns, nodes, sele
       {columns.kinds.map(kind => {
         const members = nodes.filter(node => node.kind === kind);
         if (!members.length) return null;
+        /* What each is, where a group holds more than one kind of record and its name does not say it: "Commit 3f9a1c2" does. */
+        const isMixed = new Set(members.map(node => node.word)).size > 1;
+        const wordOf = ({ word, label }: N): string | null => (isMixed && word && !label.startsWith(word) ? word : null);
         return (
           <section key={kind} className="ws-neural-group" aria-label={`${columns.label(kind, members.length)}, ${members.length}`}>
             <h3 className="ws-subtitle">{columns.label(kind, members.length)} <span className="ws-muted">{members.length}</span></h3>
+            {columns.about ? <p className="ws-row-meta">{columns.about(kind)}</p> : null}
             <ul className="ws-rows">
-              {members.slice(0, LIST_ROWS).map(node => <RecordRow key={node.id} node={node} kind={null} selected={node.id === selected} onSelect={onSelect} />)}
+              {members.slice(0, LIST_ROWS).map(node => <RecordRow key={node.id} node={node} kind={wordOf(node)} selected={node.id === selected} onSelect={onSelect} />)}
             </ul>
             <Rest count={members.length} />
           </section>
@@ -255,11 +386,11 @@ function ViewSwitch({ view, onView }: { readonly view: View; readonly onView: (v
   );
 }
 
-/* The records in the view chosen. A search lists what it matched, and on the map stands it first and dims the rest. */
-export function NeuralView<K extends string, N extends Drawn<K>>({ view, nodes, edges, path, matches, ...shared }: ViewProps<K, N> & {
-  readonly view: View; readonly edges: readonly WorkspaceEdge[]; readonly path: ReadonlySet<string> | null; readonly matches: ReadonlySet<string> | null;
+/* The records in the view chosen. A search lists what it matched, and on the map stands it first, or marks it where it is on one that is fixed, and dims the rest. */
+export function NeuralView<K extends string, N extends Drawn<K>>({ view, nodes, edges, path, lines, matches, fixed, ...shared }: ViewProps<K, N> & {
+  readonly view: View; readonly edges: readonly WorkspaceEdge[]; readonly path: ReadonlySet<string> | null; readonly lines?: Lines | null; readonly matches: ReadonlySet<string> | null; readonly fixed?: Fixed<N>;
 }): ReactElement {
-  if (view === 'map') return <NeuralMap {...shared} nodes={nodes} edges={edges} lit={path ?? (matches?.size ? matches : null)} first={matches ?? NO_MATCHES} />;
+  if (view === 'map') return <NeuralMap {...shared} nodes={nodes} edges={edges} lit={path ?? (matches?.size ? matches : null)} lines={lines} first={matches ?? NO_MATCHES} fixed={fixed} />;
   const listed = matches ? nodes.filter(one => matches.has(one.id)) : nodes;
   return view === 'list' ? <NeuralList {...shared} nodes={listed} /> : <NeuralTimeline {...shared} nodes={listed} />;
 }
@@ -306,6 +437,23 @@ export function Choice<T extends string>({ label, value, onChange, options }: {
   );
 }
 
+/* Asks a kind for its plural. */
+const MANY = 2;
+/* Each kind of record, shown or not, with how many the other filters let through: a kind hidden keeps its count. */
+export function KindToggles<K extends string>({ kinds, isShown, label, count, onToggle }: {
+  readonly kinds: readonly K[]; readonly isShown: (kind: K) => boolean; readonly label: (kind: K, count: number) => string; readonly count: (kind: K) => number; readonly onToggle: (kind: K) => void;
+}): ReactElement {
+  const id = useId();
+  return (
+    <div className="ws-field ws-neural-kinds">
+      <span className="ws-field-label" id={id}>Show</span>
+      <div className="ws-toggles" role="group" aria-labelledby={id}>
+        {kinds.map(kind => <button key={kind} type="button" className="ws-toggle" aria-pressed={isShown(kind)} onClick={() => onToggle(kind)}>{label(kind, MANY)} <b>{count(kind)}</b></button>)}
+      </div>
+    </div>
+  );
+}
+
 /* How many of the records shown a search matched, once something is searched for. */
 export function searchSaid(query: string, count: number, unopened = 0): string {
   if (!query.trim()) return '';
@@ -319,18 +467,42 @@ const BASIS_LOOKS = Object.freeze({
   observed: Object.freeze({ tone: 'neutral', glyph: 'check' } as const), verified: Object.freeze({ tone: 'good', glyph: 'check' } as const),
   inferred: Object.freeze({ tone: 'pending', glyph: 'ring' } as const)
 });
-export const BASIS_WORDS = Object.freeze({ observed: 'Observed', verified: 'Verified', inferred: 'Inferred' });
+const BASIS_WORDS = Object.freeze({ observed: 'Observed', verified: 'Verified', inferred: 'Inferred' });
 
+/* From when until when a relation was so, where its reader is told both; to the second, for a minute can hold several. */
+function Held({ at, until }: Pick<WorkspaceEdge, 'at' | 'until'>): ReactElement | null {
+  if (until === undefined) return at ? <>, <When at={at} /></> : null;
+  if (!at && !until) return <>; from when is not said</>;
+  return <>, {at ? <>from <When at={at} isExact /></> : null}{until ? <>{at ? ' ' : ''}until <When at={until} isExact /></> : null}</>;
+}
 /* What proves a relation, or for an inferred one the rule that made it: never one in the other's place. */
-export function Provenance({ edge }: { readonly edge: WorkspaceEdge }): ReactElement {
+function Provenance({ edge }: { readonly edge: WorkspaceEdge }): ReactElement {
   return edge.rule
     ? <span className="ws-row-meta">By a rule, not a record: {edge.rule}</span>
-    : <span className="ws-row-meta">Held by {recordWords(edge.evidence.record)}{edge.at ? <>, <When at={edge.at} /></> : null}</span>;
+    : <span className="ws-row-meta">Held by {recordWords(edge.evidence.record)}<Held at={edge.at} until={edge.until} /></span>;
 }
+/* How a relation is known: in an investigation by the line that the map draws for it, for there a sign says what can be relied on. */
+function Known({ edge }: { readonly edge: WorkspaceEdge }): ReactElement {
+  if (edge.until === undefined) return <StatusMark look={BASIS_LOOKS[edge.basis]}>{BASIS_WORDS[edge.basis]}</StatusMark>;
+  return <span className="ws-neural-known"><span className="ws-neural-key-line" data-basis={edge.basis} aria-hidden="true" />{BASIS_WORDS[edge.basis]}</span>;
+}
+const wordsOf = (edge: WorkspaceEdge) => edge.words ?? relationWords(edge.relation);
 
 function FactValue({ fact: [, value, as] }: { readonly fact: NodeFact }): ReactElement {
   if (as === 'time') return <When at={value} />;
   return as === 'code' ? <span className="ws-mono">{value}</span> : <>{value}</>;
+}
+
+/* What may be said of a record of an investigation, then what it is, and from when until when. */
+function DetailLines({ node }: { readonly node: Drawn<string> }): ReactElement {
+  const severity = graveOf(node);
+  const mark = node.isConclusion ? <StatusChip look={node.look}>{node.status}</StatusChip> : <StatusMark look={node.look}>{node.status}</StatusMark>;
+  return (
+    <>
+      {node.status || severity ? <p className="ws-neural-marks">{severity ? <SeverityMark severity={severity} /> : null}{node.status ? mark : null}</p> : null}
+      <p className="ws-row-meta">{node.detail}{node.at || node.until ? <>{node.detail ? ' · ' : ''}<Lasted at={node.at} until={node.until} /></> : null}</p>
+    </>
+  );
 }
 
 export interface Relation { readonly edge: WorkspaceEdge; readonly other: Drawn<string>; readonly outward: boolean }
@@ -371,7 +543,9 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
       <div className="ws-neural-back"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onBack}>{back}</button></div>
       <p className="ws-caption">{kind}</p>
       <h3 className="ws-section-title" id={titleId} ref={heading} tabIndex={-1}>{node.label}</h3>
-      <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
+      {node.status === undefined
+        ? <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
+        : <DetailLines node={node} />}
       {open ? <div className="ws-actions">{open}</div> : null}
       {actions}
       {node.facts.length ? <dl className="ws-facts">{node.facts.map(fact => <Fact key={`${fact[0]}: ${fact[1]}`} label={fact[0]}><FactValue fact={fact} /></Fact>)}</dl> : null}
@@ -380,9 +554,9 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
         <ul className="ws-neural-relations">
           {shown.map(({ edge, other, outward }) => (
             <li key={edge.id}>
-              <span><span className="ws-neural-relation">{outward ? relationWords(edge.relation).out : relationWords(edge.relation).back}:</span>{' '}
+              <span><span className="ws-neural-relation">{outward ? wordsOf(edge).out : wordsOf(edge).back}:</span>{' '}
                 <button type="button" className="ws-link-button" onClick={() => choose(other.id)}>{nameOf(other)}</button></span>
-              <span className="ws-row-meta"><StatusMark look={BASIS_LOOKS[edge.basis]}>{BASIS_WORDS[edge.basis]}</StatusMark>{' · '}<Provenance edge={edge} /></span>
+              <span className="ws-row-meta"><Known edge={edge} />{' · '}<Provenance edge={edge} /></span>
             </li>
           ))}
         </ul>
@@ -406,6 +580,80 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
   );
 }
 
+/* ---- How two records are joined --------------------------------------------------------------------------------- */
+
+const plural = (count: number, one: string): string => `${count} ${count === 1 ? one : `${one}s`}`;
+/*
+ * The shortest way between a record and another one that is chosen here, step by step and each with what holds it. It is
+ * looked for among recorded relations; inferred ones are asked for apart, and each says its rule. A way says how records
+ * are joined and nothing else.
+ */
+export function PathTo<K extends string, N extends Drawn<K>>({ nodes, columns, choices, placeholder, toward, onToward, path, reading, byRule, onByRule, onSelect, wordOf, nameOf }: {
+  readonly nodes: readonly N[]; readonly columns: Columns<K>; readonly choices: readonly N[];
+  /* Said for none chosen; without it one always is. */
+  readonly placeholder?: string;
+  readonly toward: string | null; readonly onToward: (id: string | null) => void;
+  readonly path: GraphPath<WorkspaceEdge> | null; readonly byRule: boolean; readonly onByRule: () => void; readonly onSelect: (id: string) => void;
+  /* Whether more is still being read, so a record not here may yet come. */
+  readonly reading: boolean;
+  /* What a record is, and how it is told from its like. */
+  readonly wordOf: (node: N) => string; readonly nameOf: (node: N) => string;
+}): ReactElement {
+  const id = useId();
+  const byId = new Map(nodes.map(one => [one.id, one]));
+  /* Looking among inferred relations too takes away the button pressed: focus goes to what it found, or to the words that it found nothing. */
+  const found = useRef<HTMLElement | null>(null);
+  const asked = useRef(byRule);
+  useEffect(() => { if (byRule && !asked.current) found.current?.focus(); asked.current = byRule; }, [byRule]);
+  const hold = (element: HTMLElement | null): void => { found.current = element; };
+  const recorded = byRule ? 'Nothing read joins them, by a record or by a rule.' : 'No recorded relation joins them.';
+  const absent = reading ? 'The record this address asks for is still being read.' : 'The record this address asks for is not in what was read, so how the two are joined is not known.';
+  const known = toward !== null && byId.has(toward);
+  /* A step the way its relation reads, whichever way the path walks it: "Recorded event is about the decision". */
+  const stepText = (edge: WorkspaceEdge, source: N, target: N): string =>
+    `${wordOf(source)} ${wordsOf(edge).step} ${wordOf(source) === wordOf(target) ? 'another' : 'the'} ${wordOf(target).toLowerCase()} (${BASIS_WORDS[edge.basis].toLowerCase()})`;
+  return (
+    <>
+      <div className="ws-field">
+        <label className="ws-field-label" htmlFor={id}>How it is joined to</label>
+        <select id={id} className="ws-select" value={toward ?? ''} onChange={event => onToward(event.target.value || null)}>
+          {placeholder ? <option value="">{placeholder}</option> : null}
+          {columns.kinds.map(kind => {
+            const members = choices.filter(one => one.kind === kind);
+            return members.length ? (
+              <optgroup key={kind} label={columns.label(kind, members.length)}>
+                {members.slice(0, LIST_ROWS).map(one => <option key={one.id} value={one.id}>{nameOf(one)}</option>)}
+                {members.length > LIST_ROWS ? <option disabled>{members.length - LIST_ROWS} more, not listed here</option> : null}
+              </optgroup>
+            ) : null;
+          })}
+        </select>
+      </div>
+      {toward && !path ? (
+        <div className="ws-neural-read">
+          <p className="ws-text ws-muted" role="status" ref={hold} tabIndex={-1}>{known ? recorded : absent}</p>
+          {byRule || !known ? null : <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onByRule}>Look among inferred relations too</button>}
+        </div>
+      ) : null}
+      {path ? (
+        <ol className="ws-neural-path" ref={hold} tabIndex={-1} aria-label={`Path in ${plural(path.edges.length, 'step')}`}>
+          {path.nodeIds.map((one, at) => {
+            const step = path.edges[at - 1];
+            const node = byId.get(one);
+            const source = step ? byId.get(step.source) : undefined, target = step ? byId.get(step.target) : undefined;
+            return (
+              <li key={one}>
+                {step && source && target ? <><span className="ws-row-meta">{stepText(step, source, target)}</span><Provenance edge={step} /></> : null}
+                <button type="button" className="ws-link-button" onClick={() => onSelect(one)}>{node ? `${wordOf(node)}: ${node.label}` : one}</button>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+    </>
+  );
+}
+
 /* Back from a detail that took the views' place: to the row it was opened from, or to the search when it is not listed. */
 export function returnTo(id: string | null, searchId: string): void {
   window.requestAnimationFrame(() => {
@@ -421,11 +669,13 @@ const BASIS_MEANS = Object.freeze({
   observed: 'a field of one record names the other.', verified: 'a verification proves the link.', inferred: 'joined by the rule shown with it, not by a record.'
 });
 const FINGERS = '(pointer: coarse)';
-export function NeuralKey({ bases, view }: { readonly bases: readonly (keyof typeof BASIS_WORDS)[]; readonly view: View }): ReactElement {
+/* `way` says what the lines of a way mean, where the map marks them. */
+export function NeuralKey({ bases, view, way }: { readonly bases: readonly (keyof typeof BASIS_WORDS)[]; readonly view: View; readonly way?: string }): ReactElement {
   const hint = window.matchMedia(FINGERS).matches ? 'Drag sideways or with two fingers to move, pinch to zoom.' : 'Drag to move; Ctrl or Command with the wheel to zoom.';
   return (
     <p className="ws-text ws-muted ws-neural-key">
       {bases.map(one => <span key={one}><span className="ws-neural-key-line" data-basis={one} aria-hidden="true" /> {BASIS_WORDS[one]}: {BASIS_MEANS[one]}</span>)}
+      {way && view === 'map' ? <span><span className="ws-neural-key-line" data-lit="way" aria-hidden="true" /> {way}</span> : null}
       {view === 'map' ? <span>{hint} The list and the timeline hold the same records for the keyboard.</span> : null}
     </p>
   );

@@ -6,6 +6,8 @@ import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { Callout, LeavesFocus, StatusChip, When } from '../assets/AssetPages.tsx';
+import type { PageLinkOf } from '../assets/AssetPages.tsx';
+import { investigateAdvisory } from '../neural/neural-address.ts';
 import { kindLabel } from './dependencies-model.ts';
 import {
   JUDGED_WHAT, advisorySeverity, byAdvisory, endedCount, endedText, feedProblem, knownLimits, knownVerdict, ratingOf, ratings, sinceText, stateText, versionText
@@ -16,8 +18,11 @@ import { ShareBar } from './ShareBar.tsx';
 /* As many as are read at a glance; the rest are asked for. */
 const SHOWN = 20;
 
+/* Where an advisory is followed from this repository on: to the results it put in doubt, and what became of them. */
+type Follow = (advisoryId: string) => ReactElement;
+
 /* One advisory with each version of this repository that it names: what may be said of it, then where it is and since when. */
-function Advisory({ group: { first, matches } }: { readonly group: AdvisoryGroup }): ReactElement {
+function Advisory({ group: { first, matches }, follow }: { readonly group: AdvisoryGroup; readonly follow: Follow }): ReactElement {
   const severity = advisorySeverity(first);
   return (
     <li className="ws-mini">
@@ -35,12 +40,13 @@ function Advisory({ group: { first, matches } }: { readonly group: AdvisoryGroup
           </li>
         ))}
       </ul>
+      <div className="ws-actions">{follow(first.advisoryId)}</div>
     </li>
   );
 }
 
 /* The gravest first, as the service lists them, or those of one severity. The button may go while it is held, since the page reads again by itself: `goOn` then says where focus goes. */
-function Standing({ groups, label, goOn }: { readonly groups: readonly AdvisoryGroup[]; readonly label: string; readonly goOn: () => void }): ReactElement {
+function Standing({ groups, label, follow, goOn }: { readonly groups: readonly AdvisoryGroup[]; readonly label: string; readonly follow: Follow; readonly goOn: () => void }): ReactElement {
   const [all, setAll] = useState(false);
   const [rating, setRating] = useState<Rating | null>(null);
   const found = rating ? groups.filter(one => ratingOf(one) === rating) : groups;
@@ -49,7 +55,7 @@ function Standing({ groups, label, goOn }: { readonly groups: readonly AdvisoryG
       <ShareBar name="Advisories by the severity they were given" shares={ratings(groups)} chosen={rating} onChoose={setRating} />
       {found.length ? (
         <ul className="ws-cards" aria-label={label}>
-          {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.advisoryId} group={one} />)}
+          {(all ? found : found.slice(0, SHOWN)).map(one => <Advisory key={one.advisoryId} group={one} follow={follow} />)}
         </ul>
       ) : <p className="ws-text ws-muted">None of those listed was given that severity.</p>}
       {found.length > SHOWN ? (
@@ -82,8 +88,9 @@ function Ended({ known }: { readonly known: Known }): ReactElement {
 }
 
 /* Nothing where the deployment was never given a feed: then there is nobody who says anything. */
-export function KnownAdvisories({ known, fullName }: { readonly known: Known | null; readonly fullName: string }): ReactElement | null {
+export function KnownAdvisories({ known, assetId, fullName, link }: { readonly known: Known | null; readonly assetId: string; readonly fullName: string; readonly link: PageLinkOf }): ReactElement | null {
   const heading = useRef<HTMLHeadingElement>(null);
+  const follow: Follow = id => link(investigateAdvisory(id, assetId), 'Investigate', `Investigate ${id} in ${fullName}`);
   if (!known?.feed) return null;
   const { feed, judged, found, ended } = known;
   const problem = feedProblem(feed);
@@ -95,7 +102,7 @@ export function KnownAdvisories({ known, fullName }: { readonly known: Known | n
       <p className="ws-summary">{knownVerdict(known)}</p>
       {feed.asOf ? <p className="ws-row-meta">By {feed.name}, as of <When at={feed.asOf} />{judged ? <>; judged <When at={judged.judgedAt} /></> : null}.</p> : null}
       {limits.length ? <ul className="ws-list">{limits.map(line => <li key={line}>{line}</li>)}</ul> : null}
-      {found.length ? <Standing groups={byAdvisory(found)} label={`Known advisories in ${fullName}`} goOn={() => heading.current?.focus()} /> : null}
+      {found.length ? <Standing groups={byAdvisory(found)} label={`Known advisories in ${fullName}`} follow={follow} goOn={() => heading.current?.focus()} /> : null}
       {ended.length ? <Ended known={known} /> : null}
       {judged ? <details className="ws-ids"><summary>Which versions are judged, and which are not</summary><p className="ws-text ws-muted">{JUDGED_WHAT}</p></details> : null}
     </>

@@ -474,7 +474,7 @@ fn looked(rule: &str, limits: &str) -> String {
     )
 }
 
-fn decision_of(row: &PgRow) -> Result<Decision, sqlx::Error> {
+pub(crate) fn decision_of(row: &PgRow) -> Result<Decision, sqlx::Error> {
     Ok(Decision {
         decision_id: row.try_get("decision_id")?,
         asset_id: row.try_get("asset_id")?,
@@ -487,7 +487,7 @@ fn decision_of(row: &PgRow) -> Result<Decision, sqlx::Error> {
     })
 }
 
-fn decisions_query(filter: &str) -> String {
+pub(crate) fn decisions_query(filter: &str) -> String {
     format!(
         "SELECT d.decision_id::text AS decision_id, d.asset_id::text AS asset_id, d.finding_id, d.disposition, d.reason,
                 to_char(d.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
@@ -685,7 +685,7 @@ pub(crate) async fn assessed(
 /// there are would multiply with how many scans there were.
 // shortcut: that is every finding of every scan of these assets, however long
 // ago; past some two million of them, keep it beside the finding at publication.
-async fn tracked(
+pub(crate) async fn tracked(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
@@ -749,7 +749,7 @@ async fn tracked(
 /// The first is counted in one reading of the history. `COALESCE` keeps the
 /// question whether a finding is listed a look into a table in memory: as a
 /// join the planner would search the history for each of them.
-async fn gone(
+pub(crate) async fn gone(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,

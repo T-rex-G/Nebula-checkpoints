@@ -30,7 +30,7 @@ export const decisionsPath = (assetId: string, findingId: string): string =>
 
 export const EVIDENCE_KINDS = Object.freeze(['fact', 'pattern', 'traced', 'surface'] as const);
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
-const STEP_ROLES = Object.freeze(['entrypoint', 'propagation', 'sink'] as const);
+export const STEP_ROLES = Object.freeze(['entrypoint', 'propagation', 'sink'] as const);
 export type StepRole = (typeof STEP_ROLES)[number];
 
 export interface TraceStep { readonly path: string; readonly line: number; readonly role: StepRole; readonly note: string }

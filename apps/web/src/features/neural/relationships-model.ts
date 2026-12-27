@@ -71,14 +71,14 @@ function readEdge(one: unknown): RelationEdge | null {
   return { id, source, target, relation, basis, evidence: { record, key, path }, rule: basis === 'inferred' ? rule as string : null, at };
 }
 
-function readBound(one: unknown): Bound | null {
+export function readBound(one: unknown): Bound | null {
   if (!isRecord(one) || !isText(one.part) || !isCount(one.read) || !isCount(one.cap) || typeof one.truncated !== 'boolean') return null;
   return { part: one.part, read: one.read, cap: one.cap, truncated: one.truncated };
 }
 
 const readUnknown = (one: unknown): UnknownPart | null => (isRecord(one) && isText(one.part) && isText(one.reason) ? { part: one.part, reason: one.reason } : null);
 
-const all = <T>(list: unknown, read: (one: unknown) => T | null): readonly T[] | null => {
+export const all = <T>(list: unknown, read: (one: unknown) => T | null): readonly T[] | null => {
   if (!Array.isArray(list)) return null;
   const read_ = list.map(read);
   return read_.every((one): one is T => one !== null) ? read_ : null;
@@ -139,7 +139,10 @@ const RECORDS: Readonly<Record<string, string>> = Object.freeze({
   nv_code_scan_findings: 'the scan\'s findings', nv_code_finding_decisions: 'the decision', nv_code_scan_components: 'the scan\'s package inventory',
   nv_code_scan_lookups: 'the advisory lookup', nv_asset_audit: 'the activity record',
   nv_code_scan_finding_advisories: 'the advisories the scan kept for the finding', nv_asset_sites: 'the site',
-  nv_asset_site_policies: 'the monitoring policy', nv_asset_site_observations: 'the observation'
+  nv_asset_site_policies: 'the monitoring policy', nv_asset_site_observations: 'the observation',
+  /* An investigation's (investigation-model.ts). */
+  nv_asset_advisories: 'the comparison of its packages with the feed', nv_assurance_claims: 'the earlier result', nv_assurance_records: 'the qualification record',
+  nv_assurance_components: 'the parts that the record states', nv_assurance_needs: 'what the result is recorded to rest on', nv_assurance_changes: 'the answer about the result'
 });
 export const recordWords = (record: string): string => own(RECORDS, record) ?? words(record);
 

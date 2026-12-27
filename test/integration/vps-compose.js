@@ -387,9 +387,14 @@ async function main() {
       }
       await grant(back);
       await on(tunnelled('owner', 'pg-ca.crt', back), async client => { for (const statement of END_SESSIONS) await client.query(statement); });
+      /*
+       * What is opened from here on. When app-net was killed above, the app's connections of then went with its network
+       * and no word reached the database, which keeps such a session until TCP misses its answer, two hours by default.
+       */
+      const from = await superuser({ text: 'SELECT clock_timestamp();' });
       await compose(['up', '-d', '--no-build', 'app']);
       await healthy();
-      assert.equal(await superuser({ text: `SELECT DISTINCT datname FROM pg_stat_activity WHERE usename IN ('nv_runtime', 'nv_reader', 'nv_writer');` }), back);
+      assert.equal(await superuser({ text: `SELECT DISTINCT datname FROM pg_stat_activity WHERE usename IN ('nv_runtime', 'nv_reader', 'nv_writer') AND backend_start > '${from}';` }), back);
       const listed = spawnSync('docker', ['exec', '-i', container('postgres'), 'pg_restore', '-l'], { input: backUp(back).open('backup').stdout, encoding: 'utf8' });
       assert.match(listed.stdout, new RegExp(`dbname: ${back}\\n`), 'the backup names the database it is given');
     }));

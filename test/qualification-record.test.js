@@ -32,9 +32,13 @@ const put = (file, text) => {
   fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
   fs.writeFileSync(path.join(root, file), text);
 };
+const copy = file => {
+  put(file, '');
+  fs.copyFileSync(path.join(tree, file), path.join(root, file));
+};
 const PROGRAM = 'scripts/qualification-record.js';
 for (const file of ['package.json', 'apps/package.json', 'packages/package.json', 'package-lock.json', 'Cargo.lock', 'deploy/genesis/Dockerfile', 'scripts/genesis-host.js', 'playwright.config.js', 'src/test-matrix.js', 'scripts/test-matrix.js', 'scripts/build-web.js',
-  ...qualificationProgramClosure(tree, [PROGRAM])]) put(file, fs.readFileSync(path.join(tree, file)));
+  ...qualificationProgramClosure(tree, [PROGRAM])]) copy(file);
 const parts = new Set(Object.values(CHECKS).flatMap(({ restsOn }) => restsOn).filter(({ kind }) => kind === 'source').map(({ name }) => name));
 for (const name of parts) {
   assert(fs.statSync(path.join(tree, name)).isDirectory(), `${name}/ is part of this tree`);
@@ -142,6 +146,7 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
   /* Whole reports of this archive: what they show is taken, and nothing is said that no file shows. */
   sound(made.record);
   assert.deepEqual(made.record.claims.map(one => [one.key, one.outcome]), [['server.tests', 'pass'], ['web.pages', 'pass'], ['deployed.runtime', 'unknown']]);
+  assert.deepEqual(recordOfBuild(root, { ...given, reports: { 'web.pages': pages, 'server.tests': matrix } }).record, made.record, 'in the order of the checks, however the reports are given');
   assert.match(claimOf('server.tests', made.record).scope, /All 3 passed\.$/);
   assert.match(claimOf('web.pages', made.record).scope, /All 4 passed, 1 of them on one of the two alone\.$/);
   /* What nobody checked is not claimed: said to be unknown now, it would take the place of what an earlier record says of it. */

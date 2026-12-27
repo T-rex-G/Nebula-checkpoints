@@ -379,7 +379,8 @@ function recordOfBuild(root, { archive, reports = {}, sbom = null, image = null,
   const { name: product, version: release } = JSON.parse(fileAt(root, 'package.json'));
   const known = { subject, files, pages: String(fileAt(root, PAGES) ?? '') };
   /* In the order of the checks, however they were given. */
-  const shown = new Map(Object.keys(CHECKS).filter(key => Object.hasOwn(reports, key)).map(key => [key, reportOf(key, reports[key], known)]));
+  const order = Object.keys(CHECKS);
+  const shown = new Map(Object.entries(reports).map(([key, file]) => [key, reportOf(key, file, known)]).sort(([one], [other]) => order.indexOf(one) - order.indexOf(other)));
   const read = [...shown.values()].filter(one => !one.why);
   const ended = read.length ? Math.max(...read.map(one => one.ended)) : null;
   const own = read.filter(one => isInTime(one, ended));

@@ -74,6 +74,15 @@ impl Joined<'_> {
             || self.answered_in(one).iter().any(|of| of == asset)
     }
 
+    /// As many of these as are told at most, those that something joins already
+    /// before the others: what the feed has for others never takes the place of
+    /// one of ours.
+    fn most_of(&self, all: Vec<AdvisoryRow>) -> Vec<AdvisoryRow> {
+        let known = |one: &AdvisoryRow| self.to_the_workspace(one);
+        let (ours, others): (Vec<_>, Vec<_>) = all.into_iter().partition(known);
+        ours.into_iter().chain(others).take(GOES_BY).collect()
+    }
+
     /// Which of those that go by `asked` is followed, and which others are told
     /// beside it.
     ///
@@ -119,9 +128,10 @@ pub(super) async fn records_of(
     for one in asked {
         all.push(rows::advisories(c, one).await?);
     }
+    // What was asked for goes along each time. Where the feed has none the same is looked up by it, and nothing found.
     let found = || all.iter().flatten();
-    let ids: Vec<&str> = found().map(|one| one.id.as_str()).collect();
-    // Each goes by what was asked for. That is among the names for where there is none: the same is asked then.
+    let ids = found().map(|one| one.id.as_str());
+    let ids: Vec<&str> = ids.chain(asked.iter().copied()).collect();
     let names = found().flat_map(AdvisoryRow::names);
     let names: Vec<&str> = names.chain(asked.iter().copied()).collect();
 
@@ -134,28 +144,27 @@ pub(super) async fn records_of(
         }
         None => (ours.clone(), cited.clone()),
     };
-    let packages = rows::packages(c, &ids).await?;
-    let each_in = |of: &HashSet<String>| asked.iter().all(|one| of.contains(*one));
-    let answered = if each_in(&here) {
-        None
-    } else {
-        // One that the workspace is known to have to do with is asked for in that repository alone.
-        let of = asset.filter(|_| each_in(&ours));
-        let mut sought: Vec<&str> = ids.iter().chain(asked).copied().collect();
-        // Each is compared with every reason. So there are always as many as there can be, whatever the feed has.
-        let most = asked.len().saturating_mul(GOES_BY.saturating_add(1));
-        sought.resize(most, "");
-        Some(rows::answered(c, workspace, [of, asset], &sought).await?)
-    };
-    let joined = Joined {
+    let mut joined = Joined {
         asset,
         ours,
         here,
         cited,
         cited_here,
-        packages,
-        answered,
+        packages: rows::packages(c, &ids).await?,
+        answered: None,
     };
+    let all: Vec<_> = all.into_iter().map(|all| joined.most_of(all)).collect();
+    let each_in = |of: &HashSet<String>| asked.iter().all(|one| of.contains(*one));
+    if !each_in(&joined.here) {
+        // One that the workspace is known to have to do with is asked for in that repository alone.
+        let of = asset.filter(|_| each_in(&joined.ours));
+        let ids = all.iter().flatten().map(|one| one.id.as_str());
+        let mut sought: Vec<&str> = ids.chain(asked.iter().copied()).collect();
+        // Each is compared with every reason. So there are always as many as there can be, whatever the feed has.
+        let most = asked.len().saturating_mul(GOES_BY.saturating_add(1));
+        sought.resize(most, "");
+        joined.answered = Some(rows::answered(c, workspace, [of, asset], &sought).await?);
+    }
     let records = asked.iter().zip(all);
     let records = records.map(|(asked, all)| joined.choose(asked, all));
     Ok((records.collect(), joined.answered))

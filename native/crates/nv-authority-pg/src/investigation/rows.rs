@@ -13,13 +13,19 @@ use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
 
-/// How many advisories that go by one id are read.
+/// How many advisories that go by one id are looked at, whoever they are for;
+/// and how many of them are told of, or looked for in the earlier answers.
+const LOOKED_AT: usize = 200;
 pub(super) const GOES_BY: usize = 10;
 /// How many of the latest answers of a repository are looked through for an
 /// advisory that nothing else joins to it.
 const LOOKED_BACK: i64 = 2000;
 /// Whether the reasons of the answer `t` name the advisory `$2`.
 const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advisory', $2::text))";
+/// Joins the package `p` to the repository `r` where a record of it states
+/// that part. It is looked up in one repository at a time: the index of the
+/// parts begins with that, and else those of every workspace are read.
+const STATED_THERE: &str = "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid LIMIT 1) there";
 
 /// An advisory as the feed has it now.
 pub(super) struct AdvisoryRow {
@@ -153,7 +159,7 @@ pub(super) async fn advisories(
         "SELECT advisory_id, aliases, severity, summary, to_char(modified AT TIME ZONE 'UTC', {TIME}) AS modified,
                 to_char(withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn
            FROM nv_advisories WHERE advisory_id = $1 OR $1 = ANY(aliases)
-          ORDER BY advisory_id <> $1, withdrawn IS NOT NULL, advisory_id LIMIT {GOES_BY}"
+          ORDER BY advisory_id <> $1, withdrawn IS NOT NULL, advisory_id LIMIT {LOOKED_AT}"
     )))
     .bind(asked)
     .fetch_all(c)
@@ -180,12 +186,12 @@ pub(super) async fn touching(
     asset: Option<&str>,
     ids: &[&str],
 ) -> Result<HashSet<String>, sqlx::Error> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT one.id FROM unnest($3::text[]) AS one(id)
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH r AS MATERIALIZED (SELECT asset_id FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid))
+         SELECT one.id FROM unnest($3::text[]) AS one(id)
           WHERE EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = one.id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))
-             OR EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
-                         WHERE p.advisory_id = one.id AND o.workspace_id = $1::uuid AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))",
-    )
+             OR EXISTS (SELECT 1 FROM nv_advisory_packages p CROSS JOIN r {STATED_THERE} WHERE p.advisory_id = one.id)"
+    )))
     .bind(workspace)
     .bind(asset)
     .bind(ids)
@@ -353,8 +359,7 @@ pub(super) async fn told_of(
         "WITH stated AS MATERIALIZED (
            SELECT r.asset_id, r.full_name, {ACCESS} AS access FROM nv_asset_repositories r
             WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-              AND EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
-                           WHERE p.advisory_id = $2 AND o.asset_id = r.asset_id AND o.workspace_id = $1::uuid))
+              AND EXISTS (SELECT 1 FROM nv_advisory_packages p {STATED_THERE} WHERE p.advisory_id = $2))
          SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
            SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_standings t
             WHERE t.workspace_id = $1::uuid AND t.asset_id = stated.asset_id AND {NAMES_IT}) doubted
@@ -412,15 +417,17 @@ pub(super) async fn answered(
     ids: &[&str],
 ) -> Result<Answered, sqlx::Error> {
     // Whether an answer names one of them is asked of the whole of it first: to take each apart costs three times that.
+    // And whether a repository may be read is worked out once for it, and not for each reason: that costs far more.
     let had: Vec<(String, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT had.advisory, (array_agg(had.asset_id::text ORDER BY had.asset_id IS NOT DISTINCT FROM $4::uuid DESC, had.access DESC, had.full_name, had.asset_id))[1:$5::int]
-           FROM (SELECT DISTINCT r.asset_id, r.full_name, {ACCESS} AS access, b.reason ->> 'advisory' AS advisory
+        "SELECT had.advisory, (array_agg(r.asset_id::text ORDER BY r.asset_id IS NOT DISTINCT FROM $4::uuid DESC, {ACCESS} DESC, r.full_name, r.asset_id))[1:$5::int]
+           FROM (SELECT DISTINCT r.asset_id, b.reason ->> 'advisory' AS advisory
                    FROM nv_asset_repositories r
                   CROSS JOIN LATERAL (SELECT h.because FROM nv_assurance_changes h WHERE h.workspace_id = $1::uuid AND h.asset_id = r.asset_id
                                        ORDER BY h.at DESC LIMIT {LOOKED_BACK}) t
                   CROSS JOIN LATERAL jsonb_array_elements(t.because) AS b(reason)
                   WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
                     AND jsonb_path_query_array(t.because, '$[*].advisory') ?| $2::text[] AND b.reason ->> 'advisory' = ANY($2::text[])) had
+           JOIN nv_asset_repositories r ON r.asset_id = had.asset_id AND r.workspace_id = $1::uuid
           GROUP BY had.advisory"
     )))
     .bind(workspace)

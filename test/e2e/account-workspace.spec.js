@@ -2052,14 +2052,14 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   const figures = page.getByRole('region', { name: 'Known advisories' });
   const row = page.getByRole('region', { name: 'Open findings by repository' }).locator('tr, .ws-mini').filter({ hasText: payments.fullName }).filter({ visible: true });
   await page.goto('/workspace');
-  await expect(figures).toContainText(/Not every package of 1 of \d repositories was compared with it, and nothing is said of those\./);
+  await expect(figures).toContainText(/Not every package of 1 of \d repositories was compared with it: of those nothing is said but what an earlier feed stated\./);
   await expect(figures.getByText('Affected', { exact: true })).toHaveCount(1);
   await expect(row).toContainText(/none named, not all compared/i);
   compared = 'none';
   await page.goto('/workspace');
   await expect(row).toContainText(/not compared/i);
   await expect(row).not.toContainText(/none named/i);
-  await expect(figures).toContainText('and nothing is said of those.');
+  await expect(figures).toContainText('of those nothing is said but what an earlier feed stated.');
   await expect(figures.getByText('Affected', { exact: true })).toHaveCount(0);
 });
 
@@ -3863,7 +3863,7 @@ test('an investigation shows what was so at a moment, in order, and what cannot 
   await expect(earlier, 'the button that did it keeps the focus').toBeFocused();
   expect(seen, 'from the correction back to the first scan').toEqual([[0, 'Holds'], [0, 'To check again'], [1, 'To check again'], [1, 'Holds'], [0, 'Holds'], [0, 'Holds'], [0, 'not there']]);
   /* Said beside the moment, and not only among what is folded. */
-  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What it said before is not kept.' });
+  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What was stated before is not kept.' });
   await expect(beside).toBeVisible();
   await expect(beside).toContainText('What is deployed is seen by nobody here');
   await expect(beside).toContainText('so there may be one that is not told of here.');

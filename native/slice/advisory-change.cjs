@@ -5,10 +5,14 @@
  * by vertical-slice.cjs on its own processes. An operator's file of advisories
  * is put in place, changed, corrected and broken, and the assessment of a
  * repository scanned once follows it each time, on a page left open, with no
- * scan made and nothing asked of GitHub. Every advisory is made here.
+ * scan made and nothing asked of GitHub. The first file covers one of the
+ * repository's packages, and the next is made by the program's own command for
+ * all that it names. Every advisory is made here.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const MINUTE_MS = 60000;
 /* As many advisories as one file may hold, and how many packages each measured repository locks: of those, the first few are affected. */
@@ -30,7 +34,23 @@ function putInPlace(file, text) {
   fs.renameSync(`${file}.new`, file);
   return Date.now();
 }
-const feed = (asOf, advisories) => JSON.stringify({ feed: 'Synthetic feed', asOf, advisories });
+/* A file that says what it covers: all of npm, or the packages that are named. */
+const feed = (asOf, advisories, packages = null) => JSON.stringify({
+  schema: 'nebulavisory.advisory-feed/2', feed: 'Synthetic feed', asOf, madeAt: asOf,
+  source: { id: 'made', without: [], snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64), bytes: 1, records: advisories.length, leftOut: 0 }] },
+  covers: [{ ecosystem: 'npm', ...(packages ? { packages } : { all: true }) }], advisories
+});
+/* The same made by the program from a folder of records, for every package that the deployment names; answered with the file's text and what the program said. */
+function imported(program, asOf, advisories) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-advisories-'));
+  try {
+    fs.mkdirSync(path.join(folder, 'npm'));
+    for (const one of advisories) fs.writeFileSync(path.join(folder, 'npm', `${one.id}.json`), JSON.stringify(one));
+    const out = path.join(folder, 'feed.json');
+    const said = program(['advisories', 'import', '--first', '--from', folder, '--loose', '--ecosystem', 'npm', '--as-of', asOf, '--out', out]);
+    return { text: fs.readFileSync(out, 'utf8'), said };
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+}
 
 const lockOf = packages => JSON.stringify({ name: 'made', lockfileVersion: 3, packages: {
   '': { name: 'made', dependencies: packages }, ...Object.fromEntries(Object.entries(packages).map(([name, version]) => [`node_modules/${name}`, { version }]))
@@ -47,9 +67,9 @@ const MEASURED_PACKAGES = locked(Object.fromEntries(Array.from({ length: LOCKED 
 const told = list => list.map(one => [one.advisoryId, one.name, one.version, one.source, one.state, one.uncertain, one.endedReason ?? one.brought]);
 
 /* The assessment follows the file, through every kind of change there is; answered with how long each took to be judged and to be seen, in milliseconds. */
-async function followAdvisories({ file, ask, cookie, stranger, asset, page, eventually, query, accessible, shoot }) {
-  const path = `/api/code-security/v1/assets/${asset}/dependencies`;
-  const known = async () => (await ask(path, { cookie })).body.known;
+async function followAdvisories({ file, program, ask, cookie, stranger, asset, page, eventually, query, accessible, shoot }) {
+  const route = `/api/code-security/v1/assets/${asset}/dependencies`;
+  const known = async () => (await ask(route, { cookie })).body.known;
   const judgedAt = async () => {
     const [row] = await query('SELECT (extract(epoch FROM judged_at) * 1000)::int8 AS at FROM nv_asset_advisory_judgements WHERE asset_id = $1::uuid', [asset]);
     return Number(row.at);
@@ -74,14 +94,22 @@ async function followAdvisories({ file, ask, cookie, stranger, asset, page, even
   const before = await work();
 
   const lodash = record('GHSA-made-0001', ago(300), 'lodash', '0', '4.17.21', { aliases: ['CVE-2026-90001'] });
-  const first = await changed('the first advisory', feed(ago(240), [lodash]), now => now.found.length === 1, 'lodash 4.17.20, resolved by a lockfile');
+  const first = await changed('the first advisory', feed(ago(240), [lodash], ['lodash']), now => now.found.length === 1, 'lodash 4.17.20, resolved by a lockfile');
   assert.deepEqual(told(first.found), [['GHSA-made-0001', 'lodash', '4.17.20', 'lock', 'affected', null, 'inventory']]);
   assert.deepEqual([first.judged.current, first.judged.whole, first.judged.components], [true, true, 3], JSON.stringify(first.judged));
+  /* It was asked about one of the three alone, and the other two are not said to be named by none. */
+  assert.deepEqual([first.judged.uncovered.length, first.judged.source], [2, 'made'], JSON.stringify(first.judged));
+  await page.getByText('The feed does not cover 2 of its 3 packages: those were not compared.', { exact: false }).first().waitFor();
 
   /* Published since: one that a range alone reaches, one of a version nobody has, and one of a package nobody declares. */
   const [padding, minimist, stray] = [record('GHSA-made-0002', ago(200), 'left-pad', '1.3.0', '1.3.1'), record('GHSA-made-0003', ago(200), 'minimist', '0', '1.2.6'), record('GHSA-made-0004', ago(200), 'chalk', '0', '9.0.0')];
-  const second = await changed('what was published since', feed(ago(180), [lodash, padding, minimist, stray]), now => now.found.length === 2, 'May be affected: only a range is declared');
+  const named = program(['advisories', 'packages']).split('\n').filter(Boolean);
+  assert(['npm/left-pad', 'npm/lodash', 'npm/minimist'].every(one => named.includes(one)) && !named.includes('npm/chalk'), 'what is to be covered is asked of the deployment, by name alone');
+  const made = imported(program, ago(180), [{ ...lodash, details: DETAILS }, padding, minimist, stray]);
+  const second = await changed('what was published since', made.text, now => now.found.length === 2, 'May be affected: only a range is declared');
   assert.deepEqual(told(second.found)[1], ['GHSA-made-0002', 'left-pad', '1.0.0', 'range', 'possible', 'declared', 'advisory'], JSON.stringify(second.found));
+  assert.deepEqual([second.judged.uncovered, second.judged.source, second.judged.snapshots.length], [[], 'osv', 1], `every package is covered: ${JSON.stringify(second.judged)}, ${made.said}`);
+  assert(!made.text.includes(DETAILS) && !made.text.includes('GHSA-made-0004'), 'and nothing else is in the file');
   await accessible(page, 'Dependencies, known advisories');
   await shoot(page, 'known-advisories');
 
@@ -100,7 +128,7 @@ async function followAdvisories({ file, ask, cookie, stranger, asset, page, even
   await eventually('that the file is gone', async () => (await known()).feed.problem === 'feed_missing');
 
   assert.deepEqual(await work(), before, 'no scan was made for any of it, and no file read');
-  const theirs = await ask(path, { cookie: stranger });
+  const theirs = await ask(route, { cookie: stranger });
   assert(theirs.status >= 400 && theirs.status < 500, `another workspace reads none of it: ${theirs.status}`);
   return lags;
 }

@@ -78,6 +78,15 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.deepEqual(labels('scan'), ['Holds', 'Failed', ...others]);
   assert.deepEqual(labels('record'), ['Holds as stated', 'Failed as stated', ...others]);
   assert.equal(model.cameText(read(claim(SCANNED))[0], when), 'It passed on 2026-12-21, at commit aaaaaaa, by node 26.15.0.');
+  /* That no advisory was named when the scan ended is no pass by a feed that left packages out: it is said of when they are, and that they are compared again. */
+  const packages = more => model.cameText(read(claim({ ...SCANNED, key: 'scan.dependencies', ...more }))[0], when);
+  assert.equal(packages({}), 'Its packages are those of the scan of 2026-12-21, at commit aaaaaaa, and are compared again whenever the feed of advisories changes.');
+  assert.match(packages({ outcome: 'fail' }), /^It failed on 2026-12-21/);
+  /* An earlier inventory is compared no more, nor is one of a repository that may not be read: neither is said to be watched. */
+  const known = 'Its packages are those of the scan of 2026-12-21, at commit aaaaaaa.';
+  assert.equal(packages({ state: 'replaced', replacedBy: 'later' }), known);
+  assert.equal(packages({ state: 'unknown', because: [reason('aged'), reason('access_ended')] }), known);
+  assert.match(packages({ state: 'stale', because: [reason('aged')] }), / are compared again whenever the feed of advisories changes\.$/);
   const engine = { engine: 'uranus', engineVersion: '3.0.0' };
   assert.equal(model.cameText(read(claim(engine))[0], when), 'The record says that it passed on 2026-12-21, at commit aaaaaaa, by uranus 3.0.0.', 'a record may name this service\'s engine, and is a record all the same');
 }
@@ -101,7 +110,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     source_missing: [{}, /has no feed of advisories/, /current feed/, /current feed/],
     branch_changed: [{ then: 'main', now: 'develop' }, /^The default branch is develop now, and nobody has looked there yet\. This is of main\.$/, /check again/, /Scan the repository again/],
     source_unread: [{}, /^Nobody has compared it with the feed of advisories for minutes/, /why the feed is not read, or not compared/, /why the feed is not read, or not compared/],
-    source_old: [{}, /more than a week old/, /current feed/, /current feed/]
+    source_old: [{}, /more than a week old/, /current feed/, /current feed/],
+    not_covered: [about, /^The feed of advisories does not say that it covers node, so nobody would say if an advisory named what it rests on\.$/, /has the feed cover these packages too/, /has the feed cover these packages too/]
   };
   for (const [why, [more, says, byRecord, byScan]] of Object.entries(reasons)) {
     const because = [reason(why, more)];
@@ -115,6 +125,19 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     assert.equal(/does so itself/.test(model.nextStep(ofScan, ASSET).text), ['revision_moved', 'engine_changed', 'push_told', 'branch_changed'].includes(why), why);
   }
   /* One more scan is no help where nobody compares what it lists. */
+  /* Of an inventory: how many of how many, that it covers none, and that it does not say. */
+  const uncovered = more => read(claim({ ...SCANNED, key: 'scan.dependencies', state: 'unknown', because: [reason('not_covered', { of: 5, ...more })] }))[0];
+  assert.deepEqual([{ covered: 3 }, { covered: 0 }, {}, { covered: 0, of: 1 }].map(uncovered).map(one => model.reasonText(one.because[0], one, when)), [
+    'The feed of advisories covers 3 of its 5 packages, so nobody would say if an advisory named one of the others.',
+    'The feed of advisories covers none of its 5 packages, so nobody would say if an advisory named one of them.',
+    'The feed of advisories does not say which packages it covers, so nobody would say if an advisory named one of its 5 packages.',
+    'The feed of advisories covers none of its 1 package, so nobody would say if an advisory named one of them.'
+  ]);
+  assert.deepEqual([model.verdictOf(uncovered({ covered: 3 })).label, model.holds(uncovered({ covered: 3 }))], ['Not known', false], 'and it is not said to hold');
+  assert.match(model.nextStep(uncovered({ covered: 3 }), ASSET).link.to, /dependencies\?repo=/, 'where each that was not compared is listed');
+  for (const more of [{ of: null }, { name: 'node' }, { covered: -1 }, { covered: 'all' }]) {
+    assert.equal(model.readAssurance(answer([claim({ ...SCANNED, state: 'unknown', because: [reason('not_covered', { of: 5, covered: 3, ...more })] })])), null, JSON.stringify(more));
+  }
   const [late] = read(claim({ ...SCANNED, state: 'stale', because: [reason('revision_moved', { then: SHA, now: 'b'.repeat(40) }), reason('source_unread')] }));
   assert.match(model.nextStep(late, ASSET).text, /why the feed is not read, or not compared/);
   /* Of all repositories at once, a part that nobody observed is told without the record's own words where it has none. */

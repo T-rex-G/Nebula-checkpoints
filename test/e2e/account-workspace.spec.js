@@ -202,7 +202,7 @@ test('the overview says where security stands, what to look at first and what ch
   const changed = page.getByRole('region', { name: 'What changed in 30 days' });
   await expect(changed).toContainText('12 of 15 results were compared with the one before; 1 was a first result');
   await expect(changed).toContainText('Not the same as repaired');
-  await expect(page.getByRole('region', { name: 'Known advisories' })).toContainText('A feed says nothing of what it does not hold.');
+  await expect(page.getByRole('region', { name: 'Known advisories' })).toContainText('It covers every package that was compared with it.');
   await expect(page.getByRole('region', { name: 'Earlier results' })).toContainText('of 4; 2 by a record alone');
   await expect(page.getByRole('region', { name: 'Automatic scans' })).toContainText('No repository is followed automatically');
   const repositories = page.getByRole('region', { name: 'Open findings by repository' });
@@ -319,7 +319,7 @@ test('the overview never shows one view\'s figures as another\'s, and says when 
 });
 
 /* An answer about the first page after which nothing is to come that nobody tells of, so that the page asks for nothing by itself: the packages of each repository are compared with the feed as it is now. */
-const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, ...one.known, current: true, all: true } })) });
+const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', ...one.known, current: true, all: true } })) });
 
 test('the overview moves when a scan is published or an advisory changes, and says of which moment it is', async ({ page }) => {
   await followable(page);
@@ -559,7 +559,7 @@ test('of many repositories, those that an advisory names have their packages sho
   const base = fixtures.STANDING.assets.find(one => one.assetId === payments.assetId);
   const id = n => `5a1b2c3d-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
   const name = n => `octo-owner/service-${String(n).padStart(2, '0')}`;
-  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, all: true } : null }));
+  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, all: true, compared: 'all' } : null }));
   await page.route(url => url.pathname === '/api/code-security/v1/findings', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fixtures.STANDING, tracked: [], resolved: [], assets }) }));
   await page.goto('/workspace/security/code/dependencies');
   const packages = page.getByRole('region', { name: 'Packages and advisories' });
@@ -1959,7 +1959,7 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: payments.fullName });
   const list = section.getByRole('list', { name: `Known advisories in ${payments.fullName}` });
   await expect(section).toContainText('1 advisory names a version this repository uses, and 1 more may.');
-  await expect(section).toContainText('Security team feed');
+  await expect(section).toContainText('By OSV.dev, as of');
   /* Each advisory once, with every version that it names. */
   const advisories = list.locator(':scope > li');
   await expect(advisories).toHaveCount(2);
@@ -2011,9 +2011,54 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   await shoot(page, info, 'known-advisories');
 });
 
+const answered = path => fixtures.answer(`http://fixture.test${path}`).body;
+/* A feed is silent of a package that it does not cover, and that is no good news: not of the package, nor of its repository, nor in a figure (ADR-125). */
+test('what the feed does not cover is said wherever it is told of, and each advisory is the word of whoever stated it', async ({ page }, info) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const packagesPath = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
+  const { known, ...rest } = answered(packagesPath);
+  const [lodash, padding] = known.found;
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === packagesPath, route => route.fulfill({
+    contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2] }, found: [lodash, { ...padding, statedBy: null }] } })
+  }));
+  await page.goto('/workspace/security/code/dependencies');
+  const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: payments.fullName });
+  await expect(section).toContainText('The feed does not cover 1 of its 3 packages: that one was not compared.');
+  await section.getByText('Each package: 3').click();
+  const left = section.locator('tr, .ws-mini').filter({ hasText: 'left-pad 1.3.0' }).filter({ hasText: 'Not covered by the feed' }).filter({ visible: true });
+  await expect(left).toHaveCount(1);
+  await expect(section.getByText('Not covered by the feed', { exact: true }).filter({ visible: true })).toHaveCount(1);
+  await section.getByText('Where these advisories are from').click();
+  await expect(section).toContainText('The feed was made from the export of OSV.dev, which gathers the GitHub Advisory Database');
+  await expect(section).toContainText(`npm: the archive of SHA-256 ${'a'.repeat(64)}`);
+  await expect(section).toContainText('1 advisory listed here was stated by a feed that did not say where it is from.');
+  await noGraveViolation(page);
+  await shoot(page, info, 'advisory-sources');
+
+  /* Some of its packages were compared: a nought is a reading, and what was left out is said. None was: there is no figure. */
+  let compared = 'some';
+  await page.route(url => url.pathname === '/api/code-security/v1/posture', route => {
+    const posture = answered('/api/code-security/v1/posture');
+    const assets = posture.assets.map(one => (one.known ? { ...one, known: { ...one.known, affected: 0, possible: 0, compared } } : one));
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...posture, assets, advisories: { ...posture.advisories, open: [] } }) });
+  });
+  const figures = page.getByRole('region', { name: 'Known advisories' });
+  const row = page.getByRole('region', { name: 'Open findings by repository' }).locator('tr, .ws-mini').filter({ hasText: payments.fullName }).filter({ visible: true });
+  await page.goto('/workspace');
+  await expect(figures).toContainText(/Not every package of 1 of \d repositories was compared with it, and nothing is said of those\./);
+  await expect(figures.getByText('Affected', { exact: true })).toHaveCount(1);
+  await expect(row).toContainText(/none named, not all compared/i);
+  compared = 'none';
+  await page.goto('/workspace');
+  await expect(row).toContainText(/not compared/i);
+  await expect(row).not.toContainText(/none named/i);
+  await expect(figures).toContainText('and nothing is said of those.');
+  await expect(figures.getByText('Affected', { exact: true })).toHaveCount(0);
+});
+
 /* A judgement that changes nothing is recorded nowhere, so nobody tells of it: the page asks for one that is due, and does not ask for ever. */
 const FINDINGS_PATH = '/api/code-security/v1/findings';
-const answered = path => fixtures.answer(`http://fixture.test${path}`).body;
 /* A timer that has run may have a request on its way still: two that the test makes after it are answered after it. */
 const settled = page => page.evaluate(async () => { for (let nth = 0; nth < 2; nth += 1) await fetch(window.location.href); });
 test('Code Security asks again for a count that is not by the latest scan yet', async ({ page }) => {

@@ -4929,8 +4929,9 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .execute(&mut owner)
     .await?;
     let tables: Vec<String> = sqlx::query_scalar(
+        // What the feed covers is of no workspace, and no owner reads it at all: assurance.rs has a test of its own for it.
         "SELECT relname::text FROM pg_class
-          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY relname",
+          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname <> 'nv_advisory_coverage' ORDER BY relname",
     )
     .fetch_all(&mut owner)
     .await?;

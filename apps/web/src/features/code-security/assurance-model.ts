@@ -27,7 +27,7 @@ const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 're
 type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
   'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
-  'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old'
+  'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old', 'not_covered'
 ] as const);
 type Why = (typeof WHYS)[number];
 
@@ -39,6 +39,8 @@ export interface Reason {
   readonly foundIn: string | null;
   /* Whether `then` is only where a declared range starts: which version of it is used is not known. */
   readonly ranged: boolean;
+  /* Of an inventory's packages, how many the feed of advisories covers and how many there are; no first number where it does not say. */
+  readonly covered: number | null; readonly of: number | null;
 }
 /* One part of a build at the version it was seen at; none where nobody observed it, and then `foundIn` says why. `part` is its name however a record spells it. */
 export interface Part {
@@ -94,10 +96,13 @@ const every = <T>(value: unknown, read: (one: unknown) => T | undefined): readon
 
 function readReason(one: unknown): Reason | undefined {
   if (!isRecord(one)) return undefined;
-  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, foundIn = null, ranged = false } = one;
+  const { why, layer = null, kind = null, name = null, then = null, now = null, advisory = null, fixed = null, foundIn = null, ranged = false, covered = null, of = null } = one;
   if (!oneOf(WHYS, why) || !(layer === null || oneOf(LAYERS, layer)) || !isBool(ranged)) return undefined;
   if (!textOrNull(kind) || !textOrNull(name) || !textOrNull(then) || !textOrNull(now) || !textOrNull(advisory) || !textOrNull(fixed) || !textOrNull(foundIn)) return undefined;
-  return { why, layer, kind, name, then, now, advisory, fixed, foundIn, ranged };
+  if (!(covered === null || isCount(covered)) || !(of === null || isCount(of))) return undefined;
+  /* What is not covered is a part of a build, or so many of an inventory's packages. */
+  if (why === 'not_covered' && (name === null) === (of === null)) return undefined;
+  return { why, layer, kind, name, then, now, advisory, fixed, foundIn, ranged, covered, of };
 }
 
 function readPart(one: unknown): Part | undefined {
@@ -207,8 +212,17 @@ export function verdictOf({ state, outcome, record }: Pick<Claim, 'state' | 'out
 export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boolean => state === 'current' && outcome === 'pass';
 
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
+/* The check of a scan's packages by the feed of advisories: it is made of the inventory once, and compared again with each feed. */
+const BY_FEED = 'scan.dependencies';
+/* Only the newest inventory of a repository is compared again, and only while the repository may be read. */
+const isCompared = ({ state, because }: Claim): boolean => state !== 'replaced' && !because.some(one => one.why === 'access_ended');
 /* What it came to, when, at which commit and by what, and whose word that is: never what may be said of it now. */
 export function cameText(claim: Claim, when: (at: string) => string): string {
+  /* That none was named then is said by no feed that covered them all, so it is not told as a pass. */
+  if (claim.key === BY_FEED && claim.outcome === 'pass') {
+    const those = `Its packages are those of the scan of ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}`;
+    return isCompared(claim) ? `${those}, and are compared again whenever the feed of advisories changes.` : `${those}.`;
+  }
   const engine = `${claim.engine}${claim.engineVersion ? ` ${claim.engineVersion}` : ''}`;
   return `${claim.record ? 'The record says that it' : 'It'} ${CAME[claim.outcome]} on ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, by ${engine}.`;
 }
@@ -231,6 +245,13 @@ const versionOf = ({ name, then, layer, ranged }: Reason): string =>
 const DIGEST_LENGTH = 64;
 const rulesName = (name: string): string => (name.length === DIGEST_LENGTH ? shortSha(name) : name);
 const NOBODY_SAYS = 'so nobody would say if an advisory named what it rests on';
+/* What the feed does not cover: one part of a build, or some of an inventory's packages, or it does not say which. */
+function uncoveredText({ name, covered, of }: Reason): string {
+  if (name !== null) return `The feed of advisories does not say that it covers ${name}, ${NOBODY_SAYS}.`;
+  const all = `${of} ${of === 1 ? 'package' : 'packages'}`;
+  if (covered === null) return `The feed of advisories does not say which packages it covers, so nobody would say if an advisory named one of its ${all}.`;
+  return `The feed of advisories covers ${covered || 'none'} of its ${all}, so nobody would say if an advisory named ${covered ? 'one of the others' : 'one of them'}.`;
+}
 
 /* Each reason in a sentence. */
 type When = (at: string) => string;
@@ -253,7 +274,8 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   rules_unsaid: () => 'For minutes nobody has said by which rules this service checks, so whether these are still those is not known.',
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
   source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
-  source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.'
+  source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.',
+  not_covered: uncoveredText
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
 
@@ -261,6 +283,7 @@ export interface NextStep { readonly text: string; readonly link: { readonly to:
 const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advisories.';
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
+const FEED_WIDER_STEP = 'Whoever runs this deployment has the feed cover these packages too. Nothing has to be scanned or checked again for that.';
 const RULES_STEP = 'Whoever runs this deployment finds out why the service does not say by which rules it checks.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });
 const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`, text: 'Open its dependencies' });
@@ -273,6 +296,7 @@ export function nextStep(claim: Claim, assetId: string): NextStep | null {
   if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
   if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
   if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
+  if (first.why === 'not_covered') return { text: FEED_WIDER_STEP, link: claim.scanId ? packages(assetId) : null };
   return claim.scanId ? scanStep(first, claim.because, assetId) : recordStep(first);
 }
 

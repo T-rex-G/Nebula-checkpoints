@@ -8,9 +8,10 @@ import type { ReactElement } from 'react';
 import { Callout, LeavesFocus, StatusChip, When } from '../assets/AssetPages.tsx';
 import { kindLabel } from './dependencies-model.ts';
 import {
-  JUDGED_WHAT, advisorySeverity, byAdvisory, endedCount, endedText, feedProblem, knownLimits, knownVerdict, ratingOf, ratings, sinceText, stateText, versionText
+  JUDGED_WHAT, advisorySeverity, byAdvisory, endedCount, endedText, feedProblem, knownLimits, knownVerdict, otherSourceText, ratingOf, ratings, sinceText, sourceText, sourcesOf, stateText, unnamedText,
+  versionText
 } from './known-model.ts';
-import type { AdvisoryGroup, Known, Rating } from './known-model.ts';
+import type { AdvisoryGroup, Known, Rating, Snapshot } from './known-model.ts';
 import { ShareBar } from './ShareBar.tsx';
 
 /* As many as are read at a glance; the rest are asked for. */
@@ -81,6 +82,21 @@ function Ended({ known }: { readonly known: Known }): ReactElement {
   );
 }
 
+/* Whose words these are, and the archives they are from, by which a judgement can be made again. */
+function Source({ known, snapshots }: { readonly known: Known; readonly snapshots: readonly Snapshot[] }): ReactElement | null {
+  const { feed, others, unnamed } = sourcesOf(known);
+  if (!feed && !others.length && !unnamed) return null;
+  return (
+    <details className="ws-ids">
+      <summary>Where these advisories are from</summary>
+      {feed ? <p className="ws-text ws-muted">{sourceText(feed)}</p> : null}
+      {snapshots.length ? <ul className="ws-list">{snapshots.map(one => <li key={one.ecosystem}>{one.ecosystem}: the archive of SHA-256 <span className="ws-mono">{one.sha256}</span></li>)}</ul> : null}
+      {others.map(one => <p key={one} className="ws-text ws-muted">{otherSourceText(one)}</p>)}
+      {unnamed ? <p className="ws-text ws-muted">{unnamedText(unnamed)}</p> : null}
+    </details>
+  );
+}
+
 /* Nothing where the deployment was never given a feed: then there is nobody who says anything. */
 export function KnownAdvisories({ known, fullName }: { readonly known: Known | null; readonly fullName: string }): ReactElement | null {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -98,6 +114,7 @@ export function KnownAdvisories({ known, fullName }: { readonly known: Known | n
       {found.length ? <Standing groups={byAdvisory(found)} label={`Known advisories in ${fullName}`} goOn={() => heading.current?.focus()} /> : null}
       {ended.length ? <Ended known={known} /> : null}
       {judged ? <details className="ws-ids"><summary>Which versions are judged, and which are not</summary><p className="ws-text ws-muted">{JUDGED_WHAT}</p></details> : null}
+      <Source known={known} snapshots={judged?.snapshots ?? []} />
     </>
   );
 }

@@ -1,4 +1,8 @@
-//! Starts the native control plane on a loopback address.
+//! Starts the native control plane on a loopback address; or, given arguments,
+//! runs the one command that they name and ends (`advisory_import::USAGE`):
+//! which packages this deployment names, and a new feed of advisories for them.
+//! Nothing of a command runs while the program serves, so what serves fetches
+//! no advisory by itself.
 //!
 //! `NV_NATIVE_LISTEN` names the address (default `127.0.0.1:7810`). An address
 //! that is not loopback is refused: NX-1 adds no network exposure.
@@ -61,6 +65,8 @@
 //! again, and so does a check every half minute: the one that finds the
 //! schema moved stops the service, which then exits failed.
 
+use std::ffi::OsString;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -68,9 +74,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use nv_authority_pg::advisories::MOST_NAMED;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
+use nv_control_plane::advisory_import::{self, Asked, Bounds};
 use nv_control_plane::assets::{Assets, Core, Serves};
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
 use nv_control_plane::sites::{self, PublicSettings, SitePlane, Sites};
@@ -213,6 +221,26 @@ fn sites() -> Result<Sites, String> {
     })
 }
 
+/// What a command's own read of every workspace may take. It grows with the
+/// deployment, and nobody waits for it but whoever runs the command.
+const PATIENT: StoreLimits = StoreLimits {
+    statement: Duration::from_secs(60),
+    read: Duration::from_secs(90),
+    ..StoreLimits::DEFAULT
+};
+
+/// The store of what is connected, its role and schema verified.
+async fn asset_store(address: &str, limits: StoreLimits) -> Result<AssetStore, String> {
+    let store = AssetStore::connect_lazy_in(address, "public", limits)
+        .map_err(|error| address_refused("NV_NATIVE_ASSETS_DATABASE_URL", &error))?;
+    store
+        .verify_role()
+        .await
+        .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
+    store.verify_schema().await.map_err(|e| unfit(&e))?;
+    Ok(store)
+}
+
 /// What every connected-asset route needs, when the deployment names an asset
 /// database; its role and schema verified before it serves.
 async fn core(sessions: Option<&AuthorityStore>) -> Result<Option<Core>, String> {
@@ -221,13 +249,7 @@ async fn core(sessions: Option<&AuthorityStore>) -> Result<Option<Core>, String>
     };
     let sessions =
         sessions.ok_or("NV_NATIVE_ASSETS_DATABASE_URL needs NV_NATIVE_AUTHORITY_DATABASE_URL")?;
-    let store = AssetStore::connect_lazy_in(&address, "public", StoreLimits::DEFAULT)
-        .map_err(|error| address_refused("NV_NATIVE_ASSETS_DATABASE_URL", &error))?;
-    store
-        .verify_role()
-        .await
-        .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
-    store.verify_schema().await.map_err(|e| unfit(&e))?;
+    let store = asset_store(&address, StoreLimits::DEFAULT).await?;
     let cookie = if production() {
         ACCOUNT_COOKIE_SECURE
     } else {
@@ -375,6 +397,62 @@ fn broker(assets: Assets) -> Result<Assets, String> {
     }
 }
 
+/// The packages that this deployment names, a line for each, as many as a feed
+/// may cover. That there are more is said apart: the lines go into a file.
+async fn packages() -> Result<String, String> {
+    let address = variable("NV_NATIVE_ASSETS_DATABASE_URL")?
+        .ok_or("NV_NATIVE_ASSETS_DATABASE_URL is needed to ask which packages are named")?;
+    let store = asset_store(&address, PATIENT).await?;
+    let named = store
+        .packages(MOST_NAMED)
+        .await
+        .map_err(|error| format!("which packages are named could not be read: {error:?}"))?;
+    if named.more {
+        eprintln!(
+            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and the rest are not covered: they are of the workspaces that name most"
+        );
+    }
+    Ok(named.packages.into_iter().map(|one| one + "\n").collect())
+}
+
+/// What a command comes to, to be told on the program's output.
+async fn told(asked: Asked) -> Result<String, String> {
+    let Asked::Import(import) = asked else {
+        return packages().await;
+    };
+    let named = match &import.packages {
+        Some(file) => std::fs::read_to_string(file)
+            .map_err(|error| format!("{} cannot be read: {error}", file.display()))?,
+        None => packages().await?,
+    };
+    advisory_import::import(&import, &named, &Bounds::DEFAULT).await
+}
+
+/// Runs the command that the program's arguments name, and nothing else.
+async fn command(arguments: Vec<OsString>) -> ExitCode {
+    let words: Result<Vec<String>, _> = arguments.into_iter().map(OsString::into_string).collect();
+    let words = words.map_err(|_| "an argument is not UTF-8".to_owned());
+    let asked = match words.and_then(|words| advisory_import::asked(&words)) {
+        Ok(asked) => asked,
+        Err(problem) => {
+            eprintln!("nv-control-plane: {problem}\n\n{}", advisory_import::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let told = told(asked).await.and_then(|told| {
+        let mut out = std::io::stdout();
+        let written = out.write_all(told.as_bytes()).and_then(|()| out.flush());
+        written.map_err(|error| format!("what came of it cannot be told: {error}"))
+    });
+    match told {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("nv-control-plane: {problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn shutdown_signal() {
     let interrupt = tokio::signal::ctrl_c();
     #[cfg(unix)]
@@ -394,6 +472,10 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if !arguments.is_empty() {
+        return command(arguments).await;
+    }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(

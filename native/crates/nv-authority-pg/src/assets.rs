@@ -218,12 +218,27 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_advisories",
-            writes: INSERT_UPDATE,
+            // DELETE: what its source states no longer and nothing here is of, where there is no room (059).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: false,
         },
         TableGrant {
             table: "nv_advisory_packages",
             // DELETE: what an advisory named before it was changed.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_advisory_coverage",
+            // DELETE: what the feed before covered and this one does not. Row
+            // security: it is made of every workspace's packages, and is read
+            // by the service's own work alone (059).
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_feed_history",
+            // DELETE: the oldest states that no judgement was made by.
             writes: &[Write::Insert, Write::Delete],
             row_security: false,
         },

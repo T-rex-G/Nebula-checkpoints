@@ -66,20 +66,32 @@ export function matching(components: readonly NamedComponent[], text: string): r
   });
 }
 /*
+ * Whether each package listed was compared with the deployment's own feed: it is one of the inventory that was judged,
+ * and the feed says that it covers it. Null where nothing of the feed's says so of any, since none was judged, that was
+ * of another inventory, or the feed does not say what it covers.
+ */
+type Compared = (one: Pick<Component, 'ordinal'>) => boolean;
+export function comparedWith(judged: Pick<Judgement, 'ofLatest' | 'uncovered'> | null): Compared | null {
+  if (!judged?.ofLatest || !judged.uncovered) return null;
+  const left = new Set(judged.uncovered);
+  return ({ ordinal }) => !left.has(ordinal);
+}
+/*
  * How many are named, as the page is narrowed by it. That none names one is not that it is sound: a feed says nothing of
- * what it does not hold. And one that was compared with nothing, neither with the deployment's own feed (which is
- * compared with all of a repository's packages at once) nor by a source its owner allowed, is not one that none names.
+ * what its source did not know. And one that was compared with nothing, neither with the deployment's own feed nor by a
+ * source its owner allowed, is not one that none names.
  */
 export type Naming = 'named' | 'unnamed' | 'uncompared';
 /* The judgement of the packages that are listed: one of an earlier scan's says nothing of a package that came since. */
 export const judgedOf = ({ known }: Pick<Dependencies, 'known'>): Judgement | null => (known?.judged?.ofLatest ? known.judged : null);
-export function namingOf(one: NamedComponent, isJudged: boolean): Naming {
+export function namingOf(one: NamedComponent, compared: Compared | null): Naming {
   if (isNamed(one)) return 'named';
-  return isJudged || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';
+  return compared?.(one) || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';
 }
 interface NamingCount { readonly key: Naming; readonly label: string; readonly look: Look; readonly count: number; readonly isUnsure?: boolean }
-export const namings = (components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept'> | null): readonly NamingCount[] => {
-  const count = (naming: Naming): number => components.filter(one => namingOf(one, judged !== null) === naming).length;
+export const namings = (components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null): readonly NamingCount[] => {
+  const compared = comparedWith(judged);
+  const count = (naming: Naming): number => components.filter(one => namingOf(one, compared) === naming).length;
   return [
     { key: 'named', label: 'Named by an advisory', look: { tone: 'serious', glyph: 'alert' }, count: count('named') },
     { key: 'unnamed', label: judged && judged.kept < judged.found ? 'Named by none listed here' : 'Named by none known here', look: { tone: 'neutral', glyph: 'dot' }, count: count('unnamed') },
@@ -215,6 +227,8 @@ export function checkLook(check: Check | null): Look {
   if (check?.status === 'not_asked' || check?.status === 'unsupported') return NOT_ASKED;
   return check?.status === 'checked' && check.complete ? GOOD : PARTIAL;
 }
+/* Of a package that the deployment's own feed does not cover: what the feed knows of it, it does not say is all there is. */
+export const UNCOVERED = Object.freeze({ label: 'Not covered by the feed', look: NOT_ASKED });
 /* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
 export const advisoryLook = (component: Component): Look => (component.advisories.length ? FOUND : checkLook(component.advisory));
 

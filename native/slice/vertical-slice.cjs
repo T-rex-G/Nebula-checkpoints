@@ -915,7 +915,9 @@ async function main() {
     const packages = await first.context.newPage();
     pages.push(packages);
     await openShell(packages, shell, owner.state);
-    const lags = await followAdvisories({ file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
+    /* The plane's own program as an operator runs it: beside the one that serves, with the address of its database and nothing else. */
+    const program = args => execFileSync(planeBinary, args, { env: { PATH: process.env.PATH, NV_NATIVE_ASSETS_DATABASE_URL: settings.NV_NATIVE_ASSETS_DATABASE_URL }, encoding: 'utf8' });
+    const lags = await followAdvisories({ file: advisories, program, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
     console.log(`slice advisory change: ${JSON.stringify({ changes: lags.length, inPlaceToJudgedMs: lags.map(one => one.judged), inPlaceToSeenMs: lags.map(one => one.seen) })}`);
 
     /* 8. An earlier result, asked about again when what it rests on changes (ADR-127). */

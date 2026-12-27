@@ -214,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -287,12 +287,13 @@ const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = [
 /* What the deployment's own feed of advisories says of payments-api (ADR-125): one it uses, one it may, and one withdrawn since. */
 const known = (advisoryId, name, version, over = {}) => ({
   judgementId: `judged-${advisoryId}`, advisoryId, aliases: [], severity: 'high', summary: '', modified: '2026-12-18T00:00:00Z', ecosystem: 'npm', name, version, source: 'lock',
-  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, inFindings: false,
+  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, statedBy: 'osv', inFindings: false,
   since: '2026-12-20T09:30:03Z', endedAt: null, endedReason: null, ...over
 });
 const KNOWN = {
-  feed: { name: 'Security team feed', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
-  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2 },
+  feed: { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
+  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2,
+    uncovered: [], source: 'osv', snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64) }] },
   found: [
     known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
     known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })
@@ -517,7 +518,7 @@ function assuranceStore() {
       assetId, fullName: payments.fullName, access: true, counted: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
     };
   };
-  const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
+  const feed = { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
     assetId: website.assetId, fullName: website.fullName, access: true, counted: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
     claims: [{

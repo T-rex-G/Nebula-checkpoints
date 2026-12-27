@@ -48,7 +48,7 @@ pub const HOSTS: [&str; 6] = [
     "registry.npmjs.org",
     "pypi.org",
 ];
-const AGENT: &str = "Nebulavisory-Audit/1.0";
+pub(crate) const AGENT: &str = "Nebulavisory-Audit/1.0";
 /// A source's whole answer, KEV's catalogue included: well inside the route's
 /// own timeout, so the charge before it and the record after it fit as well.
 const DEADLINE: Duration = Duration::from_secs(7);
@@ -176,18 +176,8 @@ impl Lookups {
                 return Err("the lookup base must be a loopback http origin".to_owned());
             }
         }
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let builder = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(provider)
-            .map_err(|_| "the platform's roots cannot be read".to_owned())?;
-        let connector = if base.is_some() {
-            builder.https_or_http().enable_http1().build()
-        } else {
-            builder.https_only().enable_http1().build()
-        };
         Ok(Self {
-            client: Client::builder(TokioExecutor::new()).build(connector),
+            client: Client::builder(TokioExecutor::new()).build(connector(base.is_some())?),
             base: base.map(str::to_owned),
         })
     }
@@ -232,6 +222,21 @@ impl Lookups {
             .await
             .unwrap_or(Err(()))
     }
+}
+
+/// How this program reaches another over TLS, by the platform's roots; and
+/// without it where the caller holds `http` to be an address of this host.
+pub(crate) fn connector(http: bool) -> Result<HttpsConnector<HttpConnector>, String> {
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let builder = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_native_roots(provider)
+        .map_err(|_| "the platform's roots cannot be read".to_owned())?;
+    Ok(if http {
+        builder.https_or_http().enable_http1().build()
+    } else {
+        builder.https_only().enable_http1().build()
+    })
 }
 
 /// The deployment's lookups: `NV_DEPENDENCY_LOOKUPS` `1` allows them; a

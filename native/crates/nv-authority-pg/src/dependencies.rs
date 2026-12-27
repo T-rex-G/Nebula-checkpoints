@@ -7,6 +7,7 @@
 //! withdrawn, audited. Everything here is read from what the store holds:
 //! nothing is asked of a third party.
 use std::collections::HashMap;
+use std::mem::take;
 
 use serde::Serialize;
 use sqlx::Row;
@@ -138,14 +139,20 @@ impl Dependencies {
     /// not here. What ended is kept an eighth of that room, or what those leave.
     #[must_use]
     pub fn within(mut self, limit: usize) -> Self {
-        let mut known = self.known.take();
+        let Some(known) = &mut self.known else {
+            return self;
+        };
+        let (mut found, mut ended) = (take(&mut known.found), take(&mut known.ended));
+        // What is told of the judgement itself stays, the places of what it left out among it, which may be every package.
         let room = limit.saturating_sub(size(&self));
-        if let Some(known) = &mut known {
-            let kept = size(&known.ended).min(room / 8);
-            fit(&mut known.found, room.saturating_sub(kept));
-            let left = room.saturating_sub(size(&known.found));
-            fit(&mut known.ended, left);
-        }
+        let kept = size(&ended).min(room / 8);
+        fit(&mut found, room.saturating_sub(kept));
+        fit(&mut ended, room.saturating_sub(size(&found)));
+        let known = self.known.map(|known| Known {
+            found,
+            ended,
+            ..known
+        });
         Self { known, ..self }
     }
 }

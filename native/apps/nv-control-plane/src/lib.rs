@@ -25,6 +25,8 @@
 //! (`request_log.rs`), and how a connection at GitHub ended is one of its own.
 
 pub mod advisory_feed;
+pub mod advisory_import;
+pub mod archive;
 pub mod assets;
 pub mod assurance;
 pub mod authority;

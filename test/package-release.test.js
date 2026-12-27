@@ -121,6 +121,8 @@ function withIgnoredSentinels(callback) {
     [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n'],
     /* What a developer's agent tools leave, untracked and unignored: neither packed nor a reason to refuse packing (NX-3 C4). */
     [`.serena/${sentinelId}.yml`, 'synthetic agent-tool state sentinel\n'],
+    /* Beside the skills, which are packed. */
+    [`.claude/${sentinelId}.json`, 'synthetic agent-tool settings sentinel\n'],
     [`.graph-indexer/${sentinelId}.json`, 'synthetic agent-tool index sentinel\n'],
     [`receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n'],
     [`native/apps/nv-control-plane/review-receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n']

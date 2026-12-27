@@ -603,6 +603,21 @@ function posture(where, empty) {
 }
 
 /*
+ * One question followed (ADR-129), as the plane writes it (test/fixtures/neural/investigation-*.json), of payments-api
+ * alone: the advisory that names node@26.15.0 there, and the finding that was accepted as a risk and opened again.
+ * Anything else asked about is nothing that this workspace holds, and is refused as the plane refuses it.
+ */
+const investigationOf = name => JSON.parse(require('node:fs').readFileSync(require('node:path').join(NEURAL, `investigation-${name}.json`), 'utf8'));
+const INVESTIGATIONS = { named: investigationOf('named'), corrected: investigationOf('corrected'), finding: investigationOf('finding') };
+function investigation(where, empty) {
+  const [advisory, assetId, findingId] = ['advisory', 'assetId', 'findingId'].map(name => where.searchParams.get(name));
+  const isHere = !empty && (!assetId || assetId === id(1));
+  if (isHere && ['GHSA-synt-hetc-node', 'CVE-2026-0000001'].includes(advisory)) return { status: 200, body: INVESTIGATIONS.named };
+  if (isHere && findingId === 'f-sql-orders') return { status: 200, body: INVESTIGATIONS.finding };
+  return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'Not found in this workspace.' } };
+}
+
+/*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
  */
@@ -612,6 +627,7 @@ function answer(url, { empty = false } = {}) {
   if (where.pathname === '/api/assets/v1/overview') return ok(empty ? EMPTY_OVERVIEW : OVERVIEW);
   if (where.pathname === '/api/code-security/v1/findings') return ok(empty ? EMPTY_STANDING : STANDING);
   if (where.pathname === '/api/code-security/v1/posture') return posture(where, empty);
+  if (where.pathname === '/api/code-security/v1/investigation') return investigation(where, empty);
   if (where.pathname === '/api/assets/v1/activity') return ok(empty ? { events: [], truncated: false } : ACTIVITY);
   if (where.pathname === '/api/code-security/v1/scans') return ok({ scans: empty ? [] : SCANS[where.searchParams.get('assetId') ?? ''] ?? [] });
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
@@ -637,4 +653,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, watchStore, assuranceStore, qualification, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, watchStore, assuranceStore, qualification, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, INVESTIGATIONS, OWNER };

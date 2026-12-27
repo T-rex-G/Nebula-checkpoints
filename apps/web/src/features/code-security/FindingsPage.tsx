@@ -32,7 +32,7 @@ import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
 import type { Assessment, Clock, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, ResolvedState, Standing, Summary, Tracked, Trend } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
-import { findingInNeural } from '../neural/neural-address.ts';
+import { findingInNeural, investigateFinding } from '../neural/neural-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
 
@@ -60,14 +60,12 @@ const SEVERITY_SHAPES: Readonly<Record<Severity, string>> = Object.freeze({
   serious: 'M8 2 14.5 13.5h-13z',
   warning: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z'
 });
+/* The shape alone, where the word is said beside it. */
+export const SeverityIcon = ({ severity }: { readonly severity: Severity }): ReactElement =>
+  <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>;
 /* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). A count of none recedes. */
 export function SeverityMark({ severity, zero = false, children }: { readonly severity: Severity; readonly zero?: boolean; readonly children?: ReactNode }): ReactElement {
-  return (
-    <span className="ws-sev" data-tone={severity} data-zero={zero ? 'true' : undefined}>
-      <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>
-      {children ?? severityLabel(severity)}
-    </span>
-  );
+  return <span className="ws-sev" data-tone={severity} data-zero={zero ? 'true' : undefined}><SeverityIcon severity={severity} />{children ?? severityLabel(severity)}</span>;
 }
 
 export function download(name: string, type: string, text: string): void {
@@ -635,7 +633,10 @@ function Detail({ finding, standing, send, link, onDecided, onBack }: {
         <Stat label="Rule"><span className="ws-mono ws-id">{finding.ruleId}</span></Stat>
         <Stat label="Engine">Uranus {finding.engineVersion}</Stat>
       </dl>
-      <div className="ws-actions">{link(findingInNeural(finding.assetId, finding.findingId), 'See how it relates', `See how it relates: ${finding.title}`)}</div>
+      <div className="ws-actions">
+        {link(investigateFinding(finding.assetId, finding.findingId), 'Investigate', `Investigate: ${finding.title}`)}
+        {link(findingInNeural(finding.assetId, finding.findingId), 'See how it relates', `See how it relates: ${finding.title}`)}
+      </div>
       <h3 className="ws-subtitle">How it was found</h3>
       <EvidenceView finding={finding} />
       <AdvisoryBindingFacts finding={finding} />

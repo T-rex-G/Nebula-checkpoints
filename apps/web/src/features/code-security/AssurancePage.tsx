@@ -22,6 +22,7 @@ import {
   useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { investigateAdvisory } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
   ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, countedText, holds, inOrder, isCut, isHistoryCut,
@@ -127,7 +128,13 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
         <p className="ws-text">{cameText(claim, formatInstant)} {claim.scope}</p>
         {claim.because.length ? (
           <ul className="ws-list" aria-label={`Why: ${claim.title}`}>
-            {claim.because.map(one => <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>{reasonText(one, claim, formatInstant)}</li>)}
+            {claim.because.map(one => (
+              <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>
+                {reasonText(one, claim, formatInstant)}{one.advisory ? (
+                  <LeavesFocus to={onGone}> {link(investigateAdvisory(one.advisory, repository.assetId), 'Investigate', `Investigate ${one.advisory} in ${repository.fullName}`)}</LeavesFocus>
+                ) : null}
+              </li>
+            ))}
           </ul>
         ) : null}
         {named.map(one => <p key={one} className="ws-row-meta">{one}</p>)}

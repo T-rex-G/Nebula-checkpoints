@@ -8,7 +8,7 @@
 import { isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
 
-const SEVERITIES = Object.freeze(['critical', 'high', 'moderate', 'low'] as const);
+export const SEVERITIES = Object.freeze(['critical', 'high', 'moderate', 'low'] as const);
 type Severity = (typeof SEVERITIES)[number];
 const HOW = Object.freeze(['lock', 'pin', 'range'] as const);
 type How = (typeof HOW)[number];
@@ -231,7 +231,7 @@ const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonl
   low: { label: 'Low', look: { tone: 'neutral', glyph: 'dot' } }
 });
 const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
-export const advisorySeverity = (one: KnownAdvisory): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
+export const advisorySeverity = (one: Pick<KnownAdvisory, 'severity'>): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
 
 /* Each advisory once, with every version of the repository that it names, in the order the service lists them: the gravest first. */
 export interface AdvisoryGroup { readonly advisoryId: string; readonly first: KnownAdvisory; readonly matches: readonly KnownAdvisory[] }
@@ -249,7 +249,7 @@ const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'resolved by
 /* Which version, and how it is known: "4.17.20, resolved by a lockfile". Nobody here sees what is installed or deployed. */
 export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;
 
-const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
+export const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
   declared: 'May be affected: only a range is declared, and it may accept an affected version. Where it ends is not compared here; a lockfile would say which version it is resolved to.',
   unread: 'May be affected: the version, or the advisory\'s own range, is written in a form that is not compared here.'
 });
@@ -264,7 +264,7 @@ export function sinceText(one: KnownAdvisory): string {
   return `${brought}${one.inFindings ? '; the scan\'s findings name it too' : ''}`;
 }
 
-const ENDED: Readonly<Record<Ending, string>> = Object.freeze({
+export const ENDED: Readonly<Record<Ending, string>> = Object.freeze({
   withdrawn: 'the advisory was withdrawn',
   corrected: 'the advisory was corrected, and says something else of this version now, or nothing',
   restated: 'the repository states this version another way now: exactly where only a range was, or the reverse',

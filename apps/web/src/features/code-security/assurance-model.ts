@@ -21,10 +21,10 @@ export const RECORD_LIMIT = 32_768;
 
 export const LAYERS = Object.freeze(['declared', 'resolved', 'installed', 'deployed'] as const);
 export type Layer = (typeof LAYERS)[number];
-const OUTCOMES = Object.freeze(['pass', 'fail', 'unknown'] as const);
-type Outcome = (typeof OUTCOMES)[number];
-const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 'replaced'] as const);
-type State = (typeof STATES)[number];
+export const OUTCOMES = Object.freeze(['pass', 'fail', 'unknown'] as const);
+export type Outcome = (typeof OUTCOMES)[number];
+export const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 'replaced'] as const);
+export type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
   'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
   'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old', 'not_covered'
@@ -204,11 +204,12 @@ const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.f
 });
 export const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
 
-export function verdictOf({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict {
+export function verdictAs(state: State | null, outcome: Outcome, isStated: boolean): Verdict {
   if (state === null) return UNASKED;
   if (state !== 'current') return OTHERWISE[state];
-  return (record ? STATED : STANDS)[outcome];
+  return (isStated ? STATED : STANDS)[outcome];
 }
+export const verdictOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict => verdictAs(state, outcome, record !== null);
 export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boolean => state === 'current' && outcome === 'pass';
 
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
@@ -410,13 +411,14 @@ export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
 /* What may be said of a result now, as the page is narrowed by it; one that a newer check took the place of is of none of them. */
 export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'holds'] as const);
 export type Standing = (typeof STANDINGS)[number];
-export function standingOf(claim: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null {
-  if (claim.state === 'replaced') return null;
-  if (claim.state === 'stale' || claim.state === 'requalifying') return 'again';
-  if (claim.state === 'current' && claim.outcome === 'fail') return 'failed';
-  if (!holds(claim)) return 'unknown';
-  return claim.record ? 'stated' : 'holds';
+export function standingAs(state: State | null, outcome: Outcome, isStated: boolean): Standing | null {
+  if (state === 'replaced') return null;
+  if (state === 'stale' || state === 'requalifying') return 'again';
+  if (state === 'current' && outcome === 'fail') return 'failed';
+  if (!holds({ state, outcome })) return 'unknown';
+  return isStated ? 'stated' : 'holds';
 }
+export const standingOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null => standingAs(state, outcome, record !== null);
 /* What a record alone says to hold is apart from what this service checked, and never with its mark. */
 const STANDING_VIEW: Readonly<Record<Standing, Verdict>> = Object.freeze({
   again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Hold as stated', look: STATED.pass.look }, holds: { label: 'Hold', look: STANDS.pass.look }

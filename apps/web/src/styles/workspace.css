@@ -819,8 +819,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-focus .ws-text{margin:0;flex:1 1 16rem}
 .ws-neural-body{display:grid;gap:var(--space-4);min-width:0}
 @media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}.ws-neural-back{display:none}}
-/* When it was read, what was left out or could not be, and what is said to a screen reader stay; the rest waits behind the detail's way back. */
-@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr,.ws-fresh,.ws-notice),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
+/* When it was read, which moment it is told of, what was left out or could not be, and what is said to a screen reader stay; the rest waits behind the detail's way back. */
+@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr,.ws-fresh,.ws-notice,.ws-story-then),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
 .ws-neural-stage{position:relative;height:clamp(17rem,68vh,40rem);min-width:0;border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-sunken);overflow:hidden;touch-action:pan-y;cursor:grab}
 .ws-neural-stage[data-dragging]{cursor:grabbing}
@@ -860,6 +860,79 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-key-line{display:inline-block;width:28px;margin-right:var(--space-1);vertical-align:middle;border-top:2px solid var(--border-control)}
 .ws-neural-key-line[data-basis="inferred"]{border-top-style:dashed}
 .ws-neural-key-line[data-basis="verified"]{border-top-width:4px}
+
+/* -- One question followed (NX-8) ------------------------------------------------------- */
+/*
+ * What it comes to is read first and largest; then the moment, the filters and the records. What can be relied on stands
+ * in a chip, in the list, on a card and in the detail; how two records are joined is a line, never a chip.
+ */
+.ws-neural-ask{gap:var(--space-2) var(--space-6);align-items:center}
+@media (min-width:880px){.ws-neural-ask{grid-template-columns:minmax(0,1fr) minmax(20rem,28rem)}.ws-neural-ask>[role="status"]{grid-column:2}}
+.ws-neural-ask-form{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.ws-neural-ask-form .ws-input{flex:1 1 12rem;width:auto;font-family:var(--font-mono)}
+/* A line that has nothing to say takes no room, and stays for a screen reader to hear what comes. */
+:is(.ws-neural-ask>[role="status"],.ws-story-then):empty{position:absolute}
+.ws-story-top{display:grid;gap:var(--space-2);min-width:0}
+.ws-story-back{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);font-size:var(--font-size-xs)}
+.ws-story-back .ws-caption{padding-left:var(--space-3);border-left:1px solid var(--border-default)}
+.ws-story-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-width:0}
+.ws-story-head>.ws-row-meta{flex-basis:100%}
+.ws-story-title{margin:0;min-width:0;font-family:var(--font-display);font-size:var(--font-size-2xl);font-weight:var(--font-weight-semibold);line-height:1.2;letter-spacing:-.015em;overflow-wrap:anywhere}
+.ws-story-answer{margin:0;max-width:60rem;font-size:var(--font-size-md);line-height:1.55;text-wrap:pretty}
+.ws-story-moment{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-2) var(--space-3);min-width:0}
+.ws-story-moment .ws-field{flex:1 1 16rem;min-width:0;max-width:none}
+.ws-story-moment .ws-actions{gap:var(--space-2);flex-wrap:nowrap}
+.ws-story>.ws-text{max-width:60rem}
+.ws-story-further{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}
+.ws-story-followed{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);font-size:var(--font-size-sm)}
+.ws-story-followed>span{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+/* A button that names a repository, or says what following one brings, takes the lines it needs. */
+.ws-story :is(.ws-notice,.ws-neural-detail) .ws-btn{white-space:normal;overflow-wrap:anywhere;padding-block:var(--space-1)}
+.ws-story .ws-finding-line{align-items:center}
+.ws-story .ws-row-button{margin:0}
+.ws-neural-marks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:0}
+.ws-neural-known{color:var(--text-primary)}
+.ws-story .ws-neural-detail .ws-link-button{text-align:left}
+/* What is pressed is 24px high at least, and 44px for a finger where it stands alone. */
+:is(.ws-story-back,.ws-story-when,.ws-story .ws-neural-detail) :is(.ws-link,.ws-link-button){display:inline-flex;align-items:center;min-height:24px}
+.ws-story .ws-ids summary{min-height:24px}
+@media (pointer:coarse){:is(.ws-story-back .ws-link,.ws-story-when .ws-link-button,.ws-story .ws-neural-detail :is(.ws-link,.ws-link-button),.ws-story .ws-ids summary){min-height:44px}}
+.ws-story-day{display:grid;gap:var(--space-2);min-width:0}
+.ws-story-instant{display:grid;gap:0 var(--space-3);min-width:0}
+@media (min-width:640px){.ws-story-instant{grid-template-columns:5rem minmax(0,1fr)}}
+.ws-story-when{margin:0;padding-top:var(--space-2);font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+.ws-story-near{display:grid;gap:var(--space-2)}
+/*
+ * On a wide screen, when it was read stands beside where it leads back to; a group of the list has its name beside its
+ * records, so no name stands apart from them; and the detail stays in sight beside whatever of a long list was chosen.
+ */
+@media (min-width:1100px){
+  .ws-story-top,.ws-story>.ws-fresh{grid-area:1/1}
+  .ws-story>.ws-fresh{justify-self:end;align-self:start}
+  .ws-story-back{min-height:36px}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group{grid-template:auto 1fr/14rem minmax(0,1fr);column-gap:var(--space-6);padding-top:var(--space-3);border-top:1px solid var(--border-subtle)}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group>:is(.ws-rows,.ws-story-day){grid-area:1/2/span 2}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group>.ws-text{grid-column:2}
+  .ws-story .ws-neural-detail{position:sticky;top:calc(var(--ws-bar) + var(--space-4));max-height:calc(100dvh - var(--ws-bar) - var(--space-8));overflow-y:auto}
+  .ws-story .ws-neural-back{display:block}
+}
+@media (max-width:1099.98px){.ws-story[data-detail="true"]>.ws-notice:not([role="alert"]),.ws-story-near{display:none}}
+/* On a card the sign and the word of what may be said stand above the name; its lanes are named at the head of the stage, over what is moved under them. */
+.ws-neural-stage[data-fixed]{--ws-map-h:40rem;height:clamp(17rem,var(--ws-map-h),min(68vh,40rem))}
+.ws-neural-stage[data-fixed] .ws-neural-tools{top:auto;bottom:var(--space-2);padding:var(--space-1);border-radius:var(--radius-md);background:var(--surface-sunken)}
+/* Where many lines run in one they are drawn as one, so their colour is not seen through; those of the record chosen are in ink, and the way to it is thick. */
+.ws-neural-stage[data-fixed] .ws-neural-edge{stroke:color-mix(in oklab,var(--text-primary) 48%,var(--surface-sunken))}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-lit]{stroke:var(--text-primary);stroke-width:1.5}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-lit="way"]{stroke-width:3}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-dim]{opacity:.3}
+.ws-neural-stage[data-fixed] .ws-neural-node[data-dim]{opacity:.5}
+.ws-neural-key-line[data-lit="way"]{border-top:3px solid var(--text-primary)}
+.ws-neural-heads{fill:var(--surface-sunken);opacity:.94}
+.ws-neural-head-count{font-weight:400}
+.ws-neural-rule{stroke:var(--border-subtle);stroke-width:1}
+.ws-neural-status{font-size:11px;fill:var(--text-secondary)}
+.ws-neural-verdict{fill:color-mix(in oklab,var(--tone) var(--status-wash),transparent);stroke:color-mix(in oklab,var(--tone) var(--status-edge),transparent)}
+.ws-neural-verdict~.ws-neural-status{fill:var(--text-primary);font-weight:500}
 
 /* -- Forced colours ------------------------------------------------------------------ */
 /*

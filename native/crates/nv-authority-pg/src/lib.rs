@@ -52,6 +52,7 @@ pub mod dependencies;
 pub mod findings;
 pub mod head;
 pub mod inventory;
+pub mod investigation;
 pub mod lookups;
 pub mod posture;
 pub mod relationships;

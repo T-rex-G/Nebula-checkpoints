@@ -8,7 +8,7 @@
  * from the service as before, and a page that cannot follow says so and works
  * by reading again.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useVisible } from '../assets/AssetPages.tsx';
 import { activityStream, readFollowed } from './activity-model.ts';
@@ -20,6 +20,27 @@ export interface Follower {
   readonly onEvents: (events: readonly ActivityEvent[]) => void;
   /* Too much was missed to be told of one by one, what came could not be read, or the session has ended: what is shown has to be read again. */
   readonly onStale: () => void;
+}
+
+/* Some time from `ms` to twice as long. What changes for many workspaces at once is told to all of their pages at once, and these are not all to ask in the same moment. */
+export const spread = (ms: number): number => Math.round(ms * (1 + Math.random()));
+/* What is recorded comes in bursts, as a scan's steps do: one read, a moment after the first of them, is of them all. It is told of which stages they were. */
+const SOON_MS = 1_500;
+export function useSoon(run: (stages: ReadonlySet<string>) => void): (stages: readonly string[]) => void {
+  const timer = useRef<number | null>(null);
+  const heard = useRef(new Set<string>());
+  const latest = useRef(run);
+  useEffect(() => { latest.current = run; });
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+  return useCallback(stages => {
+    stages.forEach(stage => heard.current.add(stage));
+    timer.current ??= window.setTimeout(() => {
+      const all = heard.current;
+      timer.current = null;
+      heard.current = new Set();
+      latest.current(all);
+    }, spread(SOON_MS));
+  }, []);
 }
 
 /* A stream refused is asked for again after this long; one that was only cut off, the browser connects again itself. */

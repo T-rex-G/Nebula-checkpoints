@@ -1,0 +1,677 @@
+{
+ "schema": "nv.investigation/1",
+ "view": "code_security",
+ "root": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+ "asOf": "2026-12-20T10:19:50Z",
+ "nodes": [
+  {
+   "id": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "kind": "repository",
+   "label": "octo-owner/payments-api",
+   "state": "listed",
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "access": true,
+    "followed": true
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "kind": "revision",
+   "label": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {}
+  },
+  {
+   "id": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "kind": "scan",
+   "label": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "state": "succeeded",
+   "severity": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+    "coverage": "complete",
+    "findingCount": 2,
+    "hasIt": true,
+    "trigger": "person"
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+   "kind": "revision",
+   "label": "91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {}
+  },
+  {
+   "id": "scan:569b30b8-e658-4e00-a9c3-05efcb4913e8",
+   "kind": "scan",
+   "label": "91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+   "state": "succeeded",
+   "severity": null,
+   "at": "2026-12-16T09:14:02Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+    "coverage": "complete",
+    "findingCount": 0,
+    "hasIt": false,
+    "trigger": "person"
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+   "kind": "revision",
+   "label": "7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {}
+  },
+  {
+   "id": "scan:73491e3a-571b-451a-a875-c8f652b1603a",
+   "kind": "scan",
+   "label": "7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+   "state": "succeeded",
+   "severity": null,
+   "at": "2026-12-15T09:12:40Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+    "coverage": "complete",
+    "findingCount": 2,
+    "hasIt": true,
+    "trigger": "person"
+   }
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "kind": "finding",
+   "label": "SQL query built from request input",
+   "state": "open",
+   "severity": "critical",
+   "at": "2026-12-15T09:12:40Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "category": "code",
+    "evidenceKind": "traced",
+    "fix": "Pass the id as a bound parameter of the query instead of joining it into the text.",
+    "line": 42,
+    "occurrences": 2,
+    "path": "src/orders/query.ts",
+    "ruleId": "uranus.code.sql-injection",
+    "trend": "returned",
+    "verdict": "confirmed",
+    "why": "The order id from the query string is joined into the SQL text, so a caller can change the query.",
+    "cwe": "CWE-89",
+    "entry": "GET /orders/:id (guarded)"
+   }
+  },
+  {
+   "id": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/0",
+   "kind": "place",
+   "label": "src/routes/orders.ts:18",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+    "line": 18,
+    "note": "req.query.id is read",
+    "path": "src/routes/orders.ts",
+    "role": "entrypoint"
+   }
+  },
+  {
+   "id": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/1",
+   "kind": "place",
+   "label": "src/orders/service.ts:7",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+    "line": 7,
+    "path": "src/orders/service.ts",
+    "role": "propagation",
+    "note": "passed on unchanged"
+   }
+  },
+  {
+   "id": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/2",
+   "kind": "place",
+   "label": "src/orders/query.ts:42",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+    "line": 42,
+    "note": "joined into the SQL text",
+    "path": "src/orders/query.ts",
+    "role": "sink"
+   }
+  },
+  {
+   "id": "decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "kind": "decision",
+   "label": "open",
+   "state": "open",
+   "severity": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "byYou": true,
+    "reason": "The route is open to customers after all."
+   }
+  },
+  {
+   "id": "decision:da10baac-fa94-4416-967a-eeab804c9f8d",
+   "kind": "decision",
+   "label": "accepted_risk",
+   "state": "accepted_risk",
+   "severity": null,
+   "at": "2026-12-18T14:02:11Z",
+   "until": "2026-12-19T08:30:44Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "byYou": true,
+    "expiresAt": "2027-01-27T00:00:00Z",
+    "reason": "Only the support team can call this route. To be mended with the new order service."
+   }
+  },
+  {
+   "id": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "kind": "event",
+   "label": "triage:open",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "you",
+    "reason": "open",
+    "stage": "triage"
+   }
+  },
+  {
+   "id": "event:60897530-314f-4335-ac84-2db63b8c644f",
+   "kind": "event",
+   "label": "triage:accepted_risk",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-18T14:02:11Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "you",
+    "reason": "accepted_risk",
+    "stage": "triage"
+   }
+  },
+  {
+   "id": "claim:74110216-b42a-4d98-9e98-2834dd068362",
+   "kind": "claim",
+   "label": "No advisory of the feed names a version in its inventory",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-25T00:02:17Z",
+    "key": "scan.dependencies",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "pass",
+    "scope": "The 0 packages of its inventory, by the feed as of 2026-12-26. A range that names no version to begin from is in no inventory.",
+    "since": "2026-12-18T09:42:05Z",
+    "stated": false
+   }
+  },
+  {
+   "id": "claim:27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+   "kind": "claim",
+   "label": "No critical or serious finding about its packages",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-25T00:02:17Z",
+    "key": "scan.packages",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "pass",
+    "scope": "What the scan itself found of its packages and their licences. An advisory published since is no part of it.",
+    "since": "2026-12-18T09:42:05Z",
+    "stated": false
+   }
+  },
+  {
+   "id": "claim:9e67ec69-ce69-418c-a041-766ce8dc326d",
+   "kind": "claim",
+   "label": "No critical or serious finding in the code",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-25T00:02:17Z",
+    "key": "scan.code",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "fail",
+    "scope": "Every file of the commit that the engine reads.",
+    "since": "2026-12-18T09:42:05Z",
+    "stated": false
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "read:scan:4fa51820-8f79-44a9-b239-cb76d67ec93e>revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "source": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:569b30b8-e658-4e00-a9c3-05efcb4913e8",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:569b30b8-e658-4e00-a9c3-05efcb4913e8",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "569b30b8-e658-4e00-a9c3-05efcb4913e8",
+    "path": "/api/code-security/v1/scans/569b30b8-e658-4e00-a9c3-05efcb4913e8"
+   },
+   "rule": null,
+   "at": "2026-12-16T09:14:02Z",
+   "until": null
+  },
+  {
+   "id": "read:scan:569b30b8-e658-4e00-a9c3-05efcb4913e8>revision:5a1b2c3d-0000-4000-8000-000000000001/91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+   "source": "scan:569b30b8-e658-4e00-a9c3-05efcb4913e8",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/91c4e7a02b5d8f3164a9c0e2b7d5f8a1c3e6b904",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "569b30b8-e658-4e00-a9c3-05efcb4913e8",
+    "path": "/api/code-security/v1/scans/569b30b8-e658-4e00-a9c3-05efcb4913e8"
+   },
+   "rule": null,
+   "at": "2026-12-16T09:14:02Z",
+   "until": null
+  },
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:73491e3a-571b-451a-a875-c8f652b1603a",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:73491e3a-571b-451a-a875-c8f652b1603a",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "73491e3a-571b-451a-a875-c8f652b1603a",
+    "path": "/api/code-security/v1/scans/73491e3a-571b-451a-a875-c8f652b1603a"
+   },
+   "rule": null,
+   "at": "2026-12-15T09:12:40Z",
+   "until": null
+  },
+  {
+   "id": "read:scan:73491e3a-571b-451a-a875-c8f652b1603a>revision:5a1b2c3d-0000-4000-8000-000000000001/7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+   "source": "scan:73491e3a-571b-451a-a875-c8f652b1603a",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "73491e3a-571b-451a-a875-c8f652b1603a",
+    "path": "/api/code-security/v1/scans/73491e3a-571b-451a-a875-c8f652b1603a"
+   },
+   "rule": null,
+   "at": "2026-12-15T09:12:40Z",
+   "until": null
+  },
+  {
+   "id": "found:scan:4fa51820-8f79-44a9-b239-cb76d67ec93e>finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "source": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e/f-sql-orders",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "found:scan:73491e3a-571b-451a-a875-c8f652b1603a>finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "source": "scan:73491e3a-571b-451a-a875-c8f652b1603a",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "73491e3a-571b-451a-a875-c8f652b1603a/f-sql-orders",
+    "path": "/api/code-security/v1/scans/73491e3a-571b-451a-a875-c8f652b1603a"
+   },
+   "rule": null,
+   "at": "2026-12-15T09:12:40Z",
+   "until": null
+  },
+  {
+   "id": "shown_by:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders>place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/0",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "target": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/0",
+   "relation": "shown_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e/f-sql-orders",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "then:place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/0>place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/1",
+   "source": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/0",
+   "target": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/1",
+   "relation": "then",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e/f-sql-orders",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "then:place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/1>place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/2",
+   "source": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/1",
+   "target": "place:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders/2",
+   "relation": "then",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "4fa51820-8f79-44a9-b239-cb76d67ec93e/f-sql-orders",
+    "path": "/api/code-security/v1/scans/4fa51820-8f79-44a9-b239-cb76d67ec93e"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "decided:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders>decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "target": "decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "relation": "decided",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_finding_decisions",
+    "key": "2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/findings/f-sql-orders/decisions"
+   },
+   "rule": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null
+  },
+  {
+   "id": "decided:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders>decision:da10baac-fa94-4416-967a-eeab804c9f8d",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-orders",
+   "target": "decision:da10baac-fa94-4416-967a-eeab804c9f8d",
+   "relation": "decided",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_finding_decisions",
+    "key": "da10baac-fa94-4416-967a-eeab804c9f8d",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/findings/f-sql-orders/decisions"
+   },
+   "rule": null,
+   "at": "2026-12-18T14:02:11Z",
+   "until": "2026-12-19T08:30:44Z"
+  },
+  {
+   "id": "about:event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-19T08:30:44Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41>decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "source": "event:0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+   "target": "decision:2b9f6a66-6bab-4870-981c-fcd7c8076f1f",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "0c1f7a52-7d1e-4b63-9f0a-3a9f5e2d8b41",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record in the activity that says the same was decided of this finding, within five seconds of the decision. The record names the finding and not the decision.",
+   "at": "2026-12-19T08:30:44Z",
+   "until": null
+  },
+  {
+   "id": "about:event:60897530-314f-4335-ac84-2db63b8c644f>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:60897530-314f-4335-ac84-2db63b8c644f",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "60897530-314f-4335-ac84-2db63b8c644f",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-18T14:02:11Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:60897530-314f-4335-ac84-2db63b8c644f>decision:da10baac-fa94-4416-967a-eeab804c9f8d",
+   "source": "event:60897530-314f-4335-ac84-2db63b8c644f",
+   "target": "decision:da10baac-fa94-4416-967a-eeab804c9f8d",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "60897530-314f-4335-ac84-2db63b8c644f",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record in the activity that says the same was decided of this finding, within five seconds of the decision. The record names the finding and not the decision.",
+   "at": "2026-12-18T14:02:11Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:74110216-b42a-4d98-9e98-2834dd068362",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:74110216-b42a-4d98-9e98-2834dd068362",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "74110216-b42a-4d98-9e98-2834dd068362",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:74110216-b42a-4d98-9e98-2834dd068362>scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "source": "claim:74110216-b42a-4d98-9e98-2834dd068362",
+   "target": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "74110216-b42a-4d98-9e98-2834dd068362",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:27fc82aa-4fb7-45e1-bb16-03af30473b4d>scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "source": "claim:27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+   "target": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "27fc82aa-4fb7-45e1-bb16-03af30473b4d",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:9e67ec69-ce69-418c-a041-766ce8dc326d",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:9e67ec69-ce69-418c-a041-766ce8dc326d",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "9e67ec69-ce69-418c-a041-766ce8dc326d",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:9e67ec69-ce69-418c-a041-766ce8dc326d>scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "source": "claim:9e67ec69-ce69-418c-a041-766ce8dc326d",
+   "target": "scan:4fa51820-8f79-44a9-b239-cb76d67ec93e",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "9e67ec69-ce69-418c-a041-766ce8dc326d",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  }
+ ],
+ "limits": [
+  {
+   "part": "results",
+   "read": 3,
+   "cap": 21,
+   "truncated": false
+  },
+  {
+   "part": "decisions",
+   "read": 2,
+   "cap": 50,
+   "truncated": false
+  },
+  {
+   "part": "claims",
+   "read": 3,
+   "cap": 60,
+   "truncated": false
+  }
+ ],
+ "unknown": [
+  {
+   "part": "deployed",
+   "reason": "no_collector",
+   "assetId": null
+  }
+ ]
+}

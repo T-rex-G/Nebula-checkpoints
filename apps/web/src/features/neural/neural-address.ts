@@ -7,11 +7,16 @@
  * nothing by itself: the plane answers each read for the reader's own workspace, and a record that is not in what was
  * read is said to be missing, never drawn.
  */
+import { RECORD_ID } from '../../../../../packages/contracts/src/ids.ts';
 import { SCAN_STATES, SEVERITIES } from '../code-security/scan-model.ts';
-import { DISPOSITIONS } from '../code-security/standing-model.ts';
+import { DISPOSITIONS, isInstant } from '../code-security/standing-model.ts';
 import { CLASSES, SITE_SEVERITIES } from '../sites/sites-model.ts';
 import { NO_ASSESSMENT_FILTERS, READINGS } from './assessment-graph.ts';
 import type { AssessmentFilters } from './assessment-graph.ts';
+import { NO_STORY_FILTERS } from './investigation-graph.ts';
+import type { StoryFilters } from './investigation-graph.ts';
+import { KINDS, NARROWED_BY, isAdvisoryId } from './investigation-model.ts';
+import type { Question } from './investigation-model.ts';
 import { NODE_KINDS, NO_GRAPH_FILTERS } from './workspace-graph.ts';
 import type { GraphFilters } from './workspace-graph.ts';
 
@@ -33,6 +38,9 @@ const RECORD = /^[a-z]{1,20}:\P{Cc}{1,1024}$/u;
 /* A finding's category as the engine names one: "supply-chain" matches; "Supply Chain" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C31%7D%24&testString=supply-chain%0ASupply%20Chain */
 const CATEGORY = /^[a-z][a-z0-9-]{0,31}$/;
+/* A finding's own id, as the route takes it: "f-sql-orders" matches; "a/b" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B1%2C128%7D%24&testString=f-sql-orders%0Aa%2Fb */
+const FINDING = /^[A-Za-z0-9_-]{1,128}$/;
 
 /* The states a record is narrowed by, as the plane writes them: "scan:failed", "finding:open". */
 const STATES: readonly string[] = Object.freeze([...SCAN_STATES.map(state => `scan:${state}`), ...DISPOSITIONS.map(state => `finding:${state}`)]);
@@ -120,9 +128,83 @@ export function assessmentsSearch(shown: Shown & Pick<NeuralAddress, 'sites'>): 
   return said(params);
 }
 
+/* ---- One question followed (ADR-129) ---- */
+
+/* How far around the record chosen is shown: what is joined to it within one relation or two, or everything. */
+export const NEAR = Object.freeze(['1', '2'] as const);
+export type Near = (typeof NEAR)[number] | 'all';
+export interface InvestigationAddress extends Shown {
+  readonly question: Question;
+  /* For an advisory: the one repository it is asked of alone, or else those followed beside the ones its answer follows. */
+  readonly repo: string | null;
+  readonly opened: readonly string[];
+  /* The moment looked at, and another that it is compared with. */
+  readonly at: string | null;
+  readonly against: string | null;
+  readonly filters: StoryFilters;
+  readonly near: Near;
+  /* The record whose way to the one chosen is told, where that is not the one the question starts at; and whether by inferred relations too. */
+  readonly toward: string | null;
+  readonly byRule: boolean;
+}
+/* "advisory:GHSA-synt-hetc-node", or "finding:" and a repository's id, a slash and the finding's own. */
+function questionIn(value: string | null): Question | null {
+  const [of, rest = ''] = value?.startsWith('finding:') ? ['finding', value.slice('finding:'.length)] : ['advisory', value?.startsWith('advisory:') ? value.slice('advisory:'.length) : ''];
+  if (of === 'advisory') return isAdvisoryId(rest) ? { of, id: rest } : null;
+  const [assetId = '', findingId = '', ...more] = rest.split('/');
+  return RECORD_ID.test(assetId) && FINDING.test(findingId) && !more.length ? { of: 'finding', assetId, findingId } : null;
+}
+const momentIn = (value: string | null): string | null => (isInstant(value) ? value : null);
+
+/* The question an address names, with how it is looked at, every value checked; null where it names none. */
+export function investigationAddress(search: string): InvestigationAddress | null {
+  const params = new URLSearchParams(search);
+  const question = questionIn(params.get('investigate'));
+  if (!question) return null;
+  const view = params.get('view'), hidden = new Set(listed(params.get('hide')));
+  const [node, at] = [shaped(params.get('node'), RECORD), momentIn(params.get('at'))];
+  const against = momentIn(params.get('with'));
+  const repo = question.of === 'advisory' ? shaped(params.get('repo'), RECORD_ID) : null;
+  const opened = question.of === 'advisory' && !repo ? [...new Set(listed(params.get('open')).filter(one => RECORD_ID.test(one)))].slice(0, OPENED_MAX) : [];
+  return {
+    question, repo, opened, at, against: against === at ? null : against, view: oneOf(VIEWS, view) ? view : null, query: (params.get('q') ?? '').slice(0, QUERY_MAX),
+    filters: { hidden: new Set(KINDS.filter(kind => hidden.has(kind))), severity: known(SEVERITIES, params.get('severity')), state: known(NARROWED_BY, params.get('state')), inferred: params.get('links') !== 'recorded' },
+    node, near: node ? known(NEAR, params.get('near')) : ALL, toward: node ? shaped(params.get('to'), RECORD) : null, byRule: node !== null && params.get('by') === 'rule'
+  };
+}
+
+/* The address of a question looked at so: only what differs from the plain question, in a fixed order. */
+export function investigationSearch(shown: InvestigationAddress): string {
+  const { question, filters } = shown;
+  const params = new URLSearchParams({ investigate: question.of === 'advisory' ? `advisory:${question.id}` : `finding:${question.assetId}/${question.findingId}` });
+  put(params, 'repo', shown.repo);
+  put(params, 'open', shown.opened.join(','));
+  put(params, 'at', shown.at);
+  put(params, 'with', shown.against);
+  put(params, 'view', shown.view);
+  put(params, 'q', shown.query.trim().slice(0, QUERY_MAX));
+  put(params, 'severity', filters.severity, ALL);
+  put(params, 'state', filters.state, ALL);
+  put(params, 'links', filters.inferred ? null : 'recorded');
+  put(params, 'hide', KINDS.filter(kind => filters.hidden.has(kind)).join(','));
+  put(params, 'node', shown.node);
+  if (!shown.node) return said(params);
+  put(params, 'near', shown.near, ALL);
+  put(params, 'to', shown.toward);
+  put(params, 'by', shown.byRule ? 'rule' : null);
+  return said(params);
+}
+
 /* ---- The way in from elsewhere ---- */
 
-const inCode = (assetId: string, node: string): string => `${NEURAL_PAGE}${codeSearch({ view: null, query: '', filters: NO_GRAPH_FILTERS, opened: [assetId], node, toward: null })}`;
+const asked = (question: Question, repo: string | null): string => `${NEURAL_PAGE}${investigationSearch({
+  question, repo, opened: [], at: null, against: null, view: null, query: '', filters: NO_STORY_FILTERS, node: null, near: ALL, toward: null, byRule: false
+})}`;
+/* An advisory followed through the workspace, or through the repository it was seen in. */
+export const investigateAdvisory = (id: string, assetId: string | null = null): string => asked({ of: 'advisory', id }, assetId);
+export const investigateFinding = (assetId: string, findingId: string): string => asked({ of: 'finding', assetId, findingId }, null);
+
+const inCode =(assetId: string, node: string): string => `${NEURAL_PAGE}${codeSearch({ view: null, query: '', filters: NO_GRAPH_FILTERS, opened: [assetId], node, toward: null })}`;
 export const repositoryInNeural = (assetId: string): string => inCode(assetId, `repository:${assetId}`);
 export const scanInNeural = (assetId: string, scanId: string): string => inCode(assetId, `scan:${scanId}`);
 export const findingInNeural = (assetId: string, findingId: string): string => inCode(assetId, `finding:${assetId}/${findingId}`);

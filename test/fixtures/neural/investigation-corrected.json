@@ -1,0 +1,1123 @@
+{
+ "schema": "nv.investigation/1",
+ "view": "code_security",
+ "root": "advisory:GHSA-synt-hetc-node",
+ "asOf": "2026-12-20T10:19:50Z",
+ "nodes": [
+  {
+   "id": "advisory:GHSA-synt-hetc-node",
+   "kind": "advisory",
+   "label": "GHSA-synt-hetc-node",
+   "state": "in_feed",
+   "severity": "high",
+   "at": null,
+   "until": null,
+   "assetId": null,
+   "facts": {
+    "aliases": "CVE-2026-0000001",
+    "feedAsOf": "2026-12-20T06:00:00Z",
+    "feedName": "Security team feed",
+    "modified": "2026-12-20T05:31:00Z",
+    "summary": "A request with a crafted header can end the process"
+   }
+  },
+  {
+   "id": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "kind": "repository",
+   "label": "octo-owner/payments-api",
+   "state": "listed",
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "access": true,
+    "followed": true
+   }
+  },
+  {
+   "id": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "kind": "dependency",
+   "label": "node@26.15.0",
+   "state": "ended",
+   "severity": null,
+   "at": "2026-12-19T06:05:14Z",
+   "until": "2026-12-20T06:05:09Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "brought": "advisory",
+    "dev": false,
+    "direct": true,
+    "ecosystem": "npm",
+    "endedReason": "corrected",
+    "fixed": "26.15.1",
+    "manifest": "package-lock.json",
+    "match": "affected",
+    "name": "node",
+    "source": "lock",
+    "version": "26.15.0"
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "kind": "revision",
+   "label": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {}
+  },
+  {
+   "id": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "kind": "scan",
+   "label": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "state": "succeeded",
+   "severity": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "commit": "3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+    "coverage": "complete",
+    "findingCount": 3,
+    "trigger": "person"
+   }
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/about-it",
+   "kind": "finding",
+   "label": "A request can end the process",
+   "state": "open",
+   "severity": "serious",
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "category": "security",
+    "line": 8,
+    "path": "src/a.js",
+    "ruleId": "SEC-001",
+    "verdict": "proven"
+   }
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/names-it",
+   "kind": "finding",
+   "label": "The runtime is older than its fixed version",
+   "state": "open",
+   "severity": "serious",
+   "at": "2026-12-18T09:41:12Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "category": "security",
+    "line": 8,
+    "path": "src/a.js",
+    "ruleId": "SEC-001",
+    "verdict": "proven"
+   }
+  },
+  {
+   "id": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "kind": "claim",
+   "label": "No advisory of the feed names a version in its inventory",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-17T09:41:12Z",
+    "key": "scan.dependencies",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "pass",
+    "scope": "The 2 packages of its inventory, by the feed as of 2026-12-26. A range that names no version to begin from is in no inventory.",
+    "since": "2026-12-20T06:05:11Z",
+    "stated": false,
+    "touched": "before"
+   }
+  },
+  {
+   "id": "claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "kind": "claim",
+   "label": "The server's tests pass",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "node",
+    "engineVersion": "26.15.0",
+    "freshUntil": "2027-01-17T09:41:12Z",
+    "key": "server.tests",
+    "observedAt": "2026-12-18T15:58:00Z",
+    "outcome": "pass",
+    "restsOn": "node 26.15.0 (installed)",
+    "scope": "Every program of the suite.",
+    "since": "2026-12-20T06:05:11Z",
+    "stated": true,
+    "touched": "before"
+   }
+  },
+  {
+   "id": "record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "kind": "record",
+   "label": "Release gate",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "byYou": true,
+    "digest": "a7d3ef10aea63e3594629cbcb2023100044dc765ca2d2ece87f362d41b3b643c",
+    "policy": "release-gate 1"
+   }
+  },
+  {
+   "id": "claim:5add7f96-f905-457f-8bb2-e149f7cf94df",
+   "kind": "claim",
+   "label": "No critical or serious finding about its packages",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-17T09:41:12Z",
+    "key": "scan.packages",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "pass",
+    "scope": "What the scan itself found of its packages and their licences. An advisory published since is no part of it.",
+    "since": "2026-12-18T09:42:05Z",
+    "stated": false,
+    "touched": "unsaid"
+   }
+  },
+  {
+   "id": "claim:484488a6-773c-414e-9538-4e84b2b8cdf3",
+   "kind": "claim",
+   "label": "No critical or serious finding in the code",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "uranus",
+    "engineVersion": "3.0.0",
+    "freshUntil": "2027-01-17T09:41:12Z",
+    "key": "scan.code",
+    "observedAt": "2026-12-18T09:41:12Z",
+    "outcome": "fail",
+    "scope": "Every file of the commit that the engine reads.",
+    "since": "2026-12-18T09:42:05Z",
+    "stated": false,
+    "touched": "never"
+   }
+  },
+  {
+   "id": "claim:9f958209-58cb-434f-bff1-c2867e9b5560",
+   "kind": "claim",
+   "label": "The native core's tests pass",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "engine": "node",
+    "engineVersion": "26.15.0",
+    "freshUntil": "2027-01-17T09:41:12Z",
+    "key": "native.tests",
+    "observedAt": "2026-12-18T15:58:00Z",
+    "outcome": "pass",
+    "restsOn": "rust 1.95.0 (installed)",
+    "scope": "Every program of the suite.",
+    "since": "2026-12-18T16:20:31Z",
+    "stated": true,
+    "touched": "never"
+   }
+  },
+  {
+   "id": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/1",
+   "kind": "standing",
+   "label": "current",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": "2026-12-19T06:05:16Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "claim": "No advisory of the feed names a version in its inventory",
+    "namesIt": false,
+    "outcome": "pass",
+    "seq": 1
+   }
+  },
+  {
+   "id": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "kind": "standing",
+   "label": "stale",
+   "state": "stale",
+   "severity": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "because": "advisory_affects",
+    "claim": "No advisory of the feed names a version in its inventory",
+    "namesIt": true,
+    "outcome": "pass",
+    "seq": 2
+   }
+  },
+  {
+   "id": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/3",
+   "kind": "standing",
+   "label": "current",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "claim": "No advisory of the feed names a version in its inventory",
+    "namesIt": false,
+    "outcome": "pass",
+    "seq": 3
+   }
+  },
+  {
+   "id": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/1",
+   "kind": "standing",
+   "label": "current",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": "2026-12-19T06:05:16Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "claim": "The server's tests pass",
+    "namesIt": false,
+    "outcome": "pass",
+    "seq": 1
+   }
+  },
+  {
+   "id": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "kind": "standing",
+   "label": "stale",
+   "state": "stale",
+   "severity": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z",
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "because": "advisory_affects",
+    "claim": "The server's tests pass",
+    "namesIt": true,
+    "outcome": "pass",
+    "seq": 2
+   }
+  },
+  {
+   "id": "part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "kind": "part",
+   "label": "node@26.15.0",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "ecosystem": "npm",
+    "foundIn": "a synthetic build",
+    "layer": "installed",
+    "name": "node",
+    "version": "26.15.0"
+   }
+  },
+  {
+   "id": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/3",
+   "kind": "standing",
+   "label": "current",
+   "state": "current",
+   "severity": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "claim": "The server's tests pass",
+    "namesIt": false,
+    "outcome": "pass",
+    "seq": 3
+   }
+  },
+  {
+   "id": "event:3ed01c31-ce6d-49c9-9b87-e957cc3d31e2",
+   "kind": "event",
+   "label": "advisory:advisory_changed",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-19T06:05:14Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "service",
+    "begun": 1,
+    "ended": 0,
+    "reason": "advisory_changed",
+    "stage": "advisory"
+   }
+  },
+  {
+   "id": "event:2915a35d-56e2-47c3-ac23-46ff7bfe0f4f",
+   "kind": "event",
+   "label": "advisory:advisory_changed",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-20T06:05:09Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "service",
+    "begun": 0,
+    "ended": 1,
+    "reason": "advisory_changed",
+    "stage": "advisory"
+   }
+  },
+  {
+   "id": "event:517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+   "kind": "event",
+   "label": "assurance:claims_changed",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "service",
+    "changed": 2,
+    "reason": "claims_changed",
+    "recalled": 2,
+    "restored": 0,
+    "stage": "assurance"
+   }
+  },
+  {
+   "id": "event:db68d698-31cf-44d2-a7ef-1840635c0aef",
+   "kind": "event",
+   "label": "assurance:claims_changed",
+   "state": "record",
+   "severity": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null,
+   "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+   "facts": {
+    "actor": "service",
+    "changed": 2,
+    "reason": "claims_changed",
+    "recalled": 0,
+    "restored": 2,
+    "stage": "assurance"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "names:advisory:GHSA-synt-hetc-node>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "advisory:GHSA-synt-hetc-node",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "names",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_advisories",
+    "key": "ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:14Z",
+   "until": "2026-12-20T06:05:09Z"
+  },
+  {
+   "id": "states:repository:5a1b2c3d-0000-4000-8000-000000000001>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "states",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_advisories",
+    "key": "ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": null,
+   "until": null
+  },
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "read:scan:d7095f8d-c6b1-4034-abea-0ad81a228725>revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "source": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "listed:scan:d7095f8d-c6b1-4034-abea-0ad81a228725>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "listed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_advisories",
+    "key": "ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": null,
+   "until": null
+  },
+  {
+   "id": "found:scan:d7095f8d-c6b1-4034-abea-0ad81a228725>finding:5a1b2c3d-0000-4000-8000-000000000001/about-it",
+   "source": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/about-it",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725/about-it",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "about:finding:5a1b2c3d-0000-4000-8000-000000000001/about-it>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/about-it",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725/about-it",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "found:scan:d7095f8d-c6b1-4034-abea-0ad81a228725>finding:5a1b2c3d-0000-4000-8000-000000000001/names-it",
+   "source": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/names-it",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725/names-it",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "cites:finding:5a1b2c3d-0000-4000-8000-000000000001/names-it>advisory:GHSA-synt-hetc-node",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/names-it",
+   "target": "advisory:GHSA-synt-hetc-node",
+   "relation": "cites",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_finding_advisories",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725/names-it",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "about:finding:5a1b2c3d-0000-4000-8000-000000000001/names-it>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/names-it",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "d7095f8d-c6b1-4034-abea-0ad81a228725/names-it",
+    "path": "/api/code-security/v1/scans/d7095f8d-c6b1-4034-abea-0ad81a228725"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:41:12Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:64d40c5b-ea9b-4250-a7b2-070476303450>scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "source": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "target": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:7004e7ed-d800-408d-91e3-287510b04f3b>record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "source": "claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "target": "record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_records",
+    "key": "681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:5add7f96-f905-457f-8bb2-e149f7cf94df",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:5add7f96-f905-457f-8bb2-e149f7cf94df",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "5add7f96-f905-457f-8bb2-e149f7cf94df",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:5add7f96-f905-457f-8bb2-e149f7cf94df>scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "source": "claim:5add7f96-f905-457f-8bb2-e149f7cf94df",
+   "target": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "5add7f96-f905-457f-8bb2-e149f7cf94df",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:484488a6-773c-414e-9538-4e84b2b8cdf3",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:484488a6-773c-414e-9538-4e84b2b8cdf3",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "484488a6-773c-414e-9538-4e84b2b8cdf3",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:484488a6-773c-414e-9538-4e84b2b8cdf3>scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "source": "claim:484488a6-773c-414e-9538-4e84b2b8cdf3",
+   "target": "scan:d7095f8d-c6b1-4034-abea-0ad81a228725",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "484488a6-773c-414e-9538-4e84b2b8cdf3",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": null
+  },
+  {
+   "id": "claimed:repository:5a1b2c3d-0000-4000-8000-000000000001>claim:9f958209-58cb-434f-bff1-c2867e9b5560",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "claim:9f958209-58cb-434f-bff1-c2867e9b5560",
+   "relation": "claimed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_claims",
+    "key": "9f958209-58cb-434f-bff1-c2867e9b5560",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "made_from:claim:9f958209-58cb-434f-bff1-c2867e9b5560>record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "source": "claim:9f958209-58cb-434f-bff1-c2867e9b5560",
+   "target": "record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "relation": "made_from",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_records",
+    "key": "681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "became:claim:64d40c5b-ea9b-4250-a7b2-070476303450>standing:64d40c5b-ea9b-4250-a7b2-070476303450/1",
+   "source": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "target": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/1",
+   "relation": "became",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/1",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T09:42:05Z",
+   "until": "2026-12-19T06:05:16Z"
+  },
+  {
+   "id": "followed_by:standing:64d40c5b-ea9b-4250-a7b2-070476303450/1>standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "source": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/1",
+   "target": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "relation": "followed_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "because:standing:64d40c5b-ea9b-4250-a7b2-070476303450/2>advisory:GHSA-synt-hetc-node",
+   "source": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "target": "advisory:GHSA-synt-hetc-node",
+   "relation": "because",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "rests_on:claim:64d40c5b-ea9b-4250-a7b2-070476303450>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0@2",
+   "source": "claim:64d40c5b-ea9b-4250-a7b2-070476303450",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "rests_on",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": "The version that the result's reason names, in any spelling of its package's name, where the advisory named it in this repository at that time. The reason says the package and the version and names no other record.",
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "followed_by:standing:64d40c5b-ea9b-4250-a7b2-070476303450/2>standing:64d40c5b-ea9b-4250-a7b2-070476303450/3",
+   "source": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "target": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/3",
+   "relation": "followed_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "64d40c5b-ea9b-4250-a7b2-070476303450/3",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null
+  },
+  {
+   "id": "became:claim:7004e7ed-d800-408d-91e3-287510b04f3b>standing:7004e7ed-d800-408d-91e3-287510b04f3b/1",
+   "source": "claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "target": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/1",
+   "relation": "became",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/1",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": "2026-12-19T06:05:16Z"
+  },
+  {
+   "id": "followed_by:standing:7004e7ed-d800-408d-91e3-287510b04f3b/1>standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "source": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/1",
+   "target": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "relation": "followed_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "because:standing:7004e7ed-d800-408d-91e3-287510b04f3b/2>advisory:GHSA-synt-hetc-node",
+   "source": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "target": "advisory:GHSA-synt-hetc-node",
+   "relation": "because",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "part_of:part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node>record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "source": "part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "target": "record:681060e2-79cf-4bd4-b2f9-65a68b9e5b35",
+   "relation": "part_of",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_components",
+    "key": "681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "rests_on:claim:7004e7ed-d800-408d-91e3-287510b04f3b>part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "source": "claim:7004e7ed-d800-408d-91e3-287510b04f3b",
+   "target": "part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "relation": "rests_on",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_needs",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/installed/npm/node",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-18T16:20:31Z",
+   "until": null
+  },
+  {
+   "id": "names:advisory:GHSA-synt-hetc-node>part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node@2",
+   "source": "advisory:GHSA-synt-hetc-node",
+   "target": "part:681060e2-79cf-4bd4-b2f9-65a68b9e5b35/installed/npm/node",
+   "relation": "names",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": "2026-12-20T06:05:11Z"
+  },
+  {
+   "id": "followed_by:standing:7004e7ed-d800-408d-91e3-287510b04f3b/2>standing:7004e7ed-d800-408d-91e3-287510b04f3b/3",
+   "source": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "target": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/3",
+   "relation": "followed_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_assurance_changes",
+    "key": "7004e7ed-d800-408d-91e3-287510b04f3b/3",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/assurance"
+   },
+   "rule": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null
+  },
+  {
+   "id": "about:event:3ed01c31-ce6d-49c9-9b87-e957cc3d31e2>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:3ed01c31-ce6d-49c9-9b87-e957cc3d31e2",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "3ed01c31-ce6d-49c9-9b87-e957cc3d31e2",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:14Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:3ed01c31-ce6d-49c9-9b87-e957cc3d31e2>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "event:3ed01c31-ce6d-49c9-9b87-e957cc3d31e2",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "3ed01c31-ce6d-49c9-9b87-e957cc3d31e2",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-19T06:05:14Z",
+   "until": null
+  },
+  {
+   "id": "about:event:2915a35d-56e2-47c3-ac23-46ff7bfe0f4f>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:2915a35d-56e2-47c3-ac23-46ff7bfe0f4f",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "2915a35d-56e2-47c3-ac23-46ff7bfe0f4f",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-20T06:05:09Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:2915a35d-56e2-47c3-ac23-46ff7bfe0f4f>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "source": "event:2915a35d-56e2-47c3-ac23-46ff7bfe0f4f",
+   "target": "dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "2915a35d-56e2-47c3-ac23-46ff7bfe0f4f",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-20T06:05:09Z",
+   "until": null
+  },
+  {
+   "id": "about:event:517d4b73-78ed-4e66-bc35-f83c0376bbdd>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:16Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:517d4b73-78ed-4e66-bc35-f83c0376bbdd>standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "source": "event:517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+   "target": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/2",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-19T06:05:16Z",
+   "until": null
+  },
+  {
+   "id": "about:event:db68d698-31cf-44d2-a7ef-1840635c0aef>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:db68d698-31cf-44d2-a7ef-1840635c0aef",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "db68d698-31cf-44d2-a7ef-1840635c0aef",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": null,
+   "at": "2026-12-20T06:05:11Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:db68d698-31cf-44d2-a7ef-1840635c0aef>standing:64d40c5b-ea9b-4250-a7b2-070476303450/3",
+   "source": "event:db68d698-31cf-44d2-a7ef-1840635c0aef",
+   "target": "standing:64d40c5b-ea9b-4250-a7b2-070476303450/3",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "db68d698-31cf-44d2-a7ef-1840635c0aef",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-20T06:05:11Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:517d4b73-78ed-4e66-bc35-f83c0376bbdd>standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "source": "event:517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+   "target": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/2",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "517d4b73-78ed-4e66-bc35-f83c0376bbdd",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-19T06:05:16Z",
+   "until": null
+  },
+  {
+   "id": "recorded_with:event:db68d698-31cf-44d2-a7ef-1840635c0aef>standing:7004e7ed-d800-408d-91e3-287510b04f3b/3",
+   "source": "event:db68d698-31cf-44d2-a7ef-1840635c0aef",
+   "target": "standing:7004e7ed-d800-408d-91e3-287510b04f3b/3",
+   "relation": "recorded_with",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "db68d698-31cf-44d2-a7ef-1840635c0aef",
+    "path": "/api/assets/v1/activity"
+   },
+   "rule": "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.",
+   "at": "2026-12-20T06:05:11Z",
+   "until": null
+  }
+ ],
+ "limits": [
+  {
+   "part": "findings",
+   "read": 2,
+   "cap": 40,
+   "truncated": false
+  },
+  {
+   "part": "claims",
+   "read": 5,
+   "cap": 60,
+   "truncated": false
+  },
+  {
+   "part": "standings",
+   "read": 6,
+   "cap": 20,
+   "truncated": false
+  },
+  {
+   "part": "matches",
+   "read": 1,
+   "cap": 200,
+   "truncated": false
+  },
+  {
+   "part": "repositories",
+   "read": 1,
+   "cap": 40,
+   "truncated": false
+  },
+  {
+   "part": "followed",
+   "read": 1,
+   "cap": 6,
+   "truncated": false
+  }
+ ],
+ "unknown": [
+  {
+   "part": "repositories",
+   "reason": "once_not_looked_for",
+   "assetId": null
+  },
+  {
+   "part": "deployed",
+   "reason": "no_collector",
+   "assetId": null
+  },
+  {
+   "part": "advisory",
+   "reason": "kept_as_it_is_now",
+   "assetId": null
+  }
+ ]
+}

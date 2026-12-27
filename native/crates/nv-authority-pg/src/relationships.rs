@@ -345,7 +345,7 @@ fn node(id: String, kind: &'static str, label: String) -> Node {
 }
 
 /// The named facts that are present.
-fn facts<const N: usize>(
+pub(crate) fn facts<const N: usize>(
     pairs: [(&'static str, Option<Value>); N],
 ) -> BTreeMap<&'static str, Value> {
     pairs
@@ -354,11 +354,11 @@ fn facts<const N: usize>(
         .collect()
 }
 
-fn text(value: &str) -> Value {
+pub(crate) fn text(value: &str) -> Value {
     Value::from(value)
 }
 
-fn evidence(record: &'static str, key: String, path: String) -> Evidence {
+pub(crate) fn evidence(record: &'static str, key: String, path: String) -> Evidence {
     Evidence { record, key, path }
 }
 

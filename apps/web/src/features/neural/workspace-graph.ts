@@ -29,7 +29,7 @@ import type { CameraTarget } from './graph-camera.ts';
 import { shortestPath } from './graph-path.ts';
 import { clamp } from './graph-scene.ts';
 import type { GraphPath } from './graph-path.ts';
-import type { Basis, Bound, Evidence, RelationNode, Relationships, UnknownPart } from './relationships-model.ts';
+import type { Basis, Bound, Evidence, RelationNode, RelationWords, Relationships, UnknownPart } from './relationships-model.ts';
 
 export type { Basis } from './relationships-model.ts';
 
@@ -83,6 +83,9 @@ export interface WorkspaceEdge {
   /* The record that holds it, and when that says it came to be, where it says. */
   readonly evidence: Evidence;
   readonly at: string | null;
+  /* Until when it was so, where its reader is told; and its own words, where relationWords has others for the relation. */
+  readonly until?: string | null;
+  readonly words?: RelationWords;
 }
 
 /* What one repository's read left out: the parts cut at their bound, and the parts the store does not record. */
@@ -116,7 +119,7 @@ const SEVERITY_LOOKS: Readonly<Record<Severity, Look>> = Object.freeze({
 });
 const repositoryId = (assetId: string): string => `repository:${assetId}`;
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
-const findingPage = (assetId: string, findingId: string): string => `/workspace/findings?status=all&finding=${enc(assetId)}%2F${enc(findingId)}`;
+export const findingPage = (assetId: string, findingId: string): string => `/workspace/findings?status=all&finding=${enc(assetId)}%2F${enc(findingId)}`;
 /* The record's own key, after the kind and the scope the plane gave its id: "scan:5a1b" is 5a1b, "finding:asset/f-1" is f-1. */
 const keyOf = (id: string): string => id.slice(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1);
 
@@ -349,10 +352,10 @@ export function visibleGraph(graph: WorkspaceGraph, filters: GraphFilters): { re
 
 /* What a search reads of a node, whichever experience it is from: its words, what its record says and its identifiers. */
 interface Searched {
-  readonly id: string; readonly label: string; readonly detail: string;
+  readonly id: string; readonly label: string; readonly detail: string; readonly status?: string;
   readonly facts?: readonly NodeFact[]; readonly ids?: readonly (readonly [string, string])[];
 }
-const searchedText = (node: Searched): string => [node.label, node.detail, ...(node.facts ?? []).map(([, value]) => value), ...(node.ids ?? []).map(([, value]) => value)].join(' ').toLowerCase();
+const searchedText = (node: Searched): string => [node.label, node.detail, node.status ?? '', ...(node.facts ?? []).map(([, value]) => value), ...(node.ids ?? []).map(([, value]) => value)].join(' ').toLowerCase();
 /* The nodes that hold every word searched for, in any case: a full commit, a package's URL or a rule finds its record too. */
 export function searchNodes(nodes: readonly Searched[], query: string): ReadonlySet<string> {
   /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
@@ -371,6 +374,15 @@ const otherEnd = (edge: WorkspaceEdge, id: string): string | null => {
   if (edge.source === id) return edge.target;
   return edge.target === id ? edge.source : null;
 };
+/* The edges at each node, in their order: gone through once, so that a walk looks only at those that touch where it is. */
+export function edgesByEnd(edges: readonly WorkspaceEdge[]): ReadonlyMap<string, readonly WorkspaceEdge[]> {
+  const touching = new Map<string, WorkspaceEdge[]>();
+  edges.forEach(edge => [edge.source, edge.target].forEach(end => {
+    const held = touching.get(end);
+    if (held) held.push(edge); else touching.set(end, [edge]);
+  }));
+  return touching;
+}
 
 /*
  * What a node is part of: what it hangs from, up to its connection; what hangs from it, down to its decisions and the
@@ -381,12 +393,12 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
   const byId = new Map(nodes.map(node => [node.id, node]));
   const start = byId.get(id);
   if (!start) return { nodes: new Set(), edges: new Set() };
-  const observed = edges.filter(edge => edge.basis !== 'inferred');
+  const touching = edgesByEnd(edges.filter(edge => edge.basis !== 'inferred'));
   /* Everything reached from a node by recorded edges that only go up (or only down) the kinds; events are never above. */
   const walk = (from: string, up: boolean, seen: Set<string> = new Set([from])): Set<string> => {
     const at = byId.get(from);
     if (!at) return seen;
-    observed.forEach(edge => {
+    touching.get(from)?.forEach(edge => {
       const other = otherEnd(edge, at.id);
       const node = other ? byId.get(other) : undefined;
       if (!node || seen.has(node.id) || (node.kind === 'event' && up)) return;
@@ -399,7 +411,7 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
   };
   const kept = new Set([...walk(id, true), ...walk(id, false)]);
   /* A scan kept brings the records about it and the commit it read, which stands left of it. */
-  [...kept].filter(one => byId.get(one)?.kind === 'scan').forEach(scan => observed.forEach(edge => {
+  [...kept].filter(one => byId.get(one)?.kind === 'scan').forEach(scan => touching.get(scan)?.forEach(edge => {
     if (edge.target === scan && byId.get(edge.source)?.kind === 'event') kept.add(edge.source);
     if (edge.source === scan && byId.get(edge.target)?.kind === 'revision') kept.add(edge.target);
   }));
@@ -416,7 +428,7 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
  * How two nodes are joined: the fewest relations, each walked either way (graph-path.ts). Over recorded relations alone,
  * unless inferred ones are asked for too: a shorter way by a rule never takes the place of one the records hold.
  */
-export const pathBetween = (nodes: readonly WorkspaceNode[], edges: readonly WorkspaceEdge[], from: string, to: string, inferred = false): GraphPath<WorkspaceEdge> | null =>
+export const pathBetween = (nodes: readonly { readonly id: string }[], edges: readonly WorkspaceEdge[], from: string, to: string, inferred = false): GraphPath<WorkspaceEdge> | null =>
   shortestPath(nodes, inferred ? edges : edges.filter(edge => edge.basis !== 'inferred'), from, to);
 
 /* The relations of one node, each with the node at its other end, the way a reader would say them from this one. */
@@ -455,6 +467,8 @@ export interface Columned {
 /* One experience's columns: its kinds left to right and their words, the kind whose name groups the others, and its severities, most severe first. */
 export interface Columns<K extends string> {
   readonly kinds: readonly K[]; readonly label: (kind: K, count?: number) => string; readonly hub: K; readonly severities: readonly string[];
+  /* What each holds, in a sentence, where its name does not say. */
+  readonly about?: (kind: K) => string;
 }
 export const CODE_COLUMNS: Columns<NodeKind> = Object.freeze({ kinds: NODE_KINDS, label: kindLabel, hub: 'repository', severities: SEVERITIES });
 
@@ -464,6 +478,8 @@ export interface Layout<N = WorkspaceNode> {
   /* Per kind, how many were not drawn because the column was full. */
   readonly hidden: Readonly<Partial<Record<string, number>>>;
   readonly box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
+  /* Where a line across parts what is of one from what is of the next, if anything does. */
+  readonly rules?: readonly number[];
 }
 
 /*
@@ -473,7 +489,7 @@ export interface Layout<N = WorkspaceNode> {
  * search matched (`first`) stands before the rest, so no match is among the rows a full column leaves out.
  */
 const NONE_FIRST: ReadonlySet<string> = new Set();
-export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label'> = CODE_COLUMNS, first: ReadonlySet<string> = NONE_FIRST): Layout<N> {
+export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label' | 'about'> = CODE_COLUMNS, first: ReadonlySet<string> = NONE_FIRST): Layout<N> {
   const names = new Map(nodes.filter(node => node.kind === columns.hub).map(node => [node.assetId, node.label]));
   const repoOf = (node: N): string => names.get(node.assetId) ?? '';
   /* Most severe first; a node with no severity after every one that has. */
@@ -521,6 +537,43 @@ export function edgeLine(source: Corner, target: Corner): string {
   return `M${x1} ${y1} ${bend(x1, y1, x1 + step, lane)} L${x2 - step} ${lane} ${bend(x2 - step, lane, x2, y2)}`;
 }
 
+/* How large a node is drawn, and the room between two columns and between two rows, on a map that has others than the hub's. */
+export interface Grid { readonly width: number; readonly height: number; readonly columnGap: number; readonly rowGap: number }
+export const GRID: Grid = Object.freeze({ width: NODE_W, height: NODE_H, columnGap: COLUMN_GAP, rowGap: ROW_GAP });
+
+/* A line from point to point, level and upright in turn, each corner rounded as far as the stretches beside it leave room. */
+const ROUND = 7;
+const far = (a: Corner, b: Corner): number => Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+const along = (a: Corner, b: Corner, length: number): string => { const part = length / Math.max(far(a, b), 1); return `${a.x + (b.x - a.x) * part} ${a.y + (b.y - a.y) * part}`; };
+const cornered = (points: readonly Corner[]): string => points.map((point, at) => {
+  const [before, after] = [points[at - 1], points[at + 1]];
+  if (!before || !after) return `${before ? 'L' : 'M'}${point.x} ${point.y}`;
+  const round = Math.min(ROUND, half(far(before, point)), half(far(point, after)));
+  return `L${along(point, before, round)}Q${point.x} ${point.y} ${along(point, after, round)}`;
+}).join('');
+/* One of a few places across a gap, between two shares of it, by a node's row or its column. */
+const PLACES = 4;
+const placeIn = (gap: number, at: number, from: number, to: number): number => Math.round(gap * (from + (to - from) * ((at % PLACES) + 1) / PLACES));
+/* How far across a gap a line turns last, and how low in the gap between two rows it passes last. */
+const LAST_TURN = 0.9;
+const LAST_LEVEL = 0.8;
+/*
+ * The line from one node to another on a map where a node has many relations: only level and upright, so that all lines
+ * of one node leave on one stem and forty of them are a comb and not a fan. The stems of nodes in rows beside each other,
+ * and the levels of columns beside each other, stand apart: the line of one never runs on in that of another. As above,
+ * none passes behind a node, and two of one column are joined at their right.
+ */
+export function stemLine(source: Corner, target: Corner, { width, height, columnGap, rowGap }: Grid): string {
+  const [row, column] = [Math.round(source.y / (height + rowGap)), Math.round(source.x / (width + columnGap))];
+  const [y1, y2] = [source.y + half(height), target.y + half(height)];
+  const forward = target.x >= source.x, way = forward ? 1 : -1;
+  const x1 = forward ? source.x + width : source.x, x2 = target.x + (target.x > source.x ? 0 : width);
+  const stem = x1 + way * placeIn(columnGap, row, 0, HALF);
+  if (Math.abs(x2 - x1) <= columnGap) return y1 === y2 && x1 !== x2 ? cornered([{ x: x1, y: y1 }, { x: x2, y: y2 }]) : cornered([{ x: x1, y: y1 }, { x: stem, y: y1 }, { x: stem, y: y2 }, { x: x2, y: y2 }]);
+  const level = (target.y < source.y ? source.y - rowGap : source.y + height) + placeIn(rowGap, column, 0, LAST_LEVEL), turn = x2 - way * (columnGap - placeIn(columnGap, column, HALF, LAST_TURN));
+  return cornered([{ x: x1, y: y1 }, { x: stem, y: y1 }, { x: stem, y: level }, { x: turn, y: level }, { x: turn, y: y2 }, { x: x2, y: y2 }]);
+}
+
 export interface Size { readonly width: number; readonly height: number }
 /* What the map's tools cover at the stage's edges, in pixels. */
 const EDGE_ROOM = 24;
@@ -547,4 +600,21 @@ export function frameMap(size: Size, box: Box, whole: boolean, centre: number | 
   const left = spanW <= roomW ? STAGE_INSETS.left + half(roomW - spanW) : across;
   const top = STAGE_INSETS.top + Math.max(0, half(roomH - spanH));
   return { zoom, panX: left - half(size.width) - box.minX * zoom, panY: top - half(size.height) - box.minY * zoom };
+}
+/* How high a stage has to be for a box of the map to be read in it whole. */
+export const frameHeight = ({ minY, maxY }: Box): number => (maxY - minY) * READABLE + STAGE_INSETS.top + STAGE_INSETS.bottom;
+/* The camera with a box of the map in sight: as it is where that is so, or else moved, across or down, to have it in the middle as far as the map goes on. */
+export function reveal(camera: CameraTarget, size: Size, box: Box, map: Box): CameraTarget {
+  const { zoom } = camera;
+  /* `at` is where the map's own nought stands on the stage, and `low` to `high` what its tools leave free. */
+  const shift = (at: number, [from, to]: readonly [number, number], [first, last]: readonly [number, number], low: number, high: number): number => {
+    if (at + from * zoom >= low && at + to * zoom <= high) return 0;
+    const middle = half(low + high) - at - half(from + to) * zoom, [least, most] = [high - at - last * zoom, low - at - first * zoom];
+    return least < most ? clamp(middle, least, most) : middle;
+  };
+  return {
+    zoom,
+    panX: camera.panX + shift(half(size.width) + camera.panX, [box.minX, box.maxX], [map.minX, map.maxX], STAGE_INSETS.left, size.width - STAGE_INSETS.right),
+    panY: camera.panY + shift(half(size.height) + camera.panY, [box.minY, box.maxY], [map.minY, map.maxY], STAGE_INSETS.top, size.height - STAGE_INSETS.bottom)
+  };
 }

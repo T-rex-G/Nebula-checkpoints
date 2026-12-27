@@ -36,7 +36,7 @@ const MOST_TOLD: usize = 4 << 20;
 const MOST_PARTS: i64 = 200;
 /// The most changes of one claim that are told, the latest first, and the most
 /// bytes of reasons that all of them hold.
-const MOST_CHANGES: i64 = 20;
+pub(crate) const MOST_CHANGES: i64 = 20;
 const MOST_BYTES: i64 = 1 << 20;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";

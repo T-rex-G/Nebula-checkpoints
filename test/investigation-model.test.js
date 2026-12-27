@@ -1,0 +1,365 @@
+'use strict';
+
+/*
+ * One question followed, as the web reads and tells it (apps/web/src/features/neural/investigation-model.ts,
+ * investigation-graph.ts and neural-address.ts, ADR-129): a document of the plane's own shape is taken whole and
+ * anything else is refused; everything the plane can write has a word; a moment shows what was so then and says where
+ * that is not told; two moments are compared without a word more than the answer gives; what it comes to is said no surer
+ * than it is known; a record keeps its place on the map while newer answers come; and an address brings back the question
+ * as it was looked at, or is not taken.
+ */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const model = require('../apps/web/src/features/neural/investigation-model.ts');
+const graph = require('../apps/web/src/features/neural/investigation-graph.ts');
+const address = require('../apps/web/src/features/neural/neural-address.ts');
+const { recordWords } = require('../apps/web/src/features/neural/relationships-model.ts');
+const { pathBetween, reveal, stemLine } = require('../apps/web/src/features/neural/workspace-graph.ts');
+
+/* The documents as the plane wrote them: an advisory that names a version, the same once it was corrected, and a finding that was accepted as a risk and opened again. */
+const NAMED = require('./fixtures/neural/investigation-named.json');
+const CORRECTED = require('./fixtures/neural/investigation-corrected.json');
+const FINDING = require('./fixtures/neural/investigation-finding.json');
+const clone = document => JSON.parse(JSON.stringify(document));
+const story = document => graph.storyOf(model.readInvestigation(clone(document)));
+const when = at => at;
+
+/* ---- Read whole, or not at all ---- */
+
+for (const [name, document] of Object.entries({ NAMED, CORRECTED, FINDING })) {
+  const read = model.readInvestigation(clone(document));
+  assert.ok(read, `${name} is read`);
+  assert.deepEqual([read.nodes.length, read.edges.length], [document.nodes.length, document.edges.length], `${name} is read whole`);
+}
+const first = (document, kind) => document.nodes.find(one => one.kind === kind);
+const refusals = {
+  'another schema': document => { document.schema = 'nv.investigation/2'; },
+  'another view': document => { document.view = 'assessments'; },
+  'no moment': document => { delete document.asOf; },
+  'a start that is not here': document => { document.root = 'advisory:CVE-2000-1'; },
+  'a start that is neither an advisory nor a finding': document => { document.root = first(document, 'repository').id; },
+  'a record of no known kind': document => { document.nodes[1].kind = 'galaxy'; },
+  'a record whose id is of another kind': document => { first(document, 'scan').id = 'claim:x'; },
+  'a record twice': document => { document.nodes.push(clone(document.nodes[0])); },
+  'a state its kind has not': document => { first(document, 'dependency').state = 'exploitable'; },
+  'a state where its kind has none': document => { first(document, 'revision').state = 'listed'; },
+  'a severity of another scale': document => { document.nodes[0].severity = 'warning'; },
+  'a fact nobody knows': document => { document.nodes[0].facts.reachable = true; },
+  'a fact of another type': document => { first(document, 'claim').facts.stated = 'yes'; },
+  'a result that does not say what it came to': document => { delete first(document, 'claim').facts.outcome; },
+  'an advisory of a repository': document => { document.nodes[0].assetId = first(document, 'repository').assetId; },
+  'a moment that is none': document => { document.nodes[1].at = 'yesterday'; },
+  'a relation nobody knows': document => { document.edges[0].relation = 'attacks'; },
+  'a relation twice': document => { document.edges.push(clone(document.edges[0])); },
+  'a relation to no record': document => { document.edges[0].target = 'claim:nowhere'; },
+  'an inferred relation without its rule': document => { Object.assign(document.edges[0], { basis: 'inferred', rule: null }); },
+  'an observed relation with a rule': document => { Object.assign(document.edges.find(one => one.basis === 'observed'), { rule: 'same day' }); },
+  'evidence that is not a path of this service': document => { document.edges[0].evidence.path = 'https://example.test'; },
+  'a gap without its reason': document => { delete document.unknown[0].reason; },
+  'a bound read below zero': document => { document.limits[0].read = -1; }
+};
+for (const [what, change] of Object.entries(refusals)) {
+  const document = clone(NAMED);
+  change(document);
+  assert.equal(model.readInvestigation(document), null, `refused: ${what}`);
+}
+for (const nothing of [null, [], 'text', {}]) assert.equal(model.readInvestigation(nothing), null);
+
+/* ---- Everything the plane can write has a word ---- */
+
+const SOURCE = path.join(__dirname, '../native/crates/nv-authority-pg/src');
+const source = [path.join(SOURCE, 'investigation.rs'), ...fs.readdirSync(path.join(SOURCE, 'investigation')).map(file => path.join(SOURCE, 'investigation', file))].map(file => fs.readFileSync(file, 'utf8')).join('\n');
+/* A name that stands for a word, as `const FOLLOWS: &str = "followed"` does, read as that word. */
+const words = new Map([...source.matchAll(/const ([A-Z_]+): &str = "([a-z_]+)";/g)].map(([, name, word]) => [name, word]));
+const plane = source.replace(/\b[A-Z][A-Z_]+\b/g, name => (words.has(name) ? `"${words.get(name)}"` : name));
+const all = (pattern, of = plane) => [...of.matchAll(pattern)].map(match => match.slice(1).join(':'));
+/* The names given to facts([("name", value), ...]). */
+const facts = new Set(all(/facts\(\[([\s\S]*?)\n\s*\]\)/g).flatMap(block => all(/\(\s*"([A-Za-z]+)",/g, block)));
+assert.ok(facts.size >= 60 && facts.has('touched'), `the plane's facts are found in its source: ${facts.size}`);
+assert.deepEqual([...facts].filter(name => !Object.hasOwn(model.FACTS, name)), [], 'a fact without a word');
+assert.deepEqual(Object.keys(model.FACTS).filter(name => !facts.has(name)), [], 'a word for a fact that nobody writes');
+/* The first word given to link(), and the six that are chosen before they are given to it. */
+const relations = new Set([...all(/\blink\(\s*"([a-z_]+)"/g), ...all(/"(became|followed_by|shown_by|then|names|may_name)"/g)]);
+assert.deepEqual([...relations].sort(), [...model.RELATION_NAMES].sort(), 'each relation is known here, and only those');
+for (const relation of relations) {
+  const { out, back, step } = model.relationWords(relation, 'claim');
+  assert.ok([out, back, step].every(Boolean), `${relation} has words`);
+  assert.doesNotMatch(`${out} ${back} ${step}`, /_|\b(commit|finding|decision|file|package|advisory|repository|version)\b/, `${relation} names no kind`);
+}
+const gaps = all(/unknown\(\s*"([a-z_]+)",\s*"([a-z_]+)"/g);
+assert.ok(gaps.length >= 12, `the plane's gaps are found in its source: ${gaps.length}`);
+assert.deepEqual([...new Set(gaps)].sort(), Object.keys(model.GAPS).sort(), 'each gap has a sentence, and only those');
+assert.match(model.gapText({ part: 'weather', reason: 'not_asked' }), /^The service does not know weather/, 'an unknown gap still says what is missing');
+assert.deepEqual([...new Set(all(/limit\(\s*"([a-z_]+)"/g))].sort(), Object.keys(model.BOUNDS).sort(), 'each bound has words, and only those');
+for (const record of new Set(all(/evidence\(\s*"(nv_[a-z_]+)"/g))) assert.doesNotMatch(recordWords(record), /^nv/, `${record} is said in words`);
+/* The reasons why a result is in doubt are the plane's own list: the match that holds AccessEnded. */
+const [reasonsIn = ''] = all(/match self \{([^}]*Self::AccessEnded => [^}]*)\}/g, fs.readFileSync(path.join(__dirname, '../native/crates/nv-authority/src/assurance.rs'), 'utf8'));
+assert.deepEqual(all(/=> "([a-z_]+)"/g, reasonsIn).sort(), Object.keys(model.REASONS).sort(), 'each reason has words, and only those');
+
+/* ---- No word of an attack, and none that promises ---- */
+
+const say = document => {
+  const told = story(document);
+  const shown = [null, ...told.steps.map(step => step.at)].flatMap(at => graph.shownAt(told, at).nodes);
+  return [graph.answerText(told, when), ...told.steps.map(step => step.said), ...shown.flatMap(one => [one.word, one.status, ...(one.what === 'advisory' ? [] : [one.detail]), ...one.facts.map(([label]) => label)]), ...told.edges.flatMap(edge => Object.values(edge.words))];
+};
+const FORBIDDEN = /attack|exploit|reachable|vulnerab|secure\b|\bsafe\b|protected|\bfixed by\b|repaired/i;
+for (const line of [...say(NAMED), ...say(CORRECTED), ...say(FINDING), ...Object.values(model.GAPS), ...Object.values(model.RELATIONS).flatMap(Object.values)]) assert.doesNotMatch(line, FORBIDDEN);
+
+/* ---- A moment ---- */
+
+const corrected = story(CORRECTED);
+const at = moment => new Map(graph.shownAt(corrected, moment).nodes.map(one => [one.id, one]));
+const dependency = CORRECTED.nodes.find(one => one.kind === 'dependency');
+const isTold = one => one.kind === 'claim' && one.facts.touched === 'before' && one.facts.stated === false;
+const claim = CORRECTED.nodes.find(isTold);
+const answers = CORRECTED.nodes.filter(one => one.kind === 'standing' && one.id.startsWith(`standing:${claim.id.slice('claim:'.length)}/`)).sort((a, b) => a.facts.seq - b.facts.seq);
+assert.deepEqual(answers.map(one => one.state), ['current', 'stale', 'current'], 'the fixture holds a result that stood, was in doubt, and stands again');
+assert.equal(at(null).get(dependency.id).status, 'Advisory corrected', 'with no moment a match that is over says why');
+assert.equal(at(dependency.at).get(dependency.id).status, 'Affected', 'while it was so it says what it said');
+assert.ok(!at(dependency.until).has(dependency.id), 'at the moment it ended it is there no more');
+assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Holds', 'To check again', 'Holds'], 'a result is what the answer of then says');
+const before = CORRECTED.nodes.filter(one => one.at).map(one => one.at).sort()[0];
+assert.ok(!at(before).has(claim.id), 'a result is not there before it was written down');
+/* The same answer with something else in it; and in it the records of a kind, or the one of an id. */
+const otherwise = (document, change) => { const next = clone(document); change(next); return story(next); };
+const kindOf = (document, kind) => document.nodes.filter(one => one.kind === kind);
+const recordIn = (document, id) => document.nodes.find(one => one.id === id);
+const statusOf = (told, id, moment) => graph.shownAt(told, moment).nodes.find(one => one.id === id)?.status;
+/* While it is to be asked about again, what it is and since when are withheld: now that is said, and of before what was answered, or that it is not told. */
+const awaited = otherwise(CORRECTED, document => kindOf(document, 'claim').forEach(one => { one.state = 'unasked'; delete one.facts.since; }));
+const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === 'never');
+assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
+assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
+assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
+for (const { at: moment } of corrected.steps) {
+  for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
+}
+assert.deepEqual([...corrected.steps].map(one => one.at), [...corrected.steps].map(one => one.at).sort(), 'the instants are in order');
+/* The finding: what the decision in force made it, and not in a scan that did not have it. */
+const finding = story(FINDING);
+const root = FINDING.nodes.find(one => one.id === FINDING.root);
+const rootAt = moment => graph.shownAt(finding, moment).nodes.find(one => one.id === root.id)?.status;
+const accepted = FINDING.nodes.find(one => one.kind === 'decision' && one.state === 'accepted_risk');
+assert.equal(rootAt(accepted.at), 'Accepted risk');
+assert.equal(rootAt(accepted.until), 'Open', 'opened again, it is open from then on');
+const without = FINDING.nodes.find(one => one.kind === 'scan' && one.facts.hasIt === false);
+assert.equal(rootAt(without.at), 'Not in the scan of then', 'it is not said to be open where the scan of then did not have it');
+const decisionAt = moment => graph.shownAt(finding, moment).nodes.find(one => one.id === accepted.id)?.status;
+assert.equal(decisionAt(accepted.at), 'In force', 'a decision that is over now was in force then');
+
+/* ---- Two moments ---- */
+
+const stale = answers[1];
+const doubted = graph.compared(corrected, before, stale.at);
+assert.equal(doubted.nodes.find(one => one.id === dependency.id).change, 'began');
+const changed = graph.compared(corrected, answers[0].at, stale.at).nodes.find(one => one.id === claim.id);
+assert.deepEqual([changed.change, changed.status], ['changed', 'Holds → To check again'], 'what changed says from what to what');
+const over = graph.compared(corrected, stale.at, corrected.asOf);
+assert.equal(over.nodes.find(one => one.id === dependency.id).change, 'ended');
+assert.ok(over.nodes.every(one => one.what !== 'standing'), 'an answer is not compared for itself');
+const round = graph.compared(corrected, answers[0].at, corrected.asOf);
+assert.ok(round.count.passed > 0, 'what came and went between two moments is counted, since neither shows it');
+assert.match(graph.comparedText(round), /came and went in between/);
+const { changed: none, began, ended } = graph.compared(corrected, corrected.asOf, corrected.asOf).count;
+assert.deepEqual([none, began, ended], [0, 0, 0], 'a moment beside itself shows no change');
+const changeOf = (comparison, id) => { const { change, status } = comparison.nodes.find(one => one.id === id); return [change, status]; };
+assert.deepEqual(changeOf(round, claim.id), ['same', 'Holds'], 'a result that was answered anew and says the same is as it was');
+/* The list has a group for each record of a comparison, so what the map alone would hold is in it too. */
+for (const comparison of [doubted, over, round]) assert.ok(comparison.nodes.every(one => graph.CHANGE_COLUMNS.kinds.includes(one.change)), 'each is in a group of the list');
+assert.deepEqual(graph.CHANGE_COLUMNS.kinds.map(kind => graph.CHANGE_COLUMNS.label(kind)), ['Changed', 'Began since', 'Ended since', 'As it was', 'Not told here']);
+assert.ok(['changed', 'began', 'ended'].every(graph.isChange) && !['same', 'untold'].some(graph.isChange), 'what stands out is what changed');
+/* In doubt before and after, and for the advisory too since then. */
+const reasoned = otherwise(CORRECTED, document => {
+  Object.assign(recordIn(document, answers[0].id), { state: 'stale', facts: { ...answers[0].facts, because: 'revision_moved' } });
+  recordIn(document, answers[1].id).facts.because = 'advisory_affects revision_moved';
+});
+const reasons = graph.compared(reasoned, answers[0].at, answers[1].at);
+assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'To check again, for other reasons'], 'a further reason is a change, though the word is the same');
+/* Told since when it is as it is now alone: of two moments before that nothing is known, and it is not said to be as it was. */
+const later = otherwise(CORRECTED, document => { recordIn(document, untouched.id).facts.since = CORRECTED.asOf; });
+const unknown = graph.compared(later, answers[0].at, answers[1].at);
+assert.deepEqual([changeOf(unknown, untouched.id)[0], unknown.count.untold], ['untold', 1]);
+assert.match(graph.comparedText(unknown), /How 1 earlier result stood at these moments is not told here\./);
+/* Beside now, a result is what may be said of it now. */
+assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Holds → Being asked about']);
+
+/* ---- What it comes to ---- */
+
+const comesTo = told => graph.answerText(told, when);
+const [listed] = kindOf(NAMED, 'dependency'), [payments] = kindOf(NAMED, 'repository');
+/* The same version, or another, in a repository more for each label; and for each a version that is named no more. */
+const inOthers = labels => document => labels.forEach((label, nth) => {
+  const assetId = `5a1b2c3d-0000-4000-8000-00000000010${nth}`;
+  document.nodes.push({ ...clone(payments), id: `repository:${assetId}`, label: `octo-owner/other-${nth}`, assetId }, { ...clone(listed), id: `dependency:0a1b2c3d-0000-4000-8000-00000000010${nth}`, label, assetId });
+});
+const namedTwice = document => { document.nodes.push({ ...clone(dependency), id: 'dependency:0a1b2c3d-0000-4000-8000-000000000200', facts: { ...dependency.facts, endedReason: 'restated' } }); };
+const gap = (part, reason) => document => { document.unknown.push({ part, reason, assetId: null }); };
+const notCompared = gap('repositories', 'not_compared');
+const noAccess = document => { kindOf(document, 'repository').forEach(one => { one.facts.access = false; }); };
+const nothingListed = document => {
+  const ids = new Set(kindOf(document, 'dependency').map(one => one.id));
+  document.nodes = document.nodes.filter(one => !ids.has(one.id));
+  document.edges = document.edges.filter(one => !ids.has(one.source) && !ids.has(one.target));
+};
+for (const [what, told, said] of [
+  ['a version in one repository', story(NAMED), /^It names node@26\.15\.0 in octo-owner\/payments-api\. /],
+  ['one version in four repositories is one', otherwise(NAMED, inOthers([listed.label, listed.label, listed.label])), /^It names node@26\.15\.0 in 4 repositories\. /],
+  ['two in four are two', otherwise(NAMED, inOthers([listed.label, listed.label, 'node@26.14.0'])), /^It names 2 versions in 4 repositories\. /],
+  ['one that was named twice is one', otherwise(CORRECTED, namedTwice), /^It names no version that is listed here now\. It named node@26\.15\.0 before\. /],
+  ['another repository is still to be compared', otherwise(NAMED, notCompared), /^It names node@26\.15\.0 at least in octo-owner\/payments-api\. /],
+  ['and nothing is named', otherwise(CORRECTED, notCompared), /^Whether it names a version that is listed here now is not known yet\. It named node@26\.15\.0 in octo-owner\/payments-api until /],
+  ['or ever was', otherwise(NAMED, document => { nothingListed(document); notCompared(document); }), /^Whether it names a version that a scan listed here is not known yet\. /],
+  ['the repository may not be read any more', otherwise(NAMED, noAccess), /^It names no version of a repository that may be read now\. As last known, it names node@26\.15\.0 in octo-owner\/payments-api, which may not be read now\. /],
+  ['one of two may not be', otherwise(NAMED, document => { inOthers(['node@26.14.0'])(document); recordIn(document, payments.id).facts.access = false; }),
+    /^It names node@26\.14\.0 in octo-owner\/other-0\. As last known, it names node@26\.15\.0 in octo-owner\/payments-api, which may not be read now\. /]
+]) assert.match(comesTo(told), said, what);
+/* Results that had it among their reasons before are no longer in doubt only where they stand. */
+const former = states => otherwise(CORRECTED, document => {
+  const those = kindOf(document, 'claim').filter(one => one.facts.touched === 'before');
+  assert.equal(those.length, states.length, 'the fixture holds as many such results');
+  those.forEach((one, nth) => {
+    one.state = states[nth];
+    if (one.state !== 'replaced') return;
+    const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid' } };
+    document.nodes.push(newer);
+    document.edges.push({ ...clone(document.edges.find(edge => edge.relation === 'claimed')), id: `replaced_by:${one.id}>${newer.id}`, source: one.id, target: newer.id, relation: 'replaced_by' });
+  });
+});
+for (const [states, said] of [
+  [['current', 'current'], '2 earlier results were in doubt because of it, and are no longer.'],
+  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and a newer check has taken its place: it failed.'],
+  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and newer checks have taken their place: 2 failed.'],
+  [['unasked', 'unasked'], '2 earlier results were in doubt because of it, and are being asked about.'],
+  [['stale', 'unknown'], '2 earlier results had it among their reasons, and do not stand now for other reasons.']
+]) {
+  const told = comesTo(former(states));
+  assert.ok(told.includes(said), `${states.join(' and ')}: ${told}`);
+  if (!states.includes('current')) assert.doesNotMatch(told, /and (is|are) no longer\./, `${states.join(' and ')}: none is said to be no longer in doubt`);
+}
+
+/* What the service is still to settle: a page that shows it asks again by itself. */
+assert.ok(NAMED.unknown.some(one => one.reason === 'once_not_looked_for'));
+assert.equal(graph.isAwaited(story(NAMED)), false, 'what is never looked for is not waited for');
+assert.equal(graph.isAwaited(awaited), true, 'a result that is to be asked about again');
+for (const [part, reason] of [['repositories', 'not_compared'], ['claims', 'not_asked'], ['claims', 'not_compared']]) assert.equal(graph.isAwaited(otherwise(NAMED, gap(part, reason))), true, `${part} ${reason}`);
+
+/* ---- Another advisory of the same id, a version it may name, and one named twice ---- */
+
+const [start] = NAMED.nodes, OTHER = 'advisory:PYSEC-2026-1';
+const relation = (document, name, like) => ({ ...clone(document.edges.find(one => one.relation === 'names')), id: `${name}:${like.join('>')}`, relation: name, source: like[0], target: like[1] });
+const beside = otherwise(NAMED, document => {
+  document.nodes.push({ ...clone(start), id: OTHER, label: 'PYSEC-2026-1' });
+  document.edges.push({ ...relation(document, 'goes_by', [start.id, OTHER]), at: null, until: null });
+  Object.assign(document.edges.find(one => one.relation === 'names' && one.target === listed.id), { id: `may_name:${start.id}>${listed.id}`, relation: 'may_name' });
+  Object.assign(recordIn(document, listed.id), { state: 'possible', facts: { ...listed.facts, match: 'possible', uncertain: 'declared' } });
+});
+const seen = graph.shownAt(beside, null);
+assert.deepEqual(seen.nodes.filter(one => one.kind === 'advisory').map(one => one.label), [start.label, 'PYSEC-2026-1'], 'the other stands beside the one that is followed');
+assert.deepEqual([OTHER, listed.id].map(id => pathBetween(seen.nodes, seen.edges, start.id, id).edges[0].words.step), ['goes by the same id as', 'may name']);
+assert.match(comesTo(beside), /^It may name node@26\.15\.0 in octo-owner\/payments-api\. Whether it does is not known\. /);
+/* A part that is named, then is not, and is named again has a relation for each time. */
+const again = otherwise(CORRECTED, document => {
+  const held = document.edges.find(one => one.relation === 'names' && one.target.startsWith('part:'));
+  document.edges.push({ ...clone(held), id: held.id.replace('@2', '@4'), evidence: { ...held.evidence, key: held.evidence.key.replace('/2', '/4') }, at: CORRECTED.asOf, until: null });
+});
+const namedAt = moment => graph.shownAt(again, moment).edges.filter(one => one.relation === 'names' && one.target.startsWith('part:')).map(one => one.evidence.key.split('/')[1]);
+assert.deepEqual([answers[1].at, answers[2].at, CORRECTED.asOf].map(namedAt), [['2'], [], ['4']], 'each is there only in its own time');
+
+/* ---- In order ---- */
+
+const everything = new Set(corrected.records.map(one => one.id));
+const entries = graph.entriesOf(corrected, everything, null, null);
+assert.deepEqual(entries.map(one => one.at), entries.map(one => one.at).sort());
+assert.equal(entries.find(one => one.node.id === dependency.id && !one.isEnd).node.status, 'Affected', 'where it begins it says what it was then');
+assert.equal(entries.find(one => one.node.id === dependency.id && one.isEnd).node.status, 'Advisory corrected', 'where it ends it says why');
+assert.ok(graph.entriesOf(corrected, everything, stale.at, null).every(one => one.at > stale.at), 'between two moments the first is left out');
+
+/* ---- The way from one record to another ---- */
+
+const { nodes, edges } = graph.shownAt(corrected, null);
+const way = pathBetween(nodes, edges, corrected.root.id, stale.id);
+assert.ok(way && way.edges.every(edge => edge.rule === null), 'the way is of recorded relations');
+assert.deepEqual([way.nodeIds[0], way.nodeIds.at(-1)], [corrected.root.id, stale.id]);
+
+/* ---- Places ---- */
+
+const places = graph.placesOf(corrected);
+const more = clone(CORRECTED);
+const added = { ...clone(claim), id: 'claim:0a1b2c3d-0000-4000-8000-00000000abcd', label: 'A result that came later', at: CORRECTED.asOf };
+more.nodes.splice(3, 0, added);
+more.nodes = more.nodes.filter(one => one.id !== dependency.id);
+more.edges = more.edges.filter(edge => edge.source !== dependency.id && edge.target !== dependency.id);
+const next = graph.placesOf(story(more), places);
+for (const [id, row] of places.rows) assert.equal(next.rows.get(id), row, `${id} keeps its row`);
+assert.ok(next.rows.has(added.id), 'what is new has a row of its own');
+const spots = graph.layoutPlaces(graph.shownAt(story(more), null).nodes, graph.columnsOf(story(more)), next).placed.map(one => `${one.x} ${one.y}`);
+assert.equal(new Set(spots).size, spots.length, 'no two records stand in one place');
+
+/* ---- The camera goes to a record that is out of sight, and stays where it is for one that is in it ---- */
+
+const stage = { width: 640, height: 480 }, map = { minX: 0, minY: 0, maxX: 1800, maxY: 1200 }, camera = { zoom: 1, panX: -296, panY: -184 };
+const cardAt = (x, y) => ({ minX: x, minY: y, maxX: x + 168, maxY: y + 60 });
+assert.deepEqual(reveal(camera, stage, cardAt(0, 0), map), camera, 'in sight, it is not moved');
+const gone = reveal(camera, stage, cardAt(900, 0), map);
+assert.equal(gone.panY, camera.panY, 'out of sight across, it moves across alone');
+assert.equal(stage.width / 2 + gone.panX + 900 + 84, stage.width / 2, 'and has the record in the middle');
+const last = reveal(camera, stage, cardAt(1632, 0), map);
+assert.equal(stage.width / 2 + last.panX + map.maxX, stage.width - 24, 'but goes no further than the map does');
+
+/* ---- A line passes behind no record that it does not join, and is level or upright all along ---- */
+
+const { width, height, columnGap, rowGap } = graph.STORY_GRID;
+const spot = (column, row) => ({ x: column * (width + columnGap), y: row * (height + rowGap) });
+/* Where a line begins, turns and ends: M x y, the first pair of each Q x y x y, and the last L x y. */
+const cornersOf = line => {
+  const steps = [...line.matchAll(/([MLQ])([^MLQ]*)/g)].map(([, verb, rest]) => [verb, ...rest.trim().split(/\s+/).map(Number)]);
+  return steps.filter(([verb], at) => verb !== 'L' || at === steps.length - 1).map(([, x, y]) => ({ x, y }));
+};
+const every = [0, 1, 2, 3, 4].flatMap(column => [0, 1, 2, 3, 4].map(row => spot(column, row)));
+for (const source of every) for (const target of every) {
+  if (source === target) continue;
+  const line = stemLine(source, target, graph.STORY_GRID), corners = cornersOf(line);
+  assert.deepEqual([corners[0].y, corners.at(-1).y], [source.y + height / 2, target.y + height / 2], 'from the middle of one side to the middle of another');
+  corners.slice(1).forEach((to, at) => {
+    const from = corners[at];
+    assert.ok(from.x === to.x || from.y === to.y, `level or upright: ${line}`);
+    const [left, right, top, foot] = [Math.min(from.x, to.x), Math.max(from.x, to.x), Math.min(from.y, to.y), Math.max(from.y, to.y)];
+    const behind = every.filter(one => one !== source && one !== target && right > one.x && left < one.x + width && foot > one.y && top < one.y + height);
+    assert.deepEqual(behind, [], `${JSON.stringify(source)} to ${JSON.stringify(target)}: ${line}`);
+  });
+}
+/* Two records in rows beside each other leave on two stems, and two in one row pass a third on two levels: neither line reads as the other's. */
+const turnOf = (source, target) => cornersOf(stemLine(source, target, graph.STORY_GRID))[1].x;
+assert.notEqual(turnOf(spot(0, 0), spot(1, 2)), turnOf(spot(0, 1), spot(1, 2)));
+const levelOf = (source, target) => cornersOf(stemLine(source, target, graph.STORY_GRID))[2].y;
+assert.notEqual(levelOf(spot(0, 0), spot(4, 0)), levelOf(spot(1, 0), spot(4, 0)));
+
+/* ---- Repositories followed further ---- */
+
+const further = clone(NAMED);
+const twice = graph.storyOf(model.readInvestigation(clone(NAMED)), [model.readInvestigation(further)]);
+assert.equal(twice.records.length, story(NAMED).records.length, 'a record told by two answers is there once');
+
+/* ---- The address ---- */
+
+const A = '5a1b2c3d-0000-4000-8000-000000000001', B = '5a1b2c3d-0000-4000-8000-000000000002';
+const whole = {
+  question: { of: 'advisory', id: 'GHSA-synt-hetc-node' }, repo: null, opened: [A, B], at: '2026-12-20T06:05:09Z', against: '2026-12-18T16:20:31Z', view: 'timeline', query: 'node 26',
+  filters: { hidden: new Set(['revision', 'event']), severity: 'critical', state: 'dependency:affected', inferred: false }, node: claim.id, near: '2', toward: dependency.id, byRule: true
+};
+assert.deepEqual(address.investigationAddress(address.investigationSearch(whole)), whole, 'what is looked at comes back from its address');
+assert.deepEqual(address.investigationAddress(new URL(address.investigateFinding(A, 'f-1'), 'http://x').search).question, { of: 'finding', assetId: A, findingId: 'f-1' });
+assert.equal(address.investigationAddress(new URL(address.investigateAdvisory('CVE-2026-1', A), 'http://x').search).repo, A, 'a link from a repository keeps it');
+const crafted = ['', '?investigate=advisory:GH', '?investigate=advisory:a/b', '?investigate=finding:x/y', `?investigate=finding:${A}/a/b`, `?investigate=finding:${A}/`, '?investigate=scan:1', '?investigate=GHSA-abcd'];
+for (const one of crafted) assert.equal(address.investigationAddress(one), null, `no question in: ${one}`);
+const plain = address.investigationAddress(`?investigate=advisory:CVE-1&repo=../x&open=a,${A},${A}&at=yesterday&with=2026-13-01T00:00:00Z&view=globe&severity=high&state=claim:x&hide=galaxy,scan&node=%3Cb&near=9&to=finding:x`);
+assert.deepEqual([plain.repo, plain.opened, plain.at, plain.against, plain.view, plain.filters.severity, plain.filters.state, [...plain.filters.hidden], plain.node, plain.near, plain.toward],
+  [null, [A], null, null, null, 'all', 'all', ['scan'], null, 'all', null], 'a value that is none is left out, and the question stays');
+assert.equal(address.neuralAddress('?investigate=advisory:CVE-2026-1').experience, 'code', 'the page without the question is as it was');
+assert.equal(model.advisoryTyped('  cve-2026-12345 '), 'CVE-2026-12345');
+assert.equal(model.advisoryTyped('ghsa-ab12-cd34-ef56'), 'GHSA-ab12-cd34-ef56');
+assert.equal(model.advisoryTyped('what is this'), null);
+
+console.log(`investigation model tests passed (${Object.keys(refusals).length} malformed documents refused, ${facts.size} facts, ${relations.size} relations and ${Object.keys(model.GAPS).length} gaps with words)`);

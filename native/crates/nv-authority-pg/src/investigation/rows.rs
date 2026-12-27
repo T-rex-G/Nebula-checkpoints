@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use nv_manifests::name_key;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
@@ -165,25 +166,42 @@ pub(super) async fn advisories(
 }
 
 /// Those of these advisories that name a version of this workspace, or named
-/// one, or that are about a part of one of its records.
+/// one, or that are about a part of one of its records; and whether each still
+/// names a package of those, or names none at all. One that names others alone
+/// is in the feed for what others use.
 pub(super) async fn touching(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
     ids: &[&str],
-) -> Result<HashSet<String>, sqlx::Error> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT one.id FROM unnest($3::text[]) AS one(id)
-          WHERE EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = one.id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))
-             OR EXISTS (SELECT 1 FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
-                         WHERE p.advisory_id = one.id AND o.workspace_id = $1::uuid AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))",
+) -> Result<HashMap<String, bool>, sqlx::Error> {
+    let named: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT advisory_id, ecosystem, name FROM nv_advisory_packages WHERE advisory_id = ANY($1::text[])",
+    )
+    .bind(ids)
+    .fetch_all(&mut *c)
+    .await?;
+    let joined: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT o.advisory_id, o.ecosystem, o.name FROM nv_asset_advisories o
+          WHERE o.workspace_id = $1::uuid AND o.advisory_id = ANY($3::text[]) AND ($2::uuid IS NULL OR o.asset_id = $2::uuid)
+          UNION
+         SELECT p.advisory_id, p.ecosystem, p.name FROM nv_advisory_packages p JOIN nv_assurance_components o ON o.kind = p.ecosystem AND o.part = p.name
+          WHERE p.advisory_id = ANY($3::text[]) AND o.workspace_id = $1::uuid AND ($2::uuid IS NULL OR o.asset_id = $2::uuid)",
     )
     .bind(workspace)
     .bind(asset)
     .bind(ids)
     .fetch_all(c)
     .await?;
-    Ok(ids.into_iter().collect())
+    let mut touching = HashMap::new();
+    for (id, ecosystem, name) in joined {
+        // An inventory has the name as a file spells it, and an advisory the key that all its spellings share.
+        let key = name_key(&ecosystem, &name);
+        let mut own = named.iter().filter(|(of, ..)| *of == id).peekable();
+        let still = own.peek().is_none() || own.any(|(_, of, one)| *of == ecosystem && *one == key);
+        *touching.entry(id).or_default() |= still;
+    }
+    Ok(touching)
 }
 
 fn match_of(row: &PgRow) -> Result<MatchRow, sqlx::Error> {

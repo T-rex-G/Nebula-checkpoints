@@ -8,7 +8,7 @@ use super::nodes::{self, said};
 use super::rows::{self, ScanRow};
 use super::{
     API, DECIDED_WITH, DECISIONS, Graph, Investigation, Moment, Node, RESULTS, claims, link, node,
-    of_asset,
+    of_asset, records_of,
 };
 use crate::advisories::feed_now;
 use crate::assets::Refused;
@@ -256,8 +256,8 @@ pub(super) async fn from(
 
     let feed = feed_now(c).await?;
     for cited in &one.advisories {
-        let known = rows::advisories(c, &cited.id).await?;
-        let node = nodes::advisory(&mut g, &cited.id, known.first(), feed.as_ref());
+        let (_, known, _) = records_of(c, workspace, &cited.id, None).await?;
+        let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), feed.as_ref());
         let held = evidence(
             "nv_code_scan_finding_advisories",
             format!("{}/{id}", last.scan_id),

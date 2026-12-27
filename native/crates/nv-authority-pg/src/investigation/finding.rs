@@ -4,11 +4,12 @@
 
 use serde_json::Value;
 
+use super::joined::records_of;
 use super::nodes::{self, said};
 use super::rows::{self, ScanRow};
 use super::{
     API, DECIDED_WITH, DECISIONS, Graph, Investigation, Moment, Node, RESULTS, claims, link, node,
-    of_asset, records_of,
+    of_asset,
 };
 use crate::assets::Refused;
 use crate::assurance_view;
@@ -254,8 +255,12 @@ pub(super) async fn from(
     nodes::events(&mut g, asset, &events, DECIDED_WITH);
 
     // Whose word each is by now, a question about it tells.
-    for cited in &one.advisories {
-        let (known, _) = records_of(c, workspace, &cited.id, None).await?;
+    let mut records = Vec::new();
+    if !one.advisories.is_empty() {
+        let ids: Vec<&str> = one.advisories.iter().map(|one| one.id.as_str()).collect();
+        (records, _) = records_of(c, workspace, &ids, Some(asset)).await?;
+    }
+    for (cited, (known, _)) in one.advisories.iter().zip(records) {
         let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), None);
         let held = evidence(
             "nv_code_scan_finding_advisories",

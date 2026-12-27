@@ -25,6 +25,10 @@ staging/evidence/
 *.dump
 backups/
 
+# An agent tool's own settings and state. Only the skills are the repository's (CLAUDE.md).
+.claude/*
+!.claude/skills/
+
 # Screenshots from npm run design:review -- output, not source.
 design-review/
 visual-check/

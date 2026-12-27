@@ -13,7 +13,7 @@ const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 const FORBIDDEN_SEGMENTS: readonly string[] = Object.freeze([
   '.git', '.hg', '.svn', '.superpowers', '.agents', '.codex',
   /* What a developer's agent tools leave in a checkout (NX-3 C4): state, indexes, sockets and receipts, never the product. */
-  '.claude', '.cto-toolkit', '.harnesskit', '.serena', '.graph-indexer', 'receipts', 'review-receipts',
+  '.claude', '.cto-toolkit', '.harnesskit', '.serena', '.graph-indexer', '.impeccable', '.ruff_cache', 'receipts', 'review-receipts',
   /* Cargo's build output (ignored by git, as dist/ is): gigabytes the release never carries. */
   'target',
   '.cache', '.npm', '.yarn', '.pnpm-store', '.turbo', '.next',
@@ -22,6 +22,8 @@ const FORBIDDEN_SEGMENTS: readonly string[] = Object.freeze([
   'dist', 'build', 'out'
 ]);
 const FORBIDDEN_NAMES: readonly string[] = Object.freeze(['.DS_Store', '.eslintcache']);
+/* The one part of .claude that is the repository's own: its skills, tracked and reviewed as any document is. */
+const OWN_SKILLS = '.claude/skills/';
 
 export interface ReleaseFile {
   readonly absolute: string;
@@ -46,14 +48,16 @@ function normalizeReleasePath(relative: unknown): string | null {
 
 function hasForbiddenLocation(normalized: string): boolean {
   const parts = normalized.split('/');
-  if (parts.some(part => FORBIDDEN_SEGMENTS.includes(part))) return true;
+  const judged = normalized.startsWith(OWN_SKILLS) ? parts.slice(1) : parts;
+  if (judged.some(part => FORBIDDEN_SEGMENTS.includes(part))) return true;
   if (normalized !== '.env.example' && parts.some(part => part.startsWith('.env'))) return true;
   return normalized === 'staging/evidence' || normalized.startsWith('staging/evidence/');
 }
 
 export function shouldTraverseReleaseDirectory(relative: unknown): boolean {
   const normalized = normalizeReleasePath(relative);
-  return normalized !== null && !hasForbiddenLocation(normalized);
+  /* .claude is walked only to reach its skills: nothing else in it is ever included. */
+  return normalized !== null && (OWN_SKILLS.startsWith(`${normalized}/`) || !hasForbiddenLocation(normalized));
 }
 
 export function shouldIncludeReleasePath(relative: unknown): boolean {

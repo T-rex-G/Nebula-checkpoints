@@ -43,6 +43,14 @@ try {
     'dependency, evidence, environment, log and build state must not alter release identity'
   );
 
+  /* What an agent tool keeps for itself is never the release's; a skill is, as any document. */
+  fs.mkdirSync(path.join(root, '.claude', 'skills', 'verify'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', 'settings.local.json'), '{"synthetic":true}\n');
+  assert.strictEqual(computeReleaseFingerprint(root), initial, 'the state of an agent tool must not alter release identity');
+  fs.writeFileSync(path.join(root, '.claude', 'skills', 'verify', 'SKILL.md'), 'synthetic skill\n');
+  assert.notStrictEqual(computeReleaseFingerprint(root), initial, 'a skill is part of the release');
+  fs.rmSync(path.join(root, '.claude'), { recursive: true });
+
   fs.writeFileSync(path.join(root, 'a.txt'), 'changed\n');
   assert.notStrictEqual(computeReleaseFingerprint(root), initial, 'a releasable byte change must alter identity');
 

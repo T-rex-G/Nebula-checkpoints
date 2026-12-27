@@ -23,7 +23,7 @@ const text = fs.readFileSync(path.join(root, MAP), 'utf8');
 /* From git in a checkout, from the release files in an extracted candidate (test/helpers/tracked-paths.js). */
 const { source, paths: tracked } = trackedPaths(root);
 /* Named because the map describes them as excluded: they need not exist here. */
-const EXCLUDED = new Set(['dist/', 'target/', 'node_modules/', '.claude/', '.cto-toolkit/', '.harnesskit/', '.serena/', '.graph-indexer/', 'receipts/', 'review-receipts/']);
+const EXCLUDED = new Set(['dist/', 'target/', 'node_modules/', '.claude/', '.cto-toolkit/', '.harnesskit/', '.serena/', '.graph-indexer/', '.impeccable/', '.ruff_cache/', 'receipts/', 'review-receipts/']);
 
 const exists = name => {
   const bare = name.replace(/\/$/, '');

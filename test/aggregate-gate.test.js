@@ -13,7 +13,7 @@
  *    Each job's own condition is evaluated here, for every event and every
  *    choice of inputs, against what the gate expects of it, so a condition
  *    cannot change without the gate.
- *  - The names a branch rule already requires are still reported.
+ *  - The names the branch rule required before the gates are still reported.
  */
 
 const assert = require('node:assert/strict');
@@ -252,12 +252,12 @@ for (const [id, gate] of Object.entries(GATES)) {
 }
 console.log('  ok  the workflows: each gate needs every job, runs whatever happened, and expects what each job\'s condition says');
 
-/* ---- The names the branch rule requires today --------------------------------------------------- */
+/* ---- The names the branch rule required before the gates ---------------------------------------- */
 {
   /*
-   * The ruleset on main requires these 29 checks by name (6 December 2026).
-   * They stay reported, under these names, until the owner moves the rule to
-   * the two gates.
+   * The ruleset on main required these 29 checks by name on 6 December 2026, and
+   * requires the two gates since. The names stay reported: the records of earlier
+   * runs speak of them, and a rule may name one again.
    */
   const slices = Array.from({ length: 12 }, (_, index) => index + 1);
   const REQUIRED = {
@@ -277,7 +277,7 @@ console.log('  ok  the workflows: each gate needs every job, runs whatever happe
     names += required.plain.length + slices.length;
   }
   assert.equal(names, 29);
-  console.log('  ok  the 29 names the branch rule requires are still reported');
+  console.log('  ok  the 29 names the branch rule required before the gates are still reported');
 }
 
 console.log('aggregate gate tests passed');

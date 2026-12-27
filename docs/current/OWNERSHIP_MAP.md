@@ -2,7 +2,7 @@
 
 What each part of the repository is for, what it may depend on, which data it
 writes, and the test that holds each rule. It describes development main as of
-NX-6 (24 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
+NX-7 (26 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
 keeps reproducing the classification of `3bf017a8`, and is left as it is.
 `test/current-ownership-map.test.js` checks that every path named here exists,
 and that every tracked top-level area, server module and native crate is named.
@@ -19,6 +19,7 @@ and that every tracked top-level area, server module and native crate is named.
 | Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
 | Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
+| Working context | `CLAUDE.md`, `.claude/skills/` | Where work on the repository begins, and how a change is verified. Text only: no hook, script, setting or permission | the records it points to | `test/documentation-architecture.test.js`, `test/working-context.test.js` |
 | Configuration | `config/`, `staging/`, `.github/`, `render.yaml`, `deploy/`, `.dockerignore` | Capability documents, hosted rules, CI and deployment description; the single-host development image | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
 
 The root also holds the manifests and tool settings (`package.json`,
@@ -113,7 +114,9 @@ query also names the principal itself.
 ## What is not part of the repository
 
 Build output (`dist/`, `target/`), dependencies (`node_modules/`) and what a
-developer's agent tools leave in a checkout (`.claude/`, `.cto-toolkit/`,
-`.harnesskit/`, `.serena/`, `.graph-indexer/`, `receipts/`, `review-receipts/`)
-are never packed, and packing beside them gives the same bytes
-(`test/package-release.test.js`).
+developer's agent tools leave in a checkout (`.claude/` but for `.claude/skills/`,
+`.cto-toolkit/`, `.harnesskit/`, `.serena/`, `.graph-indexer/`, `.impeccable/`,
+`.ruff_cache/`, `receipts/`, `review-receipts/`) are never packed, and packing
+beside them gives the same bytes (`test/package-release.test.js`). A file under
+`.claude/skills/` that git does not track stops the packing, as it does anywhere
+else in the tree.

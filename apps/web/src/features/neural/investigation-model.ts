@@ -170,7 +170,7 @@ export const REASONS: Readonly<Record<string, string>> = Object.freeze({
   advisory_gone: 'no advisory names these versions any more', aged: 'it was to be relied on only until then', push_told: 'a push says that the branch has moved on',
   branch_changed: 'the default branch is another', advisory_may_affect: 'an advisory may name a version it rests on', not_observed: 'a part it rests on was not observed',
   rules_unsaid: 'nobody said by which rules the service checks', source_missing: 'there was no feed of advisories', source_unread: 'nobody had compared it with the feed of advisories',
-  source_old: 'the feed of advisories was more than a week old'
+  source_old: 'the feed of advisories was more than a week old', not_covered: 'the feed of advisories does not cover what it rests on'
 });
 export const reasonsText = (because: string): string => because.split(' ').map(from(REASONS)).join('; ');
 const asSentence = (said: string): string => `${said.slice(0, 1).toUpperCase()}${said.slice(1)}`;
@@ -270,6 +270,7 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What the advisory says, how it is rated and whether it was withdrawn are as the feed has them now. What it said before is not kept.',
   'advisory:not_in_feed': 'The feed of advisories does not hold it. What is told here is from records of this workspace that name it.',
+  'advisory:of_another_feed': 'An earlier feed, made from another source, stated it. That word stands until its own source takes it back, and the feed as it is now says nothing of it: how old the word is, and whether it was changed since, is not known here.',
   'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
   'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',

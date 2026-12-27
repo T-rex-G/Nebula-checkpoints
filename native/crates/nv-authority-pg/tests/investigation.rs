@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nv_authority_pg::Limits;
-use nv_authority_pg::advisories::Feed;
+use nv_authority_pg::advisories::{Feed, Provenance};
 use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::Record;
 use nv_authority_pg::dependencies::Quotas;
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 mod common;
 
-use common::scanned::{CORRELATION, States, World, advisory, fail, whole_coverage};
+use common::scanned::{CORRELATION, States, World, advisory, fail, of_everything, whole_coverage};
 use common::{ASSET_WRITES, Account, Failure, Outcome};
 
 const RULES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -96,8 +96,18 @@ impl World {
         Ok(at.bind(minutes).fetch_one(&mut self.owner).await?)
     }
 
-    /// The `n`th feed, each a minute later than the one before, that states these.
+    /// The `n`th feed, each a minute later than the one before, that states these and covers every package.
     async fn feed(&mut self, n: u32, records: &[Value]) -> Outcome {
+        self.feed_saying(n, records, of_everything).await
+    }
+
+    /// The same, saying this of where it is from and what it covers.
+    async fn feed_saying(
+        &mut self,
+        n: u32,
+        records: &[Value],
+        says: impl FnOnce(&str) -> Option<Provenance>,
+    ) -> Outcome {
         let as_of = self.ago(60_i32.saturating_sub(i32::try_from(n)?)).await?;
         let advisories = records
             .iter()
@@ -106,6 +116,7 @@ impl World {
             .ok_or("every record is an advisory")?;
         let feed = Feed {
             name: "Synthetic feed".to_owned(),
+            provenance: says(&as_of),
             as_of,
             digest: format!("{n:064x}"),
             advisories,
@@ -1253,6 +1264,65 @@ async fn what_was_so_once_is_not_denied() -> Outcome {
     assert_eq!(fact(claim(&told, server)?, "touched"), "before");
     let cut = told.limits.iter().find(|one| one.part == "standings");
     assert_eq!(cut.map(|one| one.truncated), Some(true));
+    world.end().await
+}
+
+/// The word of a source stands while the feed in place is made from another,
+/// and is not dated by that one; and what its own source leaves out is in no
+/// feed any more, while what it did here is told still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whose_word_an_advisory_is_is_told() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let [a] = [0].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let of_another = |made_at: &str| {
+        let own = of_everything(made_at);
+        own.map(|own| Provenance {
+            source: "another".to_owned(),
+            ..own
+        })
+    };
+    let named = [runtime(1, "26.15.1")];
+    let [own, other]: [fn(&str) -> Option<Provenance>; 2] = [of_everything, of_another];
+    for (n, records, says, state, feed, gap, ended) in [
+        (
+            1,
+            named.as_slice(),
+            own,
+            "in_feed",
+            "Synthetic feed",
+            None,
+            false,
+        ),
+        (
+            2,
+            &[],
+            other,
+            "in_feed",
+            "-",
+            Some("of_another_feed"),
+            false,
+        ),
+        (3, &[], own, "not_in_feed", "-", Some("not_in_feed"), true),
+    ] {
+        world.feed_saying(n, records, says).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        let root = told.nodes.iter().find(|node| node.id == told.root);
+        let root = root.ok_or("the advisory")?;
+        assert_eq!(root.state.as_deref(), Some(state), "feed {n}");
+        assert_eq!(fact(root, "feedName"), feed, "feed {n}");
+        let said = ["of_another_feed", "not_in_feed"]
+            .into_iter()
+            .find(|reason| gaps(&told).contains(&("advisory", *reason)));
+        assert_eq!(said, gap, "feed {n}");
+        let mut versions = told.nodes.iter().filter(|node| node.kind == "dependency");
+        let version = versions.next().ok_or("the version that it named")?;
+        assert_eq!(version.until.is_some(), ended, "feed {n}");
+    }
     world.end().await
 }
 

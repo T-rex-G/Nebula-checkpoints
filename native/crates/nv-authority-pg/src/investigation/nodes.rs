@@ -20,11 +20,14 @@ pub(super) fn advisory(
 ) -> String {
     let own = format!("advisory:{id}");
     let state = match known {
-        None => "not_in_feed",
         Some(one) if one.withdrawn.is_some() => "withdrawn",
-        Some(_) => "in_feed",
+        Some(one) if one.stated => "in_feed",
+        _ => "not_in_feed",
     };
-    let feed = known.and(feed);
+    // What another source said is not dated by this feed.
+    let feed = known
+        .filter(|one| one.of_feed && state != "not_in_feed")
+        .and(feed);
     g.node(Node {
         state: Some(state.to_owned()),
         severity: known.and_then(|one| one.severity.clone()),

@@ -556,11 +556,14 @@ async fn heads(
     if !others.is_empty() {
         g.unknown("advisory", "others_go_by_it", None);
     }
-    if known.is_none() {
-        g.unknown("advisory", "not_in_feed", None);
+    let said = known.filter(|one| one.stated || one.withdrawn.is_some());
+    match said {
+        None => g.unknown("advisory", "not_in_feed", None),
+        Some(one) if !one.of_feed => g.unknown("advisory", "of_another_feed", None),
+        Some(_) => {}
     }
     // One that stands may come to name what is still to be compared with it.
-    let stands = known.is_some_and(|one| one.withdrawn.is_none());
+    let stands = said.is_some_and(|one| one.withdrawn.is_none());
     if stands && unsettled(c, workspace, asset).await? {
         g.unknown("repositories", "not_compared", None);
     }

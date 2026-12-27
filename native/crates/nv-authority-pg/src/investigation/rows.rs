@@ -29,6 +29,11 @@ pub(super) struct AdvisoryRow {
     pub summary: String,
     pub modified: String,
     pub withdrawn: Option<String>,
+    /// Whether it is still said which packages it is about. One that its own
+    /// source has left out since is kept for what it did here, and names none.
+    pub stated: bool,
+    /// Whether the source that stated it is that of the feed as it is now.
+    pub of_feed: bool,
 }
 
 /// A version of a repository that an advisory names, or named.
@@ -142,10 +147,12 @@ pub(super) async fn advisories(
     asked: &str,
 ) -> Result<Vec<AdvisoryRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT advisory_id, aliases, severity, summary, to_char(modified AT TIME ZONE 'UTC', {TIME}) AS modified,
-                to_char(withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn
-           FROM nv_advisories WHERE advisory_id = $1 OR $1 = ANY(aliases)
-          ORDER BY advisory_id <> $1, withdrawn IS NOT NULL, advisory_id LIMIT {GOES_BY}"
+        "SELECT a.advisory_id, a.aliases, a.severity, a.summary, to_char(a.modified AT TIME ZONE 'UTC', {TIME}) AS modified,
+                to_char(a.withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn,
+                EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id) AS stated,
+                a.source IS NOT DISTINCT FROM (SELECT f.source FROM nv_advisory_feed f) AS of_feed
+           FROM nv_advisories a WHERE a.advisory_id = $1 OR $1 = ANY(a.aliases)
+          ORDER BY a.advisory_id <> $1, a.withdrawn IS NOT NULL, a.advisory_id LIMIT {GOES_BY}"
     )))
     .bind(asked)
     .fetch_all(c)
@@ -159,6 +166,8 @@ pub(super) async fn advisories(
             summary: row.try_get("summary")?,
             modified: row.try_get("modified")?,
             withdrawn: row.try_get("withdrawn")?,
+            stated: row.try_get("stated")?,
+            of_feed: row.try_get("of_feed")?,
         })
     })
     .collect()

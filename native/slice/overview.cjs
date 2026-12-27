@@ -55,7 +55,10 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
     const now = await agrees('after the push', one => total(one.changes.days, 'gone') > total(before.changes.days, 'gone'));
     assert(total(now.changes.days, 'added') > total(before.changes.days, 'added'), JSON.stringify(now.changes));
     assert(total(now.changes.moved.filter(one => one.how === 'gone'), 'count') > 0 && total(now.changes.moved.filter(one => one.how === 'new'), 'count') > 0, JSON.stringify(now.changes.moved));
-    await says(/^What changed in 30 days$/, 'No longer found');
+    /* In words that only a page which has read again can say: as many are open as before. */
+    const [compared, results] = ['compared', 'results'].map(key => total(now.changes.days, key));
+    assert(results > total(before.changes.days, 'results'));
+    await says(/^What changed in 30 days$/, `${compared} of ${results} results were compared`);
     await accessible(page, 'Overview, after a push');
     await shoot(page, 'overview-pushed');
     const figure = region('Security posture').getByRole('link', { name: /^\d+ open, (critical|serious|warning): see them$/ }).first();
@@ -90,7 +93,7 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
   const ended = async () => {
     const now = await agrees('after the access ended', one => !one.open.length);
     assert(now.changes.leftOut > 0, 'what it had in these days is said to be left out');
-    await says('Security posture', 'Nothing has been read here yet, so there is no figure to show. That is not a clean result.');
+    await says('Security posture', 'No repository that is selected and listed now has a result, so there is no figure to show. Earlier results are kept and not counted.');
     await accessible(page, 'Overview, after the access ended');
   };
   return { pushed, advised, ended };

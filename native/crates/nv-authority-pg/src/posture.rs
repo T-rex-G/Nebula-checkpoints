@@ -28,6 +28,7 @@ use sqlx::postgres::PgRow;
 use crate::advisories::Standing as Feed;
 use crate::assets::{AssetStore, Outcome, Scope};
 use crate::assurance::Assured;
+use crate::assurance_view;
 use crate::findings::{Assessed, MAX_ASSETS, assessed, past, scopes};
 
 /// How many days one may look back over.
@@ -258,7 +259,7 @@ pub struct Posture {
     pub first: Vec<First>,
 }
 
-/// Counts the claims of a repository as `tally` does (`assurance-model.ts`).
+/// Counts the newest claims of a repository as `tally` does (`assurance-model.ts`).
 fn relied(one: &Assured) -> Relied {
     let mut told = Relied {
         asset_id: one.asset_id.clone(),
@@ -270,7 +271,7 @@ fn relied(one: &Assured) -> Relied {
         truncated: one.truncated,
         ..Relied::default()
     };
-    for claim in one.claims.iter().filter(|one| one.replaced_by.is_none()) {
+    for claim in &one.claims {
         let current = claim.state.as_deref() == Some(State::Current.code());
         let holds = current && claim.outcome == Came::Pass.code();
         if holds && claim.evidence.record.is_some() {
@@ -351,7 +352,8 @@ fn seen(when: &str) -> String {
 /// finding that the newest result of before its day has is past due, and that
 /// is one look. Any other is young or came back, and only the results before
 /// tell which: those searches are bounded, the gravest first, and of a finding
-/// that is not searched for no day is known.
+/// that is not searched for no day is known. One with no result old enough is
+/// on time without a search, however much others took of the bound.
 async fn open(c: &mut sqlx::PgConnection, ask: &Ask<'_>) -> Result<Vec<OpenCount>, sqlx::Error> {
     let statement = format!(
         "{scopes}, {COUNTED}, terms AS MATERIALIZED (
@@ -376,7 +378,7 @@ async fn open(c: &mut sqlx::PgConnection, ask: &Ask<'_>) -> Result<Vec<OpenCount
                         (ORDER BY CASE s.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, s.results, s.asset_id, s.finding_id) AS so_far
               FROM said s
          ), dated AS MATERIALIZED (
-            SELECT s.*, CASE WHEN s.aside THEN NULL WHEN s.days IS NULL THEN 'unknown' WHEN s.stood THEN 'overdue' WHEN s.so_far > {MAX_SOUGHT} THEN 'unknown'
+            SELECT s.*, CASE WHEN s.aside THEN NULL WHEN s.days IS NULL THEN 'unknown' WHEN s.stood THEN 'overdue' WHEN s.results > 0 AND s.so_far > {MAX_SOUGHT} THEN 'unknown'
                              WHEN {past} THEN 'overdue' WHEN {close} THEN 'soon' END AS due FROM sought s)
          SELECT asset_id::text AS asset_id, severity, verdict, count(*) FILTER (WHERE NOT aside) AS open, count(*) FILTER (WHERE aside) AS decided,
                 count(*) FILTER (WHERE due = 'overdue') AS overdue, count(*) FILTER (WHERE due = 'soon') AS soon, count(*) FILTER (WHERE due = 'unknown') AS undated
@@ -640,14 +642,24 @@ async fn advisories(
     );
     let open = ask.rows(c, statement).await?;
     // One that begins again, since its feed restated it or another version or repository is named, named one before.
+    // One that lost its place among those kept to graver ones may still name what it did, and is not told as ended: for as
+    // long as that is the last word on what it named there, more is found there than is kept, and it was not withdrawn.
     let statement = format!(
         "WITH {COUNTED}, each AS (
             SELECT o.advisory_id, min(o.since) AS since, bool_or(o.ended_at IS NULL) AS names,
                    (array_agg(o.ended_reason ORDER BY o.ended_at DESC NULLS LAST))[1] AS reason, max(o.ended_at) AS ended_at
-              FROM counted JOIN nv_asset_advisories o USING (asset_id) WHERE o.workspace_id = $1::uuid GROUP BY 1)
+              FROM counted JOIN nv_asset_advisories o USING (asset_id) WHERE o.workspace_id = $1::uuid GROUP BY 1),
+          latest AS (
+            SELECT DISTINCT ON (o.asset_id, o.advisory_id, o.ecosystem, o.name, o.version) o.advisory_id, o.ended_reason
+              FROM counted JOIN nv_asset_advisory_judgements j USING (asset_id) JOIN nv_asset_advisories o USING (asset_id)
+             WHERE j.workspace_id = $1::uuid AND o.workspace_id = $1::uuid AND j.found > j.kept
+             ORDER BY o.asset_id, o.advisory_id, o.ecosystem, o.name, o.version, o.since DESC)
          SELECT 'begun' AS what, count(*) AS count FROM each WHERE since >= {FROM}
           UNION ALL
-         SELECT reason, count(*) FROM each WHERE NOT names AND ended_at >= {FROM} GROUP BY 1 ORDER BY 1"
+         SELECT CASE WHEN a.withdrawn IS NULL THEN each.reason ELSE 'withdrawn' END, count(*) FROM each JOIN nv_advisories a USING (advisory_id)
+          WHERE NOT each.names AND each.ended_at >= {FROM}
+            AND (a.withdrawn IS NOT NULL OR a.advisory_id NOT IN (SELECT l.advisory_id FROM latest l WHERE l.ended_reason = 'not_kept'))
+          GROUP BY 1 ORDER BY 1"
     );
     let moved = ask.rows(c, statement).await?;
     let moved = moved.iter().map(said).collect::<Result<Vec<_>, _>>()?;
@@ -699,33 +711,22 @@ impl AssetStore {
                         days,
                     };
                     // A repository of another workspace is refused here, before anything is counted.
-                    let claims = match crate::assurance_view::read(c, [&w, &p], ask.asset).await? {
+                    let claims = match assurance_view::newest_of(c, [&w, &p], ask.asset).await? {
                         Ok(read) => read,
                         Err(refusal) => return Ok(Err(refusal)),
                     };
                     let [as_of, from] = ask.moment(c).await?;
                     let mut assets = assessed(c, &w, ask.asset).await?;
                     let assets_truncated = past(&mut assets, MAX_ASSETS);
-                    let is_counted = |one: &&Assured| {
-                        let same = |asset: &&Assessed| asset.asset_id == one.asset_id;
-                        assets
-                            .iter()
-                            .find(same)
-                            .is_some_and(|asset| asset.selected && asset.presence == "listed")
-                    };
+                    let counted = claims.assets.iter().filter(|one| one.counted);
                     Ok(Ok(Posture {
                         contract: CONTRACT,
                         as_of,
                         days,
                         from,
                         asset_id: a.clone(),
-                        assurance: claims
-                            .assets
-                            .iter()
-                            .filter(is_counted)
-                            .map(relied)
-                            .collect(),
-                        assurance_truncated: claims.truncated,
+                        assurance: counted.map(relied).collect(),
+                        assurance_truncated: claims.counted_truncated,
                         assets_truncated,
                         open: open(c, &ask).await?,
                         changes: changes(c, &ask).await?,

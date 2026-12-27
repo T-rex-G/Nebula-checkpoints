@@ -173,7 +173,7 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
 
 /* ---- Finding a package among them (NX-8, ADR-128) ---- */
 {
-  const { consentWord, isNamed, matching, namedComponents, namingOf, namings, packagesFirst } = model;
+  const { consentWord, isNamed, judgedOf, matching, namedComponents, namingOf, namings, packagesFirst } = model;
   const made = (ordinal, name, version, more = {}) => component({ ordinal, name, version, advisories: [], ...more });
   const components = [
     made(0, 'left-pad', '1.3.0', { path: 'tools/package.json' }), made(1, 'lodash', '4.17.20'), made(2, 'lodash', '3.0.0'), made(3, 'idna', '3.7', { ecosystem: 'PyPI', path: 'uv.lock' }),
@@ -198,6 +198,10 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   assert.deepEqual(namings(unasked, null).map(one => one.count), [1, 1, 3], 'one was asked about and is named by none, one is named, and three nobody asked about');
   assert.deepEqual(unasked.map(one => namingOf(one, false)), ['named', 'uncompared', 'unnamed', 'uncompared', 'uncompared']);
   assert.match(namings(all, { found: 2, kept: 1 })[1].label, /listed here/, 'where there was no room for every match, none of those listed is not none');
+  /* A judgement of the packages of an earlier scan is none of those that are listed: what came since was compared with nothing. */
+  const [now, before] = [true, false].map(ofLatest => ({ known: { judged: { ...judged, ofLatest } } }));
+  assert.deepEqual([judgedOf(now), judgedOf(before), judgedOf({ known: null }), judgedOf({ known: { judged: null } })], [now.known.judged, null, null, null]);
+  assert.deepEqual(namings(all.map(one => ({ ...one, advisory: null })), judgedOf(before)).map(one => one.count), [2, 0, 3]);
   /* What an advisory names comes first of what is shown, after the one that was asked for; otherwise the order stays. */
   const rows = [['a', null], ['b', { affected: 0, possible: 1 }], ['c', { affected: 2, possible: 0 }], ['d', { affected: 0, possible: 0 }], ['e', { affected: 1, possible: 0 }]].map(([assetId, known]) => ({ assetId, known }));
   assert.deepEqual([packagesFirst(rows, null), packagesFirst(rows, 'd'), packagesFirst(rows, 'z')].map(list => list.map(one => one.assetId).join('')), ['cebad', 'dceba', 'cebad']);

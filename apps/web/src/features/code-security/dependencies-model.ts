@@ -71,6 +71,8 @@ export function matching(components: readonly NamedComponent[], text: string): r
  * compared with all of a repository's packages at once) nor by a source its owner allowed, is not one that none names.
  */
 export type Naming = 'named' | 'unnamed' | 'uncompared';
+/* The judgement of the packages that are listed: one of an earlier scan's says nothing of a package that came since. */
+export const judgedOf = ({ known }: Pick<Dependencies, 'known'>): Judgement | null => (known?.judged?.ofLatest ? known.judged : null);
 export function namingOf(one: NamedComponent, isJudged: boolean): Naming {
   if (isNamed(one)) return 'named';
   return isJudged || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';

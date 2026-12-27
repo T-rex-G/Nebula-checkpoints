@@ -25,8 +25,8 @@ import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPa
 import { investigateAdvisory } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, holds, inOrder, isCut, isHistoryCut, isOpen,
-  nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standingText, standings, tallyVerdict, verdictOf
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, countedText, holds, inOrder, isCut, isHistoryCut,
+  isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, tallyVerdict, verdictOf
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part, Standing } from './assurance-model.ts';
 import { feedProblem } from './known-model.ts';
@@ -348,6 +348,7 @@ function RepositoryCard({ repository, assurance, readAt, only = null, came = fal
         <h2 className="ws-card-title" ref={heading} tabIndex={-1}><RepoName name={repository.fullName} /></h2>
         <StatusChip look={counted.look}>{counted.label}</StatusChip>
       </div>
+      {repository.counted ? null : <p className="ws-text ws-muted">It is no longer selected, or its installation no longer lists it. What was checked of it is kept, and is in no figure.</p>}
       {overdue ? <Callout tone="warning"><p className="ws-text">{overdue}</p></Callout> : null}
       {repository.claims.some(one => standingOf(one))
         ? (
@@ -366,7 +367,7 @@ function RepositoryCard({ repository, assurance, readAt, only = null, came = fal
 
 /* A repository that nothing was checked of. */
 const unchecked = (assetId: string, fullName: string): AssuredRepository =>
-  ({ assetId, fullName, access: true, asked: true, reviewedAt: null, recorded: false, uncompared: false, claims: [], parts: [], truncated: false, partsTruncated: false });
+  ({ assetId, fullName, access: true, counted: true, asked: true, reviewedAt: null, recorded: false, uncompared: false, claims: [], parts: [], truncated: false, partsTruncated: false });
 
 /* A repository beyond those one answer lists: nothing is said of it until its own are read, which the owner asks for. From then on it is read again whenever the page is. */
 function UnlistedCard({ assetId, fullName, page, send, link, onDone }: {
@@ -462,10 +463,15 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   const choice = all.some(one => one.assetId === only) ? only : ALL;
   const chosen = ({ assetId }: { readonly assetId: string }): boolean => choice === ALL || assetId === choice;
   const problem = value.feed ? feedProblem(value.feed) : null;
-  const of = listed.filter(chosen);
-  const shown = byUrgency(of).filter(({ assetId }) => !state || matching.includes(assetId) || kept.has(assetId));
+  const told = listed.filter(chosen);
+  /* As on every page only what is selected and still listed is in a figure. What was checked of the others is told after it, where the page is narrowed to no kind. */
+  const of = told.filter(one => one.counted);
+  const kind = of.length ? state : null;
+  const shown = [
+    ...byUrgency(of).filter(({ assetId }) => !kind || matching.includes(assetId) || kept.has(assetId)), ...(kind ? [] : byUrgency(told.filter(one => !one.counted)))
+  ];
   /* Of a repository beyond those the answer lists nothing is counted, and so nothing is said to be none. */
-  const isUntold = !of.length;
+  const isUntold = !told.length;
   return (
     <>
       <Outcome said={said} />
@@ -480,8 +486,8 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
             </select>
           </div>
         </div>
-        <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : standingText(of)}</p>
-        {isUntold ? null : <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} />}
+        <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : countedText(told, kind !== null)}</p>
+        {of.length ? <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.{' '}
           {value.feed?.asOf
             ? <>Advisories are from {value.feed.name}, as of <When at={value.feed.asOf} />.</>
@@ -491,8 +497,8 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       {overview.kind === 'failed' ? <p className="ws-text ws-muted">Which repositories are selected could not be read, so one without a result may be missing here.</p> : null}
       {value.truncated ? <p className="ws-text ws-muted">There are more repositories than are listed here, and what they hold is not counted above.</p> : null}
-      {!shown.length && state && !isUntold ? <p className="ws-text ws-muted">No result of {choice === ALL ? 'these repositories' : 'this repository'} is of that kind now.</p> : null}
-      {shown.map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} readAt={held.at} only={state} send={send} link={link} onDone={done} />)}
+      {!shown.length && kind ? <p className="ws-text ws-muted">No result of {choice === ALL ? 'these repositories' : 'this repository'} is of that kind now.</p> : null}
+      {shown.map(repository => <RepositoryCard key={repository.assetId} repository={repository} assurance={value} readAt={held.at} only={kind} send={send} link={link} onDone={done} />)}
       {state && !isUntold ? null : unlisted.filter(chosen).map(({ assetId, fullName }) => <UnlistedCard key={assetId} assetId={assetId} fullName={fullName} page={value} send={send} link={link} onDone={done} />)}
     </>
   );

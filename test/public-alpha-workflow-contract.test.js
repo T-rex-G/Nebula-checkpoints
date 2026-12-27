@@ -526,7 +526,10 @@ assert(/^permissions:\n  contents: read$/m.test(workflow), 'default permissions 
 assert(/node-version:\s*['"]?26\.15\.1['"]?/m.test(workflow), 'exact Node 26.15.1 setup is required');
 assert(!/group:[^\n]*github\.run_id/.test(workflow), 'live runs must not use a run-unique concurrency group');
 assert(workflow.includes('live-shared-targets'), 'all live dispatches must share one concurrency group');
-/* A dispatched run acts on shared targets and is never cancelled; a pull request's newer head ends the older one's, on its first attempt alone. */
+/*
+ * A dispatched run acts on shared targets, and one that has begun is never ended; of those that wait, GitHub keeps the
+ * newest alone. A pull request's newer head ends the older one's, on its first attempt alone.
+ */
 const cancels = text => (/^concurrency:\n(?:  .*\n)*?  cancel-in-progress: (.*)$/m.exec(text) || [])[1];
 assert.strictEqual(cancels(workflow), "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}");
 assert.strictEqual((workflow.match(/^ *cancel-in-progress:/gm) || []).length, 1, 'no job has a group of its own that could end another');
@@ -817,16 +820,30 @@ for (const [name, source, artifactName, evidencePath] of [
 
 /*
  * A dispatch's candidate is run beside live credentials, and a cache is unpacked wherever its paths say: what an
- * earlier run of the same branch left could be another candidate than the commit that was approved. So none is taken
- * then, and none by a job that holds a credential.
+ * earlier run of the same branch left could be another candidate than the commit that was approved. So no job of a
+ * dispatch takes anything out of one. The one exception is the ledger of spent approvals, which authorize-live unpacks
+ * before it checks out the source it runs, so that this at least is not written over.
  */
-assert(automated.includes("          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n"), 'a dispatch installs its packages from the registry alone');
-for (const step of automated.split(/\n(?= {6}- )/).filter(text => /uses: actions\/cache\/restore@/.test(text))) {
-  assert(/^ {8}if: github\.event_name == 'pull_request'$/m.test(step), `a dispatch takes something out of a cache: ${step.trim().split('\n')[0]}`);
+for (const [name, source] of [['automated', automated], ['browser-matrix', browserMatrix]]) {
+  assert(source.includes("          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n"), `${name}: a dispatch installs its packages from the registry alone`);
+  const restores = source.split(/\n(?= {6}- )/).filter(text => /uses: actions\/cache\/restore@/.test(text));
+  assert(restores.length > 0, `${name} restores the browsers' packages for a pull request`);
+  for (const step of restores) {
+    assert(/^ {8}if: github\.event_name == 'pull_request'$/m.test(step), `${name}: a dispatch takes something out of a cache: ${step.trim().split('\n')[0]}`);
+  }
 }
 for (const name of ['github-live', 'hosted-live', 'hosted-drills']) assert(!/actions\/cache|\bcache:/.test(job(name)), `${name} takes nothing out of a cache`);
 
 const authorization = job('authorize-live');
+assert.strictEqual((authorization.match(/uses: actions\/cache\/restore@|^ +cache:/gm) || []).length, 1, 'authorize-live takes the ledger of spent approvals out of a cache, and nothing else');
+const ledgerAt = authorization.indexOf('- name: Restore spent-approval ledger');
+assert(ledgerAt >= 0 && ledgerAt < authorization.indexOf('- uses: actions/checkout@'), 'the ledger is unpacked before the source is checked out');
+/* The job that ran the candidate says which commit that was. Before anything is authorized the run's own commit, and its parent, are held against it. */
+const mintAt = authorization.indexOf('node scripts/alpha17-authorize.js sign');
+for (const [revision, said] of [['HEAD', 'NV_ALPHA17_EXPECTED_SOURCE_COMMIT'], ['HEAD^', 'NV_ALPHA17_EXPECTED_SOURCE_PARENT']]) {
+  const comparedAt = authorization.indexOf(`test "$(git rev-parse ${revision})" = "\${${said}}"\n`);
+  assert(comparedAt >= 0 && comparedAt < mintAt, `${said} is compared with the run's own before the envelope is made`);
+}
 assert(authorization.includes("github.event_name == 'workflow_dispatch'"));
 assert(authorization.includes('ci/verify-alpha17-authorization.js'));
 assert(!authorization.includes('${{ secrets.'), 'authorization job must verify before secrets are read');
@@ -989,7 +1006,10 @@ assert(
   'hosted dependencies must be installed without credentials after signed-target preflight'
 );
 assert(hosted.includes('path: trusted-runner'), 'hosted validation must execute from an exact trusted checkout');
-/* The automated job ran the candidate and its packages' install scripts, so what it says of the commit is compared with the run's own and never chooses it. */
+/*
+ * The automated job ran the candidate and its packages' install scripts, so what it says of the commit is compared with the
+ * run's own and never chooses it. github-live has no checkout: it runs the archive that job froze, by the digest it gave.
+ */
 for (const name of ['authorize-live', 'hosted-live', 'hosted-drills']) {
   assert(/^ {10}ref: \$\{\{ github\.sha \}\}$/m.test(job(name)), `${name} checks out the commit the run is of, as GitHub names it`);
 }
@@ -1095,10 +1115,20 @@ assert(drills.includes('NV_ALPHA17_TARGET_JOB: hosted') && drills.includes('need
 assert(authorization.includes('{ [ "${RUN_HOSTED}" = "true" ] || [ "${RUN_DRILLS}" = "true" ]; } && requested_jobs="${requested_jobs},hosted"')
     && ['github', 'hosted', 'drills'].every(name => authorization.includes(`RUN_${name.toUpperCase()}: \${{ inputs.run_${name} }}\n`)),
   'a drills dispatch authorizes the hosted target');
-/* What GitHub fills in reaches a shell as a variable, never as text of the script: a value is then only ever a value. */
-for (const [name, source] of [['CI', ciWorkflow], ['alpha.17 qualification', workflow]]) {
-  for (const [, script] of source.matchAll(/^ +run: \|\n((?:(?: {10}.*)?\n)+)/gm)) {
-    assert(!/\$\{\{/.test(script), `${name} writes an expression into a script: ${(/.*\$\{\{.*/.exec(script) || [])[0]}`);
+/*
+ * What GitHub fills in reaches a shell as a variable, never as text of the script: a value is then only ever a value. The
+ * one exception is the number of a browser slice, which the workflow's own list gives. Every script of every workflow is
+ * read, whether it is a block or stands on the line of its key.
+ */
+const SLICE_SCRIPT = `npx playwright test --shard=\${{ matrix.shard }}/${shardCommand[1]}`;
+for (const file of fs.readdirSync(path.dirname(workflowPath))) {
+  const source = fs.readFileSync(path.join(path.dirname(workflowPath), file), 'utf8');
+  const scripts = [...source.matchAll(/^( +)(?:- )?run: (?:[|>][+-]?\n((?:(?:\1 +.*)?\n)+)|(.*)$)/gm)].map(([, , block, line]) => block ?? line);
+  assert(scripts.length > 0, `${file} has a script`);
+  /* However a script may be written down, the word stands before it: as many are read as there are words outside of comments. */
+  assert.strictEqual(scripts.length, (source.replace(/^\s*#.*$/gm, '').match(/\brun:(?=\s)/g) || []).length, `every script of ${file} is read`);
+  for (const script of scripts.filter(text => text !== SLICE_SCRIPT)) {
+    assert(!/\$\{\{/.test(script), `${file} writes an expression into a script: ${(/.*\$\{\{.*/.exec(script) || [])[0]}`);
   }
 }
 assert(/\(inputs\.run_github \|\| inputs\.run_hosted \|\| inputs\.run_drills\)/.test(authorization), 'the authorization job runs for a drills dispatch');

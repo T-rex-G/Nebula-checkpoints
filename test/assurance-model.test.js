@@ -270,8 +270,10 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   /* What was checked of a repository that was given up is in no figure, and that it is there is said. */
   const [kept, left] = [{ claims: [held, stale], counted: true }, { claims: [held], counted: false }];
   assert.equal(countedText([kept]), standingText([kept]));
-  assert.equal(countedText([kept, left]), '1 of 2 earlier results still stands. 1 repository is no longer selected or listed: what was checked of it is kept below, and not counted.');
-  assert.equal(countedText([left, left]), '2 repositories are no longer selected or listed: what was checked of them is kept below, and not counted.');
+  assert.equal(countedText([kept, left]), '1 of 2 earlier results still stands. 1 repository is no longer selected or listed: what was checked of it is kept below, and is not counted.');
+  assert.equal(countedText([left, left]), '2 repositories are no longer selected or listed: what was checked of them is kept below, and is not counted.');
+  assert.equal(countedText([kept, left], true), '1 of 2 earlier results still stands. 1 repository is no longer selected or listed: what was checked of it is not shown while a kind is chosen, and is not counted.');
+  assert.match(countedText([{ claims: [replaced], counted: true }, left]), /^No repository that is selected and listed now has a result yet\. 1 repository is no longer /, 'there are results, though none is counted');
   assert.equal(countedText([]), standingText([]));
   assert.equal(standingText([{ claims: [stated] }]), 'The only earlier result still stands, by a record\'s word alone.');
   assert.equal(standingText([{ claims: [held, stale] }]), '1 of 2 earlier results still stands.');

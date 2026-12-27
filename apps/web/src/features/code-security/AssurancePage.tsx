@@ -481,7 +481,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
             </select>
           </div>
         </div>
-        <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : countedText(told)}</p>
+        <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : countedText(told, kind !== null)}</p>
         {of.length ? <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.{' '}
           {value.feed?.asOf

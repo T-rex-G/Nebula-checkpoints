@@ -231,6 +231,10 @@ pub struct Assurance {
     pub advisories: Vec<Named>,
     /// Whether there are more repositories than are told of here.
     pub truncated: bool,
+    /// Whether one of them is in the figures of the workspace: those come
+    /// first, so where none is, all that is counted is told of.
+    #[serde(skip)]
+    pub counted_truncated: bool,
 }
 
 impl Assurance {

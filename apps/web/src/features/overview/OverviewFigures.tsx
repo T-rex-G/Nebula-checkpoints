@@ -22,7 +22,7 @@ import { assetCoverageWord, assetStatusLook, staleLine } from '../code-security/
 import { ChangeChart } from './ChangeChart.tsx';
 import {
   METRICS, NO_VIEW, WINDOWS, activityLink, advisoryFigures, assuranceFigures, assuranceLink, changeFigures, changeSentence, coverageFigures, dayBars, dependenciesLink, feedSentence, findingsLink,
-  followedFigures, followedSentence, lookFirst, openFigures
+  followedFigures, followedSentence, lookFirst, openFigures, reviewLink, scanLink
 } from './posture-model.ts';
 import type { ChangeFigures, OpenFigures, Posture, PostureRow, View } from './posture-model.ts';
 
@@ -40,10 +40,13 @@ export function Card({ id, title, to, className = '', children }: { readonly id:
   useLayoutEffect(() => {
     if (!focused.current || focused.current.isConnected) return;
     focused.current = null;
-    if (document.activeElement === document.body) heading.current?.focus();
+    /* Whoever left it behind and reads elsewhere is not moved there. */
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
   });
+  /* A window that is left tells of a blur too, and what had the focus has it still. */
   return (
-    <section className={`ws-card ${className}`.trim()} aria-labelledby={id} onFocus={event => { focused.current = event.target; }} onBlur={() => { focused.current = null; }}>
+    <section className={`ws-card ${className}`.trim()} aria-labelledby={id} onFocus={event => { focused.current = event.target; }}
+      onBlur={event => { if (document.activeElement !== event.target) focused.current = null; }}>
       <div className="ws-card-head"><h2 className="ws-card-title" id={id} ref={heading} tabIndex={-1}>{title}</h2>{to}</div>
       {children}
     </section>
@@ -261,13 +264,17 @@ export function AssuranceCard({ posture, view, link }: Omit<Part, 'rows'>): Reac
   const asked = posture.assurance.flatMap(one => (one.reviewedAt ? [one.reviewedAt] : [])).sort()[0];
   const never = posture.assurance.filter(one => !one.reviewedAt).length;
   const isWritten = posture.assurance.every(one => one.asked);
+  /* Something changed under those that are asked about again: until they were, they neither stand nor are in doubt. */
+  const { unasked } = figures;
+  const isAsking = unasked === figures.all;
+  const doubts = listed([[figures.failed, 'failed'], [figures.again, 'to check again']]);
   return (
     <Card id="wsReliedTitle" title="Earlier results" to={link(assuranceLink(view), 'Assurance')}>
       {figures.all ? (
         <>
           <dl className="ws-stats">
-            <Stat label="Still stand" detail={`of ${figures.all}${figures.stated ? `; ${figures.stated} by a record alone` : ''}`}>{least}{figures.holds}</Stat>
-            <Stat label="In doubt" detail={listed([[figures.failed, 'failed'], [figures.again, 'to check again']]) || 'None failed or changed'}>{least}{figures.failed + figures.again}</Stat>
+            <Stat label="Still stand" detail={`of ${figures.all}${figures.stated ? `; ${figures.stated} by a record alone` : ''}${unasked ? `; ${unasked} being asked about` : ''}`}>{isAsking ? 'Not known yet' : <>{least}{figures.holds}</>}</Stat>
+            <Stat label="In doubt" detail={doubts || (unasked ? `${unasked} being asked about` : 'None failed or changed')}>{isAsking ? 'Not known yet' : <>{least}{figures.failed + figures.again}</>}</Stat>
             <Stat label="Not known" detail="Not seen, or not asked yet">{least}{figures.open}</Stat>
           </dl>
           <p className="ws-text ws-muted">
@@ -281,14 +288,14 @@ export function AssuranceCard({ posture, view, link }: Omit<Part, 'rows'>): Reac
   );
 }
 
-export function FollowedCard({ posture, rows, link }: Omit<Part, 'view'>): ReactElement {
+export function FollowedCard({ posture, view, rows, link }: Part): ReactElement {
   const figures = followedFigures(posture, rows);
   const { scans } = posture;
   const [half, most] = [scans.p50Seconds, scans.p95Seconds];
   const waits = listed([[scans.running, 'running'], [scans.queued, 'waiting']]);
   const others = listed([[figures.paused, 'paused'], [figures.lost, 'ended on their own']]);
   return (
-    <Card id="wsFollowedTitle" title="Automatic scans" to={link('/workspace/security/code', 'Code review')}>
+    <Card id="wsFollowedTitle" title="Automatic scans" to={link(reviewLink(view), 'Code review')}>
       <dl className="ws-stats">
         {posture.looks || !figures.active ? <Stat label="Followed" detail={`of ${figures.of} selected${others ? `; ${others}` : ''}`}>{figures.active}</Stat>
           : <Stat label="Followed" detail={`On for ${figures.active} of ${figures.of} selected${others ? `; ${others}` : ''}`}>None at present</Stat>}
@@ -311,9 +318,9 @@ const reliedText = ({ relied }: PostureRow, isCut: boolean): string => {
   const bad = relied.failed + relied.again;
   const all = bad + relied.holds + relied.unasked + relied.unknown;
   if (!all) return relied.asked ? 'Nothing checked' : 'Being written down';
-  if (bad) return `${bad} of ${all} cannot be relied on`;
   const asking = relied.unasked ? `${relied.unasked} ${UNASKED.label.toLowerCase()}` : '';
-  return relied.unasked === all ? asking : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}${asking ? `, ${asking}` : ''}`;
+  if (relied.unasked === all) return asking;
+  return `${bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}`}${asking ? `, ${asking}` : ''}`;
 };
 const advisoryText = ({ known }: PostureRow): string => {
   if (!known) return 'Not compared';
@@ -324,10 +331,12 @@ const advisoryText = ({ known }: PostureRow): string => {
 const ofRow = (row: PostureRow): View => ({ ...NO_VIEW, assetId: row.assetId });
 /*
  * Where the latest scan stands, and of what the counts beside it are where that is not the whole of it: an earlier
- * result, or one that read a part. What such a result did not reach is in no figure, and that repository's findings say what was found there before.
+ * result, or one that is not whole. That one leads to its scan, which says what was left out and why: files that it did
+ * not reach, or, where it read every eligible one, another limit.
  */
 function LatestScan({ row, link }: { readonly row: PostureRow; readonly link: PageLinkOf }): ReactElement {
   const { latest, result } = row;
+  const toScan = (text: string): ReactElement | null => (result ? link(scanLink(row.assetId, result.scanId), text, `${text} in ${row.fullName}: see that scan`) : null);
   return (
     <span className="ws-cell-stack">
       <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
@@ -336,8 +345,9 @@ function LatestScan({ row, link }: { readonly row: PostureRow; readonly link: Pa
       {result?.finishedAt && result.scanId !== latest?.scanId ? <span className="ws-row-meta">Result of <When at={result.finishedAt} /></span> : null}
       {result && !row.complete ? (
         <span className="ws-row-meta">
-          {result.coverage.read.toLocaleString('en')} of {result.coverage.eligible.toLocaleString('en')} eligible files read.{' '}
-          {link(findingsLink(ofRow(row), {}), 'What it did not reach', `What the counted result did not reach in ${row.fullName}: see its findings`)} is not counted.
+          {result.coverage.read < result.coverage.eligible
+            ? <>{result.coverage.read.toLocaleString('en')} of {result.coverage.eligible.toLocaleString('en')} eligible files read. {toScan('What it did not reach')} is not counted.</>
+            : <>Every eligible file was read. {toScan('What else limits this result')}.</>}
         </span>
       ) : null}
     </span>

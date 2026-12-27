@@ -217,7 +217,7 @@ function Figures({ posture, view, link, goOn }: { readonly posture: Posture; rea
       <div className="ws-overview-known">
         <AdvisoryCard {...part} />
         <AssuranceCard posture={posture} view={view} link={link} />
-        <FollowedCard posture={posture} rows={rows} link={link} />
+        <FollowedCard {...part} />
       </div>
       <RepositoryCard posture={posture} rows={rows} link={link} />
     </LeavesFocus>
@@ -293,7 +293,7 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
       ) : null}
       {failed ? <LeavesFocus to={goOn}><Failed said={failed} retry={readAll} busy={listed.busy || recent.busy || named.busy} /></LeavesFocus> : null}
       {refused ? <LeavesFocus to={goOn}><Failed said={refused} retry={readAll} busy={held.busy} /></LeavesFocus> : null}
-      {isSettled && isNew ? <Steps steps={steps} link={link} /> : null}
+      {isSettled && isNew ? <LeavesFocus to={goOn}><Steps steps={steps} link={link} /></LeavesFocus> : null}
       {posture ? <Figures posture={posture} view={view} link={link} goOn={goOn} /> : null}
       {/* Where only sites are served, their figures are the posture: no card about findings nobody here can have. */}
       {!can.findings && !can.sites ? (

@@ -118,6 +118,10 @@ const sum = of => tallies.reduce((all, one) => all + one[of], 0);
 assert.deepEqual([relied.all, relied.holds, relied.stated, relied.failed, relied.again, relied.open],
   [sum('all'), sum('holds'), sum('stated'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
 assert.ok(relied.stated > 0 && relied.stated === relied.holds, 'what a record states is counted apart from what was checked here');
+{
+  const asking = model.assuranceFigures({ ...posture, assurance: posture.assurance.slice(0, 1).map(one => ({ ...one, holds: 0, stated: 0, failed: 0, again: 0, unasked: 3, unknown: 1 })) });
+  assert.deepEqual([asking.all, asking.open, asking.unasked], [4, 4, 3], 'and what is being asked about, from what is not known for another reason');
+}
 
 /* ---- What became of it --------------------------------------------------------------------------- */
 const changed = model.changeFigures(posture);
@@ -148,7 +152,7 @@ assert.deepEqual(mixed.slice(10, 13).map(one => [one.state, one.mark]), [['part'
 assert.deepEqual(model.dayBars({ ...posture, days: 7, from: '2027-12-27' }).map(one => one.day).slice(-3), ['2027-12-31', '2028-01-01', '2028-01-02']);
 assert.equal(model.dayBars({ ...posture, days: 90, from: '2028-01-01' }).at(-1).day, '2028-03-30', 'over the end of a February of 29 days');
 assert.match(model.changeSentence(changed), /^12 of 15 results were compared with the one before; 1 was a first result, .*; 2 could not be compared, .*\. No longer found is not the same as repaired\.$/);
-for (const why of [/read a part/, /ran other rules/, /asked other sources/, /got no whole answer from one/, /from before changes were kept/]) assert.match(model.changeSentence(changed), why, 'every reason for which the plane compares nothing');
+for (const why of [/read a part/, /ran other rules/, /asked other sources/, /got no whole answer from one/, /named credentials by another key/, /is from before changes were kept/]) assert.match(model.changeSentence(changed), why, 'every reason for which the plane compares nothing');
 assert.match(model.changeSentence({ ...changed, results: 0, leftOut: 2 }), /^No scan finished with a result in these days, so nothing is known .* 2 repositories with results in these days are no longer selected/);
 assert.match(model.changeSentence({ ...changed, results: 1, compared: 1, first: 0, notCompared: 0 }), /^1 of 1 result was compared with the one before\. No longer/);
 

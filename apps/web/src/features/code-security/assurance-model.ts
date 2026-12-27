@@ -410,13 +410,17 @@ export function standingText(repositories: readonly Pick<AssuredRepository, 'cla
   if (all === 1) return `The only earlier result ${held ? 'still stands' : 'does not stand now'}${whose}.`;
   return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}${unasked ? `; ${unasked} ${unasked === 1 ? 'is' : 'are'} being asked about` : ''}.`;
 }
-/* The same over a page that also tells of repositories that are in no figure: how many those are, and that what is said is not of them. */
-export function countedText(repositories: readonly Pick<AssuredRepository, 'claims' | 'counted'>[]): string {
+/*
+ * The same over a page that also tells of repositories that are in no figure: how many those are, and that what is said is
+ * not of them. Theirs are results too, so that there are none is said of the others alone. Narrowed to a kind, the page shows none of theirs.
+ */
+export function countedText(repositories: readonly Pick<AssuredRepository, 'claims' | 'counted'>[], isNarrowed = false): string {
   const counted = repositories.filter(one => one.counted);
   const left = repositories.length - counted.length;
   if (!left) return standingText(counted);
-  const kept = `${left === 1 ? '1 repository is' : `${left} repositories are`} no longer selected or listed: what was checked of ${left === 1 ? 'it' : 'them'} is kept below, and not counted.`;
-  return counted.length ? `${standingText(counted)} ${kept}` : kept;
+  const kept = `${left === 1 ? '1 repository is' : `${left} repositories are`} no longer selected or listed: what was checked of ${left === 1 ? 'it' : 'them'} is ${isNarrowed ? 'not shown while a kind is chosen' : 'kept below'}, and is not counted.`;
+  if (!counted.length) return kept;
+  return `${tally(claimsOf(counted)).all ? standingText(counted) : 'No repository that is selected and listed now has a result yet.'} ${kept}`;
 }
 
 /* The repositories in the order they are read in: the one that asks for something first, then by name. */

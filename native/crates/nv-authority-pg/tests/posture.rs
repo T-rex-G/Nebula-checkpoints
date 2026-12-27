@@ -1230,11 +1230,40 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
     world.scan(&alice, other, 4, true, &[]).await?;
     world.store.judge(other, CORRELATION).await.map_err(fail)?;
     assert_eq!(counted(world.of(&alice, 7).await?), (vec![], 0, 1));
-    // One that only lost its place among those that are kept may name what it did: that is not an end.
+    // One that only lost its place among those that are kept may name what it did: that is not an end, while more is found
+    // there than is kept. Where all that is found is kept, it is not found any more. Withdrawn, it has ended wherever it was.
     world
         .set("UPDATE nv_asset_advisories SET ended_reason = 'not_kept'".to_owned())
         .await?;
-    assert_eq!(counted(world.of(&alice, 7).await?), (vec![], 0, 0));
+    for (found, withdrawn, ended) in [(1, "NULL", 0), (0, "NULL", 1), (1, "now()", 1)] {
+        world
+            .set(format!(
+                "UPDATE nv_asset_advisory_judgements SET found = {found}, kept = 0"
+            ))
+            .await?;
+        world
+            .set(format!("UPDATE nv_advisories SET withdrawn = {withdrawn}"))
+            .await?;
+        let now = counted(world.of(&alice, 7).await?);
+        assert_eq!(now, (vec![], 0, ended), "{found} found, {withdrawn}");
+    }
+    // Kept again and then gone for good: what it lost its place to before says nothing of that any more.
+    world
+        .set("UPDATE nv_asset_advisory_judgements SET found = 1, kept = 0".to_owned())
+        .await?;
+    world
+        .set("UPDATE nv_advisories SET withdrawn = NULL".to_owned())
+        .await?;
+    world
+        .set(
+            "INSERT INTO nv_asset_advisories(judgement_id, workspace_id, asset_id, advisory_id, revision, ecosystem, name, version, source, direct, dev, path,
+                                             state, uncertain, fixed, brought, scan_id, since, ended_at, ended_reason)
+             SELECT gen_random_uuid(), workspace_id, asset_id, advisory_id, revision, ecosystem, name, version, source, direct, dev, path,
+                    state, uncertain, fixed, brought, scan_id, clock_timestamp(), clock_timestamp(), 'corrected' FROM nv_asset_advisories"
+                .to_owned(),
+        )
+        .await?;
+    assert_eq!(counted(world.of(&alice, 7).await?), (vec![], 0, 1));
     world.end().await
 }
 
@@ -1262,7 +1291,10 @@ async fn each_kind_of_earlier_result_is_counted_as_what_it_is() -> Outcome {
     let before = record(
         world.ago(5).await?,
         &[part("zlib", "1")],
-        &[check("changed.since", "pass", "zlib")],
+        &[
+            check("changed.since", "pass", "zlib"),
+            check("failed.before", "fail", "zlib"),
+        ],
     );
     let now = record(
         world.ago(3).await?,
@@ -1294,7 +1326,8 @@ async fn each_kind_of_earlier_result_is_counted_as_what_it_is() -> Outcome {
             one.unknown,
             one.unasked
         ),
-        (1, 1, 1, 1, 1, 0)
+        (1, 1, 1, 2, 1, 0),
+        "what failed before something it rests on changed is to be checked again, as what passed is"
     );
     world.end().await
 }
@@ -1339,9 +1372,14 @@ async fn what_there_is_more_of_is_said_to_be_a_part() -> Outcome {
             removed.asset_id
         ))
         .await?;
-    let without = world.of(&alice, 7).await?.assurance;
-    assert_eq!(without.len(), 50);
-    assert!(without.iter().all(|one| one.asset_id != removed.asset_id));
+    let without = world.of(&alice, 7).await?;
+    assert_eq!(
+        (without.assurance.len(), without.assurance_truncated),
+        (50, false),
+        "what is not told of is in no figure, so the figures are whole"
+    );
+    let mut left = without.assurance.iter();
+    assert!(left.all(|one| one.asset_id != removed.asset_id));
 
     // Each of these found another one than the one before, and holds no more than that.
     let many = MAX_MOVED + 5;
@@ -1445,7 +1483,7 @@ async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
         ..made(890, 0)
     };
     world.publish_all(&alice, young, &[of_young]).await?;
-    let (posture, standing) = read(plane).await?;
+    let (posture, standing) = read(plane.clone()).await?;
     assert_eq!((looked(&history), told(&posture)), (0, times([])));
     assert!(posture.changes.moved_truncated);
     // Five days before the seventh is near: of each that is younger, every result before that is asked.
@@ -1463,5 +1501,26 @@ async fn a_long_history_is_answered_in_the_time_there_is() -> Outcome {
     );
     assert_eq!(standing.tracked.len(), 452);
     assert!(standing.tracked.iter().all(|one| one.occurrences == 1));
+
+    // One that the last result before its day had is past due by that alone, with no search, whatever those before it took.
+    let late = history.iter().rev().find(|made| made.at < now - 7 * DAY);
+    let stood = late.and_then(|made| made.found.last_key_value());
+    let (stood, of_what) = stood.ok_or("a result from before the day")?;
+    let mut next = Made {
+        found: (0..450)
+            .map(|i| (format!("a{i}"), ("critical", "confirmed")))
+            .collect(),
+        ..made(900, 0)
+    };
+    next.found.insert(stood.clone(), *of_what);
+    world
+        .publish(&alice, asset, 900, history.last(), &next)
+        .await?;
+    let (posture, _) = read(plane).await?;
+    let known = due(&posture, asset).get("critical").copied();
+    assert!(
+        known.is_some_and(|[overdue, _, undated]| overdue == 1 && undated > 0),
+        "{known:?}"
+    );
     world.end().await
 }

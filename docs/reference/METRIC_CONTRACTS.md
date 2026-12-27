@@ -27,8 +27,9 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
   finding is new or came back is looked for in every earlier result of its repository, and so is how long one has been
   known that the result of before its day does not have: each for at most 250,000 pairs of a finding and a result. Where
   a bound was met the answer says so, and the page says "at least", or "not told here" of a repository that is left out.
-- **Where a figure leads.** A figure of what stands now leads to the list that it counts, narrowed to the same, and that
-  list is as long as the figure says. A figure of what changed has no list of its own: Activity tells of the scans.
+- **Where a figure leads.** A figure of what is open leads to the list that it counts, narrowed to the same, and that list
+  is as long as the figure says. The others lead to the page that tells of them, for the same repository: Dependencies,
+  Assurance or Code review. A figure of what changed has no list of its own: Activity tells of the scans.
 
 ## Open findings
 
@@ -84,7 +85,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 ## New, back and no longer found
 
 **On the page:** Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.
-**Out of:** Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources, each of which answered in full.
+**Out of:** Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.
 **When:** In the days chosen, by the day in UTC on which the result was finished.
 **Does not say:** Why a finding went. A renamed file or a changed line gives a finding another name.
 
@@ -92,7 +93,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | --- | --- |
 | Counts | "New": a result has it and no earlier one had. "Back": a result has it, the one before had not, and an earlier one had. "No longer found": the one before had it. A finding that comes and goes is counted each time. |
 | Source | `coverage.change` of each result, which is written when it is published, and the findings of the two results. |
-| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources asked and none of them left without a whole answer, and the earlier one already kept what it changed. First results and those that cannot be compared are counted beside it. |
+| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key, with the same sources asked and none of them left without a whole answer, and both already kept what they changed. First results and those that cannot be compared are counted beside it. |
 | Time | The days chosen, by the day on which a result was finished. |
 | Freshness | Today is one of the days and is not over. |
 | Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor no longer found. The repository's row says so, and its findings list it as not seen. |
@@ -144,7 +145,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Counts | Advisories of this deployment's own feed that name a version which a repository states, each once, however many versions and repositories it names; how many repositories those are is said beside it. "May be affected" is kept apart: a range alone names the version, or it cannot be read. |
 | Source | `nv_asset_advisories` that have not ended, and `nv_advisories` for the severity its database gives. |
 | Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`). |
-| Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended: it may name what it did. |
+| Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended for as long as more is found there than is kept: it may name what it did. Withdrawn, it has ended. |
 | Freshness | The feed's own date, whether it is over a week old, whether anything still reads it, and where a later file was not taken, why. |
 | Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan. Where none was ever compared with one there is no figure. |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |

@@ -214,7 +214,7 @@ export function changeSentence(figures: ChangeFigures): string {
   if (!figures.results) return `No scan finished with a result in these days, so nothing is known to have changed or not.${without}`;
   const left = [
     figures.first ? `${figures.first} ${figures.first === 1 ? 'was a first result, with' : 'were first results, with'} nothing to compare to` : '',
-    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, or the earlier one is from before changes were kept` : ''
+    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, named credentials by another key, or is from before changes were kept` : ''
   ].filter(Boolean);
   const compared = `${figures.compared} of ${figures.results} ${figures.results === 1 ? 'result was' : 'results were'} compared with the one before`;
   return `${compared}${left.length ? `; ${left.join('; ')}` : ''}. No longer found is not the same as repaired.${without}`;
@@ -305,14 +305,16 @@ export function isAwaiting({ advisories: { feed }, assurance }: Posture, rows: r
 }
 
 export interface AssuranceFigures {
-  readonly all: number; readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number; readonly open: number;
+  readonly all: number; readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number;
+  /* Those not known to stand or not, and of these the ones that are being asked about. */
+  readonly open: number; readonly unasked: number;
   /* How many repositories are told of, and whether there are more: each figure is then at least what it says. */
   readonly repositories: number; readonly atLeast: boolean;
 }
 export function assuranceFigures({ assurance, assuranceTruncated }: Posture): AssuranceFigures {
   const sum = (of: keyof Pick<Relied, 'holds' | 'stated' | 'failed' | 'again' | 'unasked' | 'unknown'>): number => total(assurance.map(one => one[of]));
   const [holds, failed, again, open] = [sum('holds'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')];
-  return { all: holds + failed + again + open, holds, stated: sum('stated'), failed, again, open, repositories: assurance.length, atLeast: assuranceTruncated };
+  return { all: holds + failed + again + open, holds, stated: sum('stated'), failed, again, unasked: sum('unasked'), open, repositories: assurance.length, atLeast: assuranceTruncated };
 }
 
 /* ---- What to look at first ---------------------------------------------------------------- */
@@ -326,7 +328,8 @@ const inRepository = (page: string, view: View): string => `${page}${view.assetI
 export const dependenciesLink = (view: View): string => inRepository(`${CODE}/dependencies`, view);
 export const assuranceLink = (view: View): string => inRepository(`${CODE}/assurance`, view);
 /* Code review shows one repository at a time, and names it by another word. */
-const reviewLink = ({ assetId }: View): string => `${CODE}${assetId ? `?asset=${assetId}` : ''}`;
+export const reviewLink = ({ assetId }: View): string => `${CODE}${assetId ? `?asset=${assetId}` : ''}`;
+export const scanLink = (assetId: string, scanId: string): string => `${CODE}?asset=${assetId}&scan=${scanId}`;
 export const activityLink = ({ assetId }: View, stage: string | null = null): string => `/workspace/activity${viewAddress({ facets: { ...NO_FACETS, assetId, stage }, scanId: null, everything: false })}`;
 
 export interface LookItem {
@@ -397,7 +400,7 @@ export const METRICS: readonly Metric[] = Object.freeze([
   { name: 'Open findings', counts: 'Findings of each repository\'s latest result with no decision that still holds them aside.', outOf: 'All findings of those results.', when: 'As of the moment above, whatever days are chosen.', not: 'How likely a finding is to be used. Severity says how grave it would be, confirmed says how sure the engine is.' },
   { name: 'Past due', counts: 'Open findings first seen longer ago than their repository gives to act on their severity.', outOf: 'Open findings whose repository names its days.', when: 'As of the moment above.', not: 'Anything of a finding whose days are not known. Those are counted apart.' },
   { name: 'Read in full', counts: 'Selected repositories whose latest scan read every eligible file.', outOf: 'Repositories that are selected and still listed.', when: 'At the latest scan of each. One that is over 30 days old, or older than its branch, is counted as not current.', not: 'Files that no rule reads, and what a repository does not hold.' },
-  { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that can be compared with the one before: both read everything, under the same rules, with the same sources, each of which answered in full.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
+  { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
   { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
   { name: 'Scan time', counts: 'How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.', outOf: 'Scans that finished with a result in the days chosen, with how many there were.', when: 'In the days chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
   { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names.', outOf: 'Packages listed by each repository\'s latest scan.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },

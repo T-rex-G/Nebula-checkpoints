@@ -642,15 +642,24 @@ async fn advisories(
     );
     let open = ask.rows(c, statement).await?;
     // One that begins again, since its feed restated it or another version or repository is named, named one before.
-    // One that is not kept any more, since graver ones took its place, may still name what it did, and is not told as ended.
+    // One that lost its place among those kept to graver ones may still name what it did, and is not told as ended: for as
+    // long as that is the last word on what it named there, more is found there than is kept, and it was not withdrawn.
     let statement = format!(
         "WITH {COUNTED}, each AS (
-            SELECT o.advisory_id, min(o.since) AS since, bool_or(o.ended_at IS NULL OR o.ended_reason = 'not_kept') AS names,
+            SELECT o.advisory_id, min(o.since) AS since, bool_or(o.ended_at IS NULL) AS names,
                    (array_agg(o.ended_reason ORDER BY o.ended_at DESC NULLS LAST))[1] AS reason, max(o.ended_at) AS ended_at
-              FROM counted JOIN nv_asset_advisories o USING (asset_id) WHERE o.workspace_id = $1::uuid GROUP BY 1)
+              FROM counted JOIN nv_asset_advisories o USING (asset_id) WHERE o.workspace_id = $1::uuid GROUP BY 1),
+          latest AS (
+            SELECT DISTINCT ON (o.asset_id, o.advisory_id, o.ecosystem, o.name, o.version) o.advisory_id, o.ended_reason
+              FROM counted JOIN nv_asset_advisory_judgements j USING (asset_id) JOIN nv_asset_advisories o USING (asset_id)
+             WHERE j.workspace_id = $1::uuid AND o.workspace_id = $1::uuid AND j.found > j.kept
+             ORDER BY o.asset_id, o.advisory_id, o.ecosystem, o.name, o.version, o.since DESC)
          SELECT 'begun' AS what, count(*) AS count FROM each WHERE since >= {FROM}
           UNION ALL
-         SELECT reason, count(*) FROM each WHERE NOT names AND ended_at >= {FROM} GROUP BY 1 ORDER BY 1"
+         SELECT CASE WHEN a.withdrawn IS NULL THEN each.reason ELSE 'withdrawn' END, count(*) FROM each JOIN nv_advisories a USING (advisory_id)
+          WHERE NOT each.names AND each.ended_at >= {FROM}
+            AND (a.withdrawn IS NOT NULL OR a.advisory_id NOT IN (SELECT l.advisory_id FROM latest l WHERE l.ended_reason = 'not_kept'))
+          GROUP BY 1 ORDER BY 1"
     );
     let moved = ask.rows(c, statement).await?;
     let moved = moved.iter().map(said).collect::<Result<Vec<_>, _>>()?;
@@ -717,7 +726,7 @@ impl AssetStore {
                         from,
                         asset_id: a.clone(),
                         assurance: counted.map(relied).collect(),
-                        assurance_truncated: claims.truncated,
+                        assurance_truncated: claims.counted_truncated,
                         assets_truncated,
                         open: open(c, &ask).await?,
                         changes: changes(c, &ask).await?,

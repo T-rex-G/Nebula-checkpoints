@@ -414,13 +414,14 @@ pub(crate) async fn newest_of(
     told(c, who, asset, false).await
 }
 
-async fn told(
+/// The repositories of which something was checked or said, those in the
+/// figures first, and one more than are told of.
+async fn checked(
     c: &mut sqlx::PgConnection,
-    [workspace, principal]: [&str; 2],
+    workspace: &str,
     asset: Option<&str>,
-    whole: bool,
-) -> Result<Result<Assurance, Refused>, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at, {ACCESS} AS access,
                 COALESCE(v.withheld, false) AS withheld, {COUNTED} AS counted,
                 EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) AS recorded
@@ -434,11 +435,24 @@ async fn told(
     .bind(workspace)
     .bind(asset)
     .bind(MOST_ASSETS.saturating_add(1))
-    .fetch_all(&mut *c)
-    .await?;
+    .fetch_all(c)
+    .await
+}
+
+async fn told(
+    c: &mut sqlx::PgConnection,
+    [workspace, principal]: [&str; 2],
+    asset: Option<&str>,
+    whole: bool,
+) -> Result<Result<Assurance, Refused>, sqlx::Error> {
+    let rows = checked(c, workspace, asset).await?;
     if asset.is_some() && rows.is_empty() {
         return Ok(Err(Refused::Unknown));
     }
+    let counted = rows
+        .iter()
+        .map(|row| row.try_get("counted"))
+        .collect::<Result<Vec<bool>, _>>()?;
     let (rows, more) = first(rows, MOST_ASSETS);
     let mut assets: Vec<String> = rows
         .iter()
@@ -452,6 +466,7 @@ async fn told(
         newest(c, who, &assets).await?
     };
     let truncated = more || of < assets.len();
+    let counted_truncated = counted.get(of).copied().unwrap_or(false);
     assets.truncate(of);
     let mut seen = Vec::new();
     if let Some(asset) = asset.filter(|_| whole) {
@@ -517,5 +532,6 @@ async fn told(
         assets,
         advisories,
         truncated,
+        counted_truncated,
     }))
 }

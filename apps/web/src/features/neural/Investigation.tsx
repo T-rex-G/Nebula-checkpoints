@@ -161,7 +161,10 @@ function Moments({ story, at, against, comparison, onChange }: {
 /* ---- What is left out ---- */
 
 /* What a reader has to know before believing the rest; the others are folded. */
-const LAID_OPEN: ReadonlySet<string> = new Set(['access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'advisory:of_another_feed', 'advisory:others_go_by_it', 'repositories:not_compared']);
+const LAID_OPEN: ReadonlySet<string> = new Set([
+  'access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'advisory:of_another_feed', 'advisory:of_unnamed_source', 'advisory:not_covered', 'advisory:others_go_by_it',
+  'repositories:not_compared'
+]);
 function Gaps({ story }: { readonly story: Story }): ReactElement | null {
   const say = (one: Gap): string => `${one.assetId && story.names.size > 1 ? `${story.names.get(one.assetId) ?? 'A repository'}: ` : ''}${gapText(one)}`;
   const isOpen = ({ part, reason }: Gap): boolean => LAID_OPEN.has(`${part}:${reason}`);

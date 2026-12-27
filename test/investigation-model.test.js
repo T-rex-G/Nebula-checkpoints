@@ -215,14 +215,15 @@ for (const [what, told, said] of [
   ['one of two may not be', otherwise(NAMED, document => { inOthers(['node@26.14.0'])(document); recordIn(document, payments.id).facts.access = false; }),
     /^It names node@26\.14\.0 in octo-owner\/other-0\. As last known, it names node@26\.15\.0 in octo-owner\/payments-api, which may not be read now\. /]
 ]) assert.match(comesTo(told), said, what);
-/* Results that had it among their reasons before are no longer in doubt only where they stand. */
-const former = states => otherwise(CORRECTED, document => {
+/* Results that had it among their reasons before are no longer in doubt only where they stand. `newerIs` is what took the place of one, where that is no check that failed. */
+const former = (states, newerIs = {}) => otherwise(CORRECTED, document => {
   const those = kindOf(document, 'claim').filter(one => one.facts.touched === 'before');
   assert.equal(those.length, states.length, 'the fixture holds as many such results');
   those.forEach((one, nth) => {
     one.state = states[nth];
     if (one.state !== 'replaced') return;
-    const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid' } };
+    const { state = untouched.state, ...facts } = newerIs;
+    const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, state, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid', ...facts } };
     document.nodes.push(newer);
     document.edges.push({ ...clone(document.edges.find(edge => edge.relation === 'claimed')), id: `replaced_by:${one.id}>${newer.id}`, source: one.id, target: newer.id, relation: 'replaced_by' });
   });
@@ -238,6 +239,34 @@ for (const [states, said] of [
   assert.ok(told.includes(said), `${states.join(' and ')}: ${told}`);
   if (!states.includes('current')) assert.doesNotMatch(told, /and (is|are) no longer\./, `${states.join(' and ')}: none is said to be no longer in doubt`);
 }
+
+/*
+ * The check of a scan's packages by the feed is no pass by itself: that none was named is what a feed says that may have
+ * left some out. So it is told by how it stands now, as Assurance tells it, and never as passed.
+ */
+const BY_FEED = { key: 'scan.dependencies', outcome: 'pass' };
+for (const [state, one, two] of [
+  ['current', 'it holds', '2 hold'], ['unknown', 'it is not known to hold', '2 are not known to hold'], ['stale', 'it is to be checked again', '2 are to be checked again'],
+  ['requalifying', 'it is being checked again', '2 are being checked again'], ['unasked', 'it is being asked about', '2 are being asked about'], ['replaced', 'it was replaced as well', '2 were replaced as well']
+]) {
+  assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and a newer check has taken its place: ${one}.`), state);
+  assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and newer checks have taken their place: ${two}.`), state);
+}
+assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
+const byFeed = (document, change = () => {}) => {
+  const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));
+  const shown = graph.shownAt(told, null).nodes.find(one => one.what === 'claim' && told.records.find(({ id }) => id === one.id).facts.key === BY_FEED.key);
+  assert.doesNotMatch([shown.detail, ...shown.facts.flat()].join(' '), /\bpassed\b/i, 'it is said nowhere that it passed');
+  return [shown.detail, shown.facts.find(([label]) => label === 'It came to')[1]];
+};
+assert.deepEqual(byFeed(NAMED), ['Its packages are compared again whenever the feed of advisories changes', 'None was named then, which is no pass by itself: the feed may have left some out']);
+assert.match(byFeed(CORRECTED, one => { one.state = 'replaced'; })[0], /^None was named when it was last compared$/, 'only the newest inventory is compared again');
+assert.match(byFeed(CORRECTED, (_, document) => noAccess(document))[0], /^None was named when it was last compared$/, 'and only while the repository may be read');
+assert.match(graph.shownAt(story(NAMED), null).nodes.find(one => one.what === 'claim' && one.label === untouched.label).detail, /^Failed when checked by /, 'what another check came to is said');
+
+/* Whose word an advisory is: none of the three that no date is given for is said to be the word of the feed as it is now, or to stand. */
+for (const reason of ['of_another_feed', 'of_unnamed_source', 'not_covered']) assert.match(model.gapText({ part: 'advisory', reason }), /not known here\.$/, reason);
+assert.doesNotMatch(Object.values(model.GAPS).join(' '), /as the feed has them now|word stands/);
 
 /* What the service is still to settle: a page that shows it asks again by itself. */
 assert.ok(NAMED.unknown.some(one => one.reason === 'once_not_looked_for'));

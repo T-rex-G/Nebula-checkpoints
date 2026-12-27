@@ -218,12 +218,13 @@ export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boo
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
 /* The check of a scan's packages by the feed of advisories: it is made of the inventory once, and compared again with each feed. */
 const BY_FEED = 'scan.dependencies';
+/* That none was named then is said by no feed that covered them all, so nowhere is it told as a pass. */
+export const isNoneNamed = ({ key, outcome }: { readonly key?: unknown; readonly outcome?: unknown }): boolean => key === BY_FEED && outcome === 'pass';
 /* Only the newest inventory of a repository is compared again, and only while the repository may be read. */
 const isCompared = ({ state, because }: Claim): boolean => state !== 'replaced' && !because.some(one => one.why === 'access_ended');
 /* What it came to, when, at which commit and by what, and whose word that is: never what may be said of it now. */
 export function cameText(claim: Claim, when: (at: string) => string): string {
-  /* That none was named then is said by no feed that covered them all, so it is not told as a pass. */
-  if (claim.key === BY_FEED && claim.outcome === 'pass') {
+  if (isNoneNamed(claim)) {
     const those = `Its packages are those of the scan of ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}`;
     return isCompared(claim) ? `${those}, and are compared again whenever the feed of advisories changes.` : `${those}.`;
   }
@@ -293,6 +294,9 @@ const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advis
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
 const FEED_WIDER_STEP = 'Whoever runs this deployment has the feed cover these packages too. Nothing has to be scanned or checked again for that.';
+/* The runtime goes by the name of a package of npm, and the import from the public source never covers that (ADR-125, addendum). */
+const RUNTIME_STEP = 'Whoever runs this deployment has the feed hold the advisories that Node.js publishes itself. An import from OSV.dev has only some of them, so it never covers the runtime.';
+const isOfRuntime = ({ why, kind, name }: Reason): boolean => why === 'not_covered' && kind === 'npm' && name === 'node';
 const RULES_STEP = 'Whoever runs this deployment finds out why the service does not say by which rules it checks.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });
 const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`, text: 'Open its dependencies' });
@@ -305,7 +309,7 @@ export function nextStep(claim: Claim, assetId: string): NextStep | null {
   if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
   if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
   if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
-  if (first.why === 'not_covered') return { text: FEED_WIDER_STEP, link: claim.scanId ? packages(assetId) : null };
+  if (first.why === 'not_covered') return { text: claim.because.some(isOfRuntime) ? RUNTIME_STEP : FEED_WIDER_STEP, link: claim.scanId ? packages(assetId) : null };
   return claim.scanId ? scanStep(first, claim.because, assetId) : recordStep(first);
 }
 

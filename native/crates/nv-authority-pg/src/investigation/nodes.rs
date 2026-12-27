@@ -11,7 +11,8 @@ pub(super) fn said(value: Option<&String>) -> Option<Value> {
     value.map(|value| text(value))
 }
 
-/// The advisory, as the feed has it now, or by its id alone.
+/// The advisory, as it was stated last, or by its id alone. `feed` is the one
+/// whose word that is, where it is known to be.
 pub(super) fn advisory(
     g: &mut Graph,
     id: &str,
@@ -24,10 +25,7 @@ pub(super) fn advisory(
         Some(one) if one.stated => "in_feed",
         _ => "not_in_feed",
     };
-    // What another source said is not dated by this feed.
-    let feed = known
-        .filter(|one| one.of_feed && state != "not_in_feed")
-        .and(feed);
+    let feed = feed.filter(|_| state != "not_in_feed");
     g.node(Node {
         state: Some(state.to_owned()),
         severity: known.and_then(|one| one.severity.clone()),
@@ -52,10 +50,10 @@ pub(super) fn advisory(
     own
 }
 
-/// Another advisory of the feed that goes by the id that was asked for, joined
-/// to the one that is followed.
-pub(super) fn goes_by(g: &mut Graph, root: &str, one: &AdvisoryRow, feed: Option<&Feed>) {
-    let id = advisory(g, &one.id, Some(one), feed);
+/// Another advisory that goes by the id that was asked for, joined to the one
+/// that is followed. Whose word it is, a question about it tells.
+pub(super) fn goes_by(g: &mut Graph, root: &str, one: &AdvisoryRow) {
+    let id = advisory(g, &one.id, Some(one), None);
     let path = format!("{API}/investigation?advisory={}", one.id);
     let held = evidence("nv_advisories", one.id.clone(), path);
     g.edge(link("goes_by", [root, &id], held, [None, None]));

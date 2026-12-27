@@ -9,7 +9,7 @@
  */
 import { actorLabel, decisionLabel, reasonLabel, stageLabel } from '../activity/activity-model.ts';
 import type { Actor, Decision } from '../activity/activity-model.ts';
-import { LAYER_LABELS, OUTCOMES, STANDINGS, STATES as CLAIM_STATES } from '../code-security/assurance-model.ts';
+import { LAYER_LABELS, OUTCOMES, STANDINGS, STATES as CLAIM_STATES, isNoneNamed } from '../code-security/assurance-model.ts';
 import type { Layer } from '../code-security/assurance-model.ts';
 import { ENDED, SEVERITIES as ADVISORY_SEVERITIES, UNSURE } from '../code-security/known-model.ts';
 import { SEVERITIES, categoryLabel, isRecord, isText, oneOf, verdictLabel } from '../code-security/scan-model.ts';
@@ -221,11 +221,13 @@ export const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
   commit: identifier('Commit'), digest: identifier('Digest')
 });
 const FLAGS = Object.freeze({ true: 'Yes', false: 'No' } as const);
+const NONE_NAMED = 'None was named then, which is no pass by itself: the feed may have left some out';
 /* A record's facts in words, in the order above; a flag is said as yes or no. */
 export const factsOf = (one: Pick<InvestigationRecord, 'kind' | 'facts'>): readonly (readonly [label: string, value: string, as?: 'time' | 'code'])[] =>
   Object.entries(FACTS).flatMap(([name, words]): (readonly [string, string, ('time' | 'code')?])[] => {
     const value = own(one.facts, name);
     if (value === undefined || words.names) return [];
+    if (name === 'outcome' && isNoneNamed(one.facts)) return [[words.label, NONE_NAMED]];
     if (typeof value === 'boolean') return [[words.label, FLAGS[`${value}`]]];
     /* The reason of a recorded event is a code; that of a decision is its author's own words. */
     const say = name === 'reason' && one.kind === 'event' ? reasonLabel : words.say;
@@ -268,9 +270,11 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 
 /* What is not known, by the part and the reason the plane gives. */
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
-  'advisory:kept_as_it_is_now': 'What the advisory says, how it is rated and whether it was withdrawn are as the feed has them now. What it said before is not kept.',
+  'advisory:kept_as_it_is_now': 'What an advisory says, how it is rated and whether it was withdrawn are told as they were stated last. What was stated before is not kept.',
+  'advisory:not_covered': 'The feed as it is now is not known to cover what the advisory names here, so this may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
   'advisory:not_in_feed': 'The feed of advisories does not hold it. What is told here is from records of this workspace that name it.',
-  'advisory:of_another_feed': 'An earlier feed, made from another source, stated it. That word stands until its own source takes it back, and the feed as it is now says nothing of it: how old the word is, and whether it was changed since, is not known here.',
+  'advisory:of_another_feed': 'An earlier feed, made from another source, stated this last, and the feed as it is now says nothing of it. How old the word is, and whether it was changed since, is not known here.',
+  'advisory:of_unnamed_source': 'The feed that stated this last did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
   'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
   'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',

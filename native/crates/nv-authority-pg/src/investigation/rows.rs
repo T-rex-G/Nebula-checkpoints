@@ -8,7 +8,7 @@ use sqlx::postgres::PgRow;
 
 use super::{ASKED, DECISIONS, FINDINGS, MATCHES, Moment, REPOSITORIES, RESULTS, TIME};
 use crate::activity::actor;
-use crate::assurance::ACCESS;
+use crate::assurance::{ACCESS, facts};
 use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
@@ -32,8 +32,22 @@ pub(super) struct AdvisoryRow {
     /// Whether it is still said which packages it is about. One that its own
     /// source has left out since is kept for what it did here, and names none.
     pub stated: bool,
-    /// Whether the source that stated it is that of the feed as it is now.
-    pub of_feed: bool,
+    /// Whose word it is, by who stated it last.
+    pub word: Word,
+}
+
+/// Whose word an advisory is, as far as this workspace may know that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Word {
+    /// That of the feed as it is now, which covers what the advisory names here.
+    Now,
+    /// That of the same source, and the feed as it is now is not known to cover
+    /// what the advisory names here: it may be the word of an earlier one.
+    NotCovered,
+    /// That of an earlier feed, made from another source.
+    Another,
+    /// That of a feed that did not say where it is from.
+    Unnamed,
 }
 
 /// A version of a repository that an advisory names, or named.
@@ -139,9 +153,10 @@ pub(super) async fn moment(c: &mut sqlx::PgConnection) -> Result<String, sqlx::E
 }
 
 /// The feed's advisories of this id, or that go by it too: its own first, and
-/// of the others one that was withdrawn last. An id that another goes by is
-/// nobody's alone: two databases may each have a record of one weakness, and
-/// name other versions by it.
+/// of the others one that was withdrawn last, and before those one that its
+/// source has left out since. An id that another goes by is nobody's alone:
+/// two databases may each have a record of one weakness, and name other
+/// versions by it.
 pub(super) async fn advisories(
     c: &mut sqlx::PgConnection,
     asked: &str,
@@ -150,15 +165,20 @@ pub(super) async fn advisories(
         "SELECT a.advisory_id, a.aliases, a.severity, a.summary, to_char(a.modified AT TIME ZONE 'UTC', {TIME}) AS modified,
                 to_char(a.withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn,
                 EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id) AS stated,
-                a.source IS NOT DISTINCT FROM (SELECT f.source FROM nv_advisory_feed f) AS of_feed
+                a.source IS NULL AS unnamed, a.source IS DISTINCT FROM (SELECT f.source FROM nv_advisory_feed f) AS another
            FROM nv_advisories a WHERE a.advisory_id = $1 OR $1 = ANY(a.aliases)
-          ORDER BY a.advisory_id <> $1, a.withdrawn IS NOT NULL, a.advisory_id LIMIT {GOES_BY}"
+          ORDER BY a.advisory_id <> $1, a.withdrawn IS NOT NULL, stated DESC, a.advisory_id LIMIT {GOES_BY}"
     )))
     .bind(asked)
     .fetch_all(c)
     .await?
     .iter()
     .map(|row| {
+        let word = match (row.try_get("unnamed")?, row.try_get("another")?) {
+            (true, _) => Word::Unnamed,
+            (false, true) => Word::Another,
+            (false, false) => Word::NotCovered,
+        };
         Ok(AdvisoryRow {
             id: row.try_get("advisory_id")?,
             aliases: row.try_get("aliases")?,
@@ -167,10 +187,43 @@ pub(super) async fn advisories(
             modified: row.try_get("modified")?,
             withdrawn: row.try_get("withdrawn")?,
             stated: row.try_get("stated")?,
-            of_feed: row.try_get("of_feed")?,
+            word,
         })
     })
     .collect()
+}
+
+/// Whether the feed as it is now covers a package that the advisory names, or
+/// named, in one of these repositories. The list of what it covers is made of
+/// what every workspace names, so it is not asked. This workspace's own rows
+/// are: an inventory that was compared with that feed keeps what was left out
+/// of it, and a passed result of a record says so of each part it rests on.
+pub(super) async fn covered(
+    c: &mut sqlx::PgConnection,
+    [workspace, id]: [&str; 2],
+    assets: &[String],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (
+           SELECT 1 FROM nv_advisory_feed f JOIN nv_asset_advisory_judgements j ON j.seq = f.seq JOIN nv_code_scans s ON s.scan_id = j.scan_id
+             JOIN nv_asset_advisories o ON o.asset_id = j.asset_id AND o.workspace_id = $3::uuid AND o.advisory_id = $2
+             JOIN nv_code_scan_components n ON n.scan_id = s.scan_id AND n.attempt = s.attempts AND n.ecosystem = o.ecosystem AND n.name = o.name
+            WHERE j.workspace_id = $3::uuid AND j.asset_id = ANY($1::uuid[]) AND NOT n.ordinal = ANY(j.uncovered))
+          OR EXISTS (
+           SELECT 1 FROM ({}) a JOIN nv_assurance_components o ON o.asset_id = a.asset_id::uuid AND o.workspace_id = $3::uuid AND o.version IS NOT NULL
+             JOIN nv_advisory_packages p ON p.advisory_id = $2 AND p.ecosystem = o.kind AND p.name = o.part
+             JOIN nv_assurance_needs n ON n.record_id = o.record_id AND n.layer = o.layer AND n.kind = o.kind AND n.name = o.name
+             JOIN nv_assurance_claims k ON k.claim_id = n.claim_id AND k.outcome = 'pass'
+             JOIN nv_assurance_standings t ON t.claim_id = k.claim_id AND t.state <> 'replaced'
+            WHERE a.asked
+              AND NOT t.because @> jsonb_build_array(jsonb_build_object('why', 'not_covered', 'layer', o.layer, 'kind', o.kind, 'name', o.name)))",
+        facts()
+    )))
+    .bind(assets)
+    .bind(id)
+    .bind(workspace)
+    .fetch_one(c)
+    .await
 }
 
 /// Those of these advisories that name a version of this workspace, or named

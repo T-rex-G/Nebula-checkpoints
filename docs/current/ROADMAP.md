@@ -26,8 +26,8 @@ simulated GitHub and made data, and none of them has run on a host:
    ([its record](../architecture/mission/URANUS_3.2.0_CANDIDATE.md)). Only the
    owner can put it in force.
 2. Where a workspace stands: figures that each say what they count, out of what
-   and what they do not say, and that lead to the list they count (ADR-128, and
-   the [metric contracts](../reference/METRIC_CONTRACTS.md)).
+   and what they do not say. Those of what is open lead to the list they count
+   (ADR-128, and the [metric contracts](../reference/METRIC_CONTRACTS.md)).
 3. An investigation of the evidence: one advisory or one finding followed
    through the records it touches, since when, and what changed (ADR-129).
 4. Advisories from a source that is named, with what it covers (ADR-125,
@@ -47,7 +47,9 @@ What it leaves for later:
 - The native tests leave no report that the record of a build can read, and no
   workflow makes such a record.
 - No archive of the public source of advisories was imported: its terms wait for
-  the owner.
+  the owner. That source has only some of Node.js's own advisories, so by it
+  alone no result that rests on the runtime is known to hold, a build's own two
+  among them. A feed has to hold those that Node.js publishes as well.
 - One advisory in a very large workspace is looked up without an index of its
   own.
 - A real phone, VoiceOver and another screen reader, and WebKit beyond what CI

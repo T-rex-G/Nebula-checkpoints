@@ -1,8 +1,8 @@
 # Current ownership map
 
 What each part of the repository is for, what it may depend on, which data it
-writes, and the test that holds each rule. It describes development main as of
-NX-7 (26 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
+writes, and the test that holds each rule. It describes development main with
+NX-8 (27 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
 keeps reproducing the classification of `3bf017a8`, and is left as it is.
 `test/current-ownership-map.test.js` checks that every path named here exists,
 and that every tracked top-level area, server module and native crate is named.

@@ -48,7 +48,7 @@ mod finding;
 mod nodes;
 mod rows;
 
-use rows::{AdvisoryRow, MatchRow, RepositoryRow};
+use rows::{AdvisoryRow, MatchRow, RepositoryRow, Word};
 
 /// The document's schema: its name and version.
 pub const SCHEMA: &str = "nv.investigation/1";
@@ -541,26 +541,37 @@ async fn each(
 }
 
 /// The advisory, those that go by the same id, and what is not known of them.
+/// `looked` are the repositories whose own rows say what the feed covers.
 async fn heads(
     c: &mut sqlx::PgConnection,
     g: &mut Graph,
     [workspace, id]: [&str; 2],
-    asset: Option<&str>,
+    (asset, looked): (Option<&str>, &[String]),
     (known, others): (Option<&AdvisoryRow>, &[AdvisoryRow]),
 ) -> Result<String, sqlx::Error> {
-    let feed: Option<Feed> = feed_now(c).await?;
+    let mut word = known.map(|one| one.word);
+    if word == Some(Word::NotCovered) && rows::covered(c, [workspace, id], looked).await? {
+        word = Some(Word::Now);
+    }
+    // A word is dated by the feed that is known to have said it, and by no other.
+    let feed: Option<Feed> = match word {
+        Some(Word::Now) => feed_now(c).await?,
+        _ => None,
+    };
     let root = nodes::advisory(g, id, known, feed.as_ref());
     for one in others {
-        nodes::goes_by(g, &root, one, feed.as_ref());
+        nodes::goes_by(g, &root, one);
     }
     if !others.is_empty() {
         g.unknown("advisory", "others_go_by_it", None);
     }
     let said = known.filter(|one| one.stated || one.withdrawn.is_some());
-    match said {
+    match said.and(word) {
         None => g.unknown("advisory", "not_in_feed", None),
-        Some(one) if !one.of_feed => g.unknown("advisory", "of_another_feed", None),
-        Some(_) => {}
+        Some(Word::NotCovered) => g.unknown("advisory", "not_covered", None),
+        Some(Word::Another) => g.unknown("advisory", "of_another_feed", None),
+        Some(Word::Unnamed) => g.unknown("advisory", "of_unnamed_source", None),
+        Some(Word::Now) => {}
     }
     // One that stands may come to name what is still to be compared with it.
     let stands = said.is_some_and(|one| one.withdrawn.is_none());
@@ -607,9 +618,12 @@ async fn from_advisory(
     let order = in_order(&matches, told, &held);
     let first: Vec<&RepositoryRow> = order.iter().take(REPOSITORIES).copied().collect();
 
+    let looked = first.iter().take(FOLLOWED).map(|one| one.asset_id.clone());
+    let looked: Vec<String> = looked.collect();
+
     let mut g = Graph::default();
     let both = (known.as_ref(), others.as_slice());
-    let root = heads(c, &mut g, [workspace, id], asset, both).await?;
+    let root = heads(c, &mut g, [workspace, id], (asset, &looked), both).await?;
     let advised = Advised {
         node: &root,
         id,

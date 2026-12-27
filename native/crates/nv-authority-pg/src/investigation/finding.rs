@@ -10,7 +10,6 @@ use super::{
     API, DECIDED_WITH, DECISIONS, Graph, Investigation, Moment, Node, RESULTS, claims, link, node,
     of_asset,
 };
-use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance_view;
 use crate::findings::{Decision, gone, tracked};
@@ -254,10 +253,10 @@ pub(super) async fn from(
     let events = rows::recorded(c, [workspace, principal, asset], &moments, Some(id)).await?;
     nodes::events(&mut g, asset, &events, DECIDED_WITH);
 
-    let feed = feed_now(c).await?;
+    // Whose word each is by now, a question about it tells.
     for cited in &one.advisories {
         let known = rows::advisories(c, &cited.id).await?;
-        let node = nodes::advisory(&mut g, &cited.id, known.first(), feed.as_ref());
+        let node = nodes::advisory(&mut g, &cited.id, known.first(), None);
         let held = evidence(
             "nv_code_scan_finding_advisories",
             format!("{}/{id}", last.scan_id),

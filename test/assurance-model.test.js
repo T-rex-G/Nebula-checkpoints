@@ -118,8 +118,13 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     branch_changed: [{ then: 'main', now: 'develop' }, /^The default branch is develop now, and nobody has looked there yet\. This is of main\.$/, /check again/, /Scan the repository again/],
     source_unread: [{}, /^Nobody has compared it with the feed of advisories for minutes/, /why the feed is not read, or not compared/, /why the feed is not read, or not compared/],
     source_old: [{}, /more than a week old/, /current feed/, /current feed/],
-    not_covered: [about, /^The feed of advisories does not say that it covers node, so nobody would say if an advisory named what it rests on\.$/, /has the feed cover these packages too/, /has the feed cover these packages too/]
+    not_covered: [{ ...about, name: 'left-pad' }, /^The feed of advisories does not say that it covers left-pad, so nobody would say if an advisory named what it rests on\.$/, /has the feed cover these packages too/, /has the feed cover these packages too/]
   };
+  /* The runtime goes by the name of a package, and the public source that can be imported has only some of its advisories. So nobody is told to have that cover it, whatever else is left out. */
+  for (const more of [[], [reason('not_covered', { ...about, layer: 'resolved', name: 'left-pad' })]]) {
+    const [ofRuntime] = read(claim({ state: 'unknown', because: [...more, reason('not_covered', about)] }));
+    assert.equal(model.nextStep(ofRuntime, ASSET).text, 'Whoever runs this deployment has the feed hold the advisories that Node.js publishes itself. An import from OSV.dev has only some of them, so it never covers the runtime.');
+  }
   for (const [why, [more, says, byRecord, byScan]] of Object.entries(reasons)) {
     const because = [reason(why, more)];
     const [ofRecord, ofScan] = read(claim({ state: 'stale', because }), claim({ claimId: 'c2', key: 'scan.code', evidence: { scanId: 's1', record: null }, state: 'stale', because }));

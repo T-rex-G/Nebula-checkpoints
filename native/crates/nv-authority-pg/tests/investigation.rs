@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 
 mod common;
 
-use common::scanned::{CORRELATION, States, World, advisory, fail, of_everything, whole_coverage};
+use common::scanned::{
+    CORRELATION, States, World, advisory, fail, of_everything, of_these, whole_coverage,
+};
 use common::{ASSET_WRITES, Account, Failure, Outcome};
 
 const RULES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -1267,9 +1269,55 @@ async fn what_was_so_once_is_not_denied() -> Outcome {
     world.end().await
 }
 
+/// What is said of whose word the advisory is: its state, the feed it is dated
+/// by, and why it is dated by none.
+fn word(told: &Investigation) -> Result<(String, String, Option<&'static str>), Failure> {
+    let root = told.nodes.iter().find(|node| node.id == told.root);
+    let root = root.ok_or("the advisory")?;
+    let dated = [fact(root, "feedName"), fact(root, "feedAsOf")];
+    assert_eq!(dated[0] == "-", dated[1] == "-", "a feed and its date");
+    let said = [
+        "of_another_feed",
+        "of_unnamed_source",
+        "not_covered",
+        "not_in_feed",
+    ];
+    let mut said = said
+        .into_iter()
+        .filter(|reason| gaps(told).contains(&("advisory", *reason)));
+    let why = said.next();
+    assert_eq!(said.next(), None, "one reason, and no other");
+    Ok((
+        root.state.clone().unwrap_or_default(),
+        dated[0].to_owned(),
+        why,
+    ))
+}
+
+/// The advisory, with one of its fields said otherwise.
+fn saying(mut record: Value, field: &str, said: Value) -> Value {
+    if let Some(fields) = record.as_object_mut() {
+        fields.insert(field.to_owned(), said);
+    }
+    record
+}
+
+/// A feed's word on another package alone.
+fn of_left_pad(made_at: &str) -> Option<Provenance> {
+    of_these(made_at, &[("npm", "left-pad")])
+}
+
+fn of_another(made_at: &str) -> Option<Provenance> {
+    of_everything(made_at).map(|own| Provenance {
+        source: "another".to_owned(),
+        ..own
+    })
+}
+
 /// The word of a source stands while the feed in place is made from another,
-/// and is not dated by that one; and what its own source leaves out is in no
-/// feed any more, while what it did here is told still.
+/// or does not cover what the advisory names here, and is not dated by that
+/// one; and what its own source leaves out is in no feed any more, while what
+/// it did here is told still.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whose_word_an_advisory_is_is_told() -> Outcome {
     let mut world = World::new().await?;
@@ -1277,52 +1325,183 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
     let [a] = [0].map(|n| hers.get(n).cloned().unwrap_or_default());
     let states = [("node", "26.15.0", "lock")];
     world.publish(&alice, &a, 1, 20, &states, &[]).await?;
-    let of_another = |made_at: &str| {
-        let own = of_everything(made_at);
-        own.map(|own| Provenance {
-            source: "another".to_owned(),
-            ..own
-        })
-    };
     let named = [runtime(1, "26.15.1")];
-    let [own, other]: [fn(&str) -> Option<Provenance>; 2] = [of_everything, of_another];
-    for (n, records, says, state, feed, gap, ended) in [
-        (
-            1,
-            named.as_slice(),
-            own,
-            "in_feed",
-            "Synthetic feed",
-            None,
-            false,
-        ),
+    let withdrawn = json!("2026-12-02T00:00:00Z");
+    let taken_back = [saying(runtime(2, "26.15.1"), "withdrawn", withdrawn)];
+    let own: fn(&str) -> Option<Provenance> = of_everything;
+    let feed = "Synthetic feed";
+    for (n, records, says, state, dated, why, ended) in [
+        (1, named.as_slice(), own, "in_feed", feed, None, false),
         (
             2,
             &[],
-            other,
+            of_another,
             "in_feed",
             "-",
             Some("of_another_feed"),
             false,
         ),
-        (3, &[], own, "not_in_feed", "-", Some("not_in_feed"), true),
+        (
+            3,
+            &[],
+            of_left_pad,
+            "in_feed",
+            "-",
+            Some("not_covered"),
+            false,
+        ),
+        (4, &[], own, "not_in_feed", "-", Some("not_in_feed"), true),
+        // Withdrawn by its own source, and that word is no other feed's either.
+        (5, &taken_back, own, "withdrawn", feed, None, true),
+        (
+            6,
+            &[],
+            of_another,
+            "withdrawn",
+            "-",
+            Some("of_another_feed"),
+            true,
+        ),
+    ] {
+        world.feed_saying(n, records, says).await?;
+        if n > 1 {
+            // What the feed before covered is no word of this one.
+            let told = world.followed(&alice, RUNTIME, None).await?;
+            assert_eq!(word(&told)?.1, "-", "feed {n}, not compared yet");
+        }
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        let expected = (state.to_owned(), dated.to_owned(), why);
+        assert_eq!(word(&told)?, expected, "feed {n}");
+        let mut versions = told.nodes.iter().filter(|node| node.kind == "dependency");
+        let version = versions.next().ok_or("the version that it named")?;
+        assert_eq!(version.until.is_some(), ended, "feed {n}");
+    }
+    world.end().await
+}
+
+/// A feed that does not say where it is from dates no word: not its own, since
+/// what it leaves out stays all the same, and not that of a later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_word_of_a_feed_that_names_no_source_is_not_dated() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let [a] = [0].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let named = [runtime(1, "26.15.1")];
+    let unnamed: fn(&str) -> Option<Provenance> = |_| None;
+    let undated = ("in_feed".to_owned(), "-".to_owned(), "of_unnamed_source");
+    for (n, records, says) in [
+        (1, named.as_slice(), unnamed),
+        (2, &[], unnamed),
+        (3, &[], of_everything),
+    ] {
+        world.feed_saying(n, records, says).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        let (state, dated, why) = word(&told)?;
+        assert_eq!((state, dated, why.unwrap_or("-")), undated, "feed {n}");
+    }
+    world.end().await
+}
+
+/// Where a record alone states what the advisory names, its result says
+/// whether the feed as it is now covers that; and what the advisory named, or
+/// a finding cites, is dated by no feed that this workspace does not know to
+/// hold it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 4).await?;
+    let [a, b, c, d] = [0, 1, 2, 3].map(|n| hers.get(n).cloned().unwrap_or_default());
+    // The later one takes the place of the first, whose reasons are of before.
+    for minutes in [120, 90] {
+        let at = world.ago(minutes).await?;
+        world.state(&alice, &a, &build(&at, "26.15.0")).await?;
+    }
+    let named = [runtime(1, "26.15.1")];
+    let own: fn(&str) -> Option<Provenance> = of_everything;
+    for (n, records, says, dated, why) in [
+        (1, named.as_slice(), own, "Synthetic feed", None),
+        (2, &[], of_left_pad, "-", Some("not_covered")),
+        (3, named.as_slice(), own, "Synthetic feed", None),
     ] {
         world.feed_saying(n, records, says).await?;
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
         sound(&told);
-        let root = told.nodes.iter().find(|node| node.id == told.root);
-        let root = root.ok_or("the advisory")?;
-        assert_eq!(root.state.as_deref(), Some(state), "feed {n}");
-        assert_eq!(fact(root, "feedName"), feed, "feed {n}");
-        let said = ["of_another_feed", "not_in_feed"]
-            .into_iter()
-            .find(|reason| gaps(&told).contains(&("advisory", *reason)));
-        assert_eq!(said, gap, "feed {n}");
-        let mut versions = told.nodes.iter().filter(|node| node.kind == "dependency");
-        let version = versions.next().ok_or("the version that it named")?;
-        assert_eq!(version.until.is_some(), ended, "feed {n}");
+        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        assert_eq!(word(&told)?, expected, "feed {n}");
     }
+    // Between a feed and the look at the results it is not known what it covers of them.
+    world.feed_saying(4, &named, own).await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    assert_eq!(word(&told)?.1, "-");
+    // Only what passed rests on what the feed covers, and only on a version: of what failed, and of a part that nobody
+    // saw, nothing is said that could be told from.
+    let at = world.ago(80).await?;
+    let failed = build(&at, "26.15.0").to_string();
+    let failed = failed.replace(r#""outcome":"pass""#, r#""outcome":"fail""#);
+    let unseen = build(&at, "26.15.0").to_string();
+    let [seen, none] = [r#""26.15.0""#, "null"]
+        .map(|version| format!(r#""layer":"installed","name":"node","version":{version}"#));
+    let unseen = unseen.replace(&seen, &none);
+    assert!(failed.contains(r#""outcome":"fail""#) && unseen.contains(&none));
+    for (asset, document) in [(&c, failed), (&d, unseen)] {
+        let document: Value = serde_json::from_str(&document)?;
+        world.state(&alice, asset, &document).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, Some(asset)).await?;
+        assert_eq!(word(&told)?.1, "-", "{document}");
+    }
+    // A finding that cites it says nothing of the feed: whether that has it is told, and since when is not.
+    world.settle().await?;
+    let seen = [of_package("cites-it", true)];
+    let states = [("left-pad", "1.0.0", "lock")];
+    world.publish(&alice, &b, 1, 10, &states, &seen).await?;
+    let ask = Start::Finding {
+        asset: &b,
+        finding: "cites-it",
+    };
+    let told = world.asked(&alice, ask).await?.map_err(fail)?;
+    let cited = told.nodes.iter().find(|node| node.kind == "advisory");
+    let cited = cited.ok_or("the advisory that it cites")?;
+    let said = (cited.state.as_deref(), fact(cited, "feedName"));
+    assert_eq!(said, (Some("in_feed"), "-"));
+    world.end().await
+}
+
+/// Asked by a name that the records of two databases go by, the one that
+/// stands is followed, though the other comes first by its own id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_that_go_by_one_name_the_one_that_stands_is_followed() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let [a] = [0].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let name = "CVE-2026-99001";
+    let [gone, stands] = ["GHSA-aaaa0", "PYSEC-2026-1"].map(|id| {
+        let one = advisory(id, 1, "node", "26.0.0", "26.15.1");
+        saying(one, "aliases", json!([name]))
+    });
+    world.feed(1, &[gone, stands.clone()]).await?;
+    world.settle().await?;
+    // By a covering feed of its own source the first is taken back without a word.
+    world.feed(2, &[stands]).await?;
+    world.settle().await?;
+    let told = world.followed(&alice, name, None).await?;
+    sound(&told);
+    assert_eq!(told.root, "advisory:PYSEC-2026-1");
+    let beside: Vec<&str> = told
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == "goes_by")
+        .map(|edge| edge.target.as_str())
+        .collect();
+    assert_eq!(beside, ["advisory:GHSA-aaaa0"]);
     world.end().await
 }
 

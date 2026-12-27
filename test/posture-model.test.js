@@ -178,7 +178,9 @@ const saidOf = (feed, figures = advisories) => model.feedSentence({ ...posture, 
 const { feed } = posture.advisories;
 assert.equal(saidOf(feed), 'By the feed dated 2026-12-20T00:00. 1 of 2 repositories has yet to be compared with it as of the latest scan. It covers every package that was compared with it.');
 /* What was left out is said, by the feed or by an inventory that is not whole, and where it does not say what it covers, that it is silent of what it does not hold. */
-assert.match(saidOf(feed, { ...advisories, partly: 1 }), / Not every package of 1 of 2 repositories was compared with it, and nothing is said of those\.$/);
+assert.match(saidOf(feed, { ...advisories, partly: 1 }), / Not every package of 1 of 2 repositories was compared with it: of those nothing is said but what an earlier feed stated\.$/);
+/* What an earlier feed stated is counted for as long as it stands, also of a package that this one does not cover: the figure's own words say so. */
+for (const said of ['counts', 'outOf']) assert.match(model.METRICS.find(one => one.name === 'Known advisories')[said], /an earlier feed stated/, said);
 assert.match(saidOf({ ...feed, source: null }), / A feed says nothing of what it does not hold\.$/);
 for (const compared of [0, 1]) assert.match(saidOf(feed, { ...advisories, compared, current: 0 }), / A feed says nothing of what it does not hold\.$/, 'nothing was compared with this one, so nothing is said to be covered by it');
 assert.match(saidOf({ ...feed, old: true }), /more than a week old/);

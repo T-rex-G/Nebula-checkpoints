@@ -9,7 +9,7 @@
 import { NO_FACETS, decisionLook, reasonLabel, stageLabel, viewAddress } from '../activity/activity-model.ts';
 import type { Decision } from '../activity/activity-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { standingAs, standings, verdictAs } from '../code-security/assurance-model.ts';
+import { isNoneNamed, standingAs, standings, verdictAs } from '../code-security/assurance-model.ts';
 import type { Outcome, State } from '../code-security/assurance-model.ts';
 import { dependenciesOf, kindLabel as dependencyLabel } from '../code-security/dependencies-model.ts';
 import { ENDED, SEVERITIES as ADVISORY_SEVERITIES, advisorySeverity } from '../code-security/known-model.ts';
@@ -255,6 +255,15 @@ const ENDINGS: Readonly<Record<Ending, string>> = Object.freeze({
   withdrawn: 'Advisory withdrawn', corrected: 'Advisory corrected', restated: 'Stated otherwise now', not_declared: 'No longer found', not_kept: 'Not kept'
 });
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Passed', fail: 'Failed', unknown: 'Could not say' });
+/* What an earlier result came to. That no advisory named a package is no pass by itself: Assurance says so of it, and only while the repository may be read is its newest inventory compared again. */
+function cameText(one: InvestigationRecord, state: string | null, story: Story): string {
+  if (isNoneNamed(one.facts)) {
+    const mayBeRead = !story.records.some(({ kind, assetId, facts }) => kind === 'repository' && assetId === one.assetId && facts.access === false);
+    return state !== 'replaced' && mayBeRead ? 'Its packages are compared again whenever the feed of advisories changes' : 'None was named when it was last compared';
+  }
+  const came = CAME[one.facts.outcome as Outcome], engine = [textOf(one, 'engine'), textOf(one, 'engineVersion')].filter(Boolean).join(' ');
+  return one.facts.stated === true ? `${came}, as a record states` : `${came} when checked by ${engine}`;
+}
 /* What may be said of a result in a state, by what it came to and whose word that is. */
 function verdictOf(facts: InvestigationRecord['facts'], state: string | null, isStated: boolean): Verdict {
   const then = state === null ? undefined : THEN[state];
@@ -325,11 +334,10 @@ const SAY = Object.freeze<Record<Kind, Say>>({
     label: one.label, status: 'Its author\'s word', look: DOT, detail: [`Policy ${textOf(one, 'policy') ?? ''}`, one.facts.byYou === true ? 'added by you' : 'added by a member'], to: assurancePage(one.assetId),
     ids: [['Record', keyOf(one.id)], ['Digest', textOf(one, 'digest') ?? '']]
   }),
-  claim: (one, state) => {
-    const isStated = one.facts.stated === true, { label, look } = verdictOf(one.facts, state, isStated);
-    const came = CAME[one.facts.outcome as Outcome], engine = [textOf(one, 'engine'), textOf(one, 'engineVersion')].filter(Boolean).join(' ');
+  claim: (one, state, story) => {
+    const { label, look } = verdictOf(one.facts, state, one.facts.stated === true);
     return {
-      label: one.label, status: label, look, detail: [isStated ? `${came}, as a record states` : `${came} when checked by ${engine}`, one.facts.touched === 'unsaid' && 'about all packages at once'],
+      label: one.label, status: label, look, detail: [cameText(one, state, story), one.facts.touched === 'unsaid' && 'about all packages at once'],
       to: assurancePage(one.assetId, narrowedTo(one, one.state)), ids: [['Result', keyOf(one.id)]]
     };
   },
@@ -591,12 +599,22 @@ const FORMER: Readonly<Record<string, Counted>> = Object.freeze({
   unasked: ['earlier result was in doubt because of it, and is being asked about', 'earlier results were in doubt because of it, and are being asked about'],
   other: ['earlier result had it among its reasons, and does not stand now for other reasons', 'earlier results had it among their reasons, and do not stand now for other reasons']
 });
+/* How a check stands now whose coming to nothing is no pass: of one, and of more. */
+const STANDS_NOW: Readonly<Record<string, Counted>> = Object.freeze({
+  current: ['holds', 'hold'], stale: ['is to be checked again', 'are to be checked again'], requalifying: ['is being checked again', 'are being checked again'],
+  unknown: ['is not known to hold', 'are not known to hold'], replaced: ['was replaced as well', 'were replaced as well'], unasked: ['is being asked about', 'are being asked about']
+});
 /* What the checks that took these results' place came to, where all of them are told here. */
 function cameTo(results: readonly InvestigationRecord[], story: Story): string {
   const newer = new Map(story.edges.filter(edge => edge.relation === 'replaced_by').map(edge => [edge.source, edge.target]));
-  const came = story.records.filter(one => results.some(({ id }) => newer.get(id) === one.id)).map(one => CAME[one.facts.outcome as Outcome].toLowerCase());
-  if (came.length < results.length) return '';
-  return came.length === 1 ? `: it ${came.join('')}` : `: ${[...grouped(came, one => one).values()].map(those => `${those.length} ${those[0] ?? ''}`).join(', ')}`;
+  const those = story.records.filter(one => results.some(({ id }) => newer.get(id) === one.id));
+  if (those.length < results.length) return '';
+  const came = [...grouped(those, one => (isNoneNamed(one.facts) ? `now ${one.state ?? ''}` : String(one.facts.outcome))).values()].flatMap(([one, ...others]) => {
+    if (!one) return [];
+    const word = CAME[one.facts.outcome as Outcome].toLowerCase();
+    return [{ count: others.length + 1, words: (isNoneNamed(one.facts) ? STANDS_NOW[one.state ?? ''] : undefined) ?? [word, word] as Counted }];
+  });
+  return those.length === 1 ? `: it ${came.map(({ words: [word] }) => word).join('')}` : `: ${came.map(({ count, words }) => many(count, ...words)).join(', ')}`;
 }
 function doubtText(story: Story): readonly Part[] {
   const claims = story.records.filter(one => one.kind === 'claim'), touched = (how: string): number => claims.filter(one => one.facts.touched === how).length;

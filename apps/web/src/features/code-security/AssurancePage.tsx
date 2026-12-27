@@ -493,7 +493,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
         {of.length ? <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.{' '}
           {value.feed?.asOf
-            ? <>Advisories are from {value.feed.name}, as of <When at={value.feed.asOf} />.</>
+            ? <>The feed of advisories is {value.feed.name}, as of <When at={value.feed.asOf} />. What an earlier feed stated counts until it is taken back.</>
             : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
         <Freshness held={held} again={whole} what="which results still stand" />
       </section>

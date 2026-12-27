@@ -33,7 +33,7 @@ const listen = async handler => {
 };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (reached, what) => {
-  for (let i = 0; !reached() && i < 400; i += 1) await pause(5);
+  for (let i = 0; !reached() && i < 2000; i += 1) await pause(5);
   assert(reached(), what);
 };
 const who = cookie => /account=(\w+)/.exec(cookie ?? '')?.[1];
@@ -131,7 +131,8 @@ const refused = async (page, status, code) => {
     native.state.young = 2;
     native.record('alice', 2);
     await until(() => page.ids().length === 4, 'and what is recorded then');
-    await pause(TICK_MS * 6);
+    const before = native.asked.length;
+    await until(() => native.asked.length > before + 4, 'and the plane is asked again and again');
     assert.deepEqual(page.ids(), names('alice', 1, 5), 'the young ones, answered at every step, are written once');
     assert.equal(page.lastId, '0000003', 'and the cursor waits where they can still be seen from');
 
@@ -276,20 +277,32 @@ const refused = async (page, status, code) => {
     await narrow.close();
   }
 
-  /* ---- A quiet stream still speaks, whether the plane answers or not, moves its cursor on, and ends in its time ---- */
-  const brief = await server(native.origin, { lifeMs: TICK_MS * 20, quietMs: TICK_MS * 2 });
+  /* ---- A quiet stream still speaks, whether the plane answers or not, and moves its cursor on ---- */
+  const calm = await server(native.origin, { quietMs: TICK_MS * 2 });
   try {
-    const quiet = follow(brief.origin, { name: 'bob' });
+    const quiet = follow(calm.origin, { name: 'bob' });
     await until(() => quiet.events().filter(event => event === 'quiet').length > 1, 'it speaks again and again');
     assert.equal(quiet.lastId, '0000003');
     native.state.down = true;
     await until(() => quiet.events().filter(event => event === 'waiting').length > 1, 'and while nobody answers');
     native.state.down = false;
-    await until(() => quiet.ended, 'it ends');
-    assert.deepEqual([...new Set(quiet.events())].sort(), ['quiet', 'resumed', 'waiting'], 'with nothing to say for it: the browser connects again');
-    await until(() => brief.hub.count() === 0, 'its place is free');
+    await until(() => quiet.events().includes('resumed'), 'and once somebody does again');
+    assert.deepEqual([...new Set(quiet.events())].sort(), ['quiet', 'resumed', 'waiting']);
+    quiet.leave();
   } finally {
     native.state.down = false;
+    await calm.close();
+  }
+
+  /* ---- And it ends in its time. That is another stream's: on a slow machine the time of one that has all of the above to say is over first ---- */
+  const brief = await server(native.origin, { lifeMs: TICK_MS * 5, quietMs: TICK_MS * 2 });
+  try {
+    const short = follow(brief.origin, { name: 'bob' });
+    await until(() => short.ended, 'it ends');
+    assert.equal(short.status, 200);
+    assert(short.events().every(event => event === 'quiet'), 'with nothing to say for it: the browser connects again');
+    await until(() => brief.hub.count() === 0, 'its place is free');
+  } finally {
     await brief.close();
   }
 

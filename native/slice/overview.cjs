@@ -27,9 +27,11 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
   const region = name => page.getByRole('region', { name });
   const says = async (name, text) => { await region(name).getByText(text).first().waitFor(); };
 
+  /* Until a change was asked about, no earlier result is said to stand, and the next answer may say otherwise: two are compared only once that is over. */
+  const isAsked = ({ assurance }) => assurance.every(one => one.asked && !one.unasked);
   /* The answer once it holds, held to what the other pages are given, and then to the page left open. */
   const agrees = async (what, holds) => {
-    const posture = await eventually(`the first page ${what}`, async () => { const now = await get(POSTURE); return holds(now) && now; });
+    const posture = await eventually(`the first page ${what}`, async () => { const now = await get(POSTURE); return holds(now) && isAsked(now) && now; });
     const [{ tracked }, { assets }, { events }] = [await get('/api/code-security/v1/findings'), await get('/api/code-security/v1/assurance'), await get('/api/assets/v1/activity')];
     const counted = new Set(posture.assets.filter(one => one.selected).map(one => one.assetId));
     const open = tracked.filter(one => counted.has(one.assetId) && isOpen(one));

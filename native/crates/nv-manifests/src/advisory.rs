@@ -349,36 +349,70 @@ fn plain(version: &str) -> bool {
     (1..=LONGEST_VERSION).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The ecosystems whose advisories are read here, as an inventory names them and as OSV does.
+const ECOSYSTEMS: [(&str, &str); 8] = [
+    ("npm", "npm"),
+    ("pypi", "PyPI"),
+    ("go", "Go"),
+    ("maven", "Maven"),
+    ("packagist", "Packagist"),
+    ("rubygems", "RubyGems"),
+    ("cargo", "crates.io"),
+    ("nuget", "NuGet"),
+];
+
 /// Whether advisories are read here for packages of this ecosystem, as an
 /// inventory names it. Of any other an advisory would not be heard.
 #[must_use]
 pub fn covers(ecosystem: &str) -> bool {
-    [
-        "npm",
-        "pypi",
-        "go",
-        "maven",
-        "packagist",
-        "rubygems",
-        "cargo",
-        "nuget",
-    ]
-    .contains(&ecosystem)
+    osv_name(ecosystem).is_some()
+}
+
+/// OSV's name of an ecosystem that an inventory names, by which its records and its archives have it.
+#[must_use]
+pub fn osv_name(ecosystem: &str) -> Option<&'static str> {
+    let mut all = ECOSYSTEMS.iter();
+    all.find(|(ours, _)| *ours == ecosystem)
+        .map(|(_, osv)| *osv)
 }
 
 /// The inventory's name of an OSV ecosystem, a registry's address after it left aside.
 fn ecosystem_of(osv: &str) -> Option<&'static str> {
-    Some(match osv.split(':').next()? {
-        "npm" => "npm",
-        "PyPI" => "pypi",
-        "Go" => "go",
-        "Maven" => "maven",
-        "Packagist" => "packagist",
-        "RubyGems" => "rubygems",
-        "crates.io" => "cargo",
-        "NuGet" => "nuget",
-        _ => return None,
-    })
+    let name = osv.split(':').next()?;
+    let mut all = ECOSYSTEMS.iter();
+    all.find(|(_, theirs)| *theirs == name)
+        .map(|(ours, _)| *ours)
+}
+
+/// The key of a package's name, by which an advisory and an inventory are
+/// compared; none of a name that no registry here would take.
+#[must_use]
+pub fn package_key(ecosystem: &str, name: &str) -> Option<String> {
+    let key = name_key(ecosystem, name);
+    let named = (1..=LONGEST_NAME).contains(&key.len()) && !key.contains(char::is_control);
+    named.then_some(key)
+}
+
+/// Each package that a record names, by its ecosystem and [`name_key`], whether
+/// or not the rest of it can be read. None where it does not say which: its
+/// `affected` is no list, or has an entry whose package is without a name or an
+/// ecosystem.
+#[must_use]
+pub fn named(record: &Value) -> Option<Vec<(&'static str, String)>> {
+    let Some(affected) = record.get("affected") else {
+        return Some(Vec::new());
+    };
+    let mut named = Vec::new();
+    for entry in affected.as_array()? {
+        // An entry may be of a repository's commits alone, and then it names no package.
+        let Some(package) = entry.as_object()?.get("package") else {
+            continue;
+        };
+        let ecosystem = package.get("ecosystem")?.as_str()?;
+        let name = package.get("name")?.as_str()?;
+        named.extend(ecosystem_of(ecosystem).and_then(|of| Some((of, package_key(of, name)?))));
+    }
+    Some(named)
 }
 
 /// An instant as the schema writes it: `2026-12-24T14:00:00Z`, with or without a fraction.
@@ -562,11 +596,9 @@ impl Affected {
         if ranges.is_empty() && listed.is_empty() {
             ranges.push(Range::Unread(None));
         }
-        let name = name_key(ecosystem, package.get("name")?.as_str()?);
-        let named = (1..=LONGEST_NAME).contains(&name.len()) && !name.contains(char::is_control);
-        named.then_some(Self {
+        Some(Self {
             ecosystem,
-            name,
+            name: package_key(ecosystem, package.get("name")?.as_str()?)?,
             listed,
             places,
             ranges,

@@ -5,14 +5,18 @@
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
 
-use nv_authority_pg::advisories::{Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Taken};
+use nv_authority_pg::advisories::{
+    Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Origin, Provenance, Snapshot, Taken,
+};
 use nv_authority_pg::dependencies::{Dependencies, Quotas};
 use nv_manifests::advisory::Advisory;
 use serde_json::Value;
 
 mod common;
 
-use common::scanned::{CORRELATION, States, World, advisory, day, fail, whole_coverage};
+use common::scanned::{
+    CORRELATION, States, World, advisory, day, fail, of_everything, of_these, whole_coverage,
+};
 use common::{Account, Failure, Outcome};
 
 const QUOTAS: Quotas = Quotas {
@@ -21,7 +25,7 @@ const QUOTAS: Quotas = Quotas {
     registry: 1,
 };
 
-/// A feed of that day, which states these.
+/// A feed of that day, which states these and does not say what it covers.
 fn feed(n: u32, records: &[Value]) -> Result<Feed, Failure> {
     Ok(Feed {
         name: "Synthetic feed".to_owned(),
@@ -32,6 +36,7 @@ fn feed(n: u32, records: &[Value]) -> Result<Feed, Failure> {
             .map(|record| Some((Advisory::read(record)?, record.to_string())))
             .collect::<Option<_>>()
             .ok_or("every record is an advisory")?,
+        provenance: None,
     })
 }
 
@@ -46,6 +51,7 @@ const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount
         possible,
         current,
         all: true,
+        covered: false,
     })
 }
 
@@ -689,5 +695,355 @@ async fn two_planes_judge_it_once() -> Outcome {
     let begun = |one: Option<Judged>| one.map_or(0, |one| one.begun);
     assert_eq!(begun(one?).max(begun(other?)), 1);
     assert_eq!(world.known(&alice, &a).await?.found.len(), 1);
+    world.end().await
+}
+
+/// The places in the inventory of what the feed left out, as its owner is told.
+fn left_out(known: &Known) -> Option<Vec<i32>> {
+    known
+        .judged
+        .as_ref()
+        .and_then(|judged| judged.uncovered.clone())
+}
+
+/// A feed says what it covers, and what it leaves out of an inventory is told
+/// of each package. What the one before covered is no word of this one, one
+/// that does not say covers nothing that is known, and nothing of it tells an
+/// owner what others here use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 2).await?;
+    let [a, bare] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    // Two spellings of one package, and one of another ecosystem.
+    let states: [States<'_>; 4] = [
+        ("lodash", "4.17.20", "lock"),
+        ("Minimist", "1.2.5", "lock"),
+        ("minimist", "1.2.6", "pin"),
+        ("requests", "2.0.0", "lock"),
+    ];
+    world.scan(&alice, a, 1, true, &states).await?;
+    world.scan(&alice, bare, 1, true, &[]).await?;
+    sqlx::raw_sql("UPDATE nv_code_scan_components SET ecosystem = 'pypi' WHERE name = 'requests'")
+        .execute(&mut world.owner)
+        .await?;
+    let lodash = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
+    let says = |n: u32, provenance: Option<Provenance>| -> Result<Feed, Failure> {
+        Ok(Feed {
+            provenance,
+            ..feed(n, &lodash)?
+        })
+    };
+    let lodash_alone = [("npm", "lodash")];
+    let all_of_npm = [("npm", "*"), ("cargo", "serde")];
+    let each = [("npm", "lodash"), ("npm", "minimist"), ("pypi", "requests")];
+    for (n, provenance, uncovered, of) in [
+        // One of the first form: a match is one all the same, and no package is known to have been asked about.
+        (2, None, None, vec![]),
+        (
+            3,
+            of_these(&day(3), &lodash_alone),
+            Some(vec![1, 2, 3]),
+            vec!["npm"],
+        ),
+        (
+            4,
+            of_these(&day(4), &all_of_npm),
+            Some(vec![3]),
+            vec!["npm"],
+        ),
+        (
+            5,
+            of_these(&day(5), &each),
+            Some(vec![]),
+            vec!["npm", "pypi"],
+        ),
+        (6, of_everything(&day(6)), Some(vec![]), vec!["npm", "pypi"]),
+        (7, of_these(&day(7), &[]), Some(vec![0, 1, 2, 3]), vec![]),
+        (8, None, None, vec![]),
+    ] {
+        let source = provenance.as_ref().map(|one| one.source.clone());
+        let covered = uncovered.as_ref().is_some_and(Vec::is_empty);
+        assert!(matches!(
+            world.take(says(n, provenance)?).await?,
+            Taken::New { .. }
+        ));
+        for asset in &assets {
+            world.judge(asset).await?;
+        }
+        let known = world.known(&alice, a).await?;
+        assert_eq!(left_out(&known), uncovered, "feed {n}");
+        assert_eq!(told(&known.found).len(), 1, "what it names is named");
+        let judged = known.judged.ok_or("judged")?;
+        // The snapshots are those of its own ecosystems: that the feed holds another is not its owner's to know.
+        let snapshots: Vec<&str> = judged
+            .snapshots
+            .iter()
+            .map(|one| one.ecosystem.as_str())
+            .collect();
+        assert_eq!((&judged.source, snapshots), (&source, of), "feed {n}");
+        assert_eq!(known.feed.ok_or("a feed")?.source, source);
+        let mut counted = world.counted(&alice).await?;
+        counted.sort_by_key(|one| one.map(|one| one.affected));
+        let says =
+            |affected, covered| count(affected, 0, true).map(|one| KnownCount { covered, ..one });
+        let [nothing, one] = [says(0, true), says(1, covered)];
+        assert_eq!(
+            counted,
+            [nothing, one],
+            "an empty list is left nothing out of"
+        );
+    }
+    world.end().await
+}
+
+/// Which of two feeds is the later is said by their date, and of one date by
+/// when each was made. One of the first form does not say, and keeps its rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_feeds_of_one_date_the_one_made_later_is_taken() -> Outcome {
+    let world = World::new().await?;
+    let digest = |n: u32| format!("{n:064x}");
+    let made = |nth: u32, as_of: &str, made_at: Option<&str>| Feed {
+        name: "Synthetic feed".to_owned(),
+        as_of: as_of.to_owned(),
+        digest: digest(nth),
+        advisories: Vec::new(),
+        provenance: made_at.and_then(|at| of_these(at, &[("npm", "lodash")])),
+    };
+    let (noon, evening) = ("2026-12-10T12:00:00Z", "2026-12-10T18:00:00Z");
+    let [older, same, ahead] = ["feed_older", "feed_same_date", "feed_ahead"].map(Taken::Refused);
+    for (nth, as_of, made_at, came) in [
+        (1, day(10), None, new(0, 0)),
+        (2, day(10), None, same),
+        // It says when it was made, which the other did not.
+        (3, day(10), Some(noon), new(0, 0)),
+        (4, day(10), None, same),
+        (5, day(10), Some(noon), same),
+        (6, day(10), Some("2026-12-10T11:59:59.9Z"), older),
+        (7, day(10), Some(evening), new(0, 0)),
+        // A later file of an earlier date is of before.
+        (8, day(9), Some("2026-12-11T00:00:00Z"), older),
+        (9, day(9), None, older),
+        (10, day(10), Some("2126-12-11T00:00:00Z"), ahead),
+        (11, day(11), None, new(0, 0)),
+    ] {
+        let taken = world.take(made(nth, &as_of, made_at)).await?;
+        assert_eq!(taken, came, "file {nth}");
+    }
+    world.end().await
+}
+
+/// Of a package that a feed covers its silence is an answer: an advisory of the
+/// same source that it leaves out names the package no more. One from
+/// elsewhere, or of a package that is not covered, stays as it was, and one
+/// that comes back is heard again, though its database did not change it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let states = [("lodash", "4.17.20", "lock"), ("minimist", "1.2.5", "lock")];
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let own = advisory("NV-0wn", 1, "lodash", "0", "9.0.0");
+    let one = advisory("GHSA-1odash", 1, "lodash", "0", "9.0.0");
+    let mut both = advisory("GHSA-b0th", 1, "lodash", "0", "9.0.0");
+    let other = advisory("GHSA-b0th", 1, "minimist", "0", "9.0.0");
+    if let (Some(all), Some(more)) = (
+        both.pointer_mut("/affected").and_then(Value::as_array_mut),
+        other.pointer("/affected/0"),
+    ) {
+        all.push(more.clone());
+    }
+    let [of_own, of_one, of_both, of_other] = [
+        ("NV-0wn", "lodash"),
+        ("GHSA-1odash", "lodash"),
+        ("GHSA-b0th", "lodash"),
+        ("GHSA-b0th", "minimist"),
+    ];
+    let npm = [("npm", "*")];
+    let lodash = [("npm", "lodash")];
+    let from = |source: &str, at: &str, covers: &[(&str, &str)]| {
+        of_these(at, covers).map(|one| Provenance {
+            source: source.to_owned(),
+            ..one
+        })
+    };
+    for (n, records, provenance, stands, ended) in [
+        (2, vec![own], None, vec![of_own], 0),
+        (
+            3,
+            vec![one, both.clone()],
+            from("osv", &day(3), &npm),
+            vec![of_own, of_one, of_both, of_other],
+            0,
+        ),
+        // Neither is there any more, and of the two packages this one covers lodash alone.
+        (
+            4,
+            vec![],
+            from("osv", &day(4), &lodash),
+            vec![of_own, of_other],
+            2,
+        ),
+        (
+            5,
+            vec![both],
+            from("osv", &day(5), &npm),
+            vec![of_own, of_both, of_other],
+            2,
+        ),
+        // Another source has nothing of what this one said, and one that does not say what it covers is only silent.
+        (
+            6,
+            vec![],
+            from("another", &day(6), &npm),
+            vec![of_own, of_both, of_other],
+            2,
+        ),
+        (7, vec![], None, vec![of_own, of_both, of_other], 2),
+        (8, vec![], from("osv", &day(8), &npm), vec![of_own], 4),
+    ] {
+        let feed = Feed {
+            provenance,
+            ..feed(n, &records)?
+        };
+        assert!(matches!(world.take(feed).await?, Taken::New { .. }), "{n}");
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        let mut now: Vec<(&str, &str)> = known
+            .found
+            .iter()
+            .map(|one| (one.advisory_id.as_str(), one.name.as_str()))
+            .collect();
+        let mut stands = stands;
+        now.sort_unstable();
+        stands.sort_unstable();
+        assert_eq!(now, stands, "feed {n}");
+        assert_eq!(known.ended.len(), ended, "feed {n}");
+        let corrected = |one: &Found| one.ended_reason.as_deref() == Some("corrected");
+        assert!(known.ended.iter().all(corrected), "feed {n}");
+    }
+    world.end().await
+}
+
+/// Each state of the feed that was taken is remembered with what it was made
+/// from: a thousand of them, and any other that a judgement was made by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judgement_is_traced_to_what_its_feed_was_made_from() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world
+        .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+        .await?;
+    let lodash = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
+    let mut first = feed(2, &lodash)?;
+    first.provenance = of_everything(&day(2));
+    if let Some(provenance) = &mut first.provenance {
+        provenance.snapshots = vec![Snapshot {
+            ecosystem: "npm".to_owned(),
+            sha256: "a".repeat(64),
+            bytes: 7,
+            records: 3,
+            left_out: 1,
+        }];
+    }
+    let digest = first.digest.clone();
+    assert_eq!(world.take(first).await?, new(1, 0));
+    assert_eq!(world.judge(&a).await?, judged(1, 0));
+    let traced = "SELECT h.source, h.digest, h.snapshots::text, h.advisories, h.changed, h.packages FROM nv_advisory_feed_history h
+                    JOIN nv_asset_advisory_judgements j USING (seq)";
+    let row: (String, String, String, i32, i32, i32) =
+        sqlx::query_as(traced).fetch_one(&mut world.owner).await?;
+    let snapshots: Value = serde_json::from_str(&row.2)?;
+    assert_eq!(
+        (row.0.as_str(), row.1, row.3, row.4, row.5),
+        ("synthetic", digest, 1, 1, 8)
+    );
+    assert_eq!(
+        snapshots,
+        serde_json::json!([{ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 1 }])
+    );
+
+    // It is let go of, so nothing judges it by a later one, and much is taken since.
+    let (p, w) = (&alice.principal, &alice.workspace);
+    let ended = world.store.deselect(p, w, &a, CORRELATION).await;
+    ended.map_err(fail)?.map_err(fail)?;
+    sqlx::raw_sql(
+        "UPDATE nv_advisory_feed SET seq = 1500;
+         INSERT INTO nv_advisory_feed_history(seq, name, as_of, digest, taken_at, snapshots, advisories, changed, older)
+         SELECT n, 'Synthetic feed', now(), repeat('b', 64), now(), '[]', 0, 0, 0 FROM generate_series(2, 1500) n",
+    )
+    .execute(&mut world.owner)
+    .await?;
+    assert_eq!(world.take(feed(3, &[])?).await?, new(0, 0));
+    let kept: Vec<i64> =
+        sqlx::query_scalar("SELECT seq FROM nv_advisory_feed_history ORDER BY seq")
+            .fetch_all(&mut world.owner)
+            .await?;
+    assert_eq!(
+        (kept.len(), kept.first(), kept.get(1)),
+        (1001, Some(&1), Some(&502))
+    );
+    let judged = world.known(&alice, &a).await?.judged.ok_or("judged")?;
+    let origin = Origin {
+        ecosystem: "npm".to_owned(),
+        sha256: "a".repeat(64),
+    };
+    assert_eq!(judged.snapshots, [origin], "its owner is still told");
+    world.end().await
+}
+
+/// What a feed is to cover: every package that a judged inventory or a record
+/// names, once by the key of its name, and nothing of whose it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_packages_of_a_deployment_are_told_by_name_alone() -> Outcome {
+    let mut world = World::new().await?;
+    assert_eq!(
+        world.store.packages().await.map_err(fail)?,
+        Vec::<String>::new()
+    );
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, gone] = hers.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let b = his.first().ok_or("one")?;
+    let before: [States<'_>; 1] = [("of-an-earlier-scan", "1.0.0", "lock")];
+    world.scan(&alice, a, 1, true, &before).await?;
+    let hers: [States<'_>; 3] = [
+        ("Lodash", "4.17.20", "lock"),
+        ("lodash", "4.17.21", "pin"),
+        ("@scope/one", "1.0.0", "range"),
+    ];
+    world.scan(&alice, a, 2, true, &hers).await?;
+    world
+        .scan(&alice, gone, 1, true, &[("let-go-of", "1.0.0", "lock")])
+        .await?;
+    let (p, w) = (&alice.principal, &alice.workspace);
+    let ended = world.store.deselect(p, w, gone, CORRELATION).await;
+    ended.map_err(fail)?.map_err(fail)?;
+    let his: [States<'_>; 1] = [("Foo_Bar", "1.0.0", "lock")];
+    world.scan(&bob, b, 1, true, &his).await?;
+    sqlx::raw_sql("UPDATE nv_code_scan_components SET ecosystem = 'pypi' WHERE name = 'Foo_Bar'")
+        .execute(&mut world.owner)
+        .await?;
+    sqlx::query(
+        "WITH r AS (
+           INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
+           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, repeat('a', 64), 'Synthetic', repeat('a', 40), 'gate', 1, now(), $3::uuid, '{}') RETURNING *)
+         INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
+         SELECT record_id, workspace_id, asset_id, 'installed', part.kind, part.name, NULL, 'synthetic'
+           FROM r, (VALUES ('npm', 'node'), ('toolchain', 'rust')) part(kind, name)",
+    )
+    .bind(&alice.workspace)
+    .bind(a)
+    .bind(&alice.principal)
+    .execute(&mut world.owner)
+    .await?;
+    let named = ["npm/@scope/one", "npm/lodash", "npm/node", "pypi/foo-bar"];
+    assert_eq!(world.store.packages().await.map_err(fail)?, named);
     world.end().await
 }

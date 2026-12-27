@@ -22,6 +22,8 @@
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
 
 pub mod advisory_feed;
+pub mod advisory_import;
+pub mod archive;
 pub mod assets;
 pub mod assurance;
 pub mod authority;

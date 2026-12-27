@@ -7,7 +7,7 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority_pg::Limits;
-use nv_authority_pg::advisories::{self, Feed};
+use nv_authority_pg::advisories::{self, Feed, Provenance};
 use nv_authority_pg::assets::{AssetStore, Refused};
 use nv_authority_pg::assurance::{Assurance, Assured, ClaimView, Record, Reviewed, Taken};
 use nv_authority_pg::dependencies::Quotas;
@@ -17,7 +17,9 @@ use sqlx::Connection;
 
 mod common;
 
-use common::scanned::{CORRELATION, World, advisory, fail, whole_coverage};
+use common::scanned::{
+    CORRELATION, World, advisory, fail, of_everything, of_these, whole_coverage,
+};
 use common::{Account, Failure, Outcome};
 
 /// The rules in force, and others.
@@ -129,8 +131,18 @@ impl World {
         Ok(at)
     }
 
-    /// The `n`th feed of today, each a minute later than the one before, that states these.
+    /// The `n`th feed of today, each a minute later than the one before, that states these and covers every package.
     async fn feed(&mut self, n: u32, records: &[Value]) -> Outcome {
+        self.feed_saying(n, records, of_everything).await
+    }
+
+    /// The same, saying this of where it is from and what it covers.
+    async fn feed_saying(
+        &mut self,
+        n: u32,
+        records: &[Value],
+        says: impl FnOnce(&str) -> Option<Provenance>,
+    ) -> Outcome {
         let as_of: String = sqlx::query_scalar(
             "SELECT to_char((now() - interval '1 hour' + $1 * interval '1 minute') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
         )
@@ -144,6 +156,7 @@ impl World {
             .ok_or("every record is an advisory")?;
         let feed = Feed {
             name: "Synthetic feed".to_owned(),
+            provenance: says(&as_of),
             as_of,
             digest: format!("{n:064x}"),
             advisories,
@@ -1012,9 +1025,11 @@ async fn a_file_that_cannot_be_read_is_heard_as_silence() -> Outcome {
     }
 
     // Another file of the same date is taken by nobody, and is not what was read.
+    let as_of = world.text("SELECT to_char(as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM nv_advisory_feed").await?;
     let said = Feed {
         name: "Synthetic feed".to_owned(),
-        as_of: world.text("SELECT to_char(as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM nv_advisory_feed").await?,
+        provenance: of_everything(&as_of),
+        as_of,
         digest: "e".repeat(64),
         advisories: Vec::new(),
     };
@@ -2200,5 +2215,250 @@ async fn reviews_at_once_make_one_change() -> Outcome {
             );
         }
     }
+    world.end().await
+}
+
+/// What the feed covers of these packages, and nothing else.
+fn of(covers: &'static [(&'static str, &'static str)]) -> impl FnOnce(&str) -> Option<Provenance> {
+    move |made_at| of_these(made_at, covers)
+}
+
+/// The newest claim of what the feed says of the inventory, with its counts where it has any.
+fn compared(of: &Assured) -> Option<(String, String, Value)> {
+    let one = of
+        .claims
+        .iter()
+        .find(|one| one.key == "scan.dependencies" && one.state.as_deref() != Some("replaced"))?;
+    let state = one.state.clone().unwrap_or_else(|| "unasked".to_owned());
+    Some((one.claim_id.clone(), state, one.because.clone()))
+}
+
+/// An empty feed, or one of another ecosystem, is no good news: a scan passes
+/// by a feed only once that covers every package it lists. What a later feed
+/// covers is asked about without another scan, a narrower one takes the pass
+/// away again, and each of it stays readable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_passes_only_by_a_feed_that_covers_every_package_it_lists() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let states = [
+        ("lodash", "4.17.20", "lock"),
+        ("minimist", "1.2.5", "lock"),
+        ("requests", "2.0.0", "lock"),
+    ];
+    world.rules("3.0.0", Some(RULES)).await?;
+    world
+        .scan_saying(&alice, a, 1, &whole_coverage(), Some(3), &states)
+        .await?;
+    world
+        .run("UPDATE nv_code_scans SET finished_at = now() - interval '2 hours', ruleset_digest = repeat('1', 64) WHERE asset_id = $1::uuid", a)
+        .await?;
+    world
+        .run("UPDATE nv_code_scan_components SET ecosystem = 'pypi' WHERE name = 'requests' AND $1 <> ''", a)
+        .await?;
+    let scans = "SELECT count(*)::text FROM nv_code_scans";
+    let npm: &[_] = &[("npm", "*")];
+    let some: &[_] = &[("npm", "lodash"), ("pypi", "flask")];
+    let each: &[_] = &[("npm", "lodash"), ("npm", "minimist"), ("pypi", "requests")];
+    let left_out = |covered: Option<i32>| {
+        let mut one = json!({ "why": "not_covered", "of": 3 });
+        if let (Some(covered), Some(fields)) = (covered, one.as_object_mut()) {
+            fields.insert("covered".to_owned(), covered.into());
+        }
+        json!([one])
+    };
+    let nothing = json!([]);
+    let mut claim = None;
+    for (n, covers, state, because, changed) in [
+        (1, Some(npm), "unknown", left_out(Some(2)), reviewed(0, 0)),
+        (2, Some(some), "unknown", left_out(Some(1)), reviewed(0, 0)),
+        // All of it is covered: it holds, by the same claim and with nothing scanned.
+        (3, Some(each), "current", nothing.clone(), reviewed(0, 1)),
+        (4, Some(npm), "unknown", left_out(Some(2)), reviewed(1, 0)),
+        (5, Some(each), "current", nothing.clone(), reviewed(0, 1)),
+        // One that does not say what it covers is no better than one that covers nothing.
+        (6, None, "unknown", left_out(None), reviewed(1, 0)),
+        (
+            7,
+            Some(&[][..]),
+            "unknown",
+            left_out(Some(0)),
+            reviewed(0, 0),
+        ),
+    ] {
+        let before = compared(&world.of(&alice, a).await?);
+        world
+            .feed_saying(n, &[], |at| covers.and_then(|covers| of_these(at, covers)))
+            .await?;
+        // Before the two are compared nothing passes, nor is what the feed before left out told as what is left out.
+        world.review(a).await?;
+        if before.is_some() {
+            let waits = compared(&world.of(&alice, a).await?).ok_or("a claim")?;
+            assert_eq!(
+                (waits.1.as_str(), waits.2),
+                ("unasked", nothing.clone()),
+                "feed {n}"
+            );
+        }
+        world.store.judge(a, CORRELATION).await.map_err(fail)?;
+        assert_eq!(world.review(a).await?, changed, "feed {n}");
+        let (id, stands, why) = compared(&world.of(&alice, a).await?).ok_or("a claim")?;
+        assert_eq!((stands.as_str(), &why), (state, &because), "feed {n}");
+        assert_eq!(
+            *claim.get_or_insert(id.clone()),
+            id,
+            "one claim for one scan"
+        );
+    }
+    assert_eq!(world.text(scans).await?, "1");
+    let whole = world.of(&alice, a).await?;
+    let one = whole
+        .claims
+        .iter()
+        .find(|one| one.key == "scan.dependencies")
+        .ok_or("a claim")?;
+    let became: Vec<&str> = one.changes.iter().map(|one| one.state.as_str()).collect();
+    assert_eq!(
+        became,
+        [
+            "unknown", "unknown", "current", "unknown", "current", "unknown", "unknown"
+        ],
+        "what was said by each feed, the latest first"
+    );
+    assert!(
+        !one.scope.contains("2026-"),
+        "no date of a feed that others followed: {}",
+        one.scope
+    );
+
+    // An advisory of what is covered is heard, whatever is left out beside it, and the code of it is no part of this.
+    let lodash = advisory("GHSA-1odash", 2, "lodash", "0", "4.17.21");
+    world
+        .feed_saying(8, &[lodash], of(&[("npm", "lodash")]))
+        .await?;
+    world.store.judge(a, CORRELATION).await.map_err(fail)?;
+    world.review(a).await?;
+    let told = world.stands(&alice, a).await?;
+    assert_eq!(
+        told,
+        [
+            "scan.code pass current",
+            "scan.dependencies pass stale advisory_affects(GHSA-1odash 4.17.20 4.17.21) not_covered",
+        ]
+    );
+    world.end().await
+}
+
+/// What a record rests on is heard of only where the feed covers that very
+/// package: one of npm says nothing of a package of `PyPI`, nor of another of
+/// npm. A part of a kind that no advisory is of rests on no feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_holds_only_where_the_feed_covers_what_it_rests_on() -> Outcome {
+    const YAML: (&str, &str, &str) = ("installed", "pypi", "Py_YAML");
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    let claims = [
+        check("core", "pass", &[RUST, CORE]),
+        check("server", "pass", &[NODE]),
+        check("yaml", "pass", &[NODE, YAML]),
+        check("yaml.failed", "fail", &[YAML]),
+    ];
+    let made = build(&world.ago(48).await?, "26.15.1", &claims);
+    let parts = json!([
+        part("installed", "npm", "node", Some("26.15.1")),
+        part("installed", "toolchain", "rust", Some("1.95.0")),
+        part("resolved", "source", "native", Some("9f8e7d")),
+        part("installed", "pypi", "Py_YAML", Some("5.3.1")),
+    ]);
+    let record = with(made, "/components", parts);
+    world.submit(&alice, a, &record).await?.map_err(fail)?;
+    let core = "core pass current";
+    let failed = "yaml.failed fail current";
+    for (n, covers, server, yaml) in [
+        (
+            1,
+            Some(&[("npm", "*")][..]),
+            "server pass current",
+            "yaml pass unknown not_covered(5.3.1)",
+        ),
+        // By any spelling of its name.
+        (
+            2,
+            Some(&[("npm", "node"), ("pypi", "py-yaml")][..]),
+            "server pass current",
+            "yaml pass current",
+        ),
+        (
+            3,
+            Some(&[("npm", "lodash"), ("pypi", "*")][..]),
+            "server pass unknown not_covered(26.15.1)",
+            "yaml pass unknown not_covered(26.15.1)",
+        ),
+        (
+            4,
+            None,
+            "server pass unknown not_covered(26.15.1)",
+            "yaml pass unknown not_covered(26.15.1) not_covered(5.3.1)",
+        ),
+    ] {
+        world
+            .feed_saying(n, &[], |at| covers.and_then(|covers| of_these(at, covers)))
+            .await?;
+        world.review(a).await?;
+        assert_eq!(
+            world.stands(&alice, a).await?,
+            [core, server, yaml, failed],
+            "feed {n}"
+        );
+    }
+    let of = world.of(&alice, a).await?;
+    let one = of
+        .claims
+        .iter()
+        .find(|one| one.key == "server")
+        .ok_or("a claim")?;
+    assert_eq!(
+        one.because,
+        json!([{ "why": "not_covered", "layer": "installed", "kind": "npm", "name": "node", "then": "26.15.1" }]),
+        "it says which part, and where it was seen"
+    );
+    world.end().await
+}
+
+/// The list of what is covered is made of what every workspace here names. No
+/// read of an owner's can see it, whichever statement asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, _) = world.owner_of(7, 1).await?;
+    world
+        .feed_saying(1, &[], of(&[("npm", "of-another")]))
+        .await?;
+    let role = world.scratch.role(&common::ASSET_WRITES).await?;
+    let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
+    for (setting, value, seen) in [
+        ("nv.request_principal", alice.principal.as_str(), 0_i64),
+        ("nv.request_principal", "", 0),
+        ("nv.asset_scope", "system", 1),
+    ] {
+        sqlx::raw_sql("BEGIN").execute(&mut service).await?;
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(setting)
+            .bind(value)
+            .execute(&mut service)
+            .await?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_advisory_coverage")
+            .fetch_one(&mut service)
+            .await?;
+        assert_eq!(count, seen, "{setting} {value}");
+        let written = sqlx::raw_sql("INSERT INTO nv_advisory_coverage VALUES ('npm', 'forged')")
+            .execute(&mut service)
+            .await;
+        assert_eq!(written.is_ok(), seen == 1, "{setting} {value}");
+        sqlx::raw_sql("ROLLBACK").execute(&mut service).await?;
+    }
+    service.close().await?;
     world.end().await
 }

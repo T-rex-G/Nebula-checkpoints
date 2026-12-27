@@ -173,7 +173,7 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
 
 /* ---- Finding a package among them (NX-8, ADR-128) ---- */
 {
-  const { consentWord, isNamed, judgedOf, matching, namedComponents, namingOf, namings, packagesFirst } = model;
+  const { comparedWith, consentWord, isNamed, judgedOf, matching, namedComponents, namingOf, namings, packagesFirst } = model;
   const made = (ordinal, name, version, more = {}) => component({ ordinal, name, version, advisories: [], ...more });
   const components = [
     made(0, 'left-pad', '1.3.0', { path: 'tools/package.json' }), made(1, 'lodash', '4.17.20'), made(2, 'lodash', '3.0.0'), made(3, 'idna', '3.7', { ecosystem: 'PyPI', path: 'uv.lock' }),
@@ -188,16 +188,23 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   assert.deepEqual(names(''), [1, 4, 0, 2, 3]);
   assert.deepEqual(names('  LODASH  4.17 '), [1], 'every word, whatever its case');
   assert.deepEqual([names('pypi'), names('tools/'), names('(.*)')], [[3], [0], []], 'by ecosystem and by file, and as written rather than as a pattern');
-  const judged = { found: 1, kept: 1 };
+  const judged = { found: 1, kept: 1, ofLatest: true, uncovered: [] };
   const [named, unnamed, uncompared] = namings(all, judged);
-  assert.deepEqual([named.count, unnamed.count, uncompared.count], [2, 3, 0], 'the feed is compared with every package that is listed');
+  assert.deepEqual([named.count, unnamed.count, uncompared.count], [2, 3, 0], 'a feed that covers them all is compared with every package that is listed');
+  /* A package that the feed does not cover is not one that none names; one that is named is, whatever is covered; and one that a source was asked about was compared. */
+  const alone = namedComponents({ components: components.map(one => ({ ...one, advisory: { status: 'not_asked', lookupId: null, complete: true } })), known: { found } });
+  const counts = of => namings(alone, { ...judged, ...of }).map(one => one.count);
+  assert.deepEqual([counts({ uncovered: [0, 1, 3] }), counts({ uncovered: null }), counts({ uncovered: [0, 1, 2, 3, 4] })], [[2, 1, 2], [2, 0, 3], [2, 0, 3]]);
+  assert.deepEqual(counts({ ofLatest: false }), [2, 0, 3], 'the places are those of the inventory judged, which is not the one listed');
+  assert.deepEqual([comparedWith(null), comparedWith({ ...judged, uncovered: null }), comparedWith({ ...judged, ofLatest: false })], [null, null, null]);
+  assert.deepEqual(all.map(comparedWith({ ...judged, uncovered: [3] })), [true, true, true, true, false]);
   assert.match(unnamed.label, /known here/, 'and that none names it is not that it is sound');
   assert.notEqual(unnamed.look.tone, 'good');
   /* Without a feed, one that no source was asked about is compared with nothing, and is not one that none names. */
   const unasked = namedComponents({ components: components.map((one, nth) => ({ ...one, advisory: { status: nth === 1 ? 'checked' : 'not_asked', lookupId: null, complete: true } })), known: null });
   assert.deepEqual(namings(unasked, null).map(one => one.count), [1, 1, 3], 'one was asked about and is named by none, one is named, and three nobody asked about');
-  assert.deepEqual(unasked.map(one => namingOf(one, false)), ['named', 'uncompared', 'unnamed', 'uncompared', 'uncompared']);
-  assert.match(namings(all, { found: 2, kept: 1 })[1].label, /listed here/, 'where there was no room for every match, none of those listed is not none');
+  assert.deepEqual(unasked.map(one => namingOf(one, null)), ['named', 'uncompared', 'unnamed', 'uncompared', 'uncompared']);
+  assert.match(namings(all, { ...judged, found: 2 })[1].label, /listed here/, 'where there was no room for every match, none of those listed is not none');
   /* A judgement of the packages of an earlier scan is none of those that are listed: what came since was compared with nothing. */
   const [now, before] = [true, false].map(ofLatest => ({ known: { judged: { ...judged, ofLatest } } }));
   assert.deepEqual([judgedOf(now), judgedOf(before), judgedOf({ known: null }), judgedOf({ known: { judged: null } })], [now.known.judged, null, null, null]);

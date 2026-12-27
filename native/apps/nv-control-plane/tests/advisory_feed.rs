@@ -174,3 +174,66 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
     assert_eq!(found, 5);
     world.end().await
 }
+
+/// The second form in the operator's file, as the plane takes it: what it was
+/// made from and what it covers are kept with it, a wider one of the same
+/// snapshot is a newer one, and one of the first form after it says neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_file_says_that_it_covers_is_kept_until_another_says_otherwise() -> Outcome {
+    let mut world = World::new().await?;
+    let path: PathBuf = std::env::temp_dir().join(format!("nv-feed-{}.json", unique()));
+    let of = |made: &str, packages: &[&str]| {
+        json!({
+            "schema": "nebulavisory.advisory-feed/2", "feed": "Synthetic feed", "asOf": day(2), "madeAt": made,
+            "source": { "id": "osv", "without": [], "snapshots": [{ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 1, "records": 1, "leftOut": 0 }] },
+            "covers": [{ "ecosystem": "npm", "packages": packages }], "advisories": [],
+        })
+        .to_string()
+    };
+    let says = "SELECT concat_ws(' ', f.source, h.snapshots -> 0 ->> 'ecosystem', (SELECT string_agg(name, ',' ORDER BY name) FROM nv_advisory_coverage))
+                  FROM nv_advisory_feed f JOIN nv_advisory_feed_history h USING (seq)";
+    let mut seen = Seen::default();
+    for (text, taken, problem, said) in [
+        (
+            of("2026-12-02T01:00:00Z", &["Lodash"]),
+            1,
+            None,
+            "osv npm lodash",
+        ),
+        // Made later of the same snapshot, for more packages.
+        (
+            of("2026-12-02T02:00:00Z", &["minimist", "lodash"]),
+            2,
+            None,
+            "osv npm lodash,minimist",
+        ),
+        (
+            of("2026-12-02T01:30:00Z", &["chalk"]),
+            2,
+            Some("feed_older"),
+            "osv npm lodash,minimist",
+        ),
+        (
+            of("2026-12-02T02:00:00Z", &["chalk"]),
+            2,
+            Some("feed_same_date"),
+            "osv npm lodash,minimist",
+        ),
+        (
+            of("yesterday", &["chalk"]),
+            2,
+            Some("feed_unreadable"),
+            "osv npm lodash,minimist",
+        ),
+        (feed(3, &[]), 3, None, ""),
+    ] {
+        std::fs::write(&path, text)?;
+        look(&world.store, &path, &mut seen).await;
+        let now = standing(&mut world).await?;
+        assert_eq!((now.0, now.1.as_deref()), (taken, problem));
+        let kept: String = sqlx::query_scalar(says).fetch_one(&mut world.owner).await?;
+        assert_eq!(kept, said);
+    }
+    std::fs::remove_file(&path)?;
+    world.end().await
+}

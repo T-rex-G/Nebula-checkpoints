@@ -2,6 +2,7 @@
 //! inventory, for what is judged of them afterwards. Every row is synthetic.
 
 use nv_authority::connection::{ConnectionState, issuer_id};
+use nv_authority_pg::advisories::{EVERY, Provenance, Snapshot};
 use nv_authority_pg::assets::{AssetStore, Observation, RepositoryFacts};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -34,6 +35,48 @@ pub(crate) fn advisory(
         "database_specific": { "severity": "HIGH" },
         "affected": [{ "package": { "ecosystem": "npm", "name": name },
                        "ranges": [{ "type": "SEMVER", "events": [{ "introduced": introduced }, { "fixed": fixed }] }] }],
+    })
+}
+
+/// What a feed says of itself that covers every package there is.
+#[allow(clippy::unnecessary_wraps)] // as a feed has it
+pub(crate) fn of_everything(made_at: &str) -> Option<Provenance> {
+    let ecosystems = [
+        "cargo",
+        "go",
+        "maven",
+        "npm",
+        "nuget",
+        "packagist",
+        "pypi",
+        "rubygems",
+    ];
+    of_these(made_at, &ecosystems.map(|ecosystem| (ecosystem, EVERY)))
+}
+
+/// The same of one that covers these, each an ecosystem and a package's key.
+#[allow(clippy::unnecessary_wraps)] // as a feed has it
+pub(crate) fn of_these(made_at: &str, covers: &[(&str, &str)]) -> Option<Provenance> {
+    let mut ecosystems: Vec<&str> = covers.iter().map(|(ecosystem, _)| *ecosystem).collect();
+    ecosystems.sort_unstable();
+    ecosystems.dedup();
+    Some(Provenance {
+        made_at: made_at.to_owned(),
+        source: "synthetic".to_owned(),
+        snapshots: ecosystems
+            .iter()
+            .map(|ecosystem| Snapshot {
+                ecosystem: (*ecosystem).to_owned(),
+                sha256: format!("{:0>64}", ecosystem.len()),
+                bytes: 1,
+                records: 1,
+                left_out: 0,
+            })
+            .collect(),
+        covers: covers
+            .iter()
+            .map(|(ecosystem, name)| ((*ecosystem).to_owned(), (*name).to_owned()))
+            .collect(),
     })
 }
 

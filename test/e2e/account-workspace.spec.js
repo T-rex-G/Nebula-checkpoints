@@ -202,7 +202,7 @@ test('the overview says where security stands, what to look at first and what ch
   const changed = page.getByRole('region', { name: 'What changed in 30 days' });
   await expect(changed).toContainText('12 of 15 results were compared with the one before; 1 was a first result');
   await expect(changed).toContainText('Not the same as repaired');
-  await expect(page.getByRole('region', { name: 'Known advisories' })).toContainText('A feed says nothing of what it does not hold.');
+  await expect(page.getByRole('region', { name: 'Known advisories' })).toContainText('It covers every package that was compared with it.');
   await expect(page.getByRole('region', { name: 'Earlier results' })).toContainText('of 4; 2 by a record alone');
   await expect(page.getByRole('region', { name: 'Automatic scans' })).toContainText('No repository is followed automatically');
   const repositories = page.getByRole('region', { name: 'Open findings by repository' });

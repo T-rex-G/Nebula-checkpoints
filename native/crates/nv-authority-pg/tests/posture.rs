@@ -911,6 +911,7 @@ async fn an_advisory_moves_the_figures_and_the_code_does_not() -> Outcome {
             as_of: day(n),
             digest: format!("{n:064x}"),
             advisories: advisories.ok_or("every record is an advisory")?,
+            provenance: None,
         };
         world.store.take_feed(feed).await.map_err(fail)?;
         for asset in &every {
@@ -1194,6 +1195,7 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
             Advisory::read(&record).ok_or("an advisory")?,
             record.to_string(),
         )],
+        provenance: None,
     };
     world.store.take_feed(feed).await.map_err(fail)?;
     world.store.judge(asset, CORRELATION).await.map_err(fail)?;

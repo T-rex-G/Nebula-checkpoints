@@ -162,7 +162,12 @@ async fn one_that_cannot_be_asked_about_is_left_longer_each_time_and_holds_up_no
     .await?;
     let path: PathBuf = std::env::temp_dir().join(format!("nv-assured-{}.json", unique()));
     let records = [advisory("GHSA-broken", 1, "broken", "0", "0.9.0")];
-    let feed = json!({ "feed": "Synthetic feed", "asOf": observed_at, "advisories": records });
+    // It covers every package of npm: a result does not rest on one that says nothing of its parts.
+    let snapshot = json!({ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 1, "records": 1, "leftOut": 0 });
+    let feed = json!({
+        "schema": "nebulavisory.advisory-feed/2", "feed": "Synthetic feed", "asOf": observed_at, "madeAt": observed_at,
+        "source": { "id": "made", "without": [], "snapshots": [snapshot] }, "covers": [{ "ecosystem": "npm", "all": true }], "advisories": records,
+    });
     std::fs::write(&path, feed.to_string())?;
     look(&world.store, &path, &mut Seen::default()).await;
     std::fs::remove_file(&path)?;

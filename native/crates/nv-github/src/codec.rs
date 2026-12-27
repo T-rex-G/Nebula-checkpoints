@@ -14,6 +14,22 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// The same of everything a reader gives, which is never held at once.
+///
+/// # Errors
+///
+/// What reading fails with.
+pub fn sha256_hex_of(mut from: impl std::io::Read) -> std::io::Result<String> {
+    let (mut digest, mut buffer) = (Sha256::new(), vec![0_u8; 64 << 10]);
+    loop {
+        let read = from.read(&mut buffer)?;
+        match buffer.get(..read) {
+            Some(part) if !part.is_empty() => digest.update(part),
+            _ => return Ok(hex(&digest.finalize())),
+        }
+    }
+}
+
 /// Git's object id of a blob: SHA-1 over `blob <length>\0` and its bytes,
 /// lowercase hex. The id a tree names a blob by, so bytes said to be that
 /// blob can be checked against it. SHA-1 here names an object, as git does;

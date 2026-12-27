@@ -167,7 +167,7 @@ export const NATIVE_WRITER_TABLES: Readonly<Record<string, readonly string[]>> =
   ...every(APPEND, 'nv_asset_proofs', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scan_findings', 'nv_code_finding_decisions', 'nv_code_scan_inventories',
     'nv_code_scan_components', 'nv_asset_dependency_consents', 'nv_code_scan_finding_advisories', 'nv_assurance_records', 'nv_assurance_components', 'nv_assurance_claims',
     'nv_assurance_needs', 'nv_assurance_changes', 'nv_assurance_revocations'),
-  ...every(Object.freeze(['SELECT', 'INSERT', 'DELETE']), 'nv_code_scan_manifests', 'nv_advisory_packages'),
+  ...every(Object.freeze(['SELECT', 'INSERT', 'DELETE']), 'nv_code_scan_manifests', 'nv_advisory_packages', 'nv_advisory_coverage', 'nv_advisory_feed_history'),
   ...every(RUNTIME_TABLE_PRIVILEGES, 'nv_asset_connect_states', 'nv_asset_events', 'nv_code_scan_files', 'nv_dependency_lookup_cache', 'nv_asset_sites',
     'nv_asset_site_challenges', 'nv_asset_site_observations')
 });

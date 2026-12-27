@@ -325,7 +325,7 @@ const reliedText = ({ relied }: PostureRow, isCut: boolean): string => {
 const advisoryText = ({ known }: PostureRow): string => {
   if (!known) return 'Not compared';
   const named = listed([[known.affected, 'named'], [known.possible, 'possible']]);
-  return `${named && !known.all ? 'At least ' : ''}${named || 'None named'}${known.current ? '' : ', not up to date'}`;
+  return `${named && !known.all ? 'At least ' : ''}${named || 'None named'}${known.covered ? '' : ', not all compared'}${known.current ? '' : ', not up to date'}`;
 };
 
 const ofRow = (row: PostureRow): View => ({ ...NO_VIEW, assetId: row.assetId });

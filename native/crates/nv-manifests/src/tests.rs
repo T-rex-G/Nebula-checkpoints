@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::advisory::{Advisory, Answer, Stated, Unsure};
+use super::advisory::{Advisory, Answer, Stated, Unsure, named, osv_name};
 use super::{declared, exact, floor, is_manifest, name_key, version_key};
 
 /// A record of one package, with these ranges and listed versions.
@@ -805,4 +805,85 @@ fn versions_and_names_have_one_key_whatever_their_spelling() {
         "a bare Cargo version is a range"
     );
     assert_eq!(exact("[1.0]", "nuget").as_deref(), Some("1.0"));
+}
+
+/// Which packages a record names is known before it is known whether the rest
+/// of it can be read, and where it does not say plainly, that is known too.
+#[test]
+fn a_record_says_which_packages_it_names_or_that_it_does_not() {
+    let of = |affected: Value| named(&json!({ "id": "not read here", "affected": affected }));
+    let package = |ecosystem: &str, name: &str| json!({ "package": { "ecosystem": ecosystem, "name": name } });
+    let plain = |all: &[(&'static str, &str)]| {
+        Some(
+            all.iter()
+                .map(|(of, name)| (*of, (*name).to_owned()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        of(json!([
+            package("npm", "Lodash"),
+            package("PyPI", "Flask_Login"),
+            package("Maven:https://repo.example.test/", "org.example:x"),
+            package("Debian:12", "openssl"),
+            package("crates.io", "*"),
+            { "ranges": [{ "type": "GIT" }] },
+        ])),
+        plain(&[
+            ("npm", "lodash"),
+            ("pypi", "flask-login"),
+            ("maven", "org.example:x"),
+            ("cargo", "*")
+        ])
+    );
+    assert_eq!(
+        named(&json!({ "id": "withdrawn, and says no more" })),
+        plain(&[])
+    );
+    for unclear in [
+        json!(null),
+        json!({}),
+        json!(["npm/lodash"]),
+        json!([{ "package": null }]),
+        json!([{ "package": { "name": "lodash" } }]),
+        json!([{ "package": { "ecosystem": "npm" } }]),
+        json!([package("npm", "minimist"), { "package": { "ecosystem": "npm", "name": 7 } }]),
+    ] {
+        assert_eq!(of(unclear.clone()), None, "{unclear}");
+    }
+    // What it names is what the whole of it is read to name.
+    let record = json!({ "id": "GHSA-made-0001", "modified": "2026-12-01T00:00:00Z", "affected": [package("npm", "Lodash"), package("NuGet", "Example.X")] });
+    let read = Advisory::read(&record).map(|one| {
+        one.affected
+            .into_iter()
+            .map(|of| (of.ecosystem, of.name))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(read, named(&record));
+    let names = [
+        "npm",
+        "pypi",
+        "go",
+        "maven",
+        "packagist",
+        "rubygems",
+        "cargo",
+        "nuget",
+    ]
+    .map(osv_name);
+    assert_eq!(
+        names,
+        [
+            "npm",
+            "PyPI",
+            "Go",
+            "Maven",
+            "Packagist",
+            "RubyGems",
+            "crates.io",
+            "NuGet"
+        ]
+        .map(Some)
+    );
+    assert_eq!((osv_name("debian"), osv_name("PyPI")), (None, None));
 }

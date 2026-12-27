@@ -333,6 +333,74 @@ proofs: with nothing else read that day, a check of one read or the renewal of a
 an approval of two reads a day, and an email check, which is two reads, one of three. A read already under way ends within a few seconds. The
 site's owner is told that reads are suspended, and not why.
 
+### Give the deployment a feed of advisories
+
+This matters only where the deployment serves repositories. Without a feed nothing is known
+of an advisory that came after a scan, and the pages say so. The app never fetches one. You
+make the file with the app's own program, and the plane reads it again whenever it changes
+(ADR-125). No committed file turns this on. The program was tried by itself, on made
+archives. These steps have not been run in the containers.
+
+**Approve the source first.** OSV.dev's export gathers the records of other databases, each
+under its own licence. OSV.dev's page names Creative Commons Attribution 4.0 for GitHub's,
+PyPI's and Go's, CC0 1.0 for RustSec's, and Apache 2.0 or MIT for most others. The pages of
+the workspace name the source and these terms. Nobody here has read the licence file of
+every database, or the terms of the host that serves the export.
+
+1. **A place that the app may read and root alone may write.** Write
+   `compose.advisories.yaml` beside `compose.yaml`, and keep it out of Git:
+
+   ```yaml
+   services:
+     app:
+       environment:
+         NV_ADVISORY_FEED_FILE: /var/lib/nv-advisories/feed.json
+       volumes:
+         - advisories:/var/lib/nv-advisories
+   volumes:
+     advisories: {}
+   ```
+
+   Put `COMPOSE_FILE=compose.yaml:compose.advisories.yaml` into `.env`, and run
+   `docker compose up -d app`. Mount the folder and never the file alone. A new feed takes
+   the place of the old one by its name, and a mounted file would go on being the old one.
+2. **Make the feed,** for the ecosystems that the repositories use:
+
+   ```bash
+   docker compose exec app sh -c '
+     export NV_NATIVE_ASSETS_DATABASE_URL="$(cat /run/secrets/env/NV_NATIVE_ASSETS_DATABASE_URL)"
+     exec bin/nv-control-plane advisories import \
+       --from https://storage.googleapis.com/osv-vulnerabilities \
+       --ecosystem npm --ecosystem pypi \
+       --out /var/lib/nv-advisories/feed.json'
+   ```
+
+   It asks the database which packages are named, fetches the whole archive of each
+   ecosystem, and keeps what names one of them. So the other side learns nothing of what is
+   used here. The archive lies in the volume while it is read. The program says what it
+   read, and which package it could not cover and why. It ends with 0, or with 1 and the old
+   feed as it was.
+3. **Do it again** every few days, and when a repository with other packages is connected.
+   Nothing passes by a feed that is more than a week old, and a package that the feed does not
+   cover is told as not compared. The timer is yours to make. Alert when it does not end
+   with 0.
+
+**From a host that may not reach out,** run the same with `advisories packages` in the place
+of `advisories import` and its options, and keep what it prints in `packages.txt`. Make the
+feed elsewhere with the same program and `--packages packages.txt`. Then carry it back:
+
+```bash
+docker compose exec -T app sh -c '
+  cat > /var/lib/nv-advisories/feed.new &&
+  mv /var/lib/nv-advisories/feed.new /var/lib/nv-advisories/feed.json' < feed.json
+```
+
+The list says what all workspaces use. Keep it as you keep a backup, and remove it afterwards.
+
+`--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`. A file's
+own date proves nothing, so `--as-of` then says when they were made. The digests that the
+program prints are of what arrived. They do not prove who made it: the export is not signed.
+
 ## 7. Upgrades and their limits
 
 There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy

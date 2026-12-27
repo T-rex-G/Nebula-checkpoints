@@ -17,7 +17,7 @@ import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  SOURCES, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, isCycloneDx, isGranted, isNamed,
+  SOURCES, UNCOVERED, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, comparedWith, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, isCycloneDx, isGranted, isNamed,
   judgedOf, kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
 } from './dependencies-model.ts';
 import type { Check, CheckKind, Consent, Dependencies, NamedComponent, Naming, Source } from './dependencies-model.ts';
@@ -98,14 +98,15 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
   );
 }
 
-/* What the deployment's own feed says of a version, then what a third party said where one was asked: two sources, each under its own name. */
-function AdvisoryCell({ component, consent }: { readonly component: NamedComponent; readonly consent: Consent | null }): ReactElement {
+/* What the deployment's own feed says of a version, or that it does not cover it, then what a third party said where one was asked: two sources, each under its own name. */
+function AdvisoryCell({ component, isCovered, consent }: { readonly component: NamedComponent; readonly isCovered: boolean; readonly consent: Consent | null }): ReactElement {
   return (
     <span className="ws-cell-stack">
       {component.named.map(one => {
         const { label, look } = advisorySeverity(one);
         return <StatusChip key={one.judgementId} look={look}>{label}, {one.uncertain ? 'may be affected' : 'affected'}: {one.advisoryId}</StatusChip>;
       })}
+      {isCovered ? null : <StatusChip look={UNCOVERED.look}>{UNCOVERED.label}</StatusChip>}
       <StatusChip look={advisoryLook(component)}>OSV: {checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
       {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
     </span>
@@ -158,9 +159,12 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
   const only = ecosystems.includes(ecosystem) ? ecosystem : EVERY;
   const found = useMemo(() => matching(all, text).filter(one => only === EVERY || one.ecosystem === only), [all, text, only]);
   const judged = judgedOf(d);
-  const chosen = naming ? found.filter(one => namingOf(one, judged !== null) === naming) : found;
+  const compared = useMemo(() => comparedWith(judged), [judged]);
+  const chosen = naming ? found.filter(one => namingOf(one, compared) === naming) : found;
   const shown = chosen.slice(0, most);
   const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
+  /* Where the feed says of none, that is said once above them all. */
+  const advisories = (one: NamedComponent): ReactElement => <AdvisoryCell component={one} isCovered={compared?.(one) ?? true} consent={consent} />;
   return (
     <>
       <div className="ws-toolbar">
@@ -195,7 +199,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
               {shown.map(one => (
                 <tr key={one.ordinal}>
                   <th scope="row"><span className="ws-mono">{one.name} {one.version}</span><span className="ws-row-meta ws-under">{one.ecosystem}, in <span className="ws-mono">{one.path}</span></span></th>
-                  <td>{kindLabel(one)}</td><td><AdvisoryCell component={one} consent={consent} /></td><td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
+                  <td>{kindLabel(one)}</td><td>{advisories(one)}</td><td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
                 </tr>
               ))}
             </tbody>
@@ -205,7 +209,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
               <li key={one.ordinal} className="ws-mini">
                 <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
                 <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span></p>
-                <p className="ws-row-meta">Advisories: <AdvisoryCell component={one} consent={consent} /></p>
+                <p className="ws-row-meta">Advisories: {advisories(one)}</p>
                 <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
                 <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>
               </li>

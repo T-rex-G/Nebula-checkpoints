@@ -251,8 +251,8 @@ export interface AdvisoryFigures {
   /* Of those affected, how many their database rates critical or high. */
   readonly grave: number;
   readonly begun: number; readonly ended: number;
-  /* Repositories with a result, those of them that were ever compared with a feed, and those compared as they and the feed are now. */
-  readonly of: number; readonly compared: number; readonly current: number;
+  /* Repositories with a result, those of them that were ever compared with a feed, those compared as they and the feed are now, and those of which the feed does not cover every package. */
+  readonly of: number; readonly compared: number; readonly current: number; readonly partly: number;
   /* Whether more names one of them than was kept, so that each figure is at least what it says. */
   readonly atLeast: boolean;
 }
@@ -263,11 +263,11 @@ export function advisoryFigures({ advisories }: Posture, rows: readonly Reposito
     affected: total(advisories.open.map(one => one.affected)), possible: total(advisories.open.map(one => one.possible)),
     grave: total(advisories.open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
     begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: known.filter(one => one?.current).length,
-    atLeast: known.some(one => one?.all === false)
+    partly: known.filter(one => one?.covered === false).length, atLeast: known.some(one => one?.all === false)
   };
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
-export function feedSentence({ advisories: { feed } }: Posture, { compared, current, of }: AdvisoryFigures, when: (at: string) => string): string {
+export function feedSentence({ advisories: { feed } }: Posture, { compared, current, partly, of }: AdvisoryFigures, when: (at: string) => string): string {
   /* That a later file was not taken, and why, is said wherever something is said by the feed. */
   const problem = feed && feedProblem(feed);
   if (!feed?.asOf) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
@@ -276,9 +276,12 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   const [waiting, never] = [of - current, of - compared];
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;
   const old = `${feed.old ? ' It is more than a week old, so what came since is not known.' : ''}${problem ? ` ${problem}` : ''}`;
-  if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''} A feed says nothing of what it does not hold.`;
+  /* What it is silent of: whatever it does not hold, or, where it says what it covers, what of these repositories that leaves out. */
+  const covers = partly ? ` It does not cover every package of ${each(partly)}, and says nothing of those it does not.` : ' It covers every package that was compared with it.';
+  const silent = feed.source === null || !compared ? ' A feed says nothing of what it does not hold.' : covers;
+  if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''}${silent}`;
   const waits = waiting ? ` ${each(waiting)} ${waiting === 1 ? 'has' : 'have'} yet to be compared with it as of the latest scan.` : '';
-  return `${dated}.${old}${waits} A feed says nothing of what it does not hold.`;
+  return `${dated}.${old}${waits}${silent}`;
 }
 
 /* What is heard of the repositories without anybody asking, out of those selected: automatic scans on, paused, ended against the owner's will, or never on. */

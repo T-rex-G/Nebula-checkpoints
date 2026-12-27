@@ -163,18 +163,22 @@ assert.equal(fixtures.answer(`/api/code-security/v1/posture?days=7&assetId=${pay
 
 /* ---- What is not known is said ---------------------------------------------------------------------- */
 const advisories = model.advisoryFigures(posture, rows);
-assert.deepEqual(advisories, { affected: 1, possible: 1, grave: 1, begun: 3, ended: 1, of: 2, compared: 1, current: 1, atLeast: false });
+assert.deepEqual(advisories, { affected: 1, possible: 1, grave: 1, begun: 3, ended: 1, of: 2, compared: 1, current: 1, partly: 0, atLeast: false });
 /* One that was judged and is not of now is not one that never was; and where the matches of one were cut, the figures are at least what they say. */
 const judgedOf = change => model.advisoryFigures(posture, rows.map(one => (one.known ? { ...one, known: change(one.known) } : one)));
-assert.deepEqual([judgedOf(known => ({ ...known, current: false })), judgedOf(() => null), judgedOf(known => ({ ...known, all: false }))].map(one => [one.compared, one.current, one.atLeast]),
-  [[1, 0, false], [0, 0, false], [1, 1, true]]);
+assert.deepEqual([judgedOf(known => ({ ...known, current: false })), judgedOf(() => null), judgedOf(known => ({ ...known, all: false })), judgedOf(known => ({ ...known, covered: false }))].map(one => [one.compared, one.current, one.atLeast, one.partly]),
+  [[1, 0, false, 0], [0, 0, false, 0], [1, 1, true, 0], [1, 1, false, 1]]);
 const saidOf = (feed, figures = advisories) => model.feedSentence({ ...posture, advisories: { ...posture.advisories, feed } }, figures, at);
 const { feed } = posture.advisories;
-assert.equal(saidOf(feed), 'By the feed dated 2026-12-20T00:00. 1 of 2 repositories has yet to be compared with it as of the latest scan. A feed says nothing of what it does not hold.');
+assert.equal(saidOf(feed), 'By the feed dated 2026-12-20T00:00. 1 of 2 repositories has yet to be compared with it as of the latest scan. It covers every package that was compared with it.');
+/* What it leaves out is said, and where it does not say what it covers, that it is silent of what it does not hold. */
+assert.match(saidOf(feed, { ...advisories, partly: 1 }), / It does not cover every package of 1 of 2 repositories, and says nothing of those it does not\.$/);
+assert.match(saidOf({ ...feed, source: null }), / A feed says nothing of what it does not hold\.$/);
+assert.match(saidOf(feed, { ...advisories, compared: 0, current: 0 }), / A feed says nothing of what it does not hold\.$/, 'nothing was compared, so nothing is said to be covered');
 assert.match(saidOf({ ...feed, old: true }), /more than a week old/);
 const unread = { ...feed, lookedAt: false };
-assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0 }), /Nothing reads the feed any more, .* will not be heard\. A feed says/, 'each was compared: that nobody reads the feed does not undo it');
-assert.match(saidOf(unread, { ...advisories, compared: 1, current: 0 }), /will not be heard\. 1 of 2 repositories was never compared with one\. A feed/);
+assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0 }), /Nothing reads the feed any more, .* will not be heard\. It covers every package/, 'each was compared: that nobody reads the feed does not undo it');
+assert.match(saidOf(unread, { ...advisories, compared: 1, current: 0 }), /will not be heard\. 1 of 2 repositories was never compared with one\. It covers/);
 for (const none of [null, { ...feed, asOf: null }]) assert.match(saidOf(none), /has taken no feed .* not a clean result/);
 assert.match(saidOf(feed, { ...advisories, of: 0, current: 0 }), /No repository has a result yet/);
 assert.doesNotMatch(saidOf(feed, { ...advisories, current: 2 }), /yet to be compared/);

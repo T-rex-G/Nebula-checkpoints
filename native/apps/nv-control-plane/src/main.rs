@@ -446,7 +446,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
+    tracing::info!(%address, version = env!("CARGO_PKG_VERSION"), schema = SCHEMA, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
     // What owners approved to be read on its own, for as long as the service runs.
     let mut unasked = tokio::task::JoinSet::new();
     let looked = Arc::new(tokio::sync::Notify::new());

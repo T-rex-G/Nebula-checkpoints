@@ -13,7 +13,8 @@
  *   3. The routes, in the order the route policy records: the global pipeline
  *      and the public routes, the alpha's boundary and the signed-in person,
  *      working on a repository, and what is kept about one, with the page's
- *      fallback last (pipeline.ts, *-routes.ts).
+ *      fallback last (pipeline.ts, *-routes.ts). After all of them stands
+ *      what answers for one that threw.
  *
  * Everything is read from process.env, as the pipeline's own steps read it.
  * Nothing here listens or starts work beside requests: main.ts does both.
@@ -24,6 +25,7 @@ import { loadTrustedProxies } from '../platform/config/config.ts';
 import { loadRelease, loadSettings } from './configuration.ts';
 import { composeCore } from './core.ts';
 import { composeAccess } from './access.ts';
+import { failedRequest } from '../http/pipeline/index.ts';
 import { registerPipeline } from './pipeline.ts';
 import { registerSessionSurface } from './session-routes.ts';
 import { registerRepositoryWork } from './repository-routes.ts';
@@ -52,7 +54,8 @@ export function registerApplication(app: Application, root: string, listening: L
   registerSessionSurface(app, release, settings, core, access, maintenance, rateAttribution);
   const work = registerRepositoryWork(app, settings, core, access);
   const records = registerRepositoryRecords(app, release, settings, core, access, work.listRepositories);
-  return { release, settings, core, access, work, records };
+  app.use(failedRequest());
+  return { running: release, settings, core, access, work, records };
 }
 
 export type ComposedApplication = ReturnType<typeof registerApplication>;

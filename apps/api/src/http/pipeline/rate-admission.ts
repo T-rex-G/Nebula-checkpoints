@@ -109,6 +109,10 @@ interface Bucket { t: number; n: number }
 type RouteTurn = (res: Response, identity: string) => Promise<boolean>;
 const routeTurns = new WeakMap<object, RouteTurn>();
 
+/* Every request the step let through, whatever its route made of the turn since: the request log has a line for these alone. */
+const letThrough = new WeakSet<object>();
+export const wasAdmitted = (req: object): boolean => letThrough.has(req);
+
 function refuse(res: Response, retryAfterMs: number): false {
   const seconds = Math.ceil(retryAfterMs / 1000);
   if (Number.isSafeInteger(seconds) && seconds > 0) res.setHeader('Retry-After', String(seconds));
@@ -222,17 +226,17 @@ export function apiRateAdmission({ classify, counter, distributed, now: clock = 
 
     /* The route's turn, should it name the caller: counted with the request's network, and only that caller's refusal remembered. */
     const turn: RouteTurn = (answer, named) => decide(answer, { network: claim.network, bounds: [] }, named);
+    const pass = (): void => { letThrough.add(req); routeTurns.set(req, turn); next(); };
     const { identity } = claim;
     if (!identity) {
       /* Only its route can name its caller, once it knows who is asking; until then nothing has been asked of anyone. */
-      routeTurns.set(req, turn);
-      next();
+      pass();
       return;
     }
     Promise.resolve()
       .then(identity)
       .then(
-        validated => decide(res, claim, validated).then(admitted => { if (admitted) { routeTurns.set(req, turn); next(); } }),
+        validated => decide(res, claim, validated).then(admitted => { if (admitted) pass(); }),
         () => { unavailable(res); }
       )
       .catch(() => { if (!res.headersSent) unavailable(res); });

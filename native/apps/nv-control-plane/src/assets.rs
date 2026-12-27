@@ -29,8 +29,10 @@ use nv_authority::connection::{
 };
 use nv_authority::session::{Instant, SessionValue};
 use nv_authority::workspace::WorkspaceDecision;
-use nv_authority_pg::assets::{AssetStore, FlowStart, Observation, Refused, RepositoryFacts};
-use nv_authority_pg::watch::Push;
+use nv_authority_pg::assets::{
+    AssetStore, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
+};
+use nv_authority_pg::watch::{Push, Taken};
 use nv_authority_pg::{AuthorityStore, StoreError};
 use nv_contracts::envelope::{CORRELATION_HEADER, FailureFacts, public_error_body};
 use nv_github::{Github, GithubError, codec};
@@ -415,8 +417,15 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
     refuse(status, code, message, correlation)
 }
 
-/// Where the browser goes when a flow ends, with no detail but its outcome.
+/// Where the browser goes when a flow ends, with no detail but its outcome. It
+/// is sent there whatever that is, so the request's own line tells nothing of
+/// it, and the outcome is written here.
 fn land(outcome: &str, correlation: &str) -> Response {
+    tracing::info!(
+        outcome,
+        reference = correlation,
+        "a connection came back from GitHub"
+    );
     let mut response = StatusCode::SEE_OTHER.into_response();
     if let Ok(location) = HeaderValue::from_str(&format!("{LANDING}?connection={outcome}")) {
         response.headers_mut().insert(header::LOCATION, location);
@@ -1378,8 +1387,16 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
             &correlation,
         )
         .await;
+    if let Ok(outcome) = &applied {
+        let became = match outcome {
+            EventOutcome::Applied { .. } => "applied",
+            EventOutcome::Unmatched => "of no connection here",
+            EventOutcome::Duplicate => "seen before",
+        };
+        taken(&delivery, became, &correlation);
+    }
     match applied {
-        Ok(nv_authority_pg::assets::EventOutcome::Applied {
+        Ok(EventOutcome::Applied {
             connection_id,
             workspace_id,
             reverify: true,
@@ -1400,8 +1417,22 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     }
 }
 
-/// A push: written down before it is answered when an owner has that branch
-/// followed, and otherwise left without a trace. It touches no access, so it
+/// What became of a delivery whose signature held, under the id that GitHub
+/// lists it by. Kind, action and id are of the adapter's own small alphabets,
+/// and nothing else of a delivery is written.
+fn taken(delivery: &Delivery, became: &'static str, correlation: &str) {
+    tracing::info!(
+        kind = delivery.kind,
+        action = delivery.action,
+        delivery = delivery.key,
+        became,
+        reference = correlation,
+        "a delivery was taken"
+    );
+}
+
+/// A push: written down before it is answered when an owner has pushes of that
+/// branch followed, and otherwise kept nowhere but in the log's line. It touches no access, so it
 /// is not one of the connection's events: a busy repository must not keep a
 /// verification of its installation from being recorded (ADR-123).
 async fn pushed(
@@ -1412,6 +1443,7 @@ async fn pushed(
 ) -> Response {
     let (ProviderEvent::BranchMoved(moved), Some(installation)) = (&delivery.event, installation)
     else {
+        taken(delivery, "of no branch that moved", correlation);
         return finish(StatusCode::ACCEPTED.into_response(), correlation);
     };
     let push = Push {
@@ -1422,7 +1454,15 @@ async fn pushed(
         moved,
     };
     match assets.store.take_push(&push).await {
-        Ok(_) => finish(StatusCode::ACCEPTED.into_response(), correlation),
+        Ok(kept) => {
+            let became = match kept {
+                Taken::Fresh => "written down",
+                Taken::Duplicate => "seen before",
+                Taken::Unwatched => "of no branch that pushes are taken for",
+            };
+            taken(delivery, became, correlation);
+            finish(StatusCode::ACCEPTED.into_response(), correlation)
+        }
         Err(_) => unavailable(correlation),
     }
 }

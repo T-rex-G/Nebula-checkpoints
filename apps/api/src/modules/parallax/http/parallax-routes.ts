@@ -11,7 +11,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createAuditJobs, type AuditJobs } from '../../../platform/jobs/audit-jobs.ts';
 import { guardedFetch, guardedTxt } from '../../../platform/network/guarded-fetch.ts';
@@ -72,7 +71,12 @@ export function registerParallaxRoutes(app: Application, deps: ParallaxRouteDeps
 function registerRenderedAudit(app: Application, deps: ParallaxRouteDeps): AuditJobs<unknown> {
   const { providerSessionAccess, capabilityAccess, auth, viewer, fail, env = process.env } = deps;
   const enabled = deps.renderedEnabled ?? env.NV_RENDERED_AUDIT_ENABLED === 'true';
-  const executablePath = deps.executablePath ?? (env.NV_RENDERED_AUDIT_BROWSER_PATH || chromium.executablePath());
+  let executablePath = deps.executablePath ?? (env.NV_RENDERED_AUDIT_BROWSER_PATH || '');
+  /* Playwright's own browser, where no other is named. The package is loaded only where audits are on (rendered-audit.ts); until it is, none is available, and none is where it cannot be loaded or has none for this machine. */
+  if (enabled && !executablePath) {
+    void import('playwright-core').then(({ chromium }) => { executablePath = chromium.executablePath(); })
+      .catch(() => { console.warn(JSON.stringify({ t: new Date().toISOString(), warn: 'rendered audits are on, and playwright-core names no browser for this machine' })); });
+  }
   const runner = deps.runner ?? runRenderedSite;
   const jobs = createAuditJobs<unknown>({ kind: 'rendered' });
   const recent = new Map<string, number>();

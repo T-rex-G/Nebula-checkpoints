@@ -17,11 +17,11 @@
 const { serverEntry } = require('./helpers/server-entry');
 const assert = require('assert');
 const crypto = require('crypto');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { namedOwners, ownedScope } = require('./helpers/bound-account');
+const { freePort } = require('./helpers/free-port');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
@@ -83,17 +83,6 @@ async function stored(client, sid) {
   const result = await client.query('SELECT data FROM nv_sessions WHERE sid=$1', [sid]);
   return result.rows.length ? unseal(result.rows[0].data) : null;
 }
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
 async function main() {
   const admin = new Client({ connectionString: adminUrl });
   let client;
@@ -105,7 +94,7 @@ async function main() {
     client = new Client({ connectionString: databaseUrl.toString() });
     await client.connect();
     await runMigrations(client, { directory: path.join(root, 'db/migrations') });
-    const port = await freePort();
+    const port = freePort();
     child = spawn(process.execPath, ['-r', './test/fixtures/github-account-operations-fetch.js', serverEntry()], {
       cwd: root,
       env: {

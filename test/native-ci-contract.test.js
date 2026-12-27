@@ -46,8 +46,6 @@ const SLICE_STEPS = [
   'npm run build:web',
   'node native/slice/vertical-slice.cjs'
 ];
-const CACHE_PATHS = ['~/.cargo/registry/index', '~/.cargo/registry/cache'];
-const CACHE_KEY = "native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}";
 
 function jobText(source, name) {
   const start = source.indexOf(`\n  ${name}:\n`);
@@ -87,6 +85,7 @@ function problems(workflow, install, gates = GATES) {
     for (const required of SLICE_STEPS) if (!sliceRuns.includes(required)) found.push(`the native slice does not run: ${required}`);
     for (const step of sliceSteps) {
       const excusable = /actions\/cache\/(restore|save)@|bash ci\/browser-packages\.sh/.test(step);
+      if (/actions\/cache/.test(step) && !/^ +path: \$\{\{ runner\.temp \}\}\/browser-packages$/m.test(step)) found.push(`the native slice takes more than the browser packages out of a cache: ${step.split('\n')[0]}`);
       if (/continue-on-error:|^ *if:/m.test(step) && !excusable) found.push(`a native slice step other than the browser packages may fail or be skipped: ${step.split('\n')[0]}`);
       if (/\|\||;\s*(true|:)\b|set \+e/.test(step) && !excusable) found.push(`a native slice step swallows its failure: ${step.split('\n')[0]}`);
     }
@@ -97,6 +96,8 @@ function problems(workflow, install, gates = GATES) {
   if (/^ {4}(if|continue-on-error):/m.test(job)) found.push('the native job can be skipped or excused as a whole');
   if (!/^ {4}timeout-minutes: \d+$/m.test(job)) found.push('the native job has no timeout');
   if (/secrets\.|github\.event|github\.head_ref/.test(job)) found.push('the native job reads credentials or event text');
+  /* Cargo checks a crate when it downloads it and never again (measured on 1.100.1): one put back from a cache would be built on trust. */
+  if (/actions\/cache|^ +cache:/m.test(job)) found.push('the native job takes something out of a cache');
   /* The authority store's tests (nv-authority-pg) read a PostgreSQL of their own; without one they fail, never skip. */
   if (!/^ {4}services:\n {6}postgres:\n {8}image: postgres:17\n/m.test(job)) found.push('the native job has no PostgreSQL service for the authority store tests');
   if (!/^ {4}env:\n {6}NV_TEST_DATABASE_URL: postgresql:\/\/\S+@localhost:5432\/postgres$/m.test(job)) found.push('the native job does not name its test database');
@@ -106,17 +107,9 @@ function problems(workflow, install, gates = GATES) {
   for (const step of steps) {
     const uses = /uses: ([^\s#]+)/.exec(step);
     if (uses && !/^[a-z0-9-]+\/[a-z0-9/-]+@[0-9a-f]{40}$/.test(uses[1])) found.push(`an action is not pinned to a full commit: ${uses[1]}`);
-    const isCache = Boolean(uses && /^actions\/cache\/(restore|save)@/.test(uses[1]));
-    if (/continue-on-error:/.test(step) && !isCache) found.push(`a step other than the cache may fail without failing the job: ${step.split('\n')[0]}`);
-    if (/^ *if:/m.test(step) && !isCache) found.push(`a step other than the cache runs conditionally: ${step.split('\n')[0]}`);
+    if (/continue-on-error:/.test(step)) found.push(`a step may fail without failing the job: ${step.split('\n')[0]}`);
+    if (/^ *if:/m.test(step)) found.push(`a step runs conditionally: ${step.split('\n')[0]}`);
     if (/actions\/checkout@/.test(step) && !/persist-credentials: false/.test(step)) found.push('the checkout keeps its credentials');
-    if (isCache) {
-      if (/restore-keys:/.test(step)) found.push('the cache falls back to a key it was not asked for');
-      const key = /key: (.+)$/m.exec(step);
-      if (!key || key[1].trim() !== CACHE_KEY) found.push('the cache key does not name every input exactly');
-      const paths = (/path: \|\n((?: {12}.+\n?)+)/.exec(step) || [, ''])[1].split('\n').map(line => line.trim()).filter(Boolean);
-      if (JSON.stringify(paths) !== JSON.stringify(CACHE_PATHS)) found.push(`the cache holds more than the crates.io downloads: ${paths.join(', ')}`);
-    }
     const run = /^- run: (.+)$/m.exec(step);
     if (run) {
       runs.push(run[1].trim());
@@ -142,7 +135,7 @@ assert.deepStrictEqual(problems(WORKFLOW, INSTALL), [], 'the native job and its 
 
 /* Each weakening is caught. */
 /* The native job's checkout, told apart from every other job's by the step after it. */
-const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.1'\n      - name: Restore the crates.io downloads";
+const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.1'\n      - run: bash ci/install-rust.sh";
 const replace = (text, from, to) => {
   assert(text.includes(from), `mutation anchor missing: ${from}`);
   return text.replace(from, to);
@@ -158,7 +151,7 @@ const workflowMutations = {
   'deny step dropped': text => replace(text, '      - run: cargo deny --locked check\n', ''),
   'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
   'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
-  'install scripts run before the crate cache is saved': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
+  'install scripts run in the native job': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
   'prober not built': text => replace(text, '      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe\n', ''),
   'prober\'s run free to skip': text => replace(text, PROBER_ASKED, '      - run: node test/site-probe-namespace.test.js\n'),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
@@ -168,9 +161,9 @@ const workflowMutations = {
   'step made conditional': text => replace(text, '      - run: cargo fmt --all --check\n', '      - run: cargo fmt --all --check\n        if: false\n'),
   'lock not enforced': text => replace(text, 'cargo build --release --locked -p nv-control-plane', 'cargo build --release -p nv-control-plane'),
   'binary built with the examples': text => replace(text, '-p nv-control-plane --bin nv-control-plane', '-p nv-control-plane'),
-  'action unpinned': text => replace(text, 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/.cargo', 'actions/cache/restore@v4\n        with:\n          path: |\n            ~/.cargo'),
-  'cache falls back': text => replace(text, "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n      - run: bash", "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n          restore-keys: native-cargo-downloads-\n      - run: bash"),
-  'build output cached': text => replace(text, '            ~/.cargo/registry/cache\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash', '            ~/.cargo/registry/cache\n            target\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash'),
+  'action unpinned': text => replace(text, NATIVE_CHECKOUT, NATIVE_CHECKOUT.replace('setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0', 'setup-node@v7')),
+  'crates from a cache': text => replace(text, NATIVE_CHECKOUT, NATIVE_CHECKOUT.replace('      - run: bash ci/install-rust.sh', '      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.cargo/registry\n          key: crates\n      - run: bash ci/install-rust.sh')),
+  'crates from a cache in the slice': text => replace(text, '          cache: npm\n      - run: bash ci/install-rust.sh', '          cache: npm\n      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.cargo/registry\n          key: crates\n      - run: bash ci/install-rust.sh'),
   'job given write access': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n'),
   'job excused as a whole': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n'),
   'checkout keeps credentials': text => replace(text, NATIVE_CHECKOUT, NATIVE_CHECKOUT.replace('        with:\n          persist-credentials: false\n', '')),

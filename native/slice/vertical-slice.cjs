@@ -53,9 +53,10 @@ const { chromium } = require('playwright');
 const { default: AxeBuilder } = require('@axe-core/playwright');
 const { runMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { accountPagePolicy } = require('../../apps/api/src/modules/identity-access/http/account-page-route.ts');
+const { CORRELATION_HEADER } = require('../../packages/contracts/src/api-envelope.ts');
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
-const { serverEntry } = require('../../test/helpers/server-entry');
+const { imageTree } = require('../../test/helpers/image-tree');
 const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-change.cjs');
 const { followAssurance } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
@@ -97,8 +98,8 @@ const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `
 
 async function onDatabase(url, work) { const client = new Client({ connectionString: url }); await client.connect(); try { return await work(client); } finally { await client.end(); } }
 
-function start(name, command, args, env) {
-  const child = spawn(command, args, { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+function start(name, command, args, env, cwd = ROOT) {
+  const child = spawn(command, args, { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   const said = chunk => { logs += String(chunk).split('\n').filter(Boolean).map(line => `[${name}] ${line}\n`).join(''); };
   child.stdout.on('data', said);
@@ -291,6 +292,8 @@ async function main() {
   publish({});
   /* The operator's own feed of advisories: named from the start, and not there until step 7. */
   const advisories = path.join(lab, 'advisories.json');
+  /* The product runs from what the image holds and nothing beside it, so a file left out of the image stops this run. */
+  const image = imageTree();
   let browser = null;
   try {
     const passwords = await provision();
@@ -314,7 +317,7 @@ async function main() {
      * process only its own variables, makes the worker's secret, starts them in order and measures their memory.
      */
     const settings = {
-      NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_SERVER_ENTRY: serverEntry(), NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
+      NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
       NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
       NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
@@ -326,7 +329,7 @@ async function main() {
       NV_ADVISORY_FEED_FILE: advisories
     };
     const launch = async () => {
-      const started = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], settings);
+      const started = start('host', process.execPath, ['scripts/genesis-host.js'], settings, image);
       await listening(planePort, started, 'the control plane');
       await listening(serverPort, started, 'the server');
       return started;
@@ -359,7 +362,7 @@ async function main() {
       }
       let parsed = text;
       try { parsed = JSON.parse(text); } catch { /* not JSON */ }
-      return { status: response.status, body: parsed, setCookie: response.headers.get('set-cookie') || '' };
+      return { status: response.status, body: parsed, setCookie: response.headers.get('set-cookie') || '', reference: response.headers.get(CORRELATION_HEADER) || '' };
     };
     const now = () => Math.floor(Date.now() / 1000);
     const signIn = async (sub, sid, held) => {
@@ -970,6 +973,20 @@ async function main() {
     assert(unsigned.status >= 400 && unsigned.status < 500, `an unsigned delivery is refused: ${unsigned.status}`);
     const signed = await deliver('installation_repositories', removal);
     assert(signed.status >= 200 && signed.status < 300, `a signed delivery is applied: ${signed.status} ${JSON.stringify(signed.body)}`);
+    /* The server's log and the plane's both name each by the reference its answer carried, and the plane's says what became of the one whose signature held. */
+    const written = () => logs.split('\n').map(line => line.slice(line.indexOf('{'))).filter(line => line.startsWith('{')).map(line => { try { return JSON.parse(line); } catch { return {}; } });
+    for (const [answer, status, became] of [[unsigned, 401, []], [signed, 202, ['applied']]]) {
+      assert.match(answer.reference, /^nvx-[0-9a-f]{16}$/);
+      await eventually(`the log's lines of a delivery answered ${status}`, async () => {
+        const all = written();
+        const thePlane = all.map(line => line.fields ?? {}).filter(fields => fields.reference === answer.reference);
+        return all.some(line => line.correlationId === answer.reference && line.s === status)
+          && thePlane.some(fields => fields.route === '/api/assets/v1/webhooks/github' && fields.status === status)
+          && JSON.stringify(thePlane.flatMap(fields => fields.became ?? [])) === JSON.stringify(became);
+      });
+    }
+    /* So does how the owner's connection at GitHub ended, of which its answer, a redirect like any other, told nothing. */
+    assert(written().some(({ fields }) => fields?.message === 'a connection came back from GitHub' && fields.outcome === 'connected'), 'the log says that the connection was made');
     const narrowed = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
     assert.match(JSON.stringify(narrowed.body), /"fullName":"octo-owner\/beta"[^}]*"presence":"removed"|"presence":"removed"[^}]*"fullName":"octo-owner\/beta"/, JSON.stringify(narrowed.body));
 
@@ -1024,6 +1041,7 @@ async function main() {
     await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
     fs.rmSync(work, { recursive: true, force: true });
     fs.rmSync(lab, { recursive: true, force: true });
+    fs.rmSync(image, { recursive: true, force: true });
   }
 }
 

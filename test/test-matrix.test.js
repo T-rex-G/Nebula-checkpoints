@@ -125,6 +125,7 @@ fs.rmSync(temp, { recursive: true, force: true });
 process.exitCode = 1;
 (async () => {
   const EPHEMERAL_FLOOR = 32768;
+  const root = path.resolve(__dirname, '..');
   const { freePort, findFreePort, PORT_RANGE } = require('./helpers/free-port');
   assert(PORT_RANGE.low >= 1024 && PORT_RANGE.high < EPHEMERAL_FLOOR, 'test ports stay below the ephemeral range and above the privileged one');
   for (let i = 0; i < 5; i += 1) {
@@ -138,17 +139,49 @@ process.exitCode = 1;
   await new Promise(resolve => held.close(resolve));
   assert.strictEqual(findFreePort(heldPort, heldPort), heldPort, 'the same port is handed out once it is free');
 
-  const sources = [
-    ...fs.readdirSync(__dirname).filter(file => file.endsWith('.test.js')).map(file => path.join(__dirname, file)),
-    ...fs.readdirSync(path.join(__dirname, 'integration')).filter(file => file.endsWith('.js')).map(file => path.join(__dirname, 'integration', file))
-  ];
+  /*
+   * A port drawn and not listened on yet is free to the kernel, which may offer it again: the second draw is another
+   * port all the same. The offers are answered here, in a process of its own, so that one is repeated on every run.
+   */
+  const offered = spawnSync(process.execPath, ['-e', `
+    const offers = ['${PORT_RANGE.low}', '${PORT_RANGE.low}', '${PORT_RANGE.low + 1}'];
+    require('child_process').execFileSync = () => offers.shift();
+    const { freePort } = require(${JSON.stringify(path.join(__dirname, 'helpers', 'free-port'))});
+    process.stdout.write(JSON.stringify([freePort(), freePort(), offers.length]));
+  `], { encoding: 'utf8' });
+  assert.strictEqual(offered.stdout, JSON.stringify([PORT_RANGE.low, PORT_RANGE.low + 1, 0]), `one process is never given a port twice: ${offered.stderr}`);
+
+  /* The programs that always listen on one port of their own: none of those may be handed out. */
+  for (const file of ['playwright.config.js', 'scripts/design-review.js', 'scripts/accessibility-audit.js']) {
+    const fixed = [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/(?:127\.0\.0\.1:|\bPORT=)(\d{4,5})\b/g)].map(match => Number(match[1]));
+    assert(fixed.length > 0, `${file} no longer names a port: take it off this list`);
+    for (const port of fixed) assert(port < PORT_RANGE.low || port > PORT_RANGE.high, `${file} always listens on ${port}, which freePort() could hand out`);
+  }
+
+  /*
+   * No program draws a port of its own, at random from a range it names, or by reading one off a listener on port 0 and
+   * closing it: that one is from the ephemeral range, and two of them may be one number. A listener that stays open is
+   * no draw.
+   */
+  const sources = [];
+  (function collect(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const at = path.join(directory, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== 'fixtures') collect(at); } else if (/\.c?js$/.test(entry.name)) sources.push(at);
+    }
+  })(__dirname);
+  for (const directory of ['native/differential', 'native/slice']) {
+    for (const name of fs.readdirSync(path.join(root, directory))) if (name.endsWith('.cjs')) sources.push(path.join(root, directory, name));
+  }
+  const RANDOM_DRAW = /\bport\s*=\s*\d+\s*\+\s*Math\.floor\(Math\.random\(\)/;
+  const CLOSED_AT_ONCE = /\.address\(\)(?:\.port)?\)?;\s*(?:await [^;]*?)?\b\w+\.close\(/;
   let users = 0;
   for (const file of sources) {
     const source = fs.readFileSync(file, 'utf8');
-    assert(!/\bport\s*=\s*\d+\s*\+\s*Math\.floor\(Math\.random\(\)/.test(source), `${path.relative(__dirname, file)} draws its own port; take one from freePort()`);
-    if (/\bconst port = freePort\(\);/.test(source)) users += 1;
+    for (const draw of [RANDOM_DRAW, CLOSED_AT_ONCE]) assert(!draw.test(source), `${path.relative(root, file)} draws its own port; take one from freePort()`);
+    if (/\bfreePort\(\)/.test(source)) users += 1;
   }
-  assert(users >= 19, `the server tests must take their ports from freePort(): ${users}`);
+  assert(users >= 40, `the server tests must take their ports from freePort(): ${users}`);
   console.log('test matrix tests passed');
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

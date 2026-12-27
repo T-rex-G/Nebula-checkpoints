@@ -139,7 +139,7 @@ async function main() {
       if (/^(postgres|caddy):/.test(image)) await docker(['pull', '-q', image]);
       images[image] = await docker(['image', 'inspect', '-f', '{{.Id}}', image]);
     }
-    const held = ['scripts/genesis-host.js', 'package-lock.json', 'scripts/db-role-grants.js', 'db/migrations/058_assurance.sql'];
+    const held = ['scripts/genesis-host.js', 'package.json', 'scripts/db-role-grants.js', 'db/migrations/058_assurance.sql'];
     const inImage = (await docker(['run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', `nebulavisory-genesis:${tag}`, ...held])).split('\n').map(line => line.split(' ')[0]);
     assert.deepEqual(inImage, held.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, file))).digest('hex')), 'the image is this checkout\'s: build it again');
 
@@ -387,9 +387,14 @@ async function main() {
       }
       await grant(back);
       await on(tunnelled('owner', 'pg-ca.crt', back), async client => { for (const statement of END_SESSIONS) await client.query(statement); });
+      /*
+       * What is opened from here on. When app-net was killed above, the app's connections of then went with its network
+       * and no word reached the database, which keeps such a session until TCP misses its answer, two hours by default.
+       */
+      const from = await superuser({ text: 'SELECT clock_timestamp();' });
       await compose(['up', '-d', '--no-build', 'app']);
       await healthy();
-      assert.equal(await superuser({ text: `SELECT DISTINCT datname FROM pg_stat_activity WHERE usename IN ('nv_runtime', 'nv_reader', 'nv_writer');` }), back);
+      assert.equal(await superuser({ text: `SELECT DISTINCT datname FROM pg_stat_activity WHERE usename IN ('nv_runtime', 'nv_reader', 'nv_writer') AND backend_start > '${from}';` }), back);
       const listed = spawnSync('docker', ['exec', '-i', container('postgres'), 'pg_restore', '-l'], { input: backUp(back).open('backup').stdout, encoding: 'utf8' });
       assert.match(listed.stdout, new RegExp(`dbname: ${back}\\n`), 'the backup names the database it is given');
     }));

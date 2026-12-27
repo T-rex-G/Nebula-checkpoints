@@ -168,6 +168,11 @@ const INTENDED_CHANGES = Object.freeze({
       mount: '/api', after: 'api-maintenance', heldBy: 'test/database-readiness-server.test.js',
       reason: 'The API refuses with 503 while the database is not ready or its schema does not match the release, ' +
         'instead of serving against it (ADR-103). Open where no database is configured.'
+    }),
+    'failed-request': Object.freeze({
+      mount: '/', after: 'GET *', heldBy: 'test/request-log-server.test.js',
+      reason: 'What a step or a route threw is answered as every failure is. Express\'s own last word wrote the error to the log, ' +
+        'and the parser\'s message holds what a malformed body began with (NX-8). It refuses nothing by itself.'
     })
   })
 });

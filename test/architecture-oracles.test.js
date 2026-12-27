@@ -67,8 +67,7 @@ process.exitCode = 1;
     const step = current.sequence[at[0]];
     const before = current.sequence[at[0] - 1];
     assert.equal(step.mount, added.mount, `${label} keeps the mount it was added on`);
-    assert.deepStrictEqual(before && { kind: before.kind, label: before.label }, { kind: 'middleware', label: added.after },
-      `${label} stands directly after ${added.after}`);
+    assert.equal(before?.label ?? `${before?.method} ${before?.path}`, added.after, `${label} stands directly after ${added.after}`);
     assert(fs.existsSync(path.join(root, added.heldBy)), `${label} names the test that holds its refusals`);
   }
   /* The routes retired in every profile are the route table's retirements, no more and no fewer, each held by its test. */

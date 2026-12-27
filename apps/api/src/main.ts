@@ -22,7 +22,12 @@ import { registerApplication } from './composition/application.ts';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 const app = express();
-const { settings, core, work } = registerApplication(app, ROOT, { httpServer: () => httpServer });
+const { running, settings, core, work } = registerApplication(app, ROOT, { httpServer: () => httpServer });
+/* Which release writes the lines around it: by the name its image was given, which is a commit's, and as /api/version names it. A log read later has no route to ask. */
+console.log(JSON.stringify({
+  t: new Date().toISOString(), event: 'release', image: process.env.NV_IMAGE_TAG || null, releaseTreeSha256: running.releaseTreeSha256, servedAssetsSha256: running.webBuild.servedAssetsSha256,
+  serverRuntime: running.runtime.mode, node: process.version
+}));
 
 work.startTempMaintenance();
 const { port } = settings.secrets;

@@ -302,8 +302,34 @@ superuser.
   PostgreSQL server certificate's date (§1).
 - Backups: alert when the newest off-host copy is older than 26 hours, or under half the
   size of the one before it.
-- Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). Ship them
-  off the host if they must outlive it.
+- Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). They belong
+  to the container. A deploy, a way back and `--force-recreate` make a new one, and the log
+  goes with the old one: save it first (§7). Ship logs off the host if they must outlive it.
+- What the logs answer (`docker compose logs app`). No request's line holds a body, a
+  query, a header, a cookie or a secret.
+  - Which release wrote this? The server's line `"event":"release"`, at each start, has the
+    commit that `NV_IMAGE_TAG` names, as `image`, and the two digests that `/api/version`
+    gives. The plane's `nv-control-plane listening` has its database schema.
+  - What became of this person's request? They quote a support reference: `nvx-` and
+    sixteen characters. The server's line has it as `correlationId`, the plane's as
+    `reference`, each with the route, the status and the time taken. `"cut":true` means that
+    it ended before the whole answer was out. The plane leaves out the reads that went well;
+    `RUST_LOG=info,nv_control_plane=debug` in `app.env` adds them. If the server itself
+    failed, `"event":"request-failed"` has the same reference, the kind of error and where in
+    the source it was.
+  - Who was refused before they were counted has no line of their own, so that a flood does
+    not push the rest out: not past the staging boundary, sent by another site, over the
+    limit, or while nothing could be counted. `staging-access-refusals` and
+    `requests-refused` say once a minute how many, by reason and by status.
+  - How did a connection at GitHub end? The plane's `a connection came back from GitHub` has
+    the outcome. The browser is sent to the same page whatever that was.
+  - Did GitHub's delivery arrive? `a delivery was taken` has the id that GitHub lists it by,
+    and what became of it. A refused one has its request's line, with the path
+    `/integrations/github/webhook`. Status 401 there means that the signature did not hold:
+    compare the webhook secret on both sides. `"cut":true` without a status means that it
+    took too long, or that too much arrived at once: have GitHub send it again. No line at
+    all means that nothing came to that address: compare the webhook URL at GitHub to the
+    letter, and check that this deployment serves repositories.
 
 ### Stop reads of a site
 
@@ -338,6 +364,13 @@ site's owner is told that reads are suspended, and not why.
 There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy
 is a short outage: the proxy answers 502 while the host starts the plane, the server and
 the worker in turn.
+
+Every command below that starts `app` anew also ends its log, which Docker keeps with the
+container. **Save it first**, each time, for root alone:
+
+```bash
+(umask 077; docker compose logs --no-color --timestamps app > "/root/app-$(date -u +%Y%m%dT%H%M%SZ).log")
+```
 
 - **No migration.** Check out the commit in `/srv/nebulavisory`, put it in `.env` as
   `NV_IMAGE_TAG`, run `docker compose build app` and then `docker compose up -d app`, and
@@ -436,7 +469,7 @@ been moved to another ("Going back").
 6. **Check the runtime role**, with the service's own credential:
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.
-7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` answers 200 with
+7. **Start.** Save the old release's log (§7), then `docker compose up -d app`. `/healthz` answers 200, `/readyz` answers 200 with
    the database `connected` and the new migration's name (with the operator's credential while the
    site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
@@ -469,7 +502,8 @@ order, and what is lost. Its steps that are this machine's own:
    it does not, `docker compose build app` makes it, from that checkout and no other.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
-5. `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must answer 200 and
+5. Save the failed release's log (§7), which says why it failed. Then
+   `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must answer 200 and
    name the backup's migration.
 6. Run `nv-backup` as in step 3 with `nebulavisory_back` as its database, and put that name
    in the timer's command. Without it the timer goes on backing up the database that was

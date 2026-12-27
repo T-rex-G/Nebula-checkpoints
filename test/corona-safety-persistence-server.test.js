@@ -6,10 +6,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const net = require('net');
 const { spawn } = require('child_process');
 const { Client, Pool } = require('pg');
 const { namedOwners, ownedScope } = require('./helpers/bound-account');
+const { freePort } = require('./helpers/free-port');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { createSafetyState } = require('../apps/api/src/modules/corona/index.ts');
@@ -80,17 +80,6 @@ async function waitFor(check, description) {
   }
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
 async function main() {
   const admin = new Client({ connectionString: adminUrl });
   let client;
@@ -151,7 +140,7 @@ async function main() {
       await client.query('DELETE FROM nv_security_state WHERE identity_key=$1', [identityKey]);
       console.log('Corona concurrent safety patch regressions passed');
     } finally { await safetyPool.end(); }
-    const port = await freePort();
+    const port = freePort();
     child = spawn(process.execPath, ['-r', './test/fixtures/corona-fetch.js', serverEntry()], {
       cwd: root,
       env: {

@@ -53,7 +53,7 @@ const MOVED = [
   const order = entries.map(entry => (entry.kind === 'route' ? `${entry.method} ${entry.path}` : `use ${entry.label}`));
   assert(order.indexOf('POST /hooks/github/:hookId') < order.indexOf('use json-body'), 'the webhook is read before the JSON parser');
   assert(order.indexOf('GET /sw.js') < order.indexOf('use api-maintenance'), 'the page is served before the API is gated for maintenance');
-  assert.equal(order.at(-1), 'GET *', 'the shell fallback is the last route');
+  assert.deepEqual(order.slice(-2), ['GET *', 'use failed-request'], 'the shell fallback is the last route, and what answers for one that threw stands after it');
 }
 
 const files = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-routes-'));

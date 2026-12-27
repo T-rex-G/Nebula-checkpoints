@@ -55,11 +55,15 @@ async function main() {
 
     // Terminate a real idle web connection twice. Liveness survives; readiness
     // drains during the reconnect backoff and recovers with verified migrations.
-    const scratchPid = (await scratch.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    // It is the connection that answered /readyz last, which nobody but this
+    // program asks: it is idle still when it ends. Another one that reads idle
+    // need not be. The server's own sweep, right after it is first ready, is
+    // idle between two statements, and ending it there fails the next statement
+    // and no idle connection: 8 of 60 starts, and 0 of 240 of this one.
     for (let attempt = 0; attempt < 2; attempt++) {
       let pid;
       await eventually(async () => {
-        const clients = await admin.query("SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND state='idle' AND pid<>$2", [appName, scratchPid]);
+        const clients = await admin.query("SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND state='idle' AND query='SELECT 1'", [appName]);
         pid = clients.rows[0]?.pid;
         return Boolean(pid);
       }, 'an idle web connection');

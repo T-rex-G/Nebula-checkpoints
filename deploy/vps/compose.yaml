@@ -134,6 +134,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: "10000"
+      # Which image this is, for the log: the commit it was built under (DEPLOY_VPS.md 6).
+      NV_IMAGE_TAG: ${NV_IMAGE_TAG:-local}
       NV_HOST_PLANE_PORT: "7810"
       # The edge network's range (below). Without it every visitor is counted as
       # the proxy, and one stranger's flood is held against all of them.

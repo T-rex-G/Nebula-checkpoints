@@ -124,7 +124,7 @@ function admitAll(hub, key, limit = 1000) {
       assert(entry, 'the page names its built entry');
       const served = await fetch(`${application.url}${entry[1]}`);
       assert.equal(served.status, 200, 'the built entry is served');
-      const built = require('node:fs').readFileSync(require('node:path').join(application.release.root, 'dist', 'web', ...entry[1].split('/').filter(Boolean)));
+      const built = require('node:fs').readFileSync(require('node:path').join(application.running.root, 'dist', 'web', ...entry[1].split('/').filter(Boolean)));
       const bytes = Buffer.from(await served.arrayBuffer());
       assert(bytes.equals(built), 'the page is served from the release\'s own build');
       assert(bytes.includes('DOMPurify 3.5.1'), 'and a pinned library with it, bundled');

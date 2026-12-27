@@ -109,7 +109,7 @@ assert.deepStrictEqual(
     finalRelease: 'pending'
   }
 );
-assert.strictEqual(state.nextAuthorizedAction.type, 'build-nx8-intelligence-and-investigation');
+assert.strictEqual(state.nextAuthorizedAction.type, 'choose-what-follows-nx8');
 /* The description is free text; assert it still states the pending posture, and what waits for the owner. */
 assert.match(state.nextAuthorizedAction.description, /pending/i);
 assert.match(state.nextAuthorizedAction.description, /waits for the owner: a merge, a deployment/);

@@ -17,19 +17,41 @@ result asked about again when something it rests on changes (ADR-123 to ADR-127
 of the [decisions](../architecture/ARCHITECTURE_DECISIONS.md)). All of it was
 shown on local processes, and none of it has run on a host.
 
-NX-8 is to find more exactly and to explain better. Its parts, each in small
-pull requests:
+NX-8 is to find more exactly and to explain better. Its five parts are in this
+tree, by pull requests 100 to 107. Each was shown on local processes, a
+simulated GitHub and made data, and none of them has run on a host:
 
-1. The engine: a candidate beside 3.0.0, which stays in force. It is measured on
-   cases it has not seen, and only the owner can put it in force.
+1. The engine: candidate 3.2.0 beside 3.0.0, which stays in force. On programs
+   that nobody here had read it finds 52 of 64 weak ones, where 3.0.0 finds 26
+   ([its record](../architecture/mission/URANUS_3.2.0_CANDIDATE.md)). Only the
+   owner can put it in force.
 2. Where a workspace stands: figures that each say what they count, out of what
-   and what they do not say, and that lead to the list they count.
-3. An investigation of the evidence: how records relate, since when, and what
-   changed.
-4. Advisories from a source that is named, with what it covers, and records of a
-   build made from what the build left behind.
+   and what they do not say, and that lead to the list they count (ADR-128, and
+   the [metric contracts](../reference/METRIC_CONTRACTS.md)).
+3. An investigation of the evidence: one advisory or one finding followed
+   through the records it touches, since when, and what changed (ADR-129).
+4. Advisories from a source that is named, with what it covers (ADR-125,
+   addendum), and records of a build made from what the build left behind
+   (ADR-127, addendum).
 5. A foundation for governed agents, inert and off: no model runs, and no tool
-   reaches anything.
+   reaches anything ([its contracts](../architecture/mission/GOVERNED_AGENTS.md)).
+
+What it leaves for later:
+
+- When a finding was first seen is not kept beside each result, so no page can
+  say how long a repair takes.
+- 43 tests that the engine's candidate lacks, and two faults that both engines
+  have. Its record names them.
+- A page that was refused for asking too often says so and waits for its reader.
+  It should ask again by itself.
+- The native tests leave no report that the record of a build can read, and no
+  workflow makes such a record.
+- No archive of the public source of advisories was imported: its terms wait for
+  the owner.
+- One advisory in a very large workspace is looked up without an index of its
+  own.
+- A real phone, VoiceOver and another screen reader, and WebKit beyond what CI
+  runs.
 
 What may come after it, as candidates: agents whose every action is allowed from
 outside the agent, and defence that recommends before it acts.

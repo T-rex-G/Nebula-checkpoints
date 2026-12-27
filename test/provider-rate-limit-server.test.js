@@ -20,29 +20,18 @@
 const { serverEntry } = require('./helpers/server-entry');
 const assert = require('assert/strict');
 const crypto = require('crypto');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
+const { freePort } = require('./helpers/free-port');
 
 const root = path.join(__dirname, '..');
 let child;
 let output = '';
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
 const providerRequests = () => (output.match(/RATE_FIXTURE_REQUEST/g) || []).length;
 
 async function main() {
-  const port = await freePort();
+  const port = freePort();
   child = spawn(process.execPath, ['-r', './test/fixtures/provider-rate-limit-fetch.js', serverEntry()], {
     cwd: root,
     env: { ...process.env, PORT: String(port), NODE_ENV: 'test', DATABASE_URL: '', NV_ALPHA_ACCESS_MODE: 'off',

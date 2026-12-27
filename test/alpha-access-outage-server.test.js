@@ -20,12 +20,12 @@
 const { serverEntry } = require('./helpers/server-entry');
 const assert = require('assert/strict');
 const crypto = require('crypto');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { AlphaAccessStore } = require('../apps/api/src/modules/identity-access/index.ts');
+const { freePort } = require('./helpers/free-port');
 
 const root = path.join(__dirname, '..');
 const adminUrl = process.env.NV_TEST_DATABASE_URL;
@@ -39,17 +39,6 @@ const termsVersion = '2026-07-29';
 const repository = 'github:github.com/acme/sandbox';
 let child;
 let logs = '';
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 const clearsAccess = response => (response.headers.getSetCookie ? response.headers.getSetCookie() : [])
   .some(line => /^nv_alpha_access=;/.test(line) || (/^nv_alpha_access=/.test(line) && /Max-Age=0/i.test(line)));
@@ -66,7 +55,7 @@ async function main() {
     await client.connect();
     await runMigrations(client, { directory: path.join(root, 'db/migrations') });
     const store = new AlphaAccessStore({ pool: { query: (...args) => client.query(...args), connect: async () => ({ query: (...args) => client.query(...args), release() {} }) }, pepper });
-    const port = await freePort();
+    const port = freePort();
     child = spawn(process.execPath, [serverEntry()], {
       cwd: root,
       env: {

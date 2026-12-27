@@ -14,11 +14,11 @@ const { signedIn } = require('../helpers/signed-in-account');
  */
 const crypto = require('crypto');
 const http = require('http');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { deriveKey, KEY_PURPOSES } = require('../../apps/api/src/platform/crypto/key-derivation.ts');
 const { withLifetime } = require('../fixtures/local-session');
+const { freePort } = require('../helpers/free-port');
 const { serverEntry } = require('../helpers/server-entry');
 
 const MATRIX_SECRET = ['oracle', 'matrix', '0123456789abcdef', '0123456789abcdef'].join('-');
@@ -51,17 +51,6 @@ function sessionCookie(token, login) {
     accounts: [signedIn({ token, login, avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' })],
     active: 0
   })}`;
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
 }
 
 function request(port, { method, pathname, headers = {}, body, localAddress }) {
@@ -99,7 +88,7 @@ function codeOf(response) {
 }
 
 async function startServer(root) {
-  const port = await freePort();
+  const port = freePort();
   let logs = '';
   const child = spawn(process.execPath, ['--require', path.join(root, 'test', 'fixtures', 'oracle-provider-fetch.js'), serverEntry(root)], {
     cwd: root,

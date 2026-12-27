@@ -1,7 +1,6 @@
 'use strict';
 
 const crypto = require('crypto');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
@@ -10,6 +9,7 @@ const { startGithubBoundary } = require('./github-boundary');
 const { loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { candidateIdentity } = require('../../apps/api/src/platform/release/deployment-identity.ts');
 const { checkDeployment } = require('../../scripts/check-deployment-readiness');
+const { freePort } = require('../helpers/free-port');
 const { serverEntry } = require('../helpers/server-entry');
 
 const root = path.resolve(__dirname, '../..');
@@ -19,14 +19,6 @@ async function withDatabase(connectionString, fn) {
   await client.connect();
   try { return await fn(client); }
   finally { await client.end(); }
-}
-
-async function unusedPort() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const port = server.address().port;
-  await new Promise(resolve => server.close(resolve));
-  return port;
 }
 
 async function stop(child) {
@@ -114,7 +106,7 @@ const test = base.extend({
       await withDatabase(adminUrl, client => client.query(`CREATE DATABASE ${name}`));
       created = true;
       provider = await startGithubBoundary();
-      const port = await unusedPort();
+      const port = freePort();
       const origin = `http://127.0.0.1:${port}`;
       /* The checkout as the server will name it: its source, its built page and, run compiled, its compiled tree. */
       const expected = candidateIdentity(root, { requireClean: false });

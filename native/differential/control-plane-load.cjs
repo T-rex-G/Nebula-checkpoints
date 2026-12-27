@@ -15,9 +15,9 @@
 
 const fs = require('fs');
 const http = require('http');
-const net = require('net');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { freePort } = require('../../test/helpers/free-port');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const BINARY = path.join(ROOT, 'target/release/nv-control-plane');
@@ -25,17 +25,6 @@ const BINARY = path.join(ROOT, 'target/release/nv-control-plane');
 function option(name, fallback) {
   const index = process.argv.indexOf(name);
   return index > 0 && index + 1 < process.argv.length ? process.argv[index + 1] : fallback;
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
 }
 
 function request(port, method, route, body) {
@@ -72,7 +61,7 @@ async function main() {
 
   const refused = spawnSync(BINARY, [], { env: { ...process.env, NV_NATIVE_LISTEN: '0.0.0.0:0' }, encoding: 'utf8', timeout: 10000 });
 
-  const port = await freePort();
+  const port = freePort();
   const spawned = process.hrtime.bigint();
   const child = spawn(BINARY, [], { env: { ...process.env, NV_NATIVE_LISTEN: `127.0.0.1:${port}`, RUST_LOG: 'warn' }, stdio: ['ignore', 'ignore', 'pipe'] });
   let startupMicros = null;

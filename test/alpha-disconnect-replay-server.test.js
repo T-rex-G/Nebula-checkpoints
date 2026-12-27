@@ -18,7 +18,6 @@
 const { serverEntry } = require('./helpers/server-entry');
 const assert = require('assert/strict');
 const crypto = require('crypto');
-const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
@@ -26,6 +25,7 @@ const { loadMigrations, runMigrations } = require('../apps/api/src/platform/pers
 const { AlphaAccessStore, createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
 const { createSessionSeal } = require('../apps/api/src/platform/authorization/session-cookie.ts');
+const { freePort } = require('./helpers/free-port');
 
 const root = path.join(__dirname, '..');
 const adminUrl = process.env.NV_TEST_DATABASE_URL;
@@ -41,17 +41,6 @@ const termsVersion = '2026-07-29';
 const repository = 'github:github.com/acme/sandbox';
 let child;
 let logs = '';
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 /* The cookies a browser would hold, updated from each answer. */
 function jar() {
@@ -85,7 +74,7 @@ async function main() {
     await runMigrations(client, { directory: path.join(root, 'db/migrations') });
     const pool = { query: (...args) => client.query(...args), connect: async () => ({ query: (...args) => client.query(...args), release() {} }) };
     const store = new AlphaAccessStore({ pool, pepper });
-    const port = await freePort();
+    const port = freePort();
     child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures/provider-identity-fetch.js'), serverEntry()], {
       cwd: root,
       env: {

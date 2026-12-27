@@ -256,7 +256,7 @@ pub(super) async fn from(
 
     let feed = feed_now(c).await?;
     for cited in &one.advisories {
-        let (_, known, _) = records_of(c, workspace, &cited.id, None).await?;
+        let (known, _) = records_of(c, workspace, &cited.id, None).await?;
         let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), feed.as_ref());
         let held = evidence(
             "nv_code_scan_finding_advisories",

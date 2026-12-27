@@ -488,35 +488,51 @@ fn in_order<'a>(
     order
 }
 
-/// The advisory that a question is about, by its id; what the feed says of it;
-/// and the others that go by the same id. Of several it is the first that
-/// something of the workspace is joined to, the repository asked about before
-/// others. What the feed says is told of one that names a package of the
-/// workspace, or none any more: that it has one of others says what they use.
-/// So one that named something here once and names others alone by now is told
-/// by its id, and one that nothing here is joined to is not told at all.
+/// The feed's advisory that a question is about, and the others that go by the
+/// same id. That the feed has one says something of what others use, so only
+/// such are told as something of the workspace is joined to: a version that it
+/// names or named, a part of a record, a finding that cites it for a package
+/// that it names, or an answer that had it among its reasons.
+///
+/// The one of that very id is what was asked about. It is the first wherever
+/// the repository asked about has, or had, anything to do with it. Else that is
+/// the first that names, or named, something there.
 async fn records_of(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asked: &str,
     asset: Option<&str>,
-) -> Result<(String, Option<AdvisoryRow>, Vec<AdvisoryRow>), sqlx::Error> {
-    let mut known = rows::advisories(c, asked).await?;
-    let ids: Vec<&str> = known.iter().map(|one| one.id.as_str()).collect();
+) -> Result<(Option<AdvisoryRow>, Vec<AdvisoryRow>), sqlx::Error> {
+    let all = rows::advisories(c, asked).await?;
+    let ids: Vec<&str> = all.iter().map(|one| one.id.as_str()).collect();
     let ours = rows::touching(c, workspace, None, &ids).await?;
     let here = match asset {
         Some(_) => rows::touching(c, workspace, asset, &ids).await?,
         None => ours.clone(),
     };
-    let names = |of: &HashMap<String, bool>, one: &AdvisoryRow| of.get(&one.id) == Some(&true);
-    known.retain(|one| ours.contains_key(&one.id));
-    known.sort_by_key(|one| [!names(&here, one), !names(&ours, one)]);
-    let mut known = known.into_iter();
-    let first = known.next();
-    let id = first.as_ref().map_or(asked, |one| one.id.as_str());
-    let id = id.to_owned();
-    let others = known.filter(|one| names(&here, one)).collect();
-    Ok((id, first.filter(|one| names(&ours, one)), others))
+    let mut known = Vec::new();
+    for one in all {
+        if ours.contains(&one.id)
+            || rows::is_cited_for(c, workspace, &one).await?
+            || rows::had_to_do_with(c, workspace, None, &one.id, &[]).await?
+        {
+            known.push(one);
+        }
+    }
+    let mut own = false;
+    if let Some(one) = known.first().filter(|one| one.id == asked) {
+        let names: Vec<String> = one.names().map(str::to_owned).collect();
+        own = asset.is_none()
+            || here.contains(&one.id)
+            || rows::had_to_do_with(c, workspace, asset, &one.id, &names).await?;
+    }
+    if known.is_empty() {
+        return Ok((None, known));
+    }
+    let place = known.iter().position(|one| own || here.contains(&one.id));
+    let first = known.remove(place.unwrap_or_default());
+    known.retain(|one| here.contains(&one.id));
+    Ok((Some(first), known))
 }
 
 /// Each of these repositories, with the versions of it that are named; the
@@ -591,8 +607,8 @@ async fn from_advisory(
             return Ok(Err(Refused::Unknown));
         }
     }
-    let (id, known, others) = records_of(c, workspace, asked, asset).await?;
-    let id = id.as_str();
+    let (known, others) = records_of(c, workspace, asked, asset).await?;
+    let id = known.as_ref().map_or(asked, |one| one.id.as_str());
     let ids: Vec<String> = known
         .iter()
         .flat_map(|one| one.aliases.iter().cloned())

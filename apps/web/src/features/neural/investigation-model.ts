@@ -269,7 +269,7 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 /* What is not known, by the part and the reason the plane gives. */
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What the advisory says, how it is rated and whether it was withdrawn are as the feed has them now. What it said before is not kept.',
-  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or holds it for packages that nothing of this workspace uses. What is told is from records of this workspace that name it.',
+  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or has named nothing of this workspace by it. What is told is from records of this workspace that name it.',
   'advisory:others_go_by_it': 'More than one advisory of the feed goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
   'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',

@@ -255,7 +255,7 @@ pub(super) async fn from(
 
     // Whose word each is by now, a question about it tells.
     for cited in &one.advisories {
-        let (_, known, _) = records_of(c, workspace, &cited.id, None).await?;
+        let (known, _) = records_of(c, workspace, &cited.id, None).await?;
         let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), None);
         let held = evidence(
             "nv_code_scan_finding_advisories",

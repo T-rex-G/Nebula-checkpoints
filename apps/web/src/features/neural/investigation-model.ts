@@ -273,7 +273,7 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:kept_as_it_is_now': 'What an advisory says, how it is rated and whether it was withdrawn are told as they were stated last. What was stated before is not kept.',
   'advisory:maybe_earlier': 'The feed as it is now is not known to say this, so it may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
-  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or holds it for packages that nothing of this workspace uses. What is told is from records of this workspace that name it.',
+  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or has named nothing of this workspace by it. What is told is from records of this workspace that name it.',
   'advisory:of_another_feed': 'An earlier feed stated this last. The feed as it is now says nothing of it: it is from another source, or does not say from which. How old the word is, and whether it was changed since, is not known here.',
   'advisory:of_unnamed_source': 'The feed that stated this last did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
   'advisory:others_go_by_it': 'More than one advisory goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',

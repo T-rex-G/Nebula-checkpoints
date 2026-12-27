@@ -2267,7 +2267,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server.locator('.ws-chip')).toHaveAttribute('data-tone', 'neutral');
   await expect(server).toContainText('The record says that it passed on');
   await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
-  await expect(server).toContainText('It is its author\'s word: this service did not check it.');
+  await expect(server).toContainText('It is its author\'s word: this service did not check it. This service has scanned the commit that the record names: it is one of this repository.');
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
   await expect(deployed).toContainText('node, deployed, was not observed when this was checked. The record says: nobody looked at what is deployed');
   await expect(deployed).toContainText('What to do: Look at node, deployed, check again, and add the new record here.');

@@ -492,7 +492,7 @@ function assuranceStore() {
     const digest = String(records.length + 1).repeat(64);
     const record = {
       recordId: `4e1b2c3d-0000-4000-8000-00000000000${records.length + 1}`, name: document.name, digest, artifact: document.artifact ?? null, policyId: document.policy.id,
-      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true
+      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments
     };
     records.push({ record, document });
     const named = ({ layer, kind, name }) => document.components.find(one => one.layer === layer && one.kind === kind && one.name === name);

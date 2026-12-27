@@ -35,6 +35,11 @@ module.exports = defineConfig({
   fullyParallel: false,
   workers: 1,
   shard: shardFrom(process.env.NV_E2E_SHARD),
+  /*
+   * Which archive this run is of, as whoever starts it says, and what it runs on: a report is believed only of the
+   * archive that it names (scripts/qualification-record.js), as the program matrix's report is (src/test-matrix.js).
+   */
+  metadata: { subjectHash: process.env.NV_STAGING_SUBJECT_SHA256 || null, nodeVersion: process.version },
   timeout: 30000,
   expect: { timeout: 7000 },
   reporter: [['list']],

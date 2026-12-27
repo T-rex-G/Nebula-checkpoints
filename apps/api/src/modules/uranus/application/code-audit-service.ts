@@ -36,6 +36,7 @@ import { auditRepository } from './audit-repository.ts';
 import type { Sla } from '../../kepler/index.ts';
 import type { AuditReader } from './audit-repository.ts';
 import { analyseOffThread, scanOffThread } from './audit-worker.ts';
+import { triedFirst } from './manifest-trial.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { createAuditWatch, watchComponents } from './audit-watch.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
@@ -294,7 +295,8 @@ export function createCodeAuditService(deps: CodeAuditDeps): CodeAuditService {
     signal.addEventListener('abort', () => session.close(), { once: true });
     try {
       const result = await ports.auditRepository({
-        reader: deps.reader,
+        /* The inventory is read on this thread, which serves: a manifest that would hold it is not handed on. */
+        reader: triedFirst(deps.reader, { signal }).reader,
         scope: { provider: 'github', owner, repo },
         ref,
         token,

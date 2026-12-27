@@ -674,7 +674,8 @@ const joined = (parts: readonly string[]): string => (parts.length > 1 ? `${part
 const UNREAD: Readonly<Record<string, (count: number) => string>> = Object.freeze({
   budget: count => `${count} ${was(count)} past the scan's file budget`,
   oversize: count => `${count} ${was(count)} too large to read`,
-  time_budget: count => `${count} ${was(count)} left unread when the scan's time ran short`
+  time_budget: count => `${count} ${was(count)} left unread when the scan's time ran short`,
+  slow_to_read: count => `${count} ${was(count)} held back, as reading ${count === 1 ? 'it' : 'them'} did not end in time`
 });
 const NOT_ELIGIBLE = 'excluded';
 const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object.freeze({
@@ -720,6 +721,7 @@ function notListedText({ secrets }: Coverage): string {
 /* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */
 const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
   skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
+  skipped_slow_to_read: 'files too slow to read held back',
   unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked',
   dependency_advisories_incomplete: 'advisory check incomplete', dependency_licences_not_checked: 'licences not checked',
   dependency_licences_incomplete: 'licence check incomplete', dependency_registry_not_checked: 'registries not asked',

@@ -207,6 +207,8 @@ pub(super) async fn advisories(
 /// covers a package and is silent of an advisory of its own source takes that
 /// package from it, unless it was changed after the feed's date. So one that is
 /// no younger, and still names a package that the feed covers, is of that feed.
+/// Its text has to be that source's too: a feed may state an older one than is
+/// kept, and then only the id is its own.
 ///
 /// The list of what it covers is made of what every workspace names, so it is
 /// not asked. The rows of these repositories are: an inventory that was
@@ -219,6 +221,7 @@ pub(super) async fn said_by_this_feed(
 ) -> Result<bool, sqlx::Error> {
     let named: Vec<(String, String)> = sqlx::query_as(
         "SELECT p.ecosystem, p.name FROM nv_advisories a JOIN nv_advisory_feed f ON a.modified <= f.as_of
+           JOIN nv_advisory_feed_history h ON h.seq = a.taken_seq AND h.source = f.source
            JOIN nv_advisory_packages p ON p.advisory_id = a.advisory_id WHERE a.advisory_id = $1",
     )
     .bind(id)

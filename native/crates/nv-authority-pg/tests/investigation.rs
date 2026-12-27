@@ -1686,6 +1686,39 @@ async fn what_a_feed_covers_and_does_not_state_is_not_its_word() -> Outcome {
     world.end().await
 }
 
+/// A feed of another source may state an advisory in an older text than the one
+/// that is kept. It covers the package and states that id, and the text is not
+/// its own all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_is_not_the_word_of_a_source_that_states_an_older_one() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let a = hers.into_iter().next().unwrap_or_default();
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let own: fn(&str) -> Option<Provenance> = of_everything;
+    let feed = "Synthetic feed";
+    for (n, record, says, dated, why) in [
+        (1, runtime(3, "26.15.1"), own, feed, None),
+        (
+            2,
+            runtime(1, "26.14.0"),
+            of_another,
+            "-",
+            Some("maybe_earlier"),
+        ),
+        (3, runtime(3, "26.15.1"), own, feed, None),
+    ] {
+        world.feed_saying(n, &[record], says).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        assert_eq!(word(&told)?, expected, "feed {n}");
+    }
+    world.end().await
+}
+
 /// Of a result that has more reasons than are kept the last are not told. So
 /// that a part is not among them says nothing of whether the feed covers it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

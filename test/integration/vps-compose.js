@@ -324,6 +324,7 @@ async function main() {
       assert.match(told, /feed\.json: 1 advisories in \d+ bytes, as of \S+, made \S+, 1 covered/);
       await until('the plane takes it', async () => await superuser({ text: "SELECT name || ', ' || (SELECT count(*) FROM nv_advisories) FROM nv_advisory_feed WHERE problem IS NULL;", database: 'nebulavisory' }) === 'OSV.dev, 1');
       const isClosed = async how => {
+        assert.equal((await as(USERS.plane, 'app', 'cat', feed)).code, 0, `${how}: the plane cannot read it`);
         for (const uid of [USERS.server, USERS.worker]) assert.match((await as(uid, 'app', 'cat', feed)).out, /Permission denied/, `${how}: uid ${uid} reads what every workspace names`);
         assert.notEqual((await as(USERS.plane, 'app', 'sh', '-c', `echo >> ${feed}`)).code, 0, `${how}: the plane may change what it judges by`);
       };

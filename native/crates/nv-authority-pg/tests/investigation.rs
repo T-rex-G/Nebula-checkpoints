@@ -65,6 +65,16 @@ fn of_package(id: &'static str, cites: bool) -> Seen {
     }
 }
 
+/// One that cites the runtime's advisory by name alone: it is about another package.
+fn of_another_package(id: &'static str) -> Seen {
+    let subject = json!({ "ecosystem": "npm", "package": "JSONStream", "version": "1.0.0" });
+    Seen {
+        id,
+        evidence: json!({ "v": 1, "kind": "manifest", "subject": subject }),
+        cites: true,
+    }
+}
+
 /// One build of a server on that runtime: two checks, of which one rests on it.
 fn build(observed_at: &str, node: &str) -> Value {
     let part = |kind: &str, name: &str, version: &str| json!({ "layer": "installed", "kind": kind, "name": name, "version": version, "foundIn": "a synthetic build" });
@@ -124,6 +134,23 @@ impl World {
             self.store.review(&asset, CORRELATION).await.map_err(fail)?;
         }
         Ok(())
+    }
+
+    /// From now on each earlier answer that a statement reads takes a lock of
+    /// its own. The connection keeps it, also where a refusal rolls back what
+    /// was asked.
+    async fn count_answers_read(&mut self) -> Outcome {
+        let counted = "CREATE FUNCTION is_counted() RETURNS boolean LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_advisory_lock_shared(7, (random() * 2000000000)::int); RETURN true; END $$;
+             CREATE POLICY is_counted ON nv_assurance_changes AS RESTRICTIVE FOR SELECT USING (is_counted())";
+        sqlx::raw_sql(counted).execute(&mut self.owner).await?;
+        Ok(())
+    }
+
+    async fn answers_read(&mut self) -> Result<i64, Failure> {
+        let locks = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 7
+                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        Ok(sqlx::query_scalar(locks).fetch_one(&mut self.owner).await?)
     }
 
     /// What an advisory named, and what was answered, up to now was an hour earlier.
@@ -951,7 +978,29 @@ async fn what_is_past_a_bound_is_said_and_can_be_asked_for() -> Outcome {
     let version = version.ok_or("the version that was stated")?;
     assert_eq!(fact(version, "endedReason"), "not_declared");
     assert_eq!(stated(&later), Some((None, version.until.clone())));
+    in_doubt_once(&mut world, &alice, &hers).await?;
     world.end().await
+}
+
+/// Each of so many repositories had a result in doubt once because of an
+/// advisory that no feed has any more. The last by its name is past the bound,
+/// and is told of where it is asked for alone.
+async fn in_doubt_once(world: &mut World, who: &Account, all: &[String]) -> Outcome {
+    let reason = json!([{ "why": "advisory_affects", "layer": "resolved", "kind": "npm", "name": "node", "then": "26.15.0", "advisory": "GHSA-once" }]);
+    sqlx::query("UPDATE nv_assurance_changes SET because = $1::jsonb")
+        .bind(reason.to_string())
+        .execute(&mut world.owner)
+        .await?;
+    let told = world.followed(who, "GHSA-once", None).await?;
+    let named = repositories(&told);
+    assert_eq!(named.len(), REPOSITORIES);
+    let past = named.iter().all(|one| one.0 != "octo-7/repo-9");
+    assert!(past, "{named:?}");
+    let last = all.last().ok_or("they are in the order of their names")?;
+    let alone = world.followed(who, "GHSA-once", Some(last)).await?;
+    sound(&alone);
+    assert_eq!(repositories(&alone), [("octo-7/repo-9", true)]);
+    Ok(())
 }
 
 /// The names of the repositories that a document tells of, in its order, and
@@ -1077,17 +1126,14 @@ async fn what_a_record_says_of_what_others_use_is_not_told() -> Outcome {
     let [a, b] = [hers, his].map(|of| of.into_iter().next().unwrap_or_default());
     let [lodash, left_pad]: [States<'_>; 2] =
         ["lodash", "left-pad"].map(|name| (name, "1.0.0", "lock"));
-    let subject = json!({ "ecosystem": "npm", "package": "JSONStream", "version": "1.0.0" });
-    let found = [Seen {
-        id: "cites-it",
-        evidence: json!({ "v": 1, "kind": "manifest", "subject": subject }),
-        cites: true,
-    }];
+    let found = [of_another_package("cites-it")];
     world.publish(&alice, &a, 1, 20, &[lodash], &found).await?;
     world.publish(&bob, &b, 1, 20, &[left_pad], &[]).await?;
     let of_his = |id: &str, changed: u32| advisory(id, changed, "left-pad", "0", "9.0.0");
+    world.count_answers_read().await?;
 
-    let mut before: Option<Vec<Investigation>> = None;
+    // What each is told, and how many of her earlier answers were read for it.
+    let mut before: Option<Vec<(Investigation, i64)>> = None;
     let cited = format!("CVE-{RUNTIME}");
     let record = going_by(of_his("PYSEC-2026-7", 1), &cited);
     for (n, records) in [(1, vec![]), (2, vec![record])] {
@@ -1110,10 +1156,12 @@ async fn what_a_record_says_of_what_others_use_is_not_told() -> Outcome {
                 finding: "cites-it",
             },
         ] {
+            let earlier = world.answers_read().await?;
             let mut told = world.asked(&alice, start).await?.map_err(fail)?;
+            let read = world.answers_read().await?.saturating_sub(earlier);
             sound(&told);
             told.as_of = String::new();
-            answers.push(told);
+            answers.push((told, read));
         }
         if let Some(before) = &before {
             assert_eq!(before, &answers, "as if the feed had none");
@@ -1155,8 +1203,8 @@ async fn what_a_record_says_of_what_others_use_is_not_told() -> Outcome {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_an_advisory_did_here_is_told_by_each_of_its_names() -> Outcome {
     let mut world = World::new().await?;
-    let (alice, hers) = world.owner_of(7, 3).await?;
-    let [a, b, c] = [0, 1, 2].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let (alice, hers) = world.owner_of(7, 4).await?;
+    let [a, b, c, d] = [0, 1, 2, 3].map(|n| hers.get(n).cloned().unwrap_or_default());
     let (id, name) = ("GHSA-moved", "CVE-2026-90003");
     let lodash = [("lodash", "1.0.0", "lock")];
     // A version that the first repository lists, and a part that a record of the second states.
@@ -1188,9 +1236,11 @@ async fn what_an_advisory_did_here_is_told_by_each_of_its_names() -> Outcome {
     let answers = became(&told, "Synthetic: server.tests");
     assert!(answers.contains(&"stale by it".to_owned()), "{answers:?}");
 
-    // In the third a finding alone cites it, by its CVE, and the other names a version there as well.
+    // In the third a finding alone cites it, by its CVE, and the other names a version there as well; in the fourth
+    // the other alone does.
     let found = [of_package("cites-it", true)];
     world.publish(&alice, &c, 1, 10, &lodash, &found).await?;
+    world.publish(&alice, &d, 1, 10, &lodash, &[]).await?;
     sqlx::query("UPDATE nv_code_scan_finding_advisories SET cve = $1")
         .bind(name)
         .execute(&mut world.owner)
@@ -1210,6 +1260,173 @@ async fn what_an_advisory_did_here_is_told_by_each_of_its_names() -> Outcome {
         let beside = ["advisory GHSA-moved > advisory PYSEC-2026-5"];
         assert_eq!(joined(&told, "goes_by"), beside, "{of:?}");
     }
+    let told = world.followed(&alice, id, Some(&d)).await?;
+    sound(&told);
+    assert_eq!(told.root, "advisory:PYSEC-2026-5");
+    assert_eq!(joined(&told, "goes_by"), [""; 0]);
+    world.end().await
+}
+
+/// Of two that go by one name each did something in a repository of its own,
+/// and both were corrected since to name another package. Asked by that name,
+/// each repository is told of the one that did something there, and the
+/// workspace of both: first of the one that named a version. So it is
+/// whichever of them comes first by its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_by_one_name_each_is_told_where_it_did_something() -> Outcome {
+    for id in ["GHSA-moved", "GHSA-version"] {
+        each_where_it_did_something(id).await?;
+    }
+    Ok(())
+}
+
+async fn each_where_it_did_something(id: &str) -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 4).await?;
+    let [a, b, c, d] = [0, 1, 2, 3].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let shared = "CVE-2026-90004";
+    let lodash = [("lodash", "1.0.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &lodash, &[]).await?;
+    let at = world.ago(90).await?;
+    for asset in [&b, &d] {
+        world.state(&alice, asset, &build(&at, "26.15.0")).await?;
+    }
+    for (n, packages) in [(1, ["lodash", "node"]), (2, ["request", "request"])] {
+        let [first, second] = packages;
+        let records = [(id, first), (RUNTIME, second)]
+            .map(|(id, package)| going_by(advisory(id, n, package, "0", "99.0.0"), shared));
+        world.feed(n, &records).await?;
+        world.settle().await?;
+    }
+    for (asset, own, called) in [(&a, id, "octo-7/repo-1"), (&b, RUNTIME, "octo-7/repo-2")] {
+        let told = world.followed(&alice, shared, Some(asset)).await?;
+        sound(&told);
+        assert_eq!(told.root, format!("advisory:{own}"));
+        assert_eq!(repositories(&told), [(called, true)]);
+        assert_eq!(joined(&told, "goes_by"), [""; 0]);
+    }
+    let told = world.followed(&alice, shared, None).await?;
+    sound(&told);
+    assert_eq!(told.root, format!("advisory:{id}"));
+    let beside = [format!("advisory {id} > advisory {RUNTIME}")];
+    assert_eq!(joined(&told, "goes_by"), beside);
+    assert!(gaps(&told).contains(&("advisory", "others_go_by_it")));
+
+    // In the third a finding cites that name, of a package that neither is about. It is told there of the one that the
+    // whole workspace is told of, by that name as by the id that the page goes on with; and what the feed says of each
+    // is told there as it is of the workspace, though only an answer in another repository joins one to it.
+    let found = [of_another_package("cites-it")];
+    world.publish(&alice, &c, 1, 10, &[], &found).await?;
+    sqlx::query("UPDATE nv_code_scan_finding_advisories SET cve = $1")
+        .bind(shared)
+        .execute(&mut world.owner)
+        .await?;
+    world.settle().await?;
+    for (asked, own) in [(shared, id), (id, id), (RUNTIME, RUNTIME)] {
+        for of in [None, Some(c.as_str())] {
+            let told = world.followed(&alice, asked, of).await?;
+            sound(&told);
+            assert_eq!(told.root, format!("advisory:{own}"), "{asked} {of:?}");
+            assert!(repositories(&told).contains(&("octo-7/repo-3", true)));
+            let of_feed = told.nodes.iter().filter(|node| node.kind == "advisory");
+            let known: Vec<_> = of_feed.map(|node| node.state.as_deref()).collect();
+            let as_many = known.len();
+            assert_eq!(known, vec![Some("in_feed"); as_many], "{asked} {of:?}");
+        }
+    }
+
+    // One more goes by that name, of the package that this finding is about. Nothing but the finding joins it to her.
+    let cited = going_by(
+        advisory("PYSEC-2026-4", 3, "jsonstream", "0", "9.0.0"),
+        shared,
+    );
+    world.feed(3, &[cited]).await?;
+    world.settle().await?;
+    let told = world.followed(&alice, shared, Some(&c)).await?;
+    sound(&told);
+    assert_eq!(told.root, "advisory:PYSEC-2026-4");
+    assert_eq!(joined(&told, "goes_by"), [""; 0]);
+    world.end().await
+}
+
+/// How long an answer takes would tell her as well what others use. So her
+/// earlier answers are looked through once for an id that no feed has, and
+/// once for one that the feed has for others, whether one goes by it or three;
+/// and beside one of hers too. Asked by its own id one that names something of
+/// hers needs none of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_work_of_an_answer_says_nothing_of_what_others_use() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 3).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, c, d] = [0, 1, 2].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let b = his.first().cloned().unwrap_or_default();
+    let [lodash, minimist] = ["lodash", "minimist"].map(|name| [(name, "1.0.0", "lock")]);
+    for (asset, states) in [(&a, &lodash), (&c, &lodash), (&d, &minimist)] {
+        world.publish(&alice, asset, 1, 20, states, &[]).await?;
+    }
+    let his = ["left-pad", "request", "express"].map(|name| (name, "1.0.0", "lock"));
+    world.publish(&bob, &b, 1, 20, &his, &[]).await?;
+    let one = |id: &str, package: &str, name: &str| {
+        going_by(advisory(id, 1, package, "0", "9.0.0"), name)
+    };
+    let (of_others, alone, beside) = ("CVE-2026-90005", "CVE-2026-90006", "CVE-2026-90007");
+    let records = [
+        one("GHSA-aaaa", "left-pad", of_others),
+        one("GHSA-bbbb", "request", of_others),
+        one("GHSA-cccc", "express", of_others),
+        // Of hers, one that no other shares a name with, and one that two of others go by the names of.
+        one("GHSA-hhhh", "lodash", alone),
+        one("GHSA-iiii", "lodash", beside),
+        one("PYSEC-2026-8", "left-pad", beside),
+        one("PYSEC-2026-9", "request", "GHSA-iiii"),
+    ];
+    world.feed(1, &records).await?;
+    world.settle().await?;
+    let mut has: Vec<i64> = Vec::new();
+    for asset in [None, Some(d.as_str())] {
+        let counted = "SELECT count(*) FROM nv_assurance_changes WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid)";
+        let counted = sqlx::query_scalar(counted)
+            .bind(&alice.workspace)
+            .bind(asset);
+        has.push(counted.fetch_one(&mut world.owner).await?);
+    }
+    world.count_answers_read().await?;
+
+    for asset in [None, Some(a.as_str())] {
+        let mut read = Vec::new();
+        for (ids, is_told) in [
+            (&["GHSA-nobody", "GHSA-aaaa", of_others][..], false),
+            (&[alone, beside], true),
+            (&["GHSA-hhhh", "GHSA-iiii"], true),
+        ] {
+            let mut each = BTreeSet::new();
+            for id in ids {
+                let before = world.answers_read().await?;
+                let told = world.asked(&alice, Start::Advisory { id, asset }).await?;
+                assert_eq!(told.is_ok(), is_told, "{id}");
+                each.insert(world.answers_read().await?.saturating_sub(before));
+            }
+            assert_eq!(each.len(), 1, "of {ids:?} in {asset:?}: {each:?}");
+            read.extend(each);
+        }
+        let [unknown, by_name, by_id] = read.as_slice() else {
+            return Err("three numbers".into());
+        };
+        // Once through all of hers, and of one repository too: what it is told has to fit what the workspace is.
+        assert_eq!([Some(unknown), has.first()], [has.first(); 2]);
+        assert_eq!(Some(&by_name.saturating_sub(*by_id)), has.first());
+    }
+    // Where it names something of hers elsewhere, that repository alone is looked through.
+    let before = world.answers_read().await?;
+    let start = Start::Advisory {
+        id: "GHSA-hhhh",
+        asset: Some(&d),
+    };
+    assert_eq!(world.asked(&alice, start).await?, Err(Refused::Unknown));
+    let read = world.answers_read().await?.saturating_sub(before);
+    assert_eq!(Some(&read), has.last());
+    assert!(has.last() < has.first() && read > 0, "{has:?}");
     world.end().await
 }
 

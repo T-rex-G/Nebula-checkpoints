@@ -1,5 +1,23 @@
 # Nebulavisory Product Vision
 
+## What it is to be
+
+The owner's word of 26 December 2026: one system for the security of what
+somebody controls, "security by AI, against AI and for AI", with continuous
+assurance beside it. The assurance is begun. No AI takes part today. What there
+is now is in the [README](../../README.md).
+
+It is not a Git client, not merely a framework for penetration tests by AI, not
+a bundle of the six earlier products, and not a general operations dashboard.
+GitHub is the first provider, and the concepts do not depend on it. Who somebody
+is and what they may read are two questions. Sites, and infrastructure later,
+have an authorization and an investigation of their own.
+
+## The earlier product
+
+From here on the page is of the time before accounts. Its principles still hold.
+Its position and its non-goals are those of the first hosted alpha.
+
 Nebulavisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.
 
 The broader founder intent and its maturity labels are preserved in the

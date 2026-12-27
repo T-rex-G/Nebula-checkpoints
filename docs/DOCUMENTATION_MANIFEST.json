@@ -4,9 +4,23 @@
   "historicalIntegrityBaseline": "config/historical-document-integrity.json",
   "documents": [
     {
+      "path": ".claude/skills/verify/SKILL.md",
+      "lifecycle": "current",
+      "authority": "authored-current-contract",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "CHANGELOG.md",
       "lifecycle": "entrypoint",
       "authority": "authored-changelog",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "CLAUDE.md",
+      "lifecycle": "entrypoint",
+      "authority": "authored-navigation",
       "releaseIncluded": true,
       "immutableHistory": false
     },
@@ -180,6 +194,13 @@
     },
     {
       "path": "docs/current/ROADMAP.md",
+      "lifecycle": "current",
+      "authority": "authored-current-contract",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/current/SECURITY_PRINCIPLES.md",
       "lifecycle": "current",
       "authority": "authored-current-contract",
       "releaseIncluded": true,
@@ -628,6 +649,13 @@
     },
     {
       "path": "docs/reference/NEURAL_COMMAND_CENTER.md",
+      "lifecycle": "current",
+      "authority": "authored-feature-reference",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/reference/RESEARCH_REGISTRY.md",
       "lifecycle": "current",
       "authority": "authored-feature-reference",
       "releaseIncluded": true,

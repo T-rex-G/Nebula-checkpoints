@@ -21,7 +21,7 @@ and what it has not shown on a host is listed in the
 | Findings | Evidence, history between scans, your decisions with an end date, and exports | Approvals and merge gates |
 | Dependencies | An inventory from each scan, and a CycloneDX 1.5 file | Lookups of public advisories: built, and off until a deployment and an owner allow them |
 | Domains and sites | Proof that you control a name, and what a site publishes, on loopback | Reads of public sites: off, and refused at start without an operator's approval |
-| Activity and Neural | What the service decided and why, and a map of relations that names the record behind each | Live updates: these pages are read again by hand |
+| Activity and Neural | What the service decided and why, followed as it is recorded, and a map of relations that names the record behind each | Neural does not follow: it is read again when you ask, or when you come back to it after five minutes |
 
 It never writes to a provider, never runs or installs the code it reads, and
 never probes a target. A finding is a reading of the code. It does not say that
@@ -74,6 +74,9 @@ npm run docs:check            # generated pages are current
 npm run check:secrets         # no credential in the tree
 ```
 
+Which checks belong to which change, and what each does not show, is in
+[the verify skill](.claude/skills/verify/SKILL.md).
+
 `main` takes a pull request with two required checks: `ci-gate`, the tests, and
 `alpha17-gate`, the release from its own archive. The live and hosted jobs of
 the second are skipped unless the owner starts them, and skipped is not passed.
@@ -90,6 +93,9 @@ the second are skipped unless the owner starts them, and skipped is not passed.
 | `deploy/` | The image, and the profile for one Linux machine |
 
 ## Read in this order
+
+To change something here, begin with [CLAUDE.md](CLAUDE.md): who decides what,
+the rules that stay, and what waits for the owner.
 
 1. [Project state](docs/current/PROJECT_STATE.md), generated: what is qualified, what is not, and what may be done next.
 2. [NX-6 record](docs/architecture/mission/NX6_GENESIS.md), section 16, and [NX-7 handoff](docs/architecture/mission/NX7_HANDOFF.md): the last milestone, its open gates, and the backlog.

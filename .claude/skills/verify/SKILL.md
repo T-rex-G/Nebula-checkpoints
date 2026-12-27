@@ -42,9 +42,10 @@ Before a commit, always: `npm run check:secrets`. It reads what git tracks, so a
 The database groups: `npm run test:database-resilience`, `npm run test:multi-instance`, `npm run test:exposure-store`,
 `npm run test:code-audit-history`, `npm run test:governance-lifecycle` and `npm run test:composition-postgres`.
 
-`npm run ci:local -- --list` prints every step that CI runs. Without `-- --list` it runs them, and that includes the steps
-that install a toolchain and the packages. **Not where `node_modules` is a link,** as in a worktree that shares one: the
-install empties the folder that the link leads to.
+`npm run ci:local -- --list` prints every step that CI runs, and why it leaves some out. Without `-- --list` it runs the
+rest, and that includes the steps that install the Rust toolchain and nftables on this machine. It installs no packages:
+`npm ci` empties `node_modules` first, and in a worktree that folder may be a link to another tree's. Do not run `npm ci`
+there by hand either.
 
 `main` takes a pull request with two checks, `ci-gate` and `alpha17-gate`.
 

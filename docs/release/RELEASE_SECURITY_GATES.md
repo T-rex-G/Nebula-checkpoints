@@ -39,7 +39,7 @@ execution time, and cleanup result.
 
 ## Automated gates
 
-- Node.js 22 exact-lockfile clean install, full unit/contract suite, syntax, and
+- Exact-lockfile clean install on the pinned Node.js, full unit/contract suite, syntax, and
   the release scan: no credential, no character a reviewer cannot see (control,
   bidirectional, zero-width or tag characters, line separators), and no file
   that should be text and does not read as UTF-8.
@@ -82,14 +82,15 @@ therefore only ever the one that ran on the pull request.
 
 ### The branch rule
 
-The ruleset on `main` requires 29 checks by name: 16 of the CI workflow's and
-13 of the qualification's. Those names are still reported, unchanged.
+The ruleset on `main` requires two checks, `ci-gate` and `alpha17-gate`, on a
+branch that is up to date (read on 27 December 2026). It required 29 names
+before, 16 of the CI workflow's and 13 of the qualification's. Those names are
+still reported, unchanged.
 
 A list of names is only as complete as the list. A browser slice added later
-would be on it nowhere, and its failure would block nothing. A rule that
-requires `ci-gate` and `alpha17-gate` instead has no such gap. Any pull
-request whose branch has the gate jobs reports them. Moving the rule from the
-29 names to the two gates is the owner's.
+would be on it nowhere, and its failure would block nothing. The two gates have
+no such gap: each needs every other job of its workflow. Changing the rule is
+the owner's.
 
 ## Dependency and security evidence
 

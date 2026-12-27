@@ -48,7 +48,9 @@ for (const skip of SKIPPED) assert(steps.some(step => skip.match.test(step)), 'e
 for (const step of steps) assert(SKIPPED.filter(skip => skip.match.test(step)).length <= 1,
   'no workflow step may match two skip rules');
 const VERDICT = 'node ci/aggregate-gate.js ci';
-assert(skipped.every(step => step === VERDICT || /^npm ci$|^bash ci\/install-(?:browser|postgres-client)\.sh(?:\s|$)|^npx playwright install/.test(step)),
+assert(steps.filter(step => /\bnpm ci\b/.test(step)).every(step => skipped.includes(step)),
+  'no install runs here, with options or without: npm ci empties node_modules, which a worktree may share with another tree');
+assert(skipped.every(step => step === VERDICT || /^npm ci(?: --ignore-scripts)?$|^bash ci\/install-(?:browser|postgres-client)\.sh(?:\s|$)|^npx playwright install/.test(step)),
   'only provisioning and the run\'s own verdict may be skipped; integration and database gates must execute');
 
 /*

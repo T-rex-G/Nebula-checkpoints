@@ -30,7 +30,7 @@ const crates = new Set([...read('Cargo.toml').matchAll(/"native\/(?:crates|apps)
 function absent(span) {
   const [program, ...rest] = span.split(' ');
   const script = rest[0] === 'run' ? rest[1] : rest[0];
-  if (span.includes('<')) return null;
+  if (span.includes('<') || span === 'npm ci') return null;
   if (program === 'npm') return Object.hasOwn(scripts, script) ? null : `package.json has no script ${script}`;
   if (program === 'node') return there(rest[0]) ? null : `${rest[0]} is not there`;
   if (program === 'cargo') return ci.includes(`- run: ${span}\n`) ? null : `CI does not run ${span}`;

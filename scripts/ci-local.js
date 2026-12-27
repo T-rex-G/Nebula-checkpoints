@@ -28,7 +28,8 @@ const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'ci.yml');
  * like a passed one is how this class of mistake happens in the first place.
  */
 const SKIPPED = [
-  { match: /^npm ci$/, why: 'dependencies are already installed in the working tree' },
+  /* With or without options: npm ci empties node_modules first, and in a worktree that may be a link to another tree's. */
+  { match: /^npm ci(?:\s|$)/, why: 'dependencies are already installed in the working tree' },
   { match: /^bash ci\/install-postgres-client\.sh$/, why: 'PostgreSQL 17 clients must already be on PATH locally; the restore gate still runs' },
   { match: /^(?:npx playwright install|bash ci\/install-browser\.sh(?:\s|$))/, why: 'browsers are provisioned by the environment; Chromium and WebKit are both required' },
   /*

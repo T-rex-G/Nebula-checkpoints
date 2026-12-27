@@ -905,15 +905,15 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     let heavy = |many: usize| (0..many).map(|n| about(format!("GHSA-h-{n}"), "heavy"));
     let few = ["one", "two"].map(|name| about(format!("GHSA-{name}"), name));
 
-    // 10,502 of them, and the heavy one has its turn after a thousand others: the last 502 are left out.
+    // 10,502 of them, and the heavy one has its turn after a thousand others: the last 502 are left out. One that
+    // no advisory names needs no room, so it is covered wherever it stands.
     let all: Vec<Entry> = each(9_500).chain(heavy(1_000)).chain(few.clone()).collect();
     lab.put("npm", &zip(&all, false)?)?;
-    let told = lab
-        .made(&["npm"], &lines(&["one", "heavy", "two"], 9_500))
-        .await?;
+    let packages = lines(&["one", "heavy", "two"], 9_500) + "npm/quiet\n";
+    let told = lab.made(&["npm"], &packages).await?;
     let feed = lab.feed()?;
     let names = covered(&feed);
-    assert_eq!((ids(&feed).len(), names.len()), (10_000, 9_001));
+    assert_eq!((ids(&feed).len(), names.len()), (10_000, 9_002));
     for (name, is) in [
         ("one", true),
         ("heavy", true),
@@ -922,6 +922,7 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
         ("m8997", true),
         ("m8998", false),
         ("m9499", false),
+        ("quiet", true),
     ] {
         assert_eq!(names.iter().any(|one| one == name), is, "{name}");
     }
@@ -943,25 +944,26 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     let left = "1 of the packages are not covered, since a feed has no room for them: npm/heavy\n";
     assert!(told.contains(left), "{told}");
 
-    // So it is with one whose advisories are few and long.
-    let long: Vec<String> = (0..12_000).map(|n| format!("1.0.0-beta.{n:05}")).collect();
-    let long = (0..40).map(|n| {
-        let affected =
-            json!([{ "package": { "ecosystem": "npm", "name": "heavy" }, "versions": long }]);
-        let record =
-            json!({ "id": format!("GHSA-l-{n}"), "modified": AS_OF, "affected": affected });
+    // So it is with one whose advisories are few and long: alone it would fit, and it waits for as long as they are.
+    let long = |id: String, name: &str, many: usize| {
+        let versions = (0..many).map(|n| format!("1.0.0-beta.{n:05}"));
+        let affected = json!([{ "package": { "ecosystem": "npm", "name": name }, "versions": versions.collect::<Vec<_>>() }]);
+        let record = json!({ "id": id, "modified": AS_OF, "affected": affected });
         Entry {
             stored: true,
             ..entry(&record)
         }
-    });
-    let all: Vec<Entry> = each(100).chain(long).chain(few).collect();
+    };
+    let others = (0..100).map(|n| long(format!("GHSA-m-{n}"), &format!("m{n}"), 900));
+    let heavy = |many: usize| (0..many).map(|n| long(format!("GHSA-l-{n}"), "heavy", 12_000));
+    let all: Vec<Entry> = others.chain(heavy(30)).chain(few).collect();
     lab.put("npm", &zip(&all, false)?)?;
     let told = again(&packages).await?;
     assert_eq!(covered(&lab.feed()?).len(), 102);
     assert!(told.contains(left), "{told}");
 
     // Where not one of them fits there is no feed, and the one that is there stays.
+    lab.put("npm", &zip(&heavy(40).collect::<Vec<_>>(), false)?)?;
     let before = std::fs::read(lab.out())?;
     let said = again("npm/heavy\n").await.err();
     assert!(said.is_some_and(|said| said.contains("not one of these packages fits")));

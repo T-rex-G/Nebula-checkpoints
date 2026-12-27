@@ -465,13 +465,9 @@ async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
             reviewed(0, 1),
             "server.tests pass current",
         ),
-        // One that is older than what is held takes nothing back.
-        (
-            runtime(2, "26.15.1"),
-            reviewed(0, 0),
-            "server.tests pass current",
-        ),
-        (runtime(6, "26.15.1"), reviewed(1, 0), affected),
+        // The source gives an earlier text again, though by the feed's date it had withdrawn that: it is its word now.
+        (runtime(2, "26.15.1"), reviewed(1, 0), affected),
+        (runtime(6, "26.15.1"), reviewed(0, 0), affected),
     ];
     for (n, (record, changed, says)) in (2_u32..).zip(steps) {
         world.feed(n, std::slice::from_ref(&record)).await?;

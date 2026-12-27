@@ -136,7 +136,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 ## Known advisories
 
 **On the page:** Advisories of this deployment's feed that name a version in use, each once, however many repositories it names.
-**Out of:** Packages listed by each repository's latest scan.
+**Out of:** Packages listed by each repository's latest scan that the feed covers.
 **When:** By the feed's own date and each repository's latest scan.
 **Does not say:** Whether the fault can be reached, and anything that the feed does not hold.
 
@@ -144,10 +144,10 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | --- | --- |
 | Counts | Advisories of this deployment's own feed that name a version which a repository states, each once, however many versions and repositories it names; how many repositories those are is said beside it. "May be affected" is kept apart: a range alone names the version, or it cannot be read. |
 | Source | `nv_asset_advisories` that have not ended, and `nv_advisories` for the severity its database gives. |
-| Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`). |
+| Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`), less those that the feed does not cover (`nv_asset_advisory_judgements.uncovered`). A feed that does not say what it covers may name any of them, and is not known to have been asked about one that it does not name. |
 | Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended for as long as more is found there than is kept: it may name what it did. Withdrawn, it has ended. |
 | Freshness | The feed's own date, whether it is over a week old, whether anything still reads it, and where a later file was not taken, why. |
-| Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan. Where none was ever compared with one there is no figure. |
+| Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan, and of how many of those not every package was: the feed does not cover it, or the inventory is not whole. Where no package is known to have been compared and none is named there is no figure. |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |
 
 ## Results that stand

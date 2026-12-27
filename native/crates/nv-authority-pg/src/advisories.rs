@@ -40,7 +40,7 @@ pub(crate) const JUDGED_AT_ONCE: usize = 64;
 /// The most that is told of what no longer stands, the latest first.
 const MAX_ENDED: i64 = 100;
 /// How long after its own date a feed is said to be old.
-pub(crate) const OLD_DAYS: i64 = 7;
+pub const OLD_DAYS: i64 = 7;
 /// How long after a look at its file nobody is taken to look at it any more; a
 /// plane that has one looks four times a minute.
 pub(crate) const LOOKED_MINUTES: i64 = 5;
@@ -49,8 +49,12 @@ pub(crate) const LOOKED_MINUTES: i64 = 5;
 const AHEAD_MINUTES: i64 = 5;
 /// The most advisories that are kept, and the most their records take as they
 /// are stored: a feed of a workspace's ecosystems, and not a mirror of a database.
+/// Past it a file that does not say what it covers is refused, and for one that
+/// does the room is made.
 const MAX_ADVISORIES: i64 = 20_000;
 const MAX_STORED: i64 = 64 << 20;
+/// The most packages that a feed may cover, and that are told of as named here.
+pub const MOST_NAMED: usize = 50_000;
 /// How many records are held in memory at once while they are read, and while
 /// they are written, which has several copies of each.
 const RECORDS_AT_ONCE: i64 = 100;
@@ -151,8 +155,38 @@ pub struct KnownCount {
     pub current: bool,
     /// Whether every match found is kept, and so counted.
     pub all: bool,
-    /// Whether the feed says that it covers every package that was judged.
-    pub covered: bool,
+    pub compared: Compared,
+}
+
+/// How many of a repository's packages the feed was asked about. All of them
+/// are where its inventory is whole and the feed covers each that is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compared {
+    All,
+    Some,
+    /// Then that no advisory names one says nothing.
+    None,
+}
+
+impl Compared {
+    /// As the count's own statement says it.
+    pub(crate) fn of(said: Option<&str>) -> Self {
+        match said {
+            Some("all") => Self::All,
+            Some("some") => Self::Some,
+            _ => Self::None,
+        }
+    }
+}
+
+/// The packages that a deployment names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// Each as `ecosystem/name`, by the key of its name.
+    pub packages: Vec<String>,
+    /// Whether there are more than are told of.
+    pub more: bool,
 }
 
 /// The feed: what was last taken of it, and how reading it goes.
@@ -240,6 +274,8 @@ pub struct Found {
     pub stated: bool,
     /// Whether a finding of the latest scan names it, by this id or another it goes by.
     pub in_findings: bool,
+    /// The id of the source whose feed stated it last. None where that did not say where it is from.
+    pub stated_by: Option<String>,
     pub ended_at: Option<String>,
     /// `withdrawn`, `corrected`, `restated`, `not_declared` or `not_kept` (057).
     pub ended_reason: Option<String>,
@@ -457,7 +493,9 @@ fn due() -> String {
 /// result is `ss`, as its last judgement left it: the count beside its findings.
 pub(crate) fn counted() -> String {
     format!(
-        "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all, COALESCE(cardinality(j.uncovered) = 0, j.components = 0) AS known_covered,
+        "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all,
+                CASE WHEN j.whole AND COALESCE(cardinality(j.uncovered) = 0, j.components = 0) THEN 'all'
+                     WHEN cardinality(j.uncovered) < j.components THEN 'some' ELSE 'none' END AS known_compared,
                 j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
            FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f CROSS JOIN LATERAL (
                 SELECT count(*) FILTER (WHERE a.affected) AS known_affected, count(*) FILTER (WHERE NOT a.affected) AS known_possible
@@ -468,17 +506,21 @@ pub(crate) fn counted() -> String {
 }
 
 impl AssetStore {
-    /// Each package that the latest inventories and the records of this
-    /// deployment name, as `ecosystem/name` by the key of its name, in order:
-    /// what a feed is asked to cover. It is an operator's read of every
+    /// The packages that a feed is asked to cover, `most` of them at the most:
+    /// what the latest inventories hold, what is still known from an earlier
+    /// one, and the parts of the records. It is an operator's read of every
     /// workspace at once, and says neither whose a name is nor at which version.
+    ///
+    /// Their order is a turn for each workspace: the first package of each, then
+    /// the second. Where there is no room for all, those at the end are left
+    /// out, so a workspace that names many takes none from one that names few.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
-    pub async fn packages(&self) -> Result<Vec<String>, StoreError> {
+    pub async fn packages(&self, most: usize) -> Result<Named, StoreError> {
         self.snapshot(Scope::System, move |c| {
-            Box::pin(async move { Ok(Ok(packages(c).await?)) })
+            Box::pin(async move { Ok(Ok(packages(c, most).await?)) })
         })
         .await?
         .map_err(|_| StoreError::Unavailable)
@@ -581,29 +623,19 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .execute(&mut *c)
     .await?;
     let ids: Vec<&str> = feed.advisories.iter().map(|(one, _)| &*one.id).collect();
-    let bytes = feed
-        .advisories
-        .iter()
-        .fold(0_usize, |sum, (_, text)| sum.saturating_add(text.len()));
     let provenance = feed.provenance.as_ref();
     let made_at = provenance.map(|one| one.made_at.as_str());
     // Of two of one date the one made later is the newer. Where a file does not say when it was made, nothing says which is.
     let now = sqlx::query(
         "SELECT COALESCE(digest = $1, false) AS same,
-                COALESCE($2::timestamptz < as_of OR ($2::timestamptz = as_of AND $8::timestamptz < made_at), false) AS older,
-                COALESCE($2::timestamptz = as_of AND ($8::timestamptz IS NULL OR $8::timestamptz = made_at), false) AS dated_the_same,
-                GREATEST($2::timestamptz, $8::timestamptz) > clock_timestamp() + $3 * interval '1 minute' AS ahead,
-                (SELECT count(*) FILTER (WHERE advisory_id <> ALL($4)) + cardinality($4) > $5 OR COALESCE(sum(pg_column_size(record)), 0) + $6 > $7
-                   FROM nv_advisories) AS too_many
+                COALESCE($2::timestamptz < as_of OR ($2::timestamptz = as_of AND $4::timestamptz < made_at), false) AS older,
+                COALESCE($2::timestamptz = as_of AND ($4::timestamptz IS NULL OR $4::timestamptz = made_at), false) AS dated_the_same,
+                GREATEST($2::timestamptz, $4::timestamptz) > clock_timestamp() + $3 * interval '1 minute' AS ahead
            FROM nv_advisory_feed",
     )
     .bind(&feed.digest)
     .bind(&feed.as_of)
     .bind(AHEAD_MINUTES)
-    .bind(&ids)
-    .bind(MAX_ADVISORIES)
-    .bind(i64::try_from(bytes).unwrap_or(i64::MAX))
-    .bind(MAX_STORED)
     .bind(made_at)
     .fetch_one(&mut *c)
     .await?;
@@ -611,20 +643,30 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
         checked(c, None).await?;
         return Ok(Taken::Same);
     }
-    for (column, refused) in [
+    let mut refused = None;
+    for (column, why) in [
         ("ahead", "feed_ahead"),
         ("older", "feed_older"),
         ("dated_the_same", "feed_same_date"),
-        ("too_many", "feed_too_large"),
     ] {
-        if now.try_get(column)? {
-            checked(c, Some(refused)).await?;
-            return Ok(Taken::Refused(refused));
+        if refused.is_none() && now.try_get(column)? {
+            refused = Some(why);
         }
     }
+    if refused.is_none() && too_many(c, feed, &ids).await? {
+        match provenance {
+            Some(one) => let_go(c, &one.source, &ids).await?,
+            None => refused = Some("feed_too_large"),
+        }
+    }
+    if let Some(why) = refused {
+        checked(c, refused).await?;
+        return Ok(Taken::Refused(why));
+    }
     let (mut changed, mut older) = (0_usize, 0_i64);
+    let from = provenance.map(|one| (one.source.as_str(), feed.as_of.as_str()));
     for part in feed.advisories.chunks(TAKEN_AT_ONCE) {
-        let (new, before) = take_part(c, part).await?;
+        let (new, before) = take_part(c, part, from).await?;
         changed = changed.saturating_add(new);
         older = older.saturating_add(before);
     }
@@ -640,12 +682,65 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .await?;
     let none = BTreeSet::new();
     cover(c, provenance.map_or(&none, |one| &one.covers)).await?;
-    if let Some(provenance) = provenance {
-        hear(c, &provenance.source, &ids).await?;
-    }
+    hear(c, provenance.map(|one| one.source.as_str()), &ids).await?;
     remember_state(c, feed, changed, older).await?;
     checked(c, None).await?;
     Ok(Taken::New { changed, older })
+}
+
+/// Whether more would be kept than may be, once this feed is taken. What names
+/// no package any more and is only what an ended match was of is not counted:
+/// it is history, as that match is.
+async fn too_many(
+    c: &mut sqlx::PgConnection,
+    feed: &Feed,
+    ids: &[&str],
+) -> Result<bool, sqlx::Error> {
+    let bytes = feed
+        .advisories
+        .iter()
+        .fold(0_usize, |sum, (_, text)| sum.saturating_add(text.len()));
+    sqlx::query_scalar(
+        "SELECT count(*) FILTER (WHERE a.advisory_id <> ALL($1)) + cardinality($1) > $2 OR COALESCE(sum(pg_column_size(a.record)), 0) + $3 > $4
+           FROM nv_advisories a WHERE EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id)
+             OR NOT EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.advisory_id = a.advisory_id)",
+    )
+    .bind(ids)
+    .bind(MAX_ADVISORIES)
+    .bind(i64::try_from(bytes).unwrap_or(i64::MAX))
+    .bind(MAX_STORED)
+    .fetch_one(&mut *c)
+    .await
+}
+
+/// Makes room for a feed that says what it covers: of what its source stated
+/// before and this one does not, all goes but what stands in a repository or is
+/// about a part of a record. Which packages are named here changes, and what
+/// was once asked about would otherwise add up until no feed is taken any more.
+/// A package that is named again is covered by the next feed, and until then is
+/// not. What an ended match was of keeps its row, and names no package.
+async fn let_go(
+    c: &mut sqlx::PgConnection,
+    source: &str,
+    stated: &[&str],
+) -> Result<(), sqlx::Error> {
+    for statement in [
+        "DELETE FROM nv_advisory_packages p USING nv_advisories a
+          WHERE a.advisory_id = p.advisory_id AND a.source = $1 AND a.advisory_id <> ALL($2)
+            AND NOT EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.advisory_id = a.advisory_id AND o.ended_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM nv_advisory_packages q JOIN nv_assurance_components n ON n.kind = q.ecosystem AND n.part = q.name WHERE q.advisory_id = a.advisory_id)",
+        "DELETE FROM nv_advisories a
+          WHERE a.source = $1 AND a.advisory_id <> ALL($2)
+            AND NOT EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id)
+            AND NOT EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.advisory_id = a.advisory_id)",
+    ] {
+        sqlx::query(statement)
+            .bind(source)
+            .bind(stated)
+            .execute(&mut *c)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Has what is covered be what the feed just taken says, which is nothing
@@ -671,14 +766,17 @@ async fn cover(
     Ok(())
 }
 
-/// Hears what the feed just taken does not say. It holds every advisory that
-/// its source had of a package it covers, so one of that source that is not
-/// among `stated` names such a package no more: it was corrected, or taken
-/// back without a word. What another source stated stays, and so does what
-/// names a package that is not covered.
+/// Says who stated each advisory last, and hears what the feed just taken does
+/// not say. It holds every advisory that its source had of a package it
+/// covers, so one of that source that is not among `stated` names such a
+/// package no more: it was corrected, or taken back without a word. What was
+/// changed after the feed's own date is another matter: that date is the oldest
+/// of what the feed was made from, and part of it may not have known yet. What
+/// another source stated stays, and so does what names a package that is not
+/// covered. One that does not say where it is from is silent of nothing.
 async fn hear(
     c: &mut sqlx::PgConnection,
-    source: &str,
+    source: Option<&str>,
     stated: &[&str],
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE nv_advisories SET source = $1 WHERE advisory_id = ANY($2) AND source IS DISTINCT FROM $1")
@@ -686,9 +784,12 @@ async fn hear(
         .bind(stated)
         .execute(&mut *c)
         .await?;
+    let Some(source) = source else {
+        return Ok(());
+    };
     sqlx::query(
-        "DELETE FROM nv_advisory_packages p USING nv_advisories a
-          WHERE a.advisory_id = p.advisory_id AND a.source = $1 AND a.advisory_id <> ALL($2)
+        "DELETE FROM nv_advisory_packages p USING nv_advisories a, nv_advisory_feed f
+          WHERE a.advisory_id = p.advisory_id AND a.source = $1 AND a.advisory_id <> ALL($2) AND a.modified <= f.as_of
             AND EXISTS (SELECT 1 FROM nv_advisory_coverage k WHERE k.ecosystem = p.ecosystem AND k.name IN (p.name, $3))",
     )
     .bind(source)
@@ -732,25 +833,43 @@ async fn remember_state(
     Ok(())
 }
 
-/// Each package that the latest inventories and the records name, by the key
-/// of its name, and in order.
-async fn packages(c: &mut sqlx::PgConnection) -> Result<Vec<String>, sqlx::Error> {
-    // The inventories that are judged, and the parts of the records: what each of them holds is asked of the feed.
+/// The packages that the judged repositories name, by the key of their names
+/// and in turns of the workspaces: of each its inventories first, then what is
+/// still known from an earlier one, then the parts of its records.
+async fn packages(c: &mut sqlx::PgConnection, most: usize) -> Result<Named, sqlx::Error> {
     let named: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT c.ecosystem, c.name FROM nv_asset_repositories r CROSS JOIN LATERAL ({LISTED}) l
-           JOIN nv_code_scan_components c ON c.scan_id = l.scan_id AND c.attempt = l.attempts
-          WHERE EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
-          UNION SELECT o.kind, o.name FROM nv_assurance_components o"
+        "WITH named AS (
+           SELECT r.workspace_id, r.asset_id, c.ecosystem, c.name, 0 AS known FROM nv_asset_repositories r CROSS JOIN LATERAL ({LISTED}) l
+             JOIN nv_code_scan_components c ON c.scan_id = l.scan_id AND c.attempt = l.attempts
+           UNION ALL SELECT o.workspace_id, o.asset_id, o.ecosystem, o.name, 1 FROM nv_asset_advisories o WHERE o.ended_at IS NULL
+           -- A record names parts that no advisory is of as well: a toolchain, a tree of sources.
+           UNION ALL SELECT p.workspace_id, p.asset_id, p.kind, p.name, 2 FROM nv_assurance_components p WHERE p.kind = ANY($1)
+         ), turns AS (
+           SELECT ecosystem, name, row_number() OVER (PARTITION BY workspace_id ORDER BY min(known), ecosystem COLLATE \"C\", name COLLATE \"C\") AS turn
+             FROM named n WHERE EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = n.asset_id AND g.state = 'verified')
+            GROUP BY workspace_id, ecosystem, name)
+         SELECT ecosystem, name FROM turns GROUP BY ecosystem, name ORDER BY min(turn), ecosystem COLLATE \"C\", name COLLATE \"C\" LIMIT $2"
     )))
+    .bind(advisory::ecosystems().map(str::to_owned).to_vec())
+    .bind(i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1))
     .fetch_all(&mut *c)
     .await?;
-    let each: BTreeSet<String> = named
-        .iter()
-        // A record names parts that no advisory is of as well: a toolchain, a tree of sources.
-        .filter(|(ecosystem, _)| advisory::covers(ecosystem))
-        .map(|(ecosystem, name)| format!("{ecosystem}/{}", name_key(ecosystem, name)))
-        .collect();
-    Ok(each.into_iter().collect())
+    let mut seen = HashSet::new();
+    // A name is what somebody wrote into a lockfile or a record. One that no registry takes is none, and `*` is
+    // every package of an ecosystem, which nobody has.
+    let key = |(ecosystem, name): &(String, String)| {
+        let key = advisory::package_key(ecosystem, name).filter(|key| key != EVERY)?;
+        Some(format!("{ecosystem}/{key}"))
+    };
+    Ok(Named {
+        packages: named
+            .iter()
+            .take(most)
+            .filter_map(key)
+            .filter(|one| seen.insert(one.clone()))
+            .collect(),
+        more: named.len() > most,
+    })
 }
 
 /// Those of these packages, each an ecosystem and the key of a name in it,
@@ -788,9 +907,16 @@ pub(crate) async fn uncovered(
 
 /// Keeps what some of a feed's advisories say where their database changed
 /// them since: how many did, and how many are stated as they were before.
+///
+/// `from` is the source that a feed names, and its date. By that date the
+/// source had what is kept, if it changed no later; where the source states
+/// another text all the same, it has taken that one back. Without this, one
+/// text of a wrong date would keep every later one out. A date ahead of the
+/// clock is no date of a change.
 async fn take_part(
     c: &mut sqlx::PgConnection,
     part: &[(Advisory, String)],
+    from: Option<(&str, &str)>,
 ) -> Result<(usize, i64), sqlx::Error> {
     let (mut records, mut packages) = (Vec::new(), Vec::new());
     for (advisory, text) in part {
@@ -810,11 +936,16 @@ async fn take_part(
                 AS g(advisory_id text, revision text, modified timestamptz, withdrawn timestamptz, severity text, summary text, aliases text[], record text)
          ON CONFLICT (advisory_id) DO UPDATE
             SET revision = EXCLUDED.revision, modified = EXCLUDED.modified, withdrawn = EXCLUDED.withdrawn, severity = EXCLUDED.severity,
-                summary = EXCLUDED.summary, aliases = EXCLUDED.aliases, record = EXCLUDED.record, taken_seq = EXCLUDED.taken_seq, source = NULL
+                summary = EXCLUDED.summary, aliases = EXCLUDED.aliases, record = EXCLUDED.record, taken_seq = EXCLUDED.taken_seq
           WHERE nv_advisories.modified < EXCLUDED.modified
+             OR (nv_advisories.source = $2 AND nv_advisories.revision <> EXCLUDED.revision
+                 AND (nv_advisories.modified <= $3::timestamptz OR nv_advisories.modified > clock_timestamp() + $4 * interval '1 minute'))
          RETURNING advisory_id",
     )
     .bind(&records)
+    .bind(from.map(|(source, _)| source))
+    .bind(from.map(|(_, as_of)| as_of))
+    .bind(AHEAD_MINUTES)
     .fetch_all(&mut *c)
     .await?;
     let older: i64 = sqlx::query_scalar(
@@ -1223,7 +1354,7 @@ async fn rows(
         "SELECT o.judgement_id::text AS judgement_id, o.advisory_id, a.aliases, a.severity, a.summary,
                 to_char(a.modified AT TIME ZONE 'UTC', {TIME}) AS modified, o.ecosystem, o.name, o.version, o.source, o.direct, o.dev, o.path,
                 o.state, o.uncertain, o.fixed, o.brought, to_char(o.since AT TIME ZONE 'UTC', {TIME}) AS since, o.scan_id = j.scan_id AS stated,
-                EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.scan_id = $3::uuid AND n.advisory_id = ANY(a.aliases || a.advisory_id)) AS in_findings,
+                EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.scan_id = $3::uuid AND n.advisory_id = ANY(a.aliases || a.advisory_id)) AS in_findings, a.source AS stated_by,
                 to_char(o.ended_at AT TIME ZONE 'UTC', {TIME}) AS ended_at, o.ended_reason
            FROM nv_asset_advisories o
            JOIN nv_advisories a USING (advisory_id)
@@ -1297,6 +1428,7 @@ fn found_of(row: &PgRow) -> Result<Found, sqlx::Error> {
         brought: row.try_get("brought")?,
         stated: row.try_get("stated")?,
         in_findings: row.try_get("in_findings")?,
+        stated_by: row.try_get("stated_by")?,
         ended_at: row.try_get("ended_at")?,
         ended_reason: row.try_get("ended_reason")?,
     })

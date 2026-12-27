@@ -214,10 +214,15 @@ export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boo
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
 /* The check of a scan's packages by the feed of advisories: it is made of the inventory once, and compared again with each feed. */
 const BY_FEED = 'scan.dependencies';
+/* Only the newest inventory of a repository is compared again, and only while the repository may be read. */
+const isCompared = ({ state, because }: Claim): boolean => state !== 'replaced' && !because.some(one => one.why === 'access_ended');
 /* What it came to, when, at which commit and by what, and whose word that is: never what may be said of it now. */
 export function cameText(claim: Claim, when: (at: string) => string): string {
   /* That none was named then is said by no feed that covered them all, so it is not told as a pass. */
-  if (claim.key === BY_FEED && claim.outcome === 'pass') return `Its packages are those of the scan of ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, and are compared again whenever the feed of advisories changes.`;
+  if (claim.key === BY_FEED && claim.outcome === 'pass') {
+    const those = `Its packages are those of the scan of ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}`;
+    return isCompared(claim) ? `${those}, and are compared again whenever the feed of advisories changes.` : `${those}.`;
+  }
   const engine = `${claim.engine}${claim.engineVersion ? ` ${claim.engineVersion}` : ''}`;
   return `${claim.record ? 'The record says that it' : 'It'} ${CAME[claim.outcome]} on ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, by ${engine}.`;
 }

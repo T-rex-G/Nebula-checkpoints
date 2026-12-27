@@ -218,7 +218,8 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_advisories",
-            writes: INSERT_UPDATE,
+            // DELETE: what its source states no longer and nothing here is of, where there is no room (059).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: false,
         },
         TableGrant {

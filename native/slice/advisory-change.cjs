@@ -47,7 +47,7 @@ function imported(program, asOf, advisories) {
     fs.mkdirSync(path.join(folder, 'npm'));
     for (const one of advisories) fs.writeFileSync(path.join(folder, 'npm', `${one.id}.json`), JSON.stringify(one));
     const out = path.join(folder, 'feed.json');
-    const said = program(['advisories', 'import', '--from', folder, '--ecosystem', 'npm', '--as-of', asOf, '--out', out]);
+    const said = program(['advisories', 'import', '--first', '--from', folder, '--loose', '--ecosystem', 'npm', '--as-of', asOf, '--out', out]);
     return { text: fs.readFileSync(out, 'utf8'), said };
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }

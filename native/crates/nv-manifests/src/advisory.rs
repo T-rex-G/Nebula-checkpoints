@@ -368,6 +368,12 @@ pub fn covers(ecosystem: &str) -> bool {
     osv_name(ecosystem).is_some()
 }
 
+/// The ecosystems that advisories are read for here, as an inventory names them.
+#[must_use]
+pub fn ecosystems() -> [&'static str; 8] {
+    ECOSYSTEMS.map(|(ours, _)| ours)
+}
+
 /// OSV's name of an ecosystem that an inventory names, by which its records and its archives have it.
 #[must_use]
 pub fn osv_name(ecosystem: &str) -> Option<&'static str> {
@@ -376,19 +382,21 @@ pub fn osv_name(ecosystem: &str) -> Option<&'static str> {
         .map(|(_, osv)| *osv)
 }
 
-/// The inventory's name of an OSV ecosystem, a registry's address after it left aside.
+/// The inventory's name of an OSV ecosystem, in any letter case and a registry's address after it left aside.
 fn ecosystem_of(osv: &str) -> Option<&'static str> {
-    let name = osv.split(':').next()?;
+    let name = osv.split(':').next()?.trim();
     let mut all = ECOSYSTEMS.iter();
-    all.find(|(_, theirs)| *theirs == name)
+    all.find(|(_, theirs)| theirs.eq_ignore_ascii_case(name))
         .map(|(ours, _)| *ours)
 }
 
 /// The key of a package's name, by which an advisory and an inventory are
-/// compared; none of a name that no registry here would take.
+/// compared; none of a name that no registry here would take. No name has a
+/// space around it, so one that is written so is read as it was meant: passed
+/// over, a record about that package would be missed in silence.
 #[must_use]
 pub fn package_key(ecosystem: &str, name: &str) -> Option<String> {
-    let key = name_key(ecosystem, name);
+    let key = name_key(ecosystem, name.trim());
     let named = (1..=LONGEST_NAME).contains(&key.len()) && !key.contains(char::is_control);
     named.then_some(key)
 }

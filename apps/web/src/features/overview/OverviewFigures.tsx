@@ -245,8 +245,8 @@ export function AdvisoryCard({ posture, view, rows, link }: Part): ReactElement 
   const inUse = rows.filter(one => one.known?.affected).length;
   return (
     <Card id="wsAdvisoriesTitle" title="Known advisories" to={link(dependenciesLink(view), 'Dependencies')}>
-      {/* Where no repository was ever compared with a feed, none named is not nothing found. */}
-      {posture.advisories.feed?.asOf && figures.compared ? (
+      {/* Where no package is known to have been compared with a feed, none named is not nothing found. */}
+      {posture.advisories.feed?.asOf && figures.isKnown ? (
         <dl className="ws-stats">
           <Stat label="Affected" detail={`${inUse ? `in ${things(inUse, 'repository', 'repositories')}; ` : ''}${figures.grave} rated critical or high`}>{least}{figures.affected}</Stat>
           <Stat label="Maybe affected" detail="The version is not certain">{least}{figures.possible}</Stat>
@@ -323,9 +323,9 @@ const reliedText = ({ relied }: PostureRow, isCut: boolean): string => {
   return `${bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}`}${asking ? `, ${asking}` : ''}`;
 };
 const advisoryText = ({ known }: PostureRow): string => {
-  if (!known) return 'Not compared';
-  const named = listed([[known.affected, 'named'], [known.possible, 'possible']]);
-  return `${named && !known.all ? 'At least ' : ''}${named || 'None named'}${known.covered ? '' : ', not all compared'}${known.current ? '' : ', not up to date'}`;
+  const named = known ? listed([[known.affected, 'named'], [known.possible, 'possible']]) : '';
+  if (!known || (!named && known.compared === 'none')) return 'Not compared';
+  return `${named && !known.all ? 'At least ' : ''}${named || 'None named'}${known.compared === 'all' ? '' : ', not all compared'}${known.current ? '' : ', not up to date'}`;
 };
 
 const ofRow = (row: PostureRow): View => ({ ...NO_VIEW, assetId: row.assetId });

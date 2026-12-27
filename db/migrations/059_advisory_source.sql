@@ -41,8 +41,11 @@ CREATE POLICY nv_advisory_coverage_system ON nv_advisory_coverage
 -- 3. The source of the file that stated an advisory last; none where that did
 -- not say. Of a package that a feed covers its silence is an answer: an advisory
 -- of the same source that it leaves out names the package no more, and its row
--- of `nv_advisory_packages` goes. One from elsewhere, or of a package that is
--- not covered, stays as before (057).
+-- of `nv_advisory_packages` goes, unless it was changed after the feed's own
+-- date. One from elsewhere, or of a package that is not covered, stays as before
+-- (057). Where more would be kept than may be, what the same source stated
+-- before and does not now goes whole, but for what stands in a repository or is
+-- about a part of a record; what an ended match was of keeps its row alone.
 ALTER TABLE nv_advisories ADD COLUMN source text CHECK (source ~ '^[a-z][a-z0-9-]{0,31}$');
 
 -- 4. The states of the feed that were taken, by the number that a judgement
@@ -75,9 +78,10 @@ ALTER TABLE nv_asset_advisory_judgements
   ADD COLUMN uncovered integer[],
   ADD CHECK (cardinality(uncovered) <= components);
 
--- The native writer's role holds SELECT, INSERT and DELETE on both tables
--- (role-grants.ts): run its statements after this file and before the plane
--- starts, or the plane refuses to. The runtime role holds nothing on them.
+-- The native writer's role holds SELECT, INSERT and DELETE on both tables, and
+-- now DELETE on `nv_advisories` too (role-grants.ts): run its statements after
+-- this file and before the plane starts, or the plane refuses to. The runtime
+-- role holds nothing on them.
 --
 -- It is not undone by hand: a plane starts only on the record of migrations it
 -- was built for. The way back is a backup taken before this file

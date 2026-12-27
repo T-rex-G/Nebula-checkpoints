@@ -214,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, covered: true } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -287,7 +287,7 @@ const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = [
 /* What the deployment's own feed of advisories says of payments-api (ADR-125): one it uses, one it may, and one withdrawn since. */
 const known = (advisoryId, name, version, over = {}) => ({
   judgementId: `judged-${advisoryId}`, advisoryId, aliases: [], severity: 'high', summary: '', modified: '2026-12-18T00:00:00Z', ecosystem: 'npm', name, version, source: 'lock',
-  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, inFindings: false,
+  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, statedBy: 'osv', inFindings: false,
   since: '2026-12-20T09:30:03Z', endedAt: null, endedReason: null, ...over
 });
 const KNOWN = {

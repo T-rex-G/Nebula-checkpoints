@@ -343,8 +343,8 @@ archives. These steps have not been run in the containers.
 
 **Approve the source first.** OSV.dev's export gathers the records of other databases, each
 under its own licence. OSV.dev's page names Creative Commons Attribution 4.0 for GitHub's,
-PyPI's and Go's, CC0 1.0 for RustSec's, and Apache 2.0 or MIT for most others. The pages of
-the workspace name the source and these terms. Nobody here has read the licence file of
+PyPI's and Go's, CC0 1.0 for RustSec's, and Apache 2.0 or MIT for most others. The
+Dependencies page names the source and these terms. Nobody here has read the licence file of
 every database, or the terms of the host that serves the export.
 
 1. **A place that the app may read and root alone may write.** Write
@@ -364,12 +364,22 @@ every database, or the terms of the host that serves the export.
    Put `COMPOSE_FILE=compose.yaml:compose.advisories.yaml` into `.env`, and run
    `docker compose up -d app`. Mount the folder and never the file alone. A new feed takes
    the place of the old one by its name, and a mounted file would go on being the old one.
-2. **Make the feed,** for the ecosystems that the repositories use:
+
+   Then close the folder, once and before the first feed is made. A feed lists the packages
+   of all workspaces. The plane (10001) has to read it. The server and the scan worker have
+   not, and so cannot:
+
+   ```bash
+   docker compose exec app sh -c '
+     chown root:10001 /var/lib/nv-advisories && chmod 0750 /var/lib/nv-advisories'
+   ```
+
+2. **Make the first feed,** for the ecosystems that the repositories use:
 
    ```bash
    docker compose exec app sh -c '
      export NV_NATIVE_ASSETS_DATABASE_URL="$(cat /run/secrets/env/NV_NATIVE_ASSETS_DATABASE_URL)"
-     exec bin/nv-control-plane advisories import \
+     exec bin/nv-control-plane advisories import --first \
        --from https://storage.googleapis.com/osv-vulnerabilities \
        --ecosystem npm --ecosystem pypi \
        --out /var/lib/nv-advisories/feed.json'
@@ -377,17 +387,37 @@ every database, or the terms of the host that serves the export.
 
    It asks the database which packages are named, fetches the whole archive of each
    ecosystem, and keeps what names one of them. So the other side learns nothing of what is
-   used here. The archive lies in the volume while it is read. The program says what it
-   read, and which package it could not cover and why. It ends with 0, or with 1 and the old
-   feed as it was.
-3. **Do it again** every few days, and when a repository with other packages is connected.
-   Nothing passes by a feed that is more than a week old, and a package that the feed does not
-   cover is told as not compared. The timer is yours to make. Alert when it does not end
-   with 0.
+   used here. The archive lies in the volume while it is read. It ends with 0, or with 1 and
+   the old feed as it was.
+
+   **A 0 does not say that everything is covered. Read what the program prints.** It names
+   what it left out and why: a record that it cannot read, an ecosystem that you did not ask
+   for, or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages
+   are taken in turns, one of each workspace at a time, and the last ones are left out.
+   Node.js itself is never covered, since this source has some of its advisories and not all.
+   So by this feed alone no result holds that rests on the runtime.
+3. **Do it again** every few days, and when a repository with other packages is connected,
+   without `--first`. Nothing passes by a feed that is more than a week old, and a package
+   that the feed does not cover is told as not compared. The timer is yours to make. Alert
+   when it does not end with 0.
+
+   - Leave the last feed where it is. Each archive is compared with the one that it was made
+     from, and one with fewer than half its records is refused: what is missing would read as
+     taken back. Where you know that so few are right, say `--fewer npm` in that run.
+   - A feed is as old as the oldest of its archives. One that is not made any more makes the
+     whole feed old. A new ecosystem is taken once its archive is later than the feed that is
+     there, so where the program says that it is not, wait for the next one.
 
 **From a host that may not reach out,** run the same with `advisories packages` in the place
-of `advisories import` and its options, and keep what it prints in `packages.txt`. Make the
-feed elsewhere with the same program and `--packages packages.txt`. Then carry it back:
+of `advisories import` and its options, and keep what it prints in `packages.txt`. Take the
+feed that is there with you, for the comparison above:
+
+```bash
+docker compose exec -T app cat /var/lib/nv-advisories/feed.json > feed.json
+```
+
+Put it at `--out` where the new one is made, with the same program and
+`--packages packages.txt`. Then carry the new one back:
 
 ```bash
 docker compose exec -T app sh -c '
@@ -395,11 +425,13 @@ docker compose exec -T app sh -c '
   mv /var/lib/nv-advisories/feed.new /var/lib/nv-advisories/feed.json' < feed.json
 ```
 
-The list says what all workspaces use. Keep it as you keep a backup, and remove it afterwards.
+Both files say what all workspaces use. Keep them as you keep a backup, and remove them
+afterwards from both hosts.
 
-`--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`. A file's
-own date proves nothing, so `--as-of` then says when they were made. The digests that the
-program prints are of what arrived. They do not prove who made it: the export is not signed.
+`--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`, or with
+`--loose` the records as files of their own, `<Ecosystem>/<id>.json`. A file's own date proves
+nothing, so `--as-of` then says when they were made. The digests that the program prints are
+of what arrived. They do not prove who made it: the export is not signed.
 
 ## 7. Upgrades and their limits
 

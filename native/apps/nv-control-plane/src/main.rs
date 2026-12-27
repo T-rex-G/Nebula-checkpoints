@@ -74,6 +74,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use nv_authority_pg::advisories::MOST_NAMED;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
@@ -220,9 +221,17 @@ fn sites() -> Result<Sites, String> {
     })
 }
 
+/// What a command's own read of every workspace may take. It grows with the
+/// deployment, and nobody waits for it but whoever runs the command.
+const PATIENT: StoreLimits = StoreLimits {
+    statement: Duration::from_secs(60),
+    read: Duration::from_secs(90),
+    ..StoreLimits::DEFAULT
+};
+
 /// The store of what is connected, its role and schema verified.
-async fn asset_store(address: &str) -> Result<AssetStore, String> {
-    let store = AssetStore::connect_lazy_in(address, "public", StoreLimits::DEFAULT)
+async fn asset_store(address: &str, limits: StoreLimits) -> Result<AssetStore, String> {
+    let store = AssetStore::connect_lazy_in(address, "public", limits)
         .map_err(|error| address_refused("NV_NATIVE_ASSETS_DATABASE_URL", &error))?;
     store
         .verify_role()
@@ -240,7 +249,7 @@ async fn core(sessions: Option<&AuthorityStore>) -> Result<Option<Core>, String>
     };
     let sessions =
         sessions.ok_or("NV_NATIVE_ASSETS_DATABASE_URL needs NV_NATIVE_AUTHORITY_DATABASE_URL")?;
-    let store = asset_store(&address).await?;
+    let store = asset_store(&address, StoreLimits::DEFAULT).await?;
     let cookie = if production() {
         ACCOUNT_COOKIE_SECURE
     } else {
@@ -388,14 +397,22 @@ fn broker(assets: Assets) -> Result<Assets, String> {
     }
 }
 
-/// Each package that this deployment names, a line for each.
+/// The packages that this deployment names, a line for each, as many as a feed
+/// may cover. That there are more is said apart: the lines go into a file.
 async fn packages() -> Result<String, String> {
     let address = variable("NV_NATIVE_ASSETS_DATABASE_URL")?
         .ok_or("NV_NATIVE_ASSETS_DATABASE_URL is needed to ask which packages are named")?;
-    let named = asset_store(&address).await?.packages().await;
-    named
-        .map(|all| all.into_iter().map(|one| one + "\n").collect())
-        .map_err(|error| format!("which packages are named could not be read: {error:?}"))
+    let store = asset_store(&address, PATIENT).await?;
+    let named = store
+        .packages(MOST_NAMED)
+        .await
+        .map_err(|error| format!("which packages are named could not be read: {error:?}"))?;
+    if named.more {
+        eprintln!(
+            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and the rest are not covered: they are of the workspaces that name most"
+        );
+    }
+    Ok(named.packages.into_iter().map(|one| one + "\n").collect())
 }
 
 /// What a command comes to, to be told on the program's output.

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use nv_authority_pg::StoreError;
 use nv_authority_pg::advisories::{
-    EVERY as WHOLE, Feed, LONGEST_RECORD, Provenance, Snapshot, Taken,
+    EVERY as WHOLE, Feed, LONGEST_RECORD, MOST_NAMED as MOST_COVERED, Provenance, Snapshot, Taken,
 };
 use nv_authority_pg::assets::AssetStore;
 use nv_github::codec;
@@ -39,11 +39,9 @@ const LOOK: Duration = Duration::from_secs(15);
 const AGAIN: Duration = Duration::from_secs(60);
 /// How many repositories are asked for at once.
 const AT_ONCE: i64 = 100;
-/// The largest file that is read, the most advisories in one, and the most
-/// packages it may say that it covers.
+/// The largest file that is read, and the most advisories in one.
 pub(crate) const LARGEST: u64 = 8 << 20;
 pub(crate) const MOST: usize = 10_000;
-const MOST_COVERED: usize = 50_000;
 /// The longest name a feed may have, and the longest id of its source.
 const LONGEST_NAME: usize = 80;
 const LONGEST_SOURCE: usize = 32;
@@ -315,19 +313,27 @@ fn there<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Opti
     T::deserialize(from).map(Some)
 }
 
-/// One of its records as it is kept, or none when it is not an advisory: read
-/// as the file is, so that no more than one is held as JSON.
-struct Record(Option<(Advisory, String)>);
+/// One of its records: read as the file is, so that no more than one is held
+/// as JSON.
+struct Record {
+    /// As it is kept, or none when it is not an advisory.
+    advisory: Option<(Advisory, String)>,
+    /// Whether it does not say which packages it is about, or is about all of
+    /// an ecosystem at once: then it is compared with none.
+    vague: bool,
+}
 
 impl<'de> Deserialize<'de> for Record {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let record = Value::deserialize(from)?;
         let text = record.to_string();
-        Ok(Self(
-            Advisory::read(&record)
+        let named = advisory::named(&record);
+        Ok(Self {
+            advisory: Advisory::read(&record)
                 .filter(|_| text.len() <= LONGEST_RECORD)
                 .map(|advisory| (advisory.without_versions(), text)),
-        ))
+            vague: named.is_none_or(|all| all.iter().any(|(_, name)| name == WHOLE)),
+        })
     }
 }
 
@@ -425,7 +431,16 @@ fn parse(bytes: &[u8], digest: String) -> Result<Feed, &'static str> {
         }
     };
     let (mut ids, mut advisories) = (HashSet::new(), Vec::new());
-    for (place, Record(read)) in stated.advisories.into_iter().enumerate() {
+    for (place, record) in stated.advisories.into_iter().enumerate() {
+        // A package that is said to be covered would pass, though this may be about it.
+        if provenance.is_some() && record.vague {
+            tracing::warn!(
+                place,
+                "a record of the advisory feed does not say which packages it is about"
+            );
+            return Err(unreadable);
+        }
+        let read = record.advisory;
         let Some(one) = read.filter(|(one, _)| ids.insert(one.id.clone())) else {
             tracing::warn!(place, "a record of the advisory feed is not an advisory");
             return Err(unreadable);
@@ -612,5 +627,45 @@ mod tests {
         let many: Vec<String> = (0..50_001).map(|n| format!("p{n}")).collect();
         let many = with("/covers/0/packages", json!(many));
         assert_eq!(read(&many).map(|_| ()), Err("feed_too_large"));
+    }
+
+    /// Where a feed says that it covers a package, a record that is compared
+    /// with none would leave that package a pass: one about all of an
+    /// ecosystem, or one that does not say what it is about.
+    #[test]
+    fn a_record_that_is_compared_with_no_package_has_no_place_in_a_feed_that_covers_any() {
+        let read = |affected: &Value, says: bool| {
+            let mut feed = json!({
+                "feed": "A feed", "asOf": "2026-12-24T00:00:00Z",
+                "advisories": [{ "id": "GHSA-made-0001", "modified": "2026-12-01T00:00:00Z", "affected": affected }],
+            });
+            if let (true, Value::Object(fields)) = (says, &mut feed) {
+                fields.insert("schema".to_owned(), "nebulavisory.advisory-feed/2".into());
+                fields.insert("madeAt".to_owned(), "2026-12-24T06:00:00Z".into());
+                fields.insert(
+                    "source".to_owned(),
+                    json!({ "id": "osv", "without": [], "snapshots": [{ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 0 }] }),
+                );
+                fields.insert(
+                    "covers".to_owned(),
+                    json!([{ "ecosystem": "npm", "all": true }]),
+                );
+            }
+            parse(feed.to_string().as_bytes(), String::new()).map(|feed| feed.advisories.len())
+        };
+        let of = |name: &str| json!([{ "package": { "ecosystem": "npm", "name": name } }]);
+        assert_eq!(
+            [read(&of("lodash"), true), read(&json!([]), true)],
+            [Ok(1), Ok(1)]
+        );
+        for vague in [
+            of("*"),
+            json!([{ "package": { "ecosystem": "npm" } }]),
+            json!("lodash"),
+        ] {
+            // One of the first form says nothing of what it covers, and is read as before.
+            assert_eq!(read(&vague, false), Ok(1), "{vague}");
+            assert_eq!(read(&vague, true), Err("feed_unreadable"), "{vague}");
+        }
     }
 }

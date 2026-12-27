@@ -22,7 +22,7 @@ use serde::Serialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::advisories::{KnownCount, counted};
+use crate::advisories::{Compared, KnownCount, counted};
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
@@ -372,7 +372,7 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
                 possible,
                 current: row.try_get::<Option<bool>, _>("known_current")? == Some(true),
                 all: row.try_get::<Option<bool>, _>("known_all")? == Some(true),
-                covered: row.try_get::<Option<bool>, _>("known_covered")? == Some(true),
+                compared: Compared::of(row.try_get("known_compared")?),
             }),
             _ => None,
         },
@@ -649,7 +649,7 @@ pub(crate) async fn assessed(
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
                 (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
                 ss.coverage -> 'sla' ->> 'source' AS sla_source,
-                k.known_affected, k.known_possible, k.known_current, k.known_all, k.known_covered
+                k.known_affected, k.known_possible, k.known_current, k.known_all, k.known_compared
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id

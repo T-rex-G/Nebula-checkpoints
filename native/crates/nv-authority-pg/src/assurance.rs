@@ -730,7 +730,7 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
             UNION ALL
             SELECT $4, 'No advisory of the feed names a version in its inventory',
                    'The ' || j.components || ' packages of its inventory' || CASE WHEN j.whole THEN '' ELSE ', which is not whole' END
-                     || ', compared again with each feed that is taken. A range that names no version to begin from is in no inventory.',
+                     || '. A range that names no version to begin from is in no inventory.',
                    -- How many of them the feed covers is asked each time that the claim is: what is left out now, a later feed may hold.
                    CASE WHEN named.certain THEN 'fail' WHEN named.possible OR NOT j.whole THEN 'unknown' ELSE 'pass' END
               FROM nv_asset_advisory_judgements j

@@ -82,6 +82,11 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const packages = more => model.cameText(read(claim({ ...SCANNED, key: 'scan.dependencies', ...more }))[0], when);
   assert.equal(packages({}), 'Its packages are those of the scan of 2026-12-21, at commit aaaaaaa, and are compared again whenever the feed of advisories changes.');
   assert.match(packages({ outcome: 'fail' }), /^It failed on 2026-12-21/);
+  /* An earlier inventory is compared no more, nor is one of a repository that may not be read: neither is said to be watched. */
+  const known = 'Its packages are those of the scan of 2026-12-21, at commit aaaaaaa.';
+  assert.equal(packages({ state: 'replaced', replacedBy: 'later' }), known);
+  assert.equal(packages({ state: 'unknown', because: [reason('aged'), reason('access_ended')] }), known);
+  assert.match(packages({ state: 'stale', because: [reason('aged')] }), / are compared again whenever the feed of advisories changes\.$/);
   const engine = { engine: 'uranus', engineVersion: '3.0.0' };
   assert.equal(model.cameText(read(claim(engine))[0], when), 'The record says that it passed on 2026-12-21, at commit aaaaaaa, by uranus 3.0.0.', 'a record may name this service\'s engine, and is a record all the same');
 }

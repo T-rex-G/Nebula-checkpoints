@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::advisory::{Advisory, Answer, Stated, Unsure, named, osv_name};
+use super::advisory::{Advisory, Answer, Stated, Unsure, ecosystems, named, osv_name};
 use super::{declared, exact, floor, is_manifest, name_key, version_key};
 
 /// A record of one package, with these ranges and listed versions.
@@ -840,6 +840,16 @@ fn a_record_says_which_packages_it_names_or_that_it_does_not() {
         named(&json!({ "id": "withdrawn, and says no more" })),
         plain(&[])
     );
+    // Written with a space or in capitals, it is about the same package.
+    assert_eq!(
+        of(json!([
+            package("NPM", "lodash\n"),
+            package(" npm", " Left-Pad "),
+            package("pypi", "\tFlask")
+        ])),
+        plain(&[("npm", "lodash"), ("npm", "left-pad"), ("pypi", "flask")])
+    );
+    assert_eq!(of(json!([package("npm", " \n")])), plain(&[]));
     for unclear in [
         json!(null),
         json!({}),
@@ -886,4 +896,5 @@ fn a_record_says_which_packages_it_names_or_that_it_does_not() {
         .map(Some)
     );
     assert_eq!((osv_name("debian"), osv_name("PyPI")), (None, None));
+    assert_eq!(ecosystems().map(osv_name), names);
 }

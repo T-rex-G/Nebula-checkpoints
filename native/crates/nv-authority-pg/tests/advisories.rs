@@ -6,7 +6,8 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority_pg::advisories::{
-    Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Origin, Provenance, Snapshot, Taken,
+    Compared, Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Named, Origin, Provenance,
+    Snapshot, Taken,
 };
 use nv_authority_pg::dependencies::{Dependencies, Quotas};
 use nv_manifests::advisory::Advisory;
@@ -51,7 +52,7 @@ const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount
         possible,
         current,
         all: true,
-        covered: false,
+        compared: Compared::None,
     })
 }
 
@@ -80,6 +81,34 @@ impl World {
         let read = self.store.findings(&who.principal, &who.workspace, None);
         let assets = read.await.map_err(fail)?.map_err(fail)?.assets;
         Ok(assets.iter().map(|one| one.known).collect())
+    }
+
+    /// A record that rests on these parts, each a kind and a name.
+    async fn record(&mut self, who: &Account, asset: &str, parts: &[(&str, &str)]) -> Outcome {
+        let (kinds, names): (Vec<&str>, Vec<&str>) = parts.iter().copied().unzip();
+        sqlx::query(
+            "WITH r AS (
+               INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
+               VALUES (gen_random_uuid(), $1::uuid, $2::uuid, repeat('a', 64), 'Synthetic', repeat('a', 40), 'gate', 1, now(), $3::uuid, '{}') RETURNING *)
+             INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
+             SELECT record_id, workspace_id, asset_id, 'installed', part.kind, part.name, NULL, 'synthetic' FROM r, unnest($4::text[], $5::text[]) part(kind, name)",
+        )
+        .bind(&who.workspace)
+        .bind(asset)
+        .bind(&who.principal)
+        .bind(kinds)
+        .bind(names)
+        .execute(&mut self.owner)
+        .await?;
+        Ok(())
+    }
+
+    /// How many advisories name each repository, the least first, and how much of it was compared.
+    async fn compared(&self, who: &Account) -> Result<Vec<(i64, Compared)>, Failure> {
+        let counted = self.counted(who).await?.into_iter().flatten();
+        let mut all: Vec<_> = counted.map(|one| (one.affected, one.compared)).collect();
+        all.sort_by_key(|(affected, _)| *affected);
+        Ok(all)
     }
 
     async fn dependencies(&self, who: &Account, asset: &str) -> Result<Dependencies, Failure> {
@@ -739,33 +768,48 @@ async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Out
     let lodash_alone = [("npm", "lodash")];
     let all_of_npm = [("npm", "*"), ("cargo", "serde")];
     let each = [("npm", "lodash"), ("npm", "minimist"), ("pypi", "requests")];
-    for (n, provenance, uncovered, of) in [
+    for (n, provenance, uncovered, compared, of) in [
         // One of the first form: a match is one all the same, and no package is known to have been asked about.
-        (2, None, None, vec![]),
+        (2, None, None, Compared::None, vec![]),
         (
             3,
             of_these(&day(3), &lodash_alone),
             Some(vec![1, 2, 3]),
+            Compared::Some,
             vec!["npm"],
         ),
         (
             4,
             of_these(&day(4), &all_of_npm),
             Some(vec![3]),
+            Compared::Some,
             vec!["npm"],
         ),
         (
             5,
             of_these(&day(5), &each),
             Some(vec![]),
+            Compared::All,
             vec!["npm", "pypi"],
         ),
-        (6, of_everything(&day(6)), Some(vec![]), vec!["npm", "pypi"]),
-        (7, of_these(&day(7), &[]), Some(vec![0, 1, 2, 3]), vec![]),
-        (8, None, None, vec![]),
+        (
+            6,
+            of_everything(&day(6)),
+            Some(vec![]),
+            Compared::All,
+            vec!["npm", "pypi"],
+        ),
+        // It covers none of them: that is not one of those that were compared in part.
+        (
+            7,
+            of_these(&day(7), &[]),
+            Some(vec![0, 1, 2, 3]),
+            Compared::None,
+            vec![],
+        ),
+        (8, None, None, Compared::None, vec![]),
     ] {
         let source = provenance.as_ref().map(|one| one.source.clone());
-        let covered = uncovered.as_ref().is_some_and(Vec::is_empty);
         assert!(matches!(
             world.take(says(n, provenance)?).await?,
             Taken::New { .. }
@@ -785,17 +829,32 @@ async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Out
             .collect();
         assert_eq!((&judged.source, snapshots), (&source, of), "feed {n}");
         assert_eq!(known.feed.ok_or("a feed")?.source, source);
-        let mut counted = world.counted(&alice).await?;
-        counted.sort_by_key(|one| one.map(|one| one.affected));
-        let says =
-            |affected, covered| count(affected, 0, true).map(|one| KnownCount { covered, ..one });
-        let [nothing, one] = [says(0, true), says(1, covered)];
+        // And of each advisory, who stated it last.
+        let by: Vec<_> = known.found.iter().map(|one| &one.stated_by).collect();
+        assert_eq!(by, [&source], "feed {n}");
         assert_eq!(
-            counted,
-            [nothing, one],
-            "an empty list is left nothing out of"
+            world.compared(&alice).await?,
+            [(0, Compared::All), (1, compared)],
+            "feed {n}: an empty list is left nothing out of"
         );
     }
+
+    // A feed that covers all there is has not been asked about what an inventory does not hold, and it says that it is
+    // not whole: neither where that lists some of its packages, nor where it lists none.
+    assert!(matches!(
+        world.take(says(9, of_everything(&day(9)))?).await?,
+        Taken::New { .. }
+    ));
+    world.scan(&alice, a, 10, false, &states).await?;
+    world.scan(&alice, bare, 10, false, &[]).await?;
+    for asset in &assets {
+        world.judge(asset).await?;
+    }
+    assert_eq!(left_out(&world.known(&alice, a).await?), Some(vec![]));
+    assert_eq!(
+        world.compared(&alice).await?,
+        [(0, Compared::None), (1, Compared::Some)]
+    );
     world.end().await
 }
 
@@ -889,7 +948,7 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
         ),
         (
             5,
-            vec![both],
+            vec![both.clone()],
             from("osv", &day(5), &npm),
             vec![of_own, of_both, of_other],
             2,
@@ -902,8 +961,29 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
             vec![of_own, of_both, of_other],
             2,
         ),
-        (7, vec![], None, vec![of_own, of_both, of_other], 2),
-        (8, vec![], from("osv", &day(8), &npm), vec![of_own], 4),
+        // It states one of them in the same words. From then on it is its word, and the silence of the source is none.
+        (
+            7,
+            vec![both.clone()],
+            None,
+            vec![of_own, of_both, of_other],
+            2,
+        ),
+        (
+            8,
+            vec![],
+            from("osv", &day(8), &npm),
+            vec![of_own, of_both, of_other],
+            2,
+        ),
+        (
+            9,
+            vec![both],
+            from("osv", &day(9), &npm),
+            vec![of_own, of_both, of_other],
+            2,
+        ),
+        (10, vec![], from("osv", &day(10), &npm), vec![of_own], 4),
     ] {
         let feed = Feed {
             provenance,
@@ -925,6 +1005,165 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
         let corrected = |one: &Found| one.ended_reason.as_deref() == Some("corrected");
         assert!(known.ended.iter().all(corrected), "feed {n}");
     }
+    world.end().await
+}
+
+/// A record is replaced by one that its database changed later. Of a source that
+/// says as of when it speaks there is more to hear: where it states an earlier
+/// text of what was changed before that, it has taken the later one back, and so
+/// it has where it leaves it out. What was changed after that it may not have
+/// known, and stays. A change dated ahead of the clock is no later word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_source_takes_back_is_not_judged_by_its_earlier_word() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world
+        .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+        .await?;
+    let text = |changed: u32, fixed: &str| advisory("GHSA-1odash", changed, "lodash", "0", fixed);
+    let mut ahead = text(1, "1.0.0");
+    if let Some(at) = ahead.get_mut("modified") {
+        *at = "2126-12-01T00:00:00Z".into();
+    }
+    for (n, records, came, stands) in [
+        // By this one 4.17.20 is not affected.
+        (10, vec![text(9, "1.0.0")], new(1, 0), false),
+        (11, vec![text(2, "4.17.21")], new(1, 0), true),
+        // Part of what the feed was made from is later than its date.
+        (12, vec![text(14, "1.0.0")], new(1, 0), false),
+        (13, vec![text(2, "4.17.21")], new(0, 1), false),
+        (15, vec![text(2, "4.17.21")], new(1, 0), true),
+        (16, vec![ahead], new(1, 0), false),
+        (17, vec![text(2, "4.17.21")], new(1, 0), true),
+        // Left out: before its date it is taken back, and after it that is not said.
+        (18, vec![text(20, "4.17.22")], new(1, 0), true),
+        (19, vec![], new(0, 0), true),
+        (21, vec![], new(0, 0), false),
+    ] {
+        let feed = Feed {
+            provenance: of_these(&day(n), &[("npm", "lodash")]),
+            ..feed(n, &records)?
+        };
+        assert_eq!(world.take(feed).await?, came, "feed {n}");
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        assert_eq!(!known.found.is_empty(), stands, "feed {n}");
+    }
+
+    // From elsewhere an earlier text is no word of that source, whether or not it is said where it is from.
+    let ours = [text(23, "4.17.22")];
+    let from = |source: &str, n: u32| {
+        of_these(&day(n), &[("npm", "lodash")]).map(|one| Provenance {
+            source: source.to_owned(),
+            ..one
+        })
+    };
+    for (n, records, provenance, came) in [
+        (23, ours.to_vec(), from("synthetic", 23), new(1, 0)),
+        (24, vec![text(2, "1.0.0")], from("another", 24), new(0, 1)),
+        (25, vec![text(2, "1.0.0")], None, new(0, 1)),
+    ] {
+        let feed = Feed {
+            provenance,
+            ..feed(n, &records)?
+        };
+        assert_eq!(world.take(feed).await?, came, "feed {n}");
+        world.judge(&a).await?;
+        assert_eq!(
+            world.known(&alice, &a).await?.found.len(),
+            1,
+            "feed {n}: it stands by the text that is there"
+        );
+    }
+    world.end().await
+}
+
+/// Which packages are named here changes, and what was once stated about them
+/// adds up. A feed that says what it covers is never refused for that: what its
+/// source states no longer goes, but for what stands in a repository, and what
+/// is about a part of a record. What an ended match was of is kept as that match
+/// is, names nothing more, and is not counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_that_says_what_it_covers_has_room_made_for_it() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let before = [("lodash", "4.17.20", "lock"), ("minimist", "1.2.5", "lock")];
+    world.scan(&alice, &a, 1, true, &before).await?;
+    let records = [
+        advisory("GHSA-stands", 1, "lodash", "0", "9.0.0"),
+        advisory("GHSA-ended", 1, "minimist", "0", "1.2.6"),
+        advisory("GHSA-of-a-part", 1, "node", "0", "9.0.0"),
+        advisory("GHSA-of-nobody", 1, "left-pad", "0", "9.0.0"),
+    ];
+    let saying = |n: u32, names: &[(&str, &str)], records: &[Value]| -> Result<Feed, Failure> {
+        Ok(Feed {
+            provenance: of_these(&day(n), names),
+            ..feed(n, records)?
+        })
+    };
+    let npm = [("npm", "*")];
+    assert_eq!(world.take(saying(2, &npm, &records)?).await?, new(4, 0));
+    assert_eq!(world.judge(&a).await?, judged(2, 0));
+    let after = [("lodash", "4.17.20", "lock"), ("minimist", "1.2.8", "lock")];
+    world.scan(&alice, &a, 3, true, &after).await?;
+    assert_eq!(world.judge(&a).await?, judged(0, 1));
+    world.record(&alice, &a, &[("npm", "node")]).await?;
+
+    // As many as may be kept are there, stated by the same source once.
+    let fill = "INSERT INTO nv_advisories(advisory_id, revision, modified, summary, aliases, record, taken_seq, source)
+                SELECT 'FILL-' || n, repeat('0', 64), '2026-12-01', '', '{}', '{}', 1, $1 FROM generate_series(1, $2) AS n";
+    let filled = async |world: &mut World, source: Option<&str>, count: i32| {
+        sqlx::query(fill)
+            .bind(source)
+            .bind(count)
+            .execute(&mut world.owner)
+            .await
+    };
+    filled(&mut world, Some("synthetic"), 20_000).await?;
+    let new_one = advisory("GHSA-n3w", 1, "another", "0", "9.0.0");
+    let one = std::slice::from_ref(&new_one);
+    let another = [("npm", "another")];
+    assert_eq!(world.take(saying(4, &another, one)?).await?, new(1, 0));
+    let kept = "SELECT a.advisory_id, EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id) FROM nv_advisories a ORDER BY 1";
+    let kept: Vec<(String, bool)> = sqlx::query_as(kept).fetch_all(&mut world.owner).await?;
+    let kept: Vec<(&str, bool)> = kept
+        .iter()
+        .map(|(id, names)| (id.as_str(), *names))
+        .collect();
+    let stays = [
+        ("GHSA-ended", false),
+        ("GHSA-n3w", true),
+        ("GHSA-of-a-part", true),
+        ("GHSA-stands", true),
+    ];
+    assert_eq!(kept, stays);
+    world.judge(&a).await?;
+    let known = world.known(&alice, &a).await?;
+    let ids =
+        |all: &[Found]| -> Vec<String> { all.iter().map(|one| one.advisory_id.clone()).collect() };
+    assert_eq!(
+        (ids(&known.found), ids(&known.ended)),
+        (
+            vec!["GHSA-stands".to_owned()],
+            vec!["GHSA-ended".to_owned()]
+        )
+    );
+
+    // One that does not say what it covers takes as much as there is room for, and what is only history takes none.
+    filled(&mut world, None, 19_997).await?;
+    assert_eq!(world.take(feed(5, one)?).await?, new(0, 0));
+    let more = [advisory("GHSA-m0re", 1, "another", "0", "9.0.0")];
+    let refused = Taken::Refused("feed_too_large");
+    assert_eq!(world.take(feed(6, &more)?).await?, refused);
+    // One that says so is taken all the same, though nothing of these is its source's to take back.
+    assert_eq!(world.take(saying(7, &another, &more)?).await?, new(1, 0));
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nv_advisories WHERE advisory_id LIKE 'FILL-%'")
+            .fetch_one(&mut world.owner)
+            .await?;
+    assert_eq!(left, 19_997);
     world.end().await
 }
 
@@ -997,30 +1236,48 @@ async fn a_judgement_is_traced_to_what_its_feed_was_made_from() -> Outcome {
 }
 
 /// What a feed is to cover: every package that a judged inventory or a record
-/// names, once by the key of its name, and nothing of whose it is.
+/// names, and what is still known from an inventory before, once by the key of
+/// its name, and nothing of whose it is. Each workspace has its turn, so that
+/// one that names many leaves room for the others. A name is what somebody
+/// wrote: one that no registry takes, or that means every package, is not
+/// among them, since the program that reads the list would stop at it, or ask
+/// for all of an ecosystem.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_packages_of_a_deployment_are_told_by_name_alone() -> Outcome {
     let mut world = World::new().await?;
-    assert_eq!(
-        world.store.packages().await.map_err(fail)?,
-        Vec::<String>::new()
-    );
-    let (alice, hers) = world.owner_of(7, 2).await?;
+    let none = Named {
+        packages: Vec::new(),
+        more: false,
+    };
+    assert_eq!(world.store.packages(100).await.map_err(fail)?, none);
+    let (alice, hers) = world.owner_of(7, 3).await?;
     let (bob, his) = world.owner_of(8, 1).await?;
-    let [a, gone] = hers.as_slice() else {
-        return Err("two repositories".into());
+    let [a, partly, gone] = hers.as_slice() else {
+        return Err("three repositories".into());
     };
     let b = his.first().ok_or("one")?;
     let before: [States<'_>; 1] = [("of-an-earlier-scan", "1.0.0", "lock")];
     world.scan(&alice, a, 1, true, &before).await?;
-    let hers: [States<'_>; 3] = [
+    let hers: [States<'_>; 4] = [
         ("Lodash", "4.17.20", "lock"),
         ("lodash", "4.17.21", "pin"),
         ("@scope/one", "1.0.0", "range"),
+        ("*", "1.0.0", "lock"),
     ];
     world.scan(&alice, a, 2, true, &hers).await?;
+    // Its lockfile could be read once, and what it installed then is judged on.
+    let read: [States<'_>; 1] = [("of-a-lockfile", "1.0.0", "lock")];
+    world.scan(&alice, partly, 1, true, &read).await?;
+    let known = [advisory("GHSA-kn0wn", 1, "of-a-lockfile", "0", "9.0.0")];
+    world.take(feed(2, &known)?).await?;
+    assert_eq!(world.judge(partly).await?, judged(1, 0));
+    let declared: [States<'_>; 1] = [("declared", "1.0.0", "range")];
+    world.scan(&alice, partly, 3, false, &declared).await?;
+
+    let let_go: [States<'_>; 1] = [("let-go-of", "1.0.0", "lock")];
+    world.scan(&alice, gone, 1, true, &let_go).await?;
     world
-        .scan(&alice, gone, 1, true, &[("let-go-of", "1.0.0", "lock")])
+        .record(&alice, gone, &[("npm", "let-go-of-too")])
         .await?;
     let (p, w) = (&alice.principal, &alice.workspace);
     let ended = world.store.deselect(p, w, gone, CORRELATION).await;
@@ -1030,20 +1287,35 @@ async fn the_packages_of_a_deployment_are_told_by_name_alone() -> Outcome {
     sqlx::raw_sql("UPDATE nv_code_scan_components SET ecosystem = 'pypi' WHERE name = 'Foo_Bar'")
         .execute(&mut world.owner)
         .await?;
-    sqlx::query(
-        "WITH r AS (
-           INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
-           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, repeat('a', 64), 'Synthetic', repeat('a', 40), 'gate', 1, now(), $3::uuid, '{}') RETURNING *)
-         INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
-         SELECT record_id, workspace_id, asset_id, 'installed', part.kind, part.name, NULL, 'synthetic'
-           FROM r, (VALUES ('npm', 'node'), ('toolchain', 'rust')) part(kind, name)",
-    )
-    .bind(&alice.workspace)
-    .bind(a)
-    .bind(&alice.principal)
-    .execute(&mut world.owner)
-    .await?;
-    let named = ["npm/@scope/one", "npm/lodash", "npm/node", "pypi/foo-bar"];
-    assert_eq!(world.store.packages().await.map_err(fail)?, named);
+    // A record counts the letters of a name, and a registry its bytes.
+    let long = "é".repeat(129);
+    let parts = [
+        ("npm", "node"),
+        ("npm", "*"),
+        ("npm", &long),
+        ("toolchain", "rust"),
+    ];
+    world.record(&alice, a, &parts).await?;
+
+    let all = Named {
+        packages: [
+            "pypi/foo-bar",
+            "npm/@scope/one",
+            "npm/lodash",
+            "npm/declared",
+            "npm/of-a-lockfile",
+            "npm/node",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        more: false,
+    };
+    assert_eq!(world.store.packages(100).await.map_err(fail)?, all);
+    // Where there is no room for all: his only one, before what more there is of hers.
+    let some = Named {
+        packages: vec!["pypi/foo-bar".to_owned(), "npm/@scope/one".to_owned()],
+        more: true,
+    };
+    assert_eq!(world.store.packages(3).await.map_err(fail)?, some);
     world.end().await
 }

@@ -251,19 +251,24 @@ export interface AdvisoryFigures {
   /* Of those affected, how many their database rates critical or high. */
   readonly grave: number;
   readonly begun: number; readonly ended: number;
-  /* Repositories with a result, those of them that were ever compared with a feed, those compared as they and the feed are now, and those of which the feed does not cover every package. */
+  /* Repositories with a result, those of them that were ever compared with a feed, those compared as they and the feed are now, and those of which not every package was. */
   readonly of: number; readonly compared: number; readonly current: number; readonly partly: number;
+  /* Whether there is a figure to give: a package that is known to have been compared, or one that is named all the same. None named of none compared is no nought. */
+  readonly isKnown: boolean;
   /* Whether more names one of them than was kept, so that each figure is at least what it says. */
   readonly atLeast: boolean;
 }
 const GRAVE: ReadonlySet<string | null> = new Set(['critical', 'high']);
 export function advisoryFigures({ advisories }: Posture, rows: readonly RepositoryRow[]): AdvisoryFigures {
   const known = rows.filter(one => one.result).map(one => one.known);
+  const current = known.filter(one => one?.current);
+  /* While the feed is read, what was compared with the one before says nothing of what this one covers. */
+  const byThis = advisories.feed?.lookedAt ? current : known;
   return {
     affected: total(advisories.open.map(one => one.affected)), possible: total(advisories.open.map(one => one.possible)),
     grave: total(advisories.open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
-    begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: known.filter(one => one?.current).length,
-    partly: known.filter(one => one?.covered === false).length, atLeast: known.some(one => one?.all === false)
+    begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: current.length,
+    partly: byThis.filter(one => one && one.compared !== 'all').length, isKnown: advisories.open.length > 0 || known.some(one => one && one.compared !== 'none'), atLeast: known.some(one => one?.all === false)
   };
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
@@ -276,9 +281,9 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   const [waiting, never] = [of - current, of - compared];
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;
   const old = `${feed.old ? ' It is more than a week old, so what came since is not known.' : ''}${problem ? ` ${problem}` : ''}`;
-  /* What it is silent of: whatever it does not hold, or, where it says what it covers, what of these repositories that leaves out. */
-  const covers = partly ? ` It does not cover every package of ${each(partly)}, and says nothing of those it does not.` : ' It covers every package that was compared with it.';
-  const silent = feed.source === null || !compared ? ' A feed says nothing of what it does not hold.' : covers;
+  /* What it is silent of: whatever it does not hold, or, where it says what it covers and that was asked, what of these repositories was left out: by the feed, or by the inventory. */
+  const covers = partly ? ` Not every package of ${each(partly)} was compared with it, and nothing is said of those.` : ' It covers every package that was compared with it.';
+  const silent = feed.source === null || !(feed.lookedAt ? current : compared) ? ' A feed says nothing of what it does not hold.' : covers;
   if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''}${silent}`;
   const waits = waiting ? ` ${each(waiting)} ${waiting === 1 ? 'has' : 'have'} yet to be compared with it as of the latest scan.` : '';
   return `${dated}.${old}${waits}${silent}`;
@@ -406,6 +411,6 @@ export const METRICS: readonly Metric[] = Object.freeze([
   { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
   { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
   { name: 'Scan time', counts: 'How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.', outOf: 'Scans that finished with a result in the days chosen, with how many there were.', when: 'In the days chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
-  { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names.', outOf: 'Packages listed by each repository\'s latest scan.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
+  { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names.', outOf: 'Packages listed by each repository\'s latest scan that the feed covers.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
   { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as not known.', not: 'That a result stated in a record was checked here.' }
 ]);

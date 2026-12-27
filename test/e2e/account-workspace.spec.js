@@ -3412,14 +3412,11 @@ test('neural\'s assessments say what was never read, what is history and what a 
 
 /*
  * A deployment that serves one half of the connected assets: every page of it works, nothing asks for the other half,
- * and the other half's pages are closed and say what they need. Drawn at 390 and 320 pixels too.
+ * and the other half's pages are closed and say what they need. Drawn at 390 and 320 pixels too. Each is a test in a line
+ * of its own, by which a report is held to have run it (scripts/qualification-record.js).
  */
-for (const [served, features, elsewhere, neural, closed] of [
-  ['sites', fixtures.SITE_FEATURES, /\/api\/(connections|repositories|overview|code-security)|\/api\/assets\/v1\/(?!sites|activity)/, 'How this workspace\'s sites are assessed',
-    [['/workspace/assets', 'Assets'], ['/workspace/findings', 'Findings'], ['/workspace/security/code', 'Code review'], ['/workspace/management/integrations', 'Integrations']]],
-  ['repositories', fixtures.REPOSITORY_FEATURES, /\/api\/assets\/v1\/sites/, 'How this workspace connects', [['/workspace/assets/sites', 'Domains & sites']]]
-]) {
-  test(`a deployment that serves ${served} alone works without the other half, and says what is closed`, async ({ page }, info) => {
+function worksWithout(served, features, elsewhere, neural, closed) {
+  return async ({ page }, info) => {
     const asked = [];
     page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) asked.push(new URL(request.url()).pathname); });
     await openShell(page, '/workspace', () => ({ status: 200, body: workspaceContract({ ...FACTS, offered: features }) }), { populated: true });
@@ -3465,8 +3462,13 @@ for (const [served, features, elsewhere, neural, closed] of [
         await shoot(page, info, `${name}-${served}-only-${width}`);
       }
     }
-  });
+  };
 }
+test('a deployment that serves sites alone works without the other half, and says what is closed', worksWithout('sites', fixtures.SITE_FEATURES,
+  /\/api\/(connections|repositories|overview|code-security)|\/api\/assets\/v1\/(?!sites|activity)/, 'How this workspace\'s sites are assessed',
+  [['/workspace/assets', 'Assets'], ['/workspace/findings', 'Findings'], ['/workspace/security/code', 'Code review'], ['/workspace/management/integrations', 'Integrations']]));
+test('a deployment that serves repositories alone works without the other half, and says what is closed', worksWithout('repositories', fixtures.REPOSITORY_FEATURES,
+  /\/api\/assets\/v1\/sites/, 'How this workspace connects', [['/workspace/assets/sites', 'Domains & sites']]));
 
 /* Closing a record goes back over the step that opened it, so one Back after it leaves the page: on a phone at both widths, and on a desktop, where opening adds no step. */
 test('a record closed leaves no step behind for Back to cross', async ({ page }, info) => {

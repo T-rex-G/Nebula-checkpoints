@@ -10,11 +10,14 @@
  *   node scripts/qualification-record.js --archive <zip> --out <record> [--report <check>=<file>]... [--sbom <file>] [--image <name>]
  *   node scripts/qualification-record.js --archive <zip> --verify <record> [the same files]
  *
- * What a check came to is taken from its report alone, and only from one that is of this archive, as it was made, and whole.
- * Without one it is not known, and the record says why. A run says which archive it is of by NV_STAGING_SUBJECT_SHA256: the
- * program matrix (npm run test:runtime:matrix) for server.tests, and Playwright's JSON (npm run test:e2e:evidence) for
- * web.pages. Every part says where it was read, and none is taken for another: what is declared, what that was resolved to,
- * what is installed, which only an image can show, and what is deployed, which nobody looks at here.
+ * What a check came to is taken from its report alone, and only from one that is of this archive and comes to its own hash
+ * where it has one, which is of everything but when the run was and how long it took. What such a report does not hold is
+ * not known, and the result says so. A check without one is not claimed, since the newest word on a check takes the place
+ * of what was said before, and nobody checked it: its part says why. A run says which archive it is of by
+ * NV_STAGING_SUBJECT_SHA256: the program matrix (npm run test:runtime:matrix) for server.tests, and Playwright's JSON
+ * (npm run test:e2e:evidence) for web.pages. The reports of one record end within a day of each other. Every part says
+ * where it was read, and none is taken for another: what is declared, what that was resolved to, what is installed, which
+ * only an image can show, and what is deployed, which nobody looks at here.
  *
  * Beside the record stands an in-toto Statement of it, not signed. --verify makes both again from the same files and names
  * whatever differs. A record names the commit it was made at, so no commit can hold its own: it is not written into the
@@ -27,10 +30,10 @@
  *
  * A check that is not named is then not claimed. What is deployed is said to be not observed unless `deployed` gives the
  * version of Node that somebody saw there. Run it with the runtime that made the checks, on the commit they were made of.
- * The same words may stand beside a build's files, for a check that has no report.
+ * Somebody's word stands in no build's record: it is under a policy of its own, which can be taken back alone.
  */
-const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -47,9 +50,10 @@ const POLICY = Object.freeze({ id: 'release-gate', version: 1 });
 const BUILD_POLICY = Object.freeze({ ...POLICY, version: 2 });
 const FRESH_DAYS = 30;
 const DAY_MS = 86_400_000;
-/* The most that git or an image says in one answer, how long an image may take, and the longest the service reads of where a part was found. */
+/* The most that git or an image says in one answer, how long an image may take and what it may use, and the longest the service reads of where a part was found. */
 const MOST_SAID = 64 * 1024 * 1024;
 const IMAGE_MS = 120_000;
+const IMAGE_BOUNDS = Object.freeze(['--memory', '1g', '--pids-limit', '64']);
 const LONGEST_FOUND = 200;
 /* The trees a check may rest on: a change of any other is no reason to ask about it again. */
 const TREES = Object.freeze(['apps', 'packages', 'native', 'db', 'test', 'scripts']);
@@ -160,22 +164,33 @@ function filesOf(folder, built = []) {
     .map(file => [file, id(fs.readFileSync(join(folder, file)))]));
 }
 
-/* Unpacks the archive beside, and holds each file in it to the commit's: that it is a build of this commit is seen, and not supposed. */
-function holdToCommit(archive, files) {
+/*
+ * The archive's digest, once each file in it is held to the commit's: that it is a build of this commit is seen, and not
+ * supposed. What is hashed, listed and unpacked is one copy under a name of its own, since unzip reads a name as a pattern.
+ */
+function subjectOf(archive, files) {
   const beside = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-qualification-'));
+  const [copy, unpacked] = ['archive.zip', 'unpacked'].map(name => path.join(beside, name));
   try {
-    const { rootName } = inventoryArchive(archive);
-    runCommand('unzip', ['-q', archive, '-d', beside], { label: 'archive extraction' });
-    const held = filesOf(path.join(beside, rootName));
+    fs.copyFileSync(archive, copy);
+    const { rootName } = inventoryArchive(copy);
+    runCommand('unzip', ['-q', copy, '-d', unpacked], { label: 'archive extraction' });
+    const held = filesOf(path.join(unpacked, rootName));
     const other = [...files.keys(), ...Object.keys(held)].find(file => files.get(file) !== held[file]);
     if (other) throw new Error(`The archive is not of the commit checked out here: ${other} is not the same in both`);
+    return hashFile(copy);
   } finally {
     fs.rmSync(beside, { recursive: true, force: true });
   }
 }
 
 const unknown = said => ({ outcome: 'unknown', said });
-const ofAnother = named => unknown(named ? `Its report is of another archive, sha256:${named.slice(0, 7)}.` : 'Its report does not say which archive it is of.');
+/* Why nothing is taken from a report. */
+const useless = why => ({ why });
+const ofAnother = named => useless(named ? `it is of another archive, sha256:${named.slice(0, 7)}` : 'it does not say which archive it is of');
+/* What one thing did that ran more than once: the worst of it. */
+const WORST = Object.freeze(['failed', 'missing', 'skipped', 'passed']);
+const worstOf = did => WORST.find(word => did.includes(word)) ?? 'missing';
 /* What a check came to, by what each thing did that the commit has of it to run. One that failed is a failure, however many ran; one that did not run, or was skipped, is no pass. */
 function judged(came) {
   const [failed, missing, skipped] = ['failed', 'missing', 'skipped'].map(word => came.filter(one => one === word).length);
@@ -189,52 +204,65 @@ function judged(came) {
 function readMatrix(report, { subject, files }) {
   const { generatedAt, reportHash, failureOutputs, tests, ...rest } = report;
   const core = { ...rest, tests: tests.map(({ durationMs, ...test }) => test) };
-  if (sha256(stableJson(core)) !== reportHash) return unknown('Its report is not as it was made: it does not come to its own hash.');
+  if (sha256(stableJson(core)) !== reportHash) return useless('it does not come to its own hash');
   if (report.subjectHash !== subject) return ofAnother(report.subjectHash);
   const programs = [...files.keys()].filter(file => /^test\/[^/]+\.test\.js$/.test(file));
-  const status = new Map(tests.map(test => [test.path, test.status]));
+  const runs = Map.groupBy(tests, test => test.path);
   const did = { pass: 'passed', fail: 'failed', blocked: 'skipped' };
   const [ended, node] = [Date.parse(generatedAt), report.nodeVersion.replace(/^v/, '')];
   /* It runs one program after another, so it began before its end by what they took. */
-  return { ...judged(programs.map(program => did[status.get(program)] ?? 'missing')), node, version: node, ended, began: ended - tests.reduce((ms, test) => ms + test.durationMs, 0) };
-}
-
-/* What a test of a page did on one device: it passed, failed, was skipped as not for that device, or is not there. */
-function didOn(run) {
-  if (run?.status === 'expected' && run.expectedStatus === 'passed') return 'passed';
-  if (run?.status === 'skipped' && run.expectedStatus === 'skipped') return 'skipped';
-  return run?.status === 'unexpected' || run?.status === 'flaky' ? 'failed' : 'missing';
-}
-
-/* Playwright's own report: it names the archive (playwright.config.js), and each test that the commit has of the pages is in it, by its line, and ran on both devices or on the one it is for. */
-function readPages({ config, suites, errors, stats }, { subject, pages }) {
-  const { subjectHash, nodeVersion } = config.metadata;
-  if (subjectHash !== subject) return ofAnother(subjectHash);
-  const specsOf = suite => [...suite.specs, ...(suite.suites ?? []).flatMap(specsOf)];
-  const specs = suites.filter(suite => suite.file === path.basename(PAGES)).flatMap(specsOf);
-  const lost = pages.split('\n').filter((text, at) => /^\s*test\(/.test(text) && !specs.some(({ line }) => line === at + 1));
-  /* A test is there once for each device, as a spec of its own. */
-  const did = [...Map.groupBy(specs, ({ line, title }) => `${line} ${title}`).values()]
-    .map(same => DEVICES.map(device => didOn(same.flatMap(({ tests }) => tests).find(run => run.projectName === device))));
-  const came = judged([...lost.map(() => 'missing'), ...did.map(both => ['failed', 'missing', 'passed', 'skipped'].find(word => both.includes(word)))]);
-  const alone = did.filter(both => both.includes('skipped')).length;
-  if (came.outcome === 'pass' && alone) came.said = `All ${did.length} passed, ${alone} of them on one of the two alone.`;
-  const began = Date.parse(stats.startTime);
   return {
-    ...(came.outcome !== 'fail' && errors.length ? unknown('Its run ended with an error of its own.') : came),
-    node: nodeVersion.replace(/^v/, ''), version: config.version, began, ended: began + stats.duration
+    ...judged(programs.map(program => worstOf((runs.get(program) ?? []).map(({ status }) => did[status] ?? 'missing')))),
+    nodes: [node], version: node, ended, began: ended - tests.reduce((ms, test) => ms + test.durationMs, 0)
   };
 }
 
-/* A report as it was given: its digest, whatever it holds, and what it shows. One that is of this archive says when it was made as well, and on what. */
+/* What a run of a page's test did: it passed, failed, was skipped as not for that device, or never came to an end. */
+function didOf({ status, expectedStatus }) {
+  if (status === 'expected' && expectedStatus === 'passed') return 'passed';
+  if (status === 'skipped' && expectedStatus === 'skipped') return 'skipped';
+  return status === 'unexpected' || status === 'flaky' ? 'failed' : 'missing';
+}
+
+/*
+ * Playwright's own report: it names the archive (playwright.config.js), and each test that the commit has of the pages is
+ * in it, by its line, and ran on both devices or on the one it is for. One that was merged from slices has the settings of
+ * the last of them, and the projects of each: so the archive and the runtime are asked of every project.
+ */
+function readPages({ config, suites, errors, stats }, { subject, pages }) {
+  const slices = config.projects.map(({ metadata }) => metadata);
+  const other = slices.find(({ subjectHash }) => subjectHash !== subject);
+  if (other || !slices.length) return ofAnother(other?.subjectHash);
+  const specsOf = suite => [...suite.specs, ...(suite.suites ?? []).flatMap(specsOf)];
+  const specs = suites.filter(suite => suite.file === path.basename(PAGES)).flatMap(specsOf);
+  const written = pages.split('\n').map((text, at) => ({ text, line: at + 1 })).filter(({ text }) => /^\s*test\(/.test(text));
+  const lost = written.filter(one => !specs.some(({ line }) => line === one.line));
+  const did = [...Map.groupBy(specs, ({ line, title }) => `${line} ${title}`).values()].map(same => {
+    const runs = same.flatMap(({ tests }) => tests);
+    return DEVICES.map(device => worstOf(runs.filter(run => run.projectName === device).map(didOf)));
+  });
+  const came = judged([...lost.map(() => 'missing'), ...did.map(both => ['failed', 'missing', 'passed', 'skipped'].find(word => both.includes(word)))]);
+  const alone = did.filter(both => both.includes('skipped')).length;
+  if (came.outcome === 'pass' && alone) came.said = `All ${did.length} passed, ${alone} of them on one of the two alone.`;
+  /* A title that is put together is one of a loop's: "test(`made for ${name}`" stands in one line and makes many. */
+  const isLooped = written.some(({ text }) => /^\s*test\(`[^`]*\$\{/.test(text));
+  const said = [[isLooped, 'The commit has a test that is made in a loop, and how many those are is not known here.'], [errors.length > 0, 'Its run ended with an error of its own.']].find(([is]) => is)?.[1];
+  const began = Date.parse(stats.startTime);
+  return {
+    ...(came.outcome !== 'fail' && said ? unknown(said) : came),
+    nodes: [...new Set(slices.map(({ nodeVersion }) => nodeVersion.replace(/^v/, '')))], version: config.version, began, ended: began + Math.round(stats.duration)
+  };
+}
+
+/* A report as it was given: its digest, whatever it holds; and what it shows, when it was made and on what, or why nothing is taken from it. */
 function reportOf(key, file, known) {
   const bytes = fs.readFileSync(file);
   try {
     const shown = CHECKS[key].read(JSON.parse(bytes), known);
-    if ('ended' in shown && !(shown.began <= shown.ended)) throw new TypeError('its times are none');
+    if (!shown.why && !(shown.began <= shown.ended)) throw new TypeError('its times are none');
     return { digest: digest(bytes), ...shown };
   } catch {
-    return { digest: digest(bytes), ...unknown('Its report cannot be read whole: it was cut short, or it is none.') };
+    return { digest: digest(bytes), ...useless('it cannot be read whole: it was cut short, or it is none') };
   }
 }
 
@@ -265,65 +293,98 @@ function lookAround(list) {
     return name.startsWith('@') ? packages(at) : [[at, JSON.parse(fs.readFileSync(`${at}/package.json`, 'utf8')).version], ...packages(`${at}/node_modules`)];
   });
   const programs = named('bin').map(name => [name, `sha256:${createHash('sha256').update(fs.readFileSync(`bin/${name}`)).digest('hex')}`]);
-  return { node: process.versions.node, files: list('.', ['node_modules', 'dist', 'bin']), packages: packages('node_modules'), programs: Object.fromEntries(programs) };
+  return { node: process.versions.node, files: list('.', ['node_modules', 'bin']), packages: packages('node_modules'), programs: Object.fromEntries(programs) };
 }
 
-/* The image, asked without a network, a capability or a place to write; or why nothing is known of it. What Docker says of a failure goes to whoever runs this, and not into the record. */
-function lookInto(image, files) {
+/* An image says what is in it, in this form; anything else that it says is not read. */
+const isText = value => typeof value === 'string';
+const isMap = value => Object.prototype.toString.call(value) === '[object Object]' && Object.values(value).every(isText);
+function insideOf(said) {
+  const { node, files, packages, programs } = JSON.parse(said);
+  const isWhole = /^\d+\.\d+\.\d+$/.test(node) && isMap(files) && isMap(programs) && Array.isArray(packages) && packages.every(one => Array.isArray(one) && one.length === 2 && one.every(isText));
+  if (!isWhole) throw new TypeError('the image does not answer as it was asked');
+  return { node, files, packages, programs };
+}
+
+/*
+ * The image, asked without a network, a capability or a place to write, and ended when its time is over; or why nothing is
+ * known of it. What Docker says of a failure goes to whoever runs this, and not into the record.
+ */
+function lookInto(image, files, imageMs) {
   if (!image) return { why: 'an archive of sources has nothing installed, and no image was given' };
-  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: MOST_SAID, timeout: IMAGE_MS, stdio: ['ignore', 'pipe', 'inherit'] });
+  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: MOST_SAID, timeout: imageMs, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'inherit'] });
+  const name = `nv-qualification-${randomUUID()}`;
   try {
     const id = docker('image', 'inspect', '--format', '{{.Id}}', image).trim();
-    const inside = JSON.parse(docker('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    const inside = insideOf(docker('run', '--rm', '--name', name, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ...IMAGE_BOUNDS,
       '--entrypoint', 'node', id, '-e', `process.stdout.write(JSON.stringify((${lookAround})(${filesOf})))`));
+    const [pages, sources] = [true, false].map(isPage => Object.entries(inside.files).filter(([file]) => file.startsWith('dist/') === isPage));
     /* An image that holds none of the commit's files holds none that differs either, so what each one of it starts from is asked for. */
-    const other = ['package.json', 'scripts/genesis-host.js', ...Object.keys(inside.files)].find(file => inside.files[file] !== files.get(file));
-    return other ? { why: `the image given holds another source than the commit: ${other}`.slice(0, LONGEST_FOUND) } : { id, ...inside };
+    const held = Object.fromEntries(sources);
+    const other = ['package.json', 'scripts/genesis-host.js', ...Object.keys(held)].find(file => held[file] !== files.get(file));
+    return other ? { why: `the image given holds another source than the commit: ${other}`.slice(0, LONGEST_FOUND) } : { ...inside, id, pages, sources };
   } catch {
     return { why: 'the image given could not be run here' };
+  } finally {
+    /* One whose time was over goes on without its client. */
+    spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: IMAGE_MS });
   }
 }
 
+const listDigest = pairs => (pairs.length ? digest(pairs.map(([name, version]) => `${name}@${version}\n`).sort().join('')) : null);
 /* What is installed, as the image says of itself; or, of each part, that nobody saw it, and why. */
-function installedParts(image, { root, files, product }) {
-  const { why, id, node, packages = [], programs = {}, files: held = {} } = lookInto(image, files);
-  const part = (named, version, foundIn) => ({ ...INSTALLED, ...named, version: version ?? null, foundIn: why ?? foundIn });
+function installedParts(image, { root, files, product, imageMs }) {
+  const { why, id, node, packages = [], programs = {}, pages = [], sources = [] } = lookInto(image, files, imageMs);
+  const part = (named, version, foundIn) => ({ ...INSTALLED, ...named, version: version ?? null, foundIn: why ?? foundIn.slice(0, LONGEST_FOUND) });
   const locked = JSON.parse(fileAt(root, 'package-lock.json') ?? '{}').packages ?? {};
   const moved = packages.filter(([at, version]) => locked[at]?.version !== version).length;
+  const all = Object.entries(programs);
   return [
-    part({ kind: 'image', name: product }, id, `docker image inspect; each source file in it is the commit's, and it leaves out ${files.size - Object.keys(held).length} of the commit's ${files.size}`),
+    part({ kind: 'image', name: product }, id, `docker image inspect; each source file it starts beside is the commit's, it leaves out ${files.size - sources.length} of the commit's ${files.size}, and nothing outside that folder was looked at`),
     part({}, node, 'the image\'s own Node, run without a network'),
     part({ kind: 'artifact', name: PROGRAM }, programs[PROGRAM], programs[PROGRAM] ? 'bin/ in the image' : 'bin/ in the image does not have it'),
-    part({ kind: 'packages', name: 'node_modules' }, digest(packages.map(([at, version]) => `${at}@${version}\n`).sort().join('')) || null,
-      `${packages.length} packages in the image by their own package.json; ${moved ? `${moved} are not as` : 'each is as'} package-lock.json has it`)
+    part({ kind: 'programs', name: 'bin' }, listDigest(all), `${all.length} in bin/ of the image, held to nothing: ${all.map(([name]) => name).join(', ')}`),
+    part({ kind: 'pages', name: 'dist' }, listDigest(pages), `${pages.length} ${pages.length === 1 ? 'file' : 'files'} in dist/ of the image, held to nothing: what was built from the sources is not worked out again here`),
+    part({ kind: 'packages', name: 'node_modules' }, listDigest(packages), `${packages.length} packages in the image by their own package.json; ${moved ? `${moved} are not as` : 'each is as'} package-lock.json has it`)
   ];
 }
 
-/* Each check of a build by its report, or by what somebody typed where there is none. */
-function claimsOf(root, { shown, ended, outcomes }) {
-  return Object.entries(CHECKS).map(([key, check]) => {
-    if (Object.hasOwn(outcomes, key)) return typedClaim(key, outcomes[key], null);
-    const report = shown.get(key) ?? unknown('No report of it was given.');
-    /* Fresh from the end of its own run: a later one beside it makes no earlier one younger. */
-    const days = 'ended' in report ? FRESH_DAYS - Math.floor((ended - report.ended) / DAY_MS) : FRESH_DAYS;
-    const { outcome, said, version = null } = days < 1 ? unknown(`Its report is older than the newest by ${FRESH_DAYS} days or more.`) : report;
-    const runner = version && fileAt(root, check.runner);
-    return claim(key, check, { scope: `${check.whole ?? check.scope} ${said}`, outcome, freshDays: Math.max(days, 1), engine: { name: check.engine, version, digest: runner && sha256(runner) } });
+/* Whether a report is of the time that a record is of: an older one would be dated by the newest beside it, and take the place of what was seen in between. */
+const isInTime = (report, ended) => !report.why && ended - report.ended <= DAY_MS;
+/* Each check of a build that has a report, by what that shows. */
+function claimsOf(root, { shown, ended }) {
+  return [...shown].filter(([, report]) => isInTime(report, ended)).map(([key, report]) => {
+    const { outcome, said, version } = report, check = CHECKS[key], runner = fileAt(root, check.runner);
+    /* Fresh from the end of its own run. */
+    const freshDays = FRESH_DAYS - Math.ceil((ended - report.ended) / DAY_MS);
+    return claim(key, check, { scope: `${check.whole ?? check.scope} ${said}`, outcome, freshDays, engine: { name: check.engine, version, digest: runner && sha256(runner) } });
+  });
+}
+/* The report of each check: the file that was given as it, and what was made of that; or that there is none. */
+function reportParts({ shown, ended }) {
+  return Object.keys(CHECKS).map(key => {
+    const report = shown.get(key);
+    const part = (version, foundIn) => ({ layer: 'resolved', kind: 'report', name: key, version, foundIn });
+    if (!report) return part(null, CHECKS[key].read ? 'no report of it was given' : `${CHECKS[key].engine} leaves no report that is read here`);
+    if (report.why) return part(report.digest, `the file given as its report, of which nothing is taken: ${report.why}`);
+    const said = `the file given as its report, which says that it ended ${moment(report.ended)}`;
+    return part(report.digest, isInTime(report, ended) ? said : `${said}, more than a day before the newest: a record of its own can hold it`);
   });
 }
 
-/* The record of a build of the commit checked out at `root`, and when its checks began and ended. `outcomes` and `deployed` are what somebody typed beside its files. */
-function recordOfBuild(root, { archive, reports = {}, sbom = null, image = null, outcomes = {}, deployed = null, madeAt = new Date().toISOString() }) {
-  const both = Object.keys(outcomes).find(key => Object.hasOwn(reports, key));
-  if (both) throw new Error(`${both} has a report, which says what it came to: it is not typed as well`);
-  const [revision, files, subject, parts] = [git(root, 'rev-parse', 'HEAD'), filesAt(root), hashFile(archive), partsOf(root)];
-  holdToCommit(archive, files);
+/* The record of a build of the commit checked out at `root`, and when its checks began and ended. */
+function recordOfBuild(root, { archive, reports = {}, sbom = null, image = null, imageMs = IMAGE_MS, madeAt = new Date().toISOString() }) {
+  const [revision, files, parts] = [git(root, 'rev-parse', 'HEAD'), filesAt(root), partsOf(root)];
+  const subject = subjectOf(archive, files);
   const { name: product, version: release } = JSON.parse(fileAt(root, 'package.json'));
   const known = { subject, files, pages: String(fileAt(root, PAGES) ?? '') };
-  const shown = new Map(Object.entries(reports).map(([key, file]) => [key, reportOf(key, file, known)]));
-  const own = [...shown.values()].filter(one => 'ended' in one);
-  const [began, ended] = own.length ? [Math.min(...own.map(one => one.began)), Math.max(...own.map(one => one.ended))] : [null, null];
-  const nodes = [...new Set(own.map(one => one.node))];
+  /* In the order of the checks, however they were given. */
+  const shown = new Map(Object.keys(CHECKS).filter(key => Object.hasOwn(reports, key)).map(key => [key, reportOf(key, reports[key], known)]));
+  const read = [...shown.values()].filter(one => !one.why);
+  const ended = read.length ? Math.max(...read.map(one => one.ended)) : null;
+  const own = read.filter(one => isInTime(one, ended));
+  const began = own.length ? Math.min(...own.map(one => one.began)) : null;
+  const nodes = [...new Set(own.flatMap(one => one.nodes))].sort();
   const node = nodes.length === 1 ? nodes[0] : null;
   const ranOn = nodes.length ? `the checks ran on more than one: ${nodes.join(', ')}` : 'no report says what ran the checks';
   const bill = billOf(sbom, { revision, parts });
@@ -338,11 +399,11 @@ function recordOfBuild(root, { archive, reports = {}, sbom = null, image = null,
       resolved('archive', product, `sha256:${subject}`, `the release archive: its ${files.size} files are the commit's, each compared`),
       resolved('sbom', product, bill.version, bill.foundIn),
       ...[...new Set([PROGRAM, ...bill.built.keys()])].map(name => resolved('artifact', name, bill.built.get(name) ?? null, `${bill.built.has(name) ? 'the' : 'no'} bill of materials given names it`)),
-      ...[...shown].map(([key, report]) => resolved('report', key, report.digest, `the file given as its report${'ended' in report ? `, which says that it ended ${moment(report.ended)}` : ''}`)),
-      ...installedParts(image, { root, files, product }),
-      deployedPart(deployed)
+      ...reportParts({ shown, ended }),
+      ...installedParts(image, { root, files, product, imageMs }),
+      deployedPart(null)
     ],
-    claims: [...claimsOf(root, { shown, ended, outcomes }), deployedClaim(deployed, node)]
+    claims: [...claimsOf(root, { shown, ended }), deployedClaim(null, node)]
   };
   return { record, began, ended };
 }
@@ -408,9 +469,7 @@ function verify(root, { record, statement = null }, given) {
   const [revision, artifact] = [git(root, 'rev-parse', 'HEAD'), `sha256:${hashFile(given.archive)}`];
   if (record.revision !== revision) return { other: [`record, revision: it says ${record.revision}, the commit checked out here is ${revision}`], unseen: [] };
   if (record.artifact !== artifact) return { other: [`record, artifact: it says ${record.artifact}, the archive given is ${artifact}`], unseen: [] };
-  const typed = record.claims.filter(one => Object.hasOwn(CHECKS, one?.key) && OUTCOMES.includes(one.outcome) && String(one.scope).endsWith(TYPED)).map(({ key, outcome }) => [key, outcome]);
-  const deployed = record.components.find(one => one?.layer === 'deployed')?.version ?? null;
-  const again = recordOfBuild(root, { ...given, outcomes: Object.fromEntries(typed), deployed, madeAt: record.observedAt });
+  const again = recordOfBuild(root, { ...given, madeAt: record.observedAt });
   /* Who made it is worked out from the run it names, so a word that no maker would write is seen. */
   const [, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT] = /^github-actions\/(\d+)\/(\d+)$/.exec(statement?.predicate?.invocationId) ?? [];
   const maker = makerOf({ GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT });
@@ -420,7 +479,6 @@ function verify(root, { record, statement = null }, given) {
   return {
     other: [...differences('record', record, again.record), ...(statement ? differences('statement', statement, stated) : [])],
     unseen: [
-      ...[...typed, ...(deployed ? [['deployed', deployed]] : [])].map(([key, said]) => `${key}=${said}, which was typed`),
       ...(again.ended === null ? ['when it was made, which no report says'] : []),
       statement ? `who made it, which by its statement was ${[maker.madeBy, maker.invocationId].filter(Boolean).join(', ')}` : 'its statement, which is not beside it'
     ]
@@ -472,13 +530,13 @@ function answer(args) {
   const { archive, out, verify: file, report = [], sbom, image } = values;
   if (!archive && Object.keys(values).length) throw new Error('--archive names what was built: without it the other files are of nothing');
   if (archive && Boolean(out) === Boolean(file)) throw new Error('--archive takes --out <file>, to make a record, or --verify <record>, to work one out again');
-  if (file && positionals.length) throw new Error('--verify takes no typed word: what was typed is in the record');
+  if (archive && positionals.length) throw new Error('--archive takes no typed word: what somebody says is a record of its own, made without it');
   const typed = readArguments(positionals);
   const given = { archive, reports: readReports(report), sbom, image };
   /* A tree that was changed since is not the one its commit names. */
   if (git(ROOT, 'status', '--porcelain', '--untracked-files=no')) throw new Error('The checkout has changes that no commit holds, so no commit says what was checked');
   if (!archive) return [JSON.stringify(recordOf(ROOT, typed), null, 2)];
-  if (out) return writeBuild(out, recordOfBuild(ROOT, { ...given, ...typed }), path.basename(archive));
+  if (out) return writeBuild(out, recordOfBuild(ROOT, given), path.basename(archive));
   const beside = statementPath(file);
   const { other, unseen } = verify(ROOT, { record: readJson(file), statement: fs.existsSync(beside) ? readJson(beside) : null }, given);
   if (other.length) throw new Error(['The record is not what these files give:', ...other.map(one => `  ${one}`)].join('\n'));

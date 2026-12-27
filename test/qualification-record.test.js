@@ -41,15 +41,14 @@ for (const name of parts) {
   put(`${name}/part.txt`, name);
 }
 for (const name of ['one', 'two', 'three']) put(`test/${name}.test.js`, `console.log('${name}');\n`);
-/* The pages' own tests are named by the line they stand in: one is for a desktop alone, and one line makes two. */
+/* The pages' own tests are named by the line they stand in, and one is for a desktop alone. */
 put('test/e2e/account-workspace.spec.js', `const { test } = require('@playwright/test');
 test('on both', async () => {});
 test('on a desktop', async ({}, info) => {
   test.skip(info.project.name === 'mobile', 'A phone has none.');
 });
-for (const name of ['a', 'b']) {
-  test(\`made in a loop: \${name}\`, async () => {});
-}
+test('one more', async () => {});
+test('and another', async () => {});
 `);
 git('init', '-q');
 git('add', '.');
@@ -142,10 +141,12 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
 
   /* Whole reports of this archive: what they show is taken, and nothing is said that no file shows. */
   sound(made.record);
-  assert.deepEqual(made.record.claims.map(one => [one.key, one.outcome]), [['server.tests', 'pass'], ['native.tests', 'unknown'], ['web.pages', 'pass'], ['deployed.runtime', 'unknown']]);
+  assert.deepEqual(made.record.claims.map(one => [one.key, one.outcome]), [['server.tests', 'pass'], ['web.pages', 'pass'], ['deployed.runtime', 'unknown']]);
   assert.match(claimOf('server.tests', made.record).scope, /All 3 passed\.$/);
-  assert.match(claimOf('native.tests', made.record).scope, /No report of it was given\.$/);
   assert.match(claimOf('web.pages', made.record).scope, /All 4 passed, 1 of them on one of the two alone\.$/);
+  /* What nobody checked is not claimed: said to be unknown now, it would take the place of what an earlier record says of it. */
+  const reportPart = (key, of) => { const { version, foundIn } = partOf({ layer: 'resolved', kind: 'report', name: key }, of); return [version, foundIn]; };
+  assert.deepEqual(reportPart('native.tests', made.record), [null, 'cargo leaves no report that is read here']);
   assert(!made.record.claims.some(isTyped));
   assert.deepEqual([made.record.artifact, made.record.policy.version, record.policy.version], [`sha256:${subject}`, 2, 1], 'another policy than somebody\'s word');
   assert.equal(made.record.observedAt, readJson(matrix).generatedAt > new Date(Date.parse(readJson(pages).stats.startTime) + readJson(pages).stats.duration).toISOString() ? readJson(matrix).generatedAt : new Date(made.ended).toISOString(), 'as of the end of the last report, and not of when it was written down');
@@ -156,7 +157,7 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
   assert.equal(partOf({ layer: 'resolved', kind: 'artifact', name: 'nv-control-plane' }, made.record).version, BUILT);
   assert.equal(partOf({ layer: 'resolved', kind: 'source', name: 'nebulavisory' }, made.record).version, git('rev-parse', 'HEAD^{tree}'));
   /* What is of one build alone recalls nothing of another: no result rests on it. */
-  assert.deepEqual([...new Set(made.record.claims.flatMap(one => one.restsOn.map(({ kind }) => kind)))].sort(), ['lockfile', 'npm', 'source', 'toolchain']);
+  assert.deepEqual([...new Set(made.record.claims.flatMap(one => one.restsOn.map(({ kind }) => kind)))].sort(), ['lockfile', 'npm', 'source']);
 
   /* ---- What gives no pass, and why ---- */
   const signed = report => {
@@ -167,29 +168,39 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
   const first = change => signed({ ...good, tests: good.tests.map((one, nth) => (nth ? one : { ...one, ...change })) });
   const earlier = days => ({ ...good, generatedAt: new Date(made.ended - days * day).toISOString() });
   const changed = change => { const copy = structuredClone(played1); change(copy, copy.suites[0].specs.filter(one => one.title === 'on both').flatMap(one => one.tests)); return copy; };
+  /* What a report comes to in a record: an outcome, or none where it is of no use, and then its part says why. */
   const outcomeOf = (key, report) => {
     const all = { ...given.reports, [key]: written('other-report.json', report) };
     const { record: other } = recordOfBuild(root, { ...given, reports: all });
     sound(other);
-    assert.equal(partOf({ layer: 'resolved', kind: 'report', name: key }, other).version, `sha256:${sha256(fs.readFileSync(all[key]))}`, 'named by its digest, whatever it holds');
-    const { outcome, scope, freshDays } = claimOf(key, other);
+    const [version, foundIn] = reportPart(key, other);
+    assert.equal(version, `sha256:${sha256(fs.readFileSync(all[key]))}`, 'named by its digest, whatever it holds');
+    const { outcome = null, scope = foundIn, freshDays = null } = claimOf(key, other) ?? {};
     return [outcome, scope, freshDays];
   };
+  const inSlices = change => changed(all => { all.config.projects.push({ ...structuredClone(all.config.projects[0]), id: 'desktop1', metadata: { ...all.config.projects[0].metadata, ...change } }); });
   for (const [what, key, report, outcome, why] of [
-    ['cut short', 'server.tests', fs.readFileSync(matrix, 'utf8').slice(0, 200), 'unknown', /cannot be read whole/],
-    ['nothing', 'server.tests', '', 'unknown', /cannot be read whole/],
-    ['another form', 'server.tests', played1, 'unknown', /cannot be read whole/],
-    ['one status put another way', 'server.tests', { ...first({ status: 'fail' }), reportHash: good.reportHash }, 'unknown', /does not come to its own hash/],
-    ['of another archive', 'server.tests', signed({ ...good, subjectHash: 'a'.repeat(64) }), 'unknown', /of another archive, sha256:aaaaaaa\.$/],
-    ['of no archive', 'server.tests', signed({ ...good, subjectHash: null }), 'unknown', /does not say which archive/],
+    ['cut short', 'server.tests', fs.readFileSync(matrix, 'utf8').slice(0, 200), null, /cannot be read whole/],
+    ['nothing', 'server.tests', '', null, /cannot be read whole/],
+    ['another form', 'server.tests', played1, null, /cannot be read whole/],
+    ['one status put another way', 'server.tests', { ...first({ status: 'fail' }), reportHash: good.reportHash }, null, /does not come to its own hash/],
+    ['of another archive', 'server.tests', signed({ ...good, subjectHash: 'a'.repeat(64) }), null, /of another archive, sha256:aaaaaaa$/],
+    ['of no archive', 'server.tests', signed({ ...good, subjectHash: null }), null, /does not say which archive/],
     ['one program not in it', 'server.tests', signed({ ...good, tests: good.tests.slice(1) }), 'unknown', /lacks 1 of the 3/],
     ['one program skipped', 'server.tests', first({ status: 'blocked' }), 'unknown', /Skipped: 1 of the 3/],
-    ['no time', 'server.tests', signed({ ...good, generatedAt: 'then' }), 'unknown', /cannot be read whole/],
+    ['no time', 'server.tests', signed({ ...good, generatedAt: 'then' }), null, /cannot be read whole/],
     ['one program failed', 'server.tests', first({ status: 'fail' }), 'fail', /1 of 3 failed/],
     ['one failed, and one not in it', 'server.tests', signed({ ...first({ status: 'fail' }), tests: first({ status: 'fail' }).tests.slice(0, 2) }), 'fail', /1 of 3 failed/],
-    ['a month older than the other', 'server.tests', earlier(31), 'unknown', /older than the newest by 30 days or more/],
-    ['of another archive', 'web.pages', changed(all => { all.config.metadata.subjectHash = 'b'.repeat(64); }), 'unknown', /of another archive, sha256:bbbbbbb\.$/],
-    ['of no archive', 'web.pages', changed(all => { all.config.metadata = {}; }), 'unknown', /does not say which archive/],
+    ['one program in it twice, failed and then passed', 'server.tests', signed({ ...good, tests: [first({ status: 'fail' }).tests[0], ...good.tests] }), 'fail', /1 of 3 failed/],
+    /* Dated by the newest report beside it, an old pass would take the place of a failure that came after it. */
+    ['older than the other by days', 'server.tests', earlier(3.5), null, /ended \S+Z, more than a day before the newest/],
+    ['of another archive', 'web.pages', changed(all => all.config.projects.forEach(one => { one.metadata.subjectHash = 'b'.repeat(64); })), null, /of another archive, sha256:bbbbbbb$/],
+    ['of no archive', 'web.pages', changed(all => all.config.projects.forEach(one => { one.metadata = {}; })), null, /does not say which archive/],
+    /* A report merged from slices keeps the settings of the last of them alone, and the projects of each. */
+    ['one slice of another archive', 'web.pages', inSlices({ subjectHash: 'b'.repeat(64) }), null, /of another archive, sha256:bbbbbbb$/],
+    ['one slice of no archive', 'web.pages', inSlices({ subjectHash: null }), null, /does not say which archive/],
+    ['one test run twice, passed and then failed', 'web.pages', changed((all, tests) => { all.suites[0].specs.find(one => one.title === 'on both').tests.push({ ...tests[0], status: 'unexpected' }); }), 'fail', /1 of 4 failed/],
+    ['one test run twice, and cut off the second time', 'web.pages', changed((all, tests) => { all.suites[0].specs.find(one => one.title === 'on both').tests.push({ ...tests[0], status: 'skipped' }); }), 'unknown', /lacks 1 of the 4/],
     ['one test not in it', 'web.pages', changed(all => { all.suites[0].specs = all.suites[0].specs.filter(one => one.title !== 'on both'); }), 'unknown', /lacks 1 of the 4/],
     ['run on a desktop alone', 'web.pages', changed((all, tests) => { tests.find(one => one.projectName === 'mobile').projectName = 'other'; }), 'unknown', /lacks 1 of the 4/],
     ['ended before one ran', 'web.pages', changed((all, tests) => { Object.assign(tests[0], { status: 'skipped', results: [] }); }), 'unknown', /lacks 1 of the 4/],
@@ -202,26 +213,32 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
     assert.equal(came, outcome, `${key}, ${what}`);
     assert.match(scope, why, `${key}, ${what}`);
   }
-  /* Fresh from the end of its own run: a later report beside it makes no earlier one younger. */
-  assert.deepEqual([earlier(0), earlier(3.5), earlier(29.5)].map(report => outcomeOf('server.tests', report)[2]), [30, 27, 1]);
+  /* Fresh from the end of its own run: a report that ended later that day makes none younger. */
+  assert.deepEqual([earlier(0), earlier(0.5)].map(report => outcomeOf('server.tests', report)[2]), [30, 29]);
+  /* Lines cannot say how many tests a loop makes, so none of them is known to be left out. */
+  const looped = CHECKS['web.pages'].read(played1, { subject, pages: `${fs.readFileSync(path.join(root, 'test/e2e/account-workspace.spec.js'), 'utf8')}for (const name of ['a', 'b']) {\n  test(\`made in a loop: \${name}\`, async () => {});\n}\n` });
+  assert.deepEqual([looped.outcome, looped.said], ['unknown', 'The commit has a test that is made in a loop, and how many those are is not known here.']);
   /* Made on two runtimes, no one of them is said to be what ran the checks, and what rests on it is told as not observed. */
-  const { record: two } = recordOfBuild(root, { ...given, reports: { ...given.reports, 'server.tests': written('other-report.json', signed({ ...good, nodeVersion: 'v26.15.0' })) } });
-  assert.deepEqual([partOf(node('resolved'), two).version, partOf(node('resolved'), two).foundIn], [null, `the checks ran on more than one: 26.15.0, ${process.versions.node}`]);
-  /* With no report nothing is known of any check, or of what would have run it. */
+  for (const [key, report] of [['server.tests', signed({ ...good, nodeVersion: 'v26.15.0' })], ['web.pages', inSlices({ nodeVersion: 'v26.15.0' })]]) {
+    const { record: two } = recordOfBuild(root, { ...given, reports: { ...given.reports, [key]: written('other-report.json', report) } });
+    assert.deepEqual([partOf(node('resolved'), two).version, partOf(node('resolved'), two).foundIn], [null, `the checks ran on more than one: 26.15.0, ${process.versions.node}`], key);
+  }
+  /* With no report nothing is claimed of any check, and nothing is known of what would have run it. */
   const { record: bare, ended } = recordOfBuild(root, { archive, madeAt: '2026-12-26T10:00:00.000Z' });
   sound(bare);
-  assert.deepEqual([bare.claims.map(one => one.outcome), bare.observedAt, ended, partOf(node('resolved'), bare).version], [['unknown', 'unknown', 'unknown', 'unknown'], '2026-12-26T10:00:00.000Z', null, null]);
-
-  /* A word that was typed stands beside a build's files, marked, and never in the place of a report. */
-  const typed = recordOfBuild(root, { ...given, outcomes: { 'native.tests': 'pass' }, deployed: process.versions.node });
-  assert.deepEqual(typed.record.claims.map(one => [one.outcome, isTyped(one)]), [['pass', false], ['pass', true], ['pass', false], ['pass', true]]);
-  assert.throws(() => recordOfBuild(root, { ...given, outcomes: { 'server.tests': 'pass' } }), /server\.tests has a report/);
+  assert.deepEqual([bare.claims.map(one => [one.key, one.outcome]), bare.observedAt, ended, partOf(node('resolved'), bare).version], [[['deployed.runtime', 'unknown']], '2026-12-26T10:00:00.000Z', null, null]);
+  assert.deepEqual(reportPart('server.tests', bare), [null, 'no report of it was given']);
 
   /* ---- An archive or a bill of materials of something else ---- */
   for (const [name, change] of [['other.zip', { 'apps/part.txt': 'another' }], ['less.zip', { 'apps/part.txt': null }], ['more.zip', { 'apps/more.txt': 'more' }]]) {
     const other = await pack(name, change);
     assert.throws(() => recordOfBuild(root, { ...given, archive: other }), /not of the commit checked out here: apps\//, name);
   }
+  /* unzip takes a name for a pattern, and adds .zip to one that is no archive: what is hashed has to be what is looked into. */
+  await pack('Release1.zip');
+  const named1 = await pack('Release[1].zip', { 'apps/part.txt': 'another' });
+  assert.throws(() => recordOfBuild(root, { ...given, archive: named1 }), /not of the commit checked out here: apps\/part\.txt/);
+  assert.throws(() => recordOfBuild(root, { ...given, archive: written('Release1', 'no archive') }), /archive inventory failed/);
   assert.throws(() => recordOfBuild(root, { ...given, archive: written('none.zip', 'no archive') }), /archive inventory failed/);
   for (const [bill, why] of [[billed({ 'nv:commit': '0'.repeat(40) }), /of another commit/], [billed({ 'nv:Cargo.lock:sha256': '0'.repeat(64) }), /of another Cargo\.lock/], [billed({ 'nv:artifact:nv-control-plane': 'latest' }), /cannot be read whole/], [JSON.stringify(billed()).slice(0, 40), /cannot be read whole/]]) {
     const { record: other } = recordOfBuild(root, { ...given, sbom: written('other-sbom.json', bill) });
@@ -243,25 +260,54 @@ const written = (name, value) => { fs.writeFileSync(at(name), typeof value === '
   lay('node_modules/.package-lock.json', '{}');
   lay('bin/nv-control-plane', 'a program');
   lay('dist/web/index.html', 'a page');
-  /* A stand-in for Docker: it knows one image, and runs a program in its folder only as it is to be run. */
+  /* A stand-in for Docker: it knows its images, and runs a program in the folder of one only as it is to be run. One answers with an id of its own, one with something else, and one never. */
   const docker = body => { fs.mkdirSync(at('bin'), { recursive: true }); fs.writeFileSync(at('bin/docker'), `#!${process.execPath}\n${body}`, { mode: 0o755 }); };
+  const [BUILT_ID, LYING, ODD, ENDLESS] = ['d', 'e', 'a', 'f'].map(letter => `sha256:${letter.repeat(64)}`);
   docker(`const [, , ...args] = process.argv;
+const { execFileSync } = require('node:child_process');
 const has = (...words) => words.every(word => args.includes(word));
-if (args[0] === 'image' && args.at(-1) === 'built') console.log('sha256:${'d'.repeat(64)}');
-else if (args[0] === 'run' && has('--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', 'no-new-privileges', 'sha256:${'d'.repeat(64)}')) {
+const ids = ${JSON.stringify({ built: BUILT_ID, lying: LYING, odd: ODD, endless: ENDLESS })};
+if (args[0] === 'image' && ids[args.at(-1)]) console.log(ids[args.at(-1)]);
+else if (args[0] === 'rm' && has('-f')) require('node:fs').appendFileSync(${JSON.stringify(at('removed'))}, args.at(-1) + '\\n');
+else if (args[0] === 'run' && has('--rm', '--name', '--network', 'none', '--read-only', '--cap-drop', 'ALL', 'no-new-privileges', '--memory', '--pids-limit')) {
+  const id = args[args.indexOf('-e') - 1];
   process.chdir(${JSON.stringify(app)});
-  process.stdout.write(require('node:child_process').execFileSync(process.execPath, args.slice(args.indexOf('-e'))));
+  const told = execFileSync(process.execPath, args.slice(args.indexOf('-e')), { encoding: 'utf8' });
+  if (id === ${JSON.stringify(ENDLESS)}) { require('node:fs').writeFileSync(${JSON.stringify(at('started'))}, args[args.indexOf('--name') + 1]); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
+  else if (id === ${JSON.stringify(LYING)}) console.log(JSON.stringify({ ...JSON.parse(told), id: ${JSON.stringify(BUILT_ID)}, why: 'as it says itself' }));
+  else process.stdout.write(id === ${JSON.stringify(ODD)} ? told.replace(/"node":"[^"]*"/, '"node":"26 <b>"') : told);
 } else process.exit(1);\n`);
   process.env.PATH = `${at('bin')}${path.delimiter}${process.env.PATH}`;
-  const installed = image => { const { record: of } = recordOfBuild(root, { ...given, image }); sound(of); return of.components.filter(one => one.layer === 'installed').map(one => [`${one.kind} ${one.name}`, one.version, one.foundIn]); };
-  const inside = Object.fromEntries(installed('built').map(([what, ...told]) => [what, told]));
-  assert.deepEqual(Object.values(inside).map(([version]) => version), [`sha256:${'d'.repeat(64)}`, process.versions.node, `sha256:${sha256('a program')}`, `sha256:${sha256([scoped, plain].map(([name, { version }]) => `${name}@${version}\n`).sort().join(''))}`]);
-  assert.match(inside['image nebulavisory'][1], /leaves out 3 of the commit's/, 'what an image leaves out is told');
+  const installed = (image, more = {}) => { const { record: of } = recordOfBuild(root, { ...given, image, ...more }); sound(of); return of.components.filter(one => one.layer === 'installed').map(one => [`${one.kind} ${one.name}`, one.version, one.foundIn]); };
+  const insideOf = image => Object.fromEntries(installed(image).map(([what, ...told]) => [what, told]));
+  const inside = insideOf('built');
+  const listed = lines => `sha256:${sha256(lines.map(line => `${line}\n`).sort().join(''))}`;
+  const gitId = text => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+  assert.deepEqual(Object.fromEntries(Object.entries(inside).map(([what, [version]]) => [what, version])), {
+    'image nebulavisory': BUILT_ID, 'npm node': process.versions.node, 'artifact nv-control-plane': `sha256:${sha256('a program')}`,
+    'programs bin': listed([`nv-control-plane@sha256:${sha256('a program')}`]), 'pages dist': listed([`dist/web/index.html@${gitId('a page')}`]),
+    'packages node_modules': listed([scoped, plain].map(([name, { version }]) => `${name}@${version}`))
+  });
+  assert.match(inside['image nebulavisory'][1], /leaves out 3 of the commit's .* nothing outside that folder was looked at$/, 'what an image leaves out is told, and what nobody looked at');
   assert.match(inside['packages node_modules'][1], /^2 packages in the image by their own package\.json; each is as package-lock\.json has it$/);
+  /* The page that a browser is given and any other program are in no commit: they are told, and held to nothing. */
+  assert.deepEqual([inside['programs bin'][1], inside['pages dist'][1]], ['1 in bin/ of the image, held to nothing: nv-control-plane', '1 file in dist/ of the image, held to nothing: what was built from the sources is not worked out again here']);
+  lay('bin/tool', 'another program');
+  lay('dist/web/index.html', 'another page');
+  assert.match(insideOf('built')['programs bin'][1], /^2 in bin\/ of the image, held to nothing: nv-control-plane, tool$/);
+  assert.notEqual(insideOf('built')['pages dist'][0], inside['pages dist'][0], 'another page is another digest');
   lay(`${plain[0]}/package.json`, JSON.stringify({ version: '0.0.0' }));
   assert.match(installed('built').at(-1)[2], /1 are not as package-lock\.json has it/, 'what is installed is not what was resolved');
+  /* An image says what is in it, and never which image it is, or why nothing is known of it. */
+  assert.deepEqual(insideOf('lying')['image nebulavisory'][0], LYING);
   const noneOf = (why, image = 'built') => assert(installed(image).every(([, version, foundIn]) => version === null && why.test(foundIn)), String(why));
   noneOf(/could not be run here/, 'another');
+  noneOf(/could not be run here/, 'odd');
+  /* One that never ends is ended when its time is over, by the name it was started under: its client alone would leave it running. */
+  const since = Date.now();
+  assert(installed('endless', { imageMs: 1500 }).every(([, version, foundIn]) => version === null && /could not be run here/.test(foundIn)));
+  assert(Date.now() - since < 20_000, 'and is not waited for');
+  assert.equal(fs.readFileSync(at('removed'), 'utf8').trim().split('\n').at(-1), fs.readFileSync(at('started'), 'utf8'));
   lay('apps/part.txt', 'another source');
   noneOf(/holds another source than the commit: apps\/part\.txt/);
   /* One that holds nothing of it has nothing that differs, and is none of it all the same. */
@@ -289,23 +335,21 @@ else if (args[0] === 'run' && has('--rm', '--network', 'none', '--read-only', '-
 
   /* ---- Worked out again: the same files give the same, and a change of any is named ---- */
   assert.deepEqual(verify(root, { record: made.record, statement }, given), { other: [], unseen: ['who made it, which by its statement was a local build'] });
-  assert.deepEqual(verify(root, { record: typed.record }, given), { other: [], unseen: ['native.tests=pass, which was typed', `deployed=${process.versions.node}, which was typed`, 'its statement, which is not beside it'] });
-  assert.deepEqual(verify(root, { record: bare }, { archive }).other, []);
+  assert.deepEqual(verify(root, { record: made.record }, given), { other: [], unseen: ['its statement, which is not beside it'] });
+  assert.deepEqual(verify(root, { record: bare }, { archive }), { other: [], unseen: ['when it was made, which no report says', 'its statement, which is not beside it'] });
   const flipped = file => { const bytes = fs.readFileSync(file); bytes[bytes.length >> 1] ^= 1; fs.writeFileSync(at('flipped'), bytes); return at('flipped'); };
   const named = (what, said, files) => { const { other } = verify(root, { record: made.record, statement, ...said }, { ...given, ...files }); assert(other.some(one => what.test(one)), `${what}: ${other.join('; ')}`); };
   named(/^record, artifact: it says sha256:\w+, the archive given is sha256:/, {}, { archive: flipped(archive) });
   named(/^record, components resolved report server\.tests version: /, {}, { reports: { ...given.reports, 'server.tests': flipped(matrix) } });
-  named(/^record, claims web\.pages outcome: it says "pass", the files give "unknown"$/, {}, { reports: { 'server.tests': matrix } });
+  named(/^record, claims web\.pages: it says "there", the files give nothing$/, {}, { reports: { 'server.tests': matrix } });
   named(/^record, components resolved sbom nebulavisory version: /, {}, { sbom: flipped(given.sbom) });
   assert(!verify(root, { record: made.record, statement }, { ...given, sbom: at('flipped') }).other.some(one => one.startsWith('statement')), 'what differs in the record is told once, though its statement holds it too');
-  /* What was typed is believed only in the words that can be typed. */
-  const odd = structuredClone(typed.record);
-  odd.claims[1].outcome = 'passed';
-  assert.deepEqual(verify(root, { record: odd }, given).other.at(0), 'record, claims native.tests scope: it says "cargo test of the workspace, on PostgreSQL. As typed by whoever made this record: no report shows it.", the files give "cargo test of the workspace, on PostgreSQL. No report of it was given."');
   const other = change => { const copy = { record: structuredClone(made.record), statement: structuredClone(statement) }; change(copy); return copy; };
   for (const [what, change] of [
     [/^record, revision: it says 0{40}, the commit checked out here is /, copy => { copy.record.revision = '0'.repeat(40); }],
-    [/^record, claims native\.tests outcome: it says "pass", the files give "unknown"$/, copy => { copy.record.claims[1].outcome = 'pass'; }],
+    /* A result that somebody added is one that no file shows, whoever's word it is said to be. */
+    [/^record, claims native\.tests: it says "there", the files give nothing$/, copy => { copy.record.claims.push(record.claims[1]); }],
+    [/^record, claims web\.pages outcome: it says "fail", the files give "pass"$/, copy => { copy.record.claims[1].outcome = 'fail'; }],
     [/^record, claims server\.tests restsOn resolved source apps: it says nothing, the files give "there"$/, copy => { copy.record.claims[0].restsOn.splice(1, 1); }],
     [/^record, components installed npm node version: it says "26\.15\.1", the files give null$/, copy => { copy.record.components.find(one => one.layer === 'installed' && one.name === 'node').version = '26.15.1'; }],
     [/^record, observedAt: /, copy => { copy.record.observedAt = '2027-12-26T10:00:00.000Z'; }],
@@ -314,7 +358,7 @@ else if (args[0] === 'run' && has('--rm', '--network', 'none', '--read-only', '-
     [/^statement, subject 0 digest sha256: /, copy => { copy.statement.subject[0].digest.sha256 = '0'.repeat(64); }],
     [/^statement, predicate notShown authenticity: /, copy => { copy.statement.predicate.notShown.authenticity = 'Signed.'; }],
     [/^statement, predicate madeBy: it says "somebody else", the files give "a local build"$/, copy => { copy.statement.predicate.madeBy = 'somebody else'; }],
-    [/^statement, predicate record claims native\.tests outcome: /, copy => { copy.statement.predicate.record.claims[1].outcome = 'pass'; }]
+    [/^statement, predicate record claims web\.pages outcome: /, copy => { copy.statement.predicate.record.claims[1].outcome = 'fail'; }]
   ]) named(what, other(change), {});
 
   /* ---- The command itself, in the checkout it is of ---- */
@@ -322,12 +366,12 @@ else if (args[0] === 'run' && has('--rm', '--network', 'none', '--read-only', '-
   const files = ['--archive', archive, '--report', `server.tests=${matrix}`, '--report', `web.pages=${pages}`, '--sbom', given.sbom];
   const out = at('record.json');
   fs.rmSync(path.join(root, 'node_modules'));
-  const [came, told] = run(...files, '--out', out, 'native.tests=fail');
+  const [came, told] = run(...files, '--out', out);
   assert.equal(came, 0, told);
-  assert.match(told, /native\.tests: fail\. .* As typed by whoever made this record/);
+  assert.match(told, /server\.tests: pass\. .* All 3 passed\./);
   assert.equal(readJson(at('record.statement.json')).predicate.invocationId, 'github-actions/7/1');
   assert.equal(fs.statSync(out).mode & 0o777, 0o600);
-  assert.deepEqual(run(...files, '--verify', out), [0, 'The record is what these files give, each part and each result.\nWhat none of them shows:\n  native.tests=fail, which was typed\n  who made it, which by its statement was a CI run, github-actions/7/1\n']);
+  assert.deepEqual(run(...files, '--verify', out), [0, 'The record is what these files give, each part and each result.\nWhat none of them shows:\n  who made it, which by its statement was a CI run, github-actions/7/1\n']);
   fs.writeFileSync(at('record.statement.json'), JSON.stringify({ ...readJson(at('record.statement.json')), subject: [] }));
   const [refused, reasons] = run(...files, '--verify', out);
   assert.deepEqual([refused, reasons.split('\n')[0]], [1, 'The record is not what these files give:']);
@@ -335,7 +379,9 @@ else if (args[0] === 'run' && has('--rm', '--network', 'none', '--read-only', '-
   for (const [args, why] of [
     [[...files, '--out', out], /is there already, and is not written over/],
     [[...files, '--out', path.join(root, 'record.json')], /not kept in the repository that it is of/],
-    [[...files, '--out', at('x.json'), 'server.tests=pass'], /server\.tests has a report/],
+    /* Somebody's word is under a policy of its own, so it has a record of its own: the one can then be taken back without the other. */
+    [[...files, '--out', at('x.json'), 'native.tests=pass'], /takes no typed word/],
+    [[...files, '--out', at('x.json'), 'deployed=26.15.1'], /takes no typed word/],
     [[...files], /takes --out <file>, to make a record, or --verify <record>/],
     [[...files, '--verify', out, 'native.tests=fail'], /takes no typed word/],
     [['--sbom', given.sbom], /--archive names what was built/],

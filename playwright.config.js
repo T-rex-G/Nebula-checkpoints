@@ -38,6 +38,7 @@ module.exports = defineConfig({
   /*
    * Which archive this run is of, as whoever starts it says, and what it runs on: a report is believed only of the
    * archive that it names (scripts/qualification-record.js), as the program matrix's report is (src/test-matrix.js).
+   * Playwright gives each project this as its own, and a report merged from slices keeps the projects of all of them.
    */
   metadata: { subjectHash: process.env.NV_STAGING_SUBJECT_SHA256 || null, nodeVersion: process.version },
   timeout: 30000,

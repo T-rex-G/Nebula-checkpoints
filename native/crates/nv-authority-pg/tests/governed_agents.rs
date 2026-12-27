@@ -693,7 +693,8 @@ impl Tool {
     /// It holds the task's row as well: a person's stop comes wholly before the call, or is answered after it.
     async fn call(&self, whose: &Whose, seq: i64) -> Answer<String> {
         const TASK: &str = "SELECT 1 FROM governed_agents_tasks WHERE task_id = $1::uuid AND workspace_id = $2::uuid FOR SHARE";
-        const FENCE: &str = "SELECT fence, COALESCE(last_key = $3, false) AS done FROM governed_agents_fixture
+        const FENCE: &str =
+            "SELECT fence, COALESCE(last_key = $3, false) AS done FROM governed_agents_fixture
           WHERE task_id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE";
         const ACT: &str = "UPDATE governed_agents_fixture SET value = CASE $3 WHEN 'write' THEN $4 ELSE value END, writes = writes + ($3 = 'write')::int4, last_key = $5
           WHERE task_id = $1::uuid AND workspace_id = $2::uuid RETURNING value";

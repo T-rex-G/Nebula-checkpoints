@@ -25,8 +25,8 @@ import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPa
 import { investigateAdvisory } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, countedText, holds, inOrder, isCut, isHistoryCut,
-  isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, tallyVerdict, verdictOf
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds, inOrder, isCut,
+  isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, tallyVerdict, verdictOf
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part, Standing } from './assurance-model.ts';
 import { feedProblem } from './known-model.ts';
@@ -99,7 +99,8 @@ function EvidenceText({ claim, assetId, link }: { readonly claim: Claim; readonl
   return (
     <>
       From the record “{record.name}” <span className="ws-mono">{shortSha(record.digest)}</span>, added {record.byYou ? 'by you' : 'by a member'} on <When at={record.submittedAt} />, under policy{' '}
-      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word: this service did not check it.
+      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word: this service did not check it.{' '}
+      {commitText(record)}
     </>
   );
 }

@@ -50,6 +50,8 @@ export interface Part {
 export interface QualificationRecord {
   readonly recordId: string; readonly name: string; readonly digest: string; readonly artifact: string | null;
   readonly policyId: string; readonly policyVersion: number; readonly submittedAt: string; readonly byYou: boolean;
+  /* Whether a scan of this service was of the commit that it names, in this repository: all that is known here of a record beside its author's word. */
+  readonly revisionScanned: boolean;
 }
 export interface ClaimChange { readonly seq: number; readonly at: string; readonly state: State; readonly because: readonly Reason[]; readonly replacedBy: string | null }
 export interface Claim {
@@ -115,9 +117,10 @@ function readPart(one: unknown): Part | undefined {
 function readRecord(one: unknown): QualificationRecord | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
-  const { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou } = one;
-  if (!isText(recordId) || !isText(name) || !isText(digest) || !textOrNull(artifact) || !isText(policyId) || !isCount(policyVersion) || !isText(submittedAt) || !isBool(byYou)) return undefined;
-  return { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou };
+  const { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou, revisionScanned } = one;
+  if (!isText(recordId) || !isText(name) || !isText(digest) || !textOrNull(artifact) || !isText(policyId) || !isCount(policyVersion) || !isText(submittedAt)) return undefined;
+  if (!isBool(byYou) || !isBool(revisionScanned)) return undefined;
+  return { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou, revisionScanned };
 }
 
 function readChange(one: unknown): ClaimChange | undefined {
@@ -227,6 +230,11 @@ export function cameText(claim: Claim, when: (at: string) => string): string {
   const engine = `${claim.engine}${claim.engineVersion ? ` ${claim.engineVersion}` : ''}`;
   return `${claim.record ? 'The record says that it' : 'It'} ${CAME[claim.outcome]} on ${when(claim.observedAt)}, at commit ${shortSha(claim.revision)}, by ${engine}.`;
 }
+
+/* What this service knows by itself of the commit that a record names. It is said beside the author's word, and makes no result of the record any surer. */
+export const commitText = ({ revisionScanned }: Pick<QualificationRecord, 'revisionScanned'>): string => (revisionScanned
+  ? 'This service has scanned the commit that the record names: it is one of this repository.'
+  : 'This service has not scanned the commit that the record names, so whether it is one of this repository is not known here.');
 
 /* The first characters of a commit or a digest, enough to tell one from another by eye. */
 const SHORT = 7;

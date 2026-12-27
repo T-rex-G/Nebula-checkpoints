@@ -141,6 +141,9 @@ pub struct RecordView {
     pub submitted_at: String,
     /// Whether the reader handed it in.
     pub by_you: bool,
+    /// Whether a scan of this service was of the commit that it names, in this
+    /// repository. What was checked there stays its author's word.
+    pub revision_scanned: bool,
 }
 
 /// One change of whether a claim stands.

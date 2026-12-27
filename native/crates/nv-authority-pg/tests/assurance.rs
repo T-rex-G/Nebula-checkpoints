@@ -321,6 +321,86 @@ impl World {
     }
 }
 
+/// Beside what a record says stands the one thing that this service knows of
+/// it by itself: whether a scan of its own was of the commit that it names. A
+/// scan of another repository, of another workspace or of another commit is
+/// none, nor is one that ended without a result; one that comes after the
+/// record is. What the record says came out is as stated all along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_commit_of_a_record_is_told_as_scanned_here_or_not() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let ([a, other], [b]) = (hers.as_slice(), his.as_slice()) else {
+        return Err("two of hers, and one of his".into());
+    };
+    let whole = whole_coverage();
+    let named = |n: u32| json!(format!("{n:040x}"));
+    let made = build(&world.ago(72).await?, "26.15.1", &both());
+    let record = with(made.clone(), "/revision", named(3));
+    for (who, asset) in [(&alice, a), (&bob, b)] {
+        world.submit(who, asset, &record).await?.map_err(fail)?;
+    }
+    // A second record of the same repository, of a commit that was scanned before it came.
+    world.scanned(&alice, a, 4, 9, &whole, false).await?;
+    let second = with(
+        with(made, "/observedAt", json!(world.ago(80).await?)),
+        "/revision",
+        named(4),
+    );
+    world.submit(&alice, a, &second).await?.map_err(fail)?;
+
+    world.scanned(&alice, other, 3, 8, &whole, false).await?;
+    world.scanned(&alice, a, 5, 7, &whole, false).await?;
+    world.scanned(&alice, a, 3, 6, &whole, false).await?;
+    world
+        .run("UPDATE nv_code_scans SET state = 'failed', reason = 'worker_lost', coverage = NULL, finding_count = NULL WHERE asset_id = $1::uuid AND commit_sha = lpad('3', 40, '0')", a)
+        .await?;
+    let told = |assured: &Assured| {
+        let mut of: Vec<String> = assured
+            .claims
+            .iter()
+            .filter_map(|one| {
+                let record = one.evidence.record.as_ref()?;
+                let commit = one.revision.trim_start_matches('0');
+                Some(format!(
+                    "{} {commit} {} {}",
+                    one.key, one.outcome, record.revision_scanned
+                ))
+            })
+            .collect();
+        of.sort();
+        of
+    };
+    let of = |third: bool, both: bool| {
+        let mut all = Vec::new();
+        for (key, outcome) in [
+            ("deployed.runtime", "unknown"),
+            ("native.tests", "pass"),
+            ("server.tests", "pass"),
+        ] {
+            all.push(format!("{key} 3 {outcome} {third}"));
+            if both {
+                all.push(format!("{key} 4 {outcome} true"));
+            }
+        }
+        all
+    };
+    assert_eq!(told(&world.of(&alice, a).await?), of(false, true));
+    assert_eq!(told(&world.of(&bob, b).await?), of(false, false));
+
+    // The scan that follows the record is of the same commit all the same, and in both answers.
+    world
+        .run("UPDATE nv_code_scans SET state = 'succeeded', coverage = '{}', finding_count = 0 WHERE asset_id = $1::uuid AND commit_sha = lpad('3', 40, '0')", a)
+        .await?;
+    assert_eq!(told(&world.of(&alice, a).await?), of(true, true));
+    let every = world.read(&alice, None).await?;
+    let shown = every.assets.iter().find(|one| one.asset_id == *a);
+    assert_eq!(shown.map(told), Some(of(true, false)), "the newest of each");
+    assert_eq!(told(&world.of(&bob, b).await?), of(false, false), "his own");
+    world.end().await
+}
+
 /// The incident this began with: a runtime that a build was qualified on is
 /// named by an advisory. What was checked on it is recalled, what was not is
 /// left, and what nobody saw deployed is said to be not known. The patched

@@ -13,7 +13,8 @@ const SHA = 'a'.repeat(40);
 const when = at => at.slice(0, 10);
 const part = (layer, version, more = {}) => ({ layer, kind: 'npm', name: 'node', part: 'node', version, foundIn: version ? 'node -v' : 'nobody looked', watched: true, observedAt: '2026-12-21T10:00:00Z', ...more });
 const RECORD = Object.freeze({
-  recordId: 'r1', name: 'Release gate', digest: 'd'.repeat(64), artifact: `sha256:${'b'.repeat(64)}`, policyId: 'release-gate', policyVersion: 1, submittedAt: '2026-12-21T11:00:00Z', byYou: true
+  recordId: 'r1', name: 'Release gate', digest: 'd'.repeat(64), artifact: `sha256:${'b'.repeat(64)}`, policyId: 'release-gate', policyVersion: 1, submittedAt: '2026-12-21T11:00:00Z', byYou: true,
+  revisionScanned: true
 });
 const claim = (more = {}) => ({
   claimId: 'c1', key: 'server.tests', title: 'The server\'s tests pass', scope: 'All of them.', outcome: 'pass', revision: SHA, engine: 'node', engineVersion: '26.15.0', engineDigest: null,
@@ -42,6 +43,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.deepEqual([one.record.name, one.scanId, one.restsOn.length, one.state], ['Release gate', null, 2, 'current']);
   const wrong = [
     { outcome: 'ok' }, { state: 'holds' }, { state: 'stale' }, { state: 'unknown' }, { evidence: { scanId: null, record: null } }, { evidence: { scanId: 's', record: RECORD } }, { evidence: null },
+    { evidence: { scanId: null, record: { ...RECORD, revisionScanned: undefined } } }, { evidence: { scanId: null, record: { ...RECORD, revisionScanned: 'yes' } } },
     { because: [reason('because')] }, { because: [reason('aged', { ranged: 'yes' })] }, { because: null }, { restsOn: [part('running', '1')] }, { restsOn: [part('installed', '')] }, { restsOn: [part('installed', '1', { part: undefined })] }, { observedAt: null }, { title: '' }, { changes: [{ seq: 1 }] }
   ];
   for (const more of wrong) assert.equal(model.readAssurance(answer([claim(), claim(more)])), null, JSON.stringify(more));
@@ -89,6 +91,11 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.match(packages({ state: 'stale', because: [reason('aged')] }), / are compared again whenever the feed of advisories changes\.$/);
   const engine = { engine: 'uranus', engineVersion: '3.0.0' };
   assert.equal(model.cameText(read(claim(engine))[0], when), 'The record says that it passed on 2026-12-21, at commit aaaaaaa, by uranus 3.0.0.', 'a record may name this service\'s engine, and is a record all the same');
+  /* That this service scanned the commit says where the commit is, and nothing of what came out: the result is worded and marked as before. */
+  const [known, unknown] = [true, false].map(revisionScanned => read(claim({ evidence: { scanId: null, record: { ...RECORD, revisionScanned } } }))[0]);
+  assert.equal(model.commitText(known.record), 'This service has scanned the commit that the record names: it is one of this repository.');
+  assert.equal(model.commitText(unknown.record), 'This service has not scanned the commit that the record names, so whether it is one of this repository is not known here.');
+  assert.deepEqual([model.verdictOf(known), model.cameText(known, when), model.standingOf(known)], [model.verdictOf(unknown), model.cameText(unknown, when), model.standingOf(unknown)]);
 }
 
 /* Every reason has its sentence, with what it is about; and one next step, by who made the check. */

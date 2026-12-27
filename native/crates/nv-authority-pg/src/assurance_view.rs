@@ -74,6 +74,7 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
             policy_version: row.try_get("policy_version")?,
             submitted_at: row.try_get("submitted_at")?,
             by_you: row.try_get("by_you")?,
+            revision_scanned: false,
         }),
     };
     Ok(ClaimView {
@@ -165,7 +166,48 @@ async fn claims(
             .or_default()
             .push(claim_of(row)?);
     }
+    own_scans(c, workspace, &mut by_asset).await?;
     Ok(by_asset)
+}
+
+/// Says of each record whether this service scanned the commit that it names,
+/// in the same repository. It is asked for as the record is read, since that
+/// scan may be of any time after it, and once for all of these repositories,
+/// since each has more scans than its records name commits.
+async fn own_scans(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    claimed: &mut HashMap<String, Vec<ClaimView>>,
+) -> Result<(), sqlx::Error> {
+    let (assets, commits): (HashSet<&str>, HashSet<&str>) = claimed
+        .iter()
+        .flat_map(|(asset, claims)| claims.iter().map(move |one| (asset.as_str(), one)))
+        .filter(|(_, one)| one.evidence.record.is_some())
+        .map(|(asset, one)| (asset, one.revision.as_str()))
+        .unzip();
+    if assets.is_empty() {
+        return Ok(());
+    }
+    let scanned: HashSet<(String, String)> = sqlx::query(
+        "SELECT DISTINCT asset_id::text AS asset_id, commit_sha FROM nv_code_scans
+          WHERE workspace_id = $1::uuid AND asset_id = ANY($2::uuid[]) AND commit_sha = ANY($3) AND state = 'succeeded'",
+    )
+    .bind(workspace)
+    .bind(assets.into_iter().collect::<Vec<_>>())
+    .bind(commits.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut *c)
+    .await?
+    .iter()
+    .map(|row| Ok((row.try_get("asset_id")?, row.try_get("commit_sha")?)))
+    .collect::<Result<_, sqlx::Error>>()?;
+    for (asset, claims) in claimed {
+        for one in claims {
+            if let Some(record) = &mut one.evidence.record {
+                record.revision_scanned = scanned.contains(&(asset.clone(), one.revision.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What each claim rests on, by claim.

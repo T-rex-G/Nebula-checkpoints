@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const { createCorrelationId, publicErrorBody } = require('../apps/api/src/http/errors.ts');
+const { createCorrelationId, publicErrorBody, sendFailure } = require('../apps/api/src/http/errors.ts');
 
 assert.strictEqual(
   createCorrelationId(() => Buffer.from('0123456789abcdef', 'hex')),
@@ -93,5 +93,16 @@ assert.strictEqual(
  * failures, a rate limit carried by a 403 included: that the REST client
  * classifies what GitHub answers before throwing is test/github-rest.test.js's.
  */
+
+/*
+ * A failure's status is handed on as a whole number: Express 5 throws at anything else, and the answer to one failure
+ * would be another. What is no status of a refusal is a 500.
+ */
+const answeredWith = status => {
+  let given;
+  sendFailure({ headersSent: false, destroyed: false, locals: {}, destroy() {}, setHeader() {}, status(code) { given = code; return { json() {} }; } }, { status });
+  return given;
+};
+assert.deepStrictEqual([404, '404', 404.5, 'gone', 200, 600, null, undefined].map(answeredWith), [404, 404, 500, 500, 500, 500, 500, 500]);
 
 console.log('public error model tests passed');

@@ -34,9 +34,9 @@ export function sendFailure(res: FailureResponse, error: unknown): unknown {
     if (!res.destroyed) res.destroy();
     return undefined;
   }
-  /* Compared as it came, so a status written as text is read as it always was. */
-  const raw = (error ? member(error, 'status') : undefined) as number;
-  const status = error && raw >= 400 && raw < 600 ? raw : 500;
+  /* A whole number, however it was written: Express throws at anything else. */
+  const raw = Number(error ? member(error, 'status') : undefined);
+  const status = Number.isInteger(raw) && raw >= 400 && raw < 600 ? raw : 500;
   const body = publicErrorBody(error, { correlationId: res.locals.correlationId });
   /* A limit that named its own wait passes it on, so a client waits that long and no longer. */
   const wait = status === 429 ? member(error, 'retryAfterSeconds') : undefined;

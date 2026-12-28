@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { Client } = require('pg');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
@@ -49,16 +49,13 @@ process.exitCode = 1;
       await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
       for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
     });
-    child = spawn(process.execPath, [serverEntry()], {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH, ...accountSettings({ port, databaseUrl: urlAs(RUNTIME, runtimePassword) }), NODE_ENV: 'production', NV_DATABASE_MIGRATION_MODE: 'verify',
-        NV_STAGING_ACCESS: credential.entry, NV_IMAGE_TAG: 'smoke-image',
-        /* The earlier product's settings, left where they were, neither stop the start nor bring any of it back. */
-        GITHUB_CLIENT_ID: 'left-behind', GITHUB_CLIENT_SECRET: 'left-behind', NV_SNAPSHOT_SIGNING_KEY_ID: 'left-behind', NV_WORKSPACE_FOUNDATION_ENABLED: '1'
-      },
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+    const env = {
+      PATH: process.env.PATH, ...accountSettings({ port, databaseUrl: urlAs(RUNTIME, runtimePassword) }), NODE_ENV: 'production', NV_DATABASE_MIGRATION_MODE: 'verify',
+      NV_STAGING_ACCESS: credential.entry, NV_IMAGE_TAG: 'smoke-image',
+      /* The earlier product's settings, left where they were, neither stop the start nor bring any of it back. */
+      GITHUB_CLIENT_ID: 'left-behind', GITHUB_CLIENT_SECRET: 'left-behind', NV_SNAPSHOT_SIGNING_KEY_ID: 'left-behind', NV_WORKSPACE_FOUNDATION_ENABLED: '1'
+    };
+    child = spawn(process.execPath, [serverEntry()], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', chunk => { logs += chunk.toString(); });
     child.stderr.on('data', chunk => { logs += chunk.toString(); });
     const deadline = Date.now() + 20000;
@@ -197,6 +194,10 @@ process.exitCode = 1;
     const expired = retired.headers.getSetCookie();
     assert.equal(expired.length, 2);
     assert(expired.every(value => /^nv_(?:workspace_)?session=;.*Expires=Thu, 01 Jan 1970.*Secure/.test(value)), expired.join('\n'));
+
+    /* A second server finds the port taken. It ends and says why, and never says that it listens. */
+    const second = spawnSync(process.execPath, [serverEntry()], { cwd: root, env, encoding: 'utf8', timeout: 20000 });
+    assert.deepEqual([second.status, /EADDRINUSE/.test(second.stderr), second.stdout.includes('orbiting on')], [1, true, false], `${second.stdout}${second.stderr}`);
 
     console.log('server smoke tests passed');
     process.exitCode = 0;

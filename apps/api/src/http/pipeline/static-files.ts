@@ -12,7 +12,7 @@ import { webCacheControl } from '../../platform/release/web-build.ts';
 
 /*
  * No route but one takes more than a sign-in's token (8 KiB) or a request for the native plane (4 KiB), and the body is
- * read before anyone is known. A compressed body is measured as it opens.
+ * read before anyone is known. So a compressed body is refused and not opened: nothing that calls this server sends one.
  */
 export const JSON_BODY_LIMIT = '32kb';
 /* That one takes a qualification record in the envelope that its builder signed: 64 KiB, as the native plane has it. */
@@ -22,8 +22,8 @@ const RECORD_JSON_BODY_LIMIT = '64kb';
 const RECORDS_PATH = /^\/api\/code-security\/v1\/assets\/[0-9a-f-]{36}\/assurance\/records$/;
 
 export function jsonBody(): RequestHandler {
-  const read = express.json({ limit: JSON_BODY_LIMIT });
-  const readRecord = express.json({ limit: RECORD_JSON_BODY_LIMIT });
+  const read = express.json({ limit: JSON_BODY_LIMIT, inflate: false });
+  const readRecord = express.json({ limit: RECORD_JSON_BODY_LIMIT, inflate: false });
   return function jsonBodyStep(req: Request, res: Response, next: NextFunction): void {
     (RECORDS_PATH.test(req.path) ? readRecord : read)(req, res, next);
   };

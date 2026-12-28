@@ -11,7 +11,7 @@
 const assert = require('node:assert/strict');
 const {
   JUDGED_WHAT, readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, earlierText, sourceText, otherSourceText, unnamedText, idOnlyText,
-  sourcesOf, endedText, endedCount, advisorySeverity, wholeText
+  matchesOf, sourcesOf, endedText, endedCount, advisorySeverity, wholeText
 } = require('../apps/web/src/features/code-security/known-model.ts');
 
 const FEED = Object.freeze({ name: 'Synthetic feed', source: 'osv', asOf: '2026-12-24T00:00:00Z', takenAt: '2026-12-24T00:01:00Z', checkedAt: '2026-12-24T09:00:00Z', problem: null, old: false, lookedAt: true });
@@ -169,8 +169,8 @@ assert.match(stateText({ ...maybe, uncertain: 'unread' }), /^May be affected: th
 assert.match(stateText(read({ found: [{ ...MAYBE, uncertain: 'begins', source: 'lock' }] }).found[0]), /^May be affected: its source says which release mended something, and not since which/);
 /* It stands under the name and the date of the feed as it is now, so one that an earlier feed stated says so. */
 assert.deepEqual([one, { ...one, ofFeed: false }].map(earlierText), ['', ' Stated by an earlier feed, and not by this one.']);
-assert.equal(sinceText(one), 'when the scan\'s inventory was judged');
-assert.equal(sinceText({ ...maybe, inFindings: true }), 'when the advisories changed, and the code did not; the scan\'s findings name it too');
+assert.equal(sinceText(one), 'the scan\'s inventory was compared');
+assert.equal(sinceText({ ...maybe, inFindings: true }), 'the advisories changed, the code did not; also among the scan\'s findings');
 const why = endedReason => endedText(read({ ended: [{ ...OVER, endedReason }] }).ended[0]);
 assert.equal(why('withdrawn'), 'the advisory was withdrawn');
 assert.match(why('restated'), /^the repository states this version another way now: exactly where only a range was, or the reverse$/, 'which is no word of the advisory, nor of a lockfile');
@@ -197,6 +197,14 @@ assert.deepEqual([advisorySeverity(one).label, advisorySeverity({ ...one, severi
   assert.equal(new Set(counted.map(({ look }) => look.glyph + look.tone)).size, RATINGS.length, 'no two look alike');
   assert.equal(counted.reduce((sum, { count }) => sum + count, 0), groups.length);
   assert.deepEqual(byAdvisory([]), []);
+  /* Over several repositories each is there once too, certain where it is of one of them, the gravest first and what is certain before what may be. */
+  const of = (assetId, list) => ({ assetId, fullName: `octo/${assetId}`, known: read({ found: list }) });
+  const maybe = { ...MAYBE, advisoryId: 'GHSA-b' };
+  const matches = matchesOf([of('one', [{ ...FOUND, advisoryId: 'GHSA-c' }, maybe]), of('two', [{ ...FOUND, advisoryId: 'GHSA-b' }, { ...MAYBE, advisoryId: 'GHSA-a' }]), { assetId: 'three', fullName: 'octo/three', known: null }]);
+  assert.deepEqual(matches.map(({ advisoryId, isCertain, places }) => [advisoryId, isCertain, places.map(one => one.assetId)]), [['GHSA-b', true, ['one', 'two']], ['GHSA-c', true, ['one']], ['GHSA-a', false, ['two']]]);
+  assert.equal(ratings(matches).reduce((sum, { count }) => sum + count, 0), matches.length, 'and is counted once by its severity');
+  /* One of which only the id was kept does not take the words of another from it. */
+  assert.equal(matchesOf([of('one', [{ ...FOUND, modified: null, summary: '', severity: null }]), of('two', [FOUND])])[0].first.summary, FOUND.summary);
 }
 
 console.log('known advisories model tests passed');

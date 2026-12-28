@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
+import { AtTitle } from '../../components/controls.tsx';
 import {
   ACCOUNT_LIMIT, INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionLook, connectionPath, failureText,
   groupByConnection, isNothingHere, noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel,
@@ -210,15 +211,20 @@ export function useHeld<T>(send: Send, path: string | null, take: (answer: Answe
   return { ...held, again };
 }
 
-/* When what is shown was read, the way to read it again, and why a read again failed: the button keeps focus throughout. */
-export function Freshness({ held, again, what }: { readonly held: Pick<Held<unknown>, 'at' | 'failed' | 'busy'>; readonly again: () => void; readonly what: string }): ReactElement {
+/* When what is shown was read, the way to read it again, and why a read again failed: the button keeps focus throughout. With `isAtTitle` it stands where the first page has it, and the failure stays where it is told. */
+export function Freshness({ held, again, what, isAtTitle = false }: {
+  readonly held: Pick<Held<unknown>, 'at' | 'failed' | 'busy'>; readonly again: () => void; readonly what: string; readonly isAtTitle?: boolean;
+}): ReactElement {
+  const line = (
+    <div className="ws-fresh">
+      <p className="ws-row-meta" role="status">{held.busy ? 'Refreshing…' : <>Last updated {held.at ? <When at={held.at} /> : null}</>}</p>
+      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Refresh ${what}`} aria-disabled={held.busy || undefined}
+        onClick={() => { if (!held.busy) again(); }}>Refresh</button>
+    </div>
+  );
   return (
     <>
-      <div className="ws-fresh">
-        <p className="ws-row-meta" role="status">{held.busy ? 'Refreshing…' : <>Last updated {held.at ? <When at={held.at} /> : null}</>}</p>
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Refresh ${what}`} aria-disabled={held.busy || undefined}
-          onClick={() => { if (!held.busy) again(); }}>Refresh</button>
-      </div>
+      {isAtTitle ? <AtTitle>{line}</AtTitle> : line}
       {held.failed ? <Callout tone="serious" alert><p className="ws-text">Refresh failed. {held.failed} What is shown is as last updated.</p></Callout> : null}
     </>
   );
@@ -266,6 +272,15 @@ export function When({ at, isExact = false }: { readonly at: string; readonly is
   return <time dateTime={at}>{formatInstant(at, isExact)}</time>;
 }
 
+/* The same in a row of a table: the day, its hour unless the day is enough, and its year where that is not this one. */
+export function WhenShort({ at, isDay = false }: { readonly at: string; readonly isDay?: boolean }): ReactElement {
+  const date = new Date(at);
+  const said = Number.isNaN(date.getTime()) ? at : date.toLocaleString(undefined, {
+    month: 'short', day: 'numeric', ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), ...(isDay ? {} : { hour: 'numeric', minute: '2-digit' })
+  });
+  return <time dateTime={at} title={formatInstant(at)}>{said}</time>;
+}
+
 export function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
   return (
     <div className="ws-fact">
@@ -299,6 +314,15 @@ export function Outcome({ said }: { readonly said: string }): ReactElement {
  */
 export function motionAllowed(): boolean {
   return document.documentElement.dataset.motion !== 'off' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/* Reading goes on at a heading of the page, once what was pressed for it is drawn: brought into view, and focused so that it is said. */
+export function goTo(id: string): void {
+  window.requestAnimationFrame(() => {
+    const heading = document.getElementById(id);
+    heading?.scrollIntoView({ block: 'start', behavior: motionAllowed() ? 'smooth' : 'auto' });
+    heading?.focus({ preventScroll: true });
+  });
 }
 
 /* ---- The status language: a word in ink, a glyph in its tone ----------------- */

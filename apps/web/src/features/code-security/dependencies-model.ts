@@ -9,8 +9,8 @@
  */
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { readKnown } from './known-model.ts';
-import type { Judgement, Known, KnownAdvisory } from './known-model.ts';
+import { matchesOf, readKnown } from './known-model.ts';
+import type { Feed, Judgement, Known, KnownAdvisory, Match } from './known-model.ts';
 import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
@@ -98,6 +98,63 @@ export const namings = (components: readonly NamedComponent[], judged: Pick<Judg
     { key: 'uncompared', label: 'Not compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
   ];
 };
+/*
+ * What keeps the matches of a repository from being all there are, or from being of now: it has no list of packages, that
+ * was not compared yet, or not since it or the feed changed, it is not whole, or more was found than is listed.
+ */
+const CONDITIONS = Object.freeze({
+  absent: ['No package inventory', 'without a package inventory'], uncompared: ['Not compared yet', 'not compared yet'], due: ['Pending reassessment', 'pending reassessment'],
+  partial: ['Partial inventory', 'with a partial inventory'], cut: ['Not all matches listed', 'with more matches than are listed']
+} as const);
+type Condition = keyof typeof CONDITIONS;
+const ALL_CONDITIONS = Object.keys(CONDITIONS) as readonly Condition[];
+type Read = Pick<Dependencies, 'scan' | 'known'>;
+function conditionsOf({ scan, known }: Read): readonly Condition[] {
+  const [feed, judged] = [known?.feed, known?.judged];
+  const holds: Readonly<Record<Condition, boolean>> = {
+    absent: !scan?.inventory, uncompared: Boolean(scan?.inventory && feed?.takenAt && !judged), due: Boolean(judged && !judged.current && feed?.lookedAt),
+    partial: Boolean(scan?.inventory && (!scan.coverageComplete || scan.kept < scan.listed || judged?.whole === false)), cut: Boolean(judged && (known?.found.length ?? 0) < judged.found)
+  };
+  return ALL_CONDITIONS.filter(one => holds[one]);
+}
+export const conditionWords = (d: Read): readonly string[] => conditionsOf(d).map(one => CONDITIONS[one][0]);
+
+/*
+ * The figures at the head of the page, over the repositories that were read of `all` there are. An advisory is counted
+ * once, as on the first page. Where nobody compared a package there is no figure, and never a nought.
+ */
+export interface DependencyFigures {
+  readonly affected: number | null; readonly possible: number | null; readonly affectedIn: number | null; readonly isAtLeast: boolean;
+  /* Packages listed and kept, in how many repositories, and how many of them the feed is known to have been asked about. */
+  readonly packages: number | null; readonly listed: number; readonly inventories: number; readonly compared: number | null;
+  /* The feed, and the oldest date of what these repositories were compared with. */
+  readonly feed: Feed | null; readonly asOf: string | null;
+  /* What the list of matches lacks, in a few words each. */
+  readonly limits: readonly string[];
+}
+const total = (numbers: readonly number[]): number => numbers.reduce((sum, one) => sum + one, 0);
+export function dependencyFigures(read: readonly Dependencies[], all: number): DependencyFigures {
+  const [certain, matches] = [(one: Match): boolean => one.isCertain, matchesOf(read)];
+  const isJudged = read.some(one => one.known?.judged);
+  const inventories = read.flatMap(({ scan }) => (scan?.inventory ? [scan] : []));
+  const asked = read.flatMap(one => { const judged = judgedOf(one); return judged?.uncovered ? [judged.components - judged.uncovered.length] : []; });
+  const [packages, compared] = [inventories.length ? total(inventories.map(one => one.kept)) : null, asked.length ? total(asked) : null];
+  const feed = read.find(one => one.known?.feed)?.known?.feed ?? null;
+  const some = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'repository' : 'repositories'}`;
+  const held = ALL_CONDITIONS.map(key => ({ key, count: read.filter(one => conditionsOf(one).includes(key)).length })).filter(one => one.count);
+  const left = (packages ?? 0) - (compared ?? 0);
+  return {
+    affected: isJudged ? matches.filter(certain).length : null, possible: isJudged ? matches.filter(one => !certain(one)).length : null,
+    affectedIn: isJudged ? read.filter(one => matchesOf([one]).some(certain)).length : null,
+    isAtLeast: read.length < all || held.some(one => one.key === 'cut'),
+    packages, listed: total(inventories.map(one => one.listed)), inventories: inventories.length, compared, feed, asOf: read.flatMap(one => one.known?.feed?.asOf ?? []).sort()[0] ?? null,
+    limits: [
+      ...(read.length < all ? [`${some(all - read.length)} not read here`] : []), ...(feed?.takenAt && left > 0 ? [`${left.toLocaleString('en')} of ${(packages ?? 0).toLocaleString('en')} packages not compared with the feed`] : []),
+      ...held.map(({ key, count }) => `${some(count)} ${CONDITIONS[key][1]}`), ...(feed?.old ? ['feed data over a week old'] : []), ...(feed && !feed.lookedAt ? ['feed no longer read by the service'] : [])
+    ]
+  };
+}
+
 /* The order in which the page shows so many repositories: the one asked for, then those that an advisory names, those that one may name, and the rest as they come. */
 export function packagesFirst<T extends { readonly assetId: string; readonly known: { readonly affected: number; readonly possible: number } | null }>(rows: readonly T[], asked: string | null): readonly T[] {
   const places: readonly ((row: T) => boolean)[] = [one => one.assetId === asked, one => Boolean(one.known?.affected), one => Boolean(one.known?.possible), () => true];

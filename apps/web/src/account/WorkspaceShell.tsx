@@ -169,7 +169,8 @@ const SECRETS: FindingsScope = Object.freeze({
 });
 const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),
-  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines: install steps, pinning and licences, from the files themselves. Each package's advisory check is shown above, by repository.</p>,
+  title: 'Supply chain findings',
+  lead: <p className="ws-row-meta">Found by Uranus in manifests, lockfiles and build pipelines: install steps, pinning and licences. Advisories are above.</p>,
   none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
 });
 

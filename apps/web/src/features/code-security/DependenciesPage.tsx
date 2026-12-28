@@ -1,30 +1,38 @@
 /*
- * Code Security -> Dependencies (NX-6, ADR-114). For each counted repository, at most DEPENDENCY_REPOSITORIES of them:
- * what its owner allowed to be asked about its packages, the package inventory of its latest succeeded scan, how far
- * each package was checked against advisories, and its software bill of materials; then the supply-chain findings
- * Uranus makes from manifests, lockfiles and pipelines. Every statement is the service's own (dependencies-model.ts):
- * nothing reads as clean unless every package was checked with a complete answer.
+ * Code Security -> Dependencies (NX-6, ADR-114; NX-9). The workspace's figures and its advisory matches, over at most
+ * DEPENDENCY_REPOSITORIES of the counted repositories; then each of those in a line that opens to the package inventory of
+ * its latest succeeded scan, how far each package was checked, its software bill of materials and what its owner allowed
+ * to be asked; then the supply-chain findings Uranus makes from manifests, lockfiles and pipelines. Every statement is
+ * the service's own (dependencies-model.ts): nothing reads as clean unless every package was checked with a complete answer.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
+import { Parts } from '../../components/charts/marks.tsx';
+import { About, Skeleton } from '../../components/controls.tsx';
 import type { ActivityEvent } from '../activity/activity-model.ts';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
-import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
-import { Callout, Failed, LeavesFocus, Outcome, Reading, Stat, StatusChip, When, afterAgain, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { ASSETS_PAGE, NO_ANSWER, failureText } from '../assets/assets-model.ts';
+import { Failed, Freshness, LeavesFocus, Meter, Outcome, Reading, Stat, StatusMark, When, WhenShort, afterAgain, goTo, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { agoText } from '../overview/overview-figures.ts';
+import { MetricText } from '../overview/Panel.tsx';
+import { Tile, Tiles, count } from '../overview/Tile.tsx';
+import type { Opens } from '../overview/Tile.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
-import { RepoName } from './AssetCoverage.tsx';
+import { NotKnown, RepoName } from './AssetCoverage.tsx';
 import {
-  SOURCES, UNCOVERED, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, comparedWith, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, isCycloneDx, isGranted, isNamed,
-  judgedOf, kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
+  SOURCES, UNCOVERED, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, comparedWith, conditionWords, consentBody, consentPath, consentWord, coverageLines, dependenciesPath, dependencyFigures,
+  isCycloneDx, isGranted, judgedOf, kindLabel, lookupsLine, matching, namedComponents, namingOf, namings, packagesFirst, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
 } from './dependencies-model.ts';
-import type { Check, CheckKind, Consent, Dependencies, NamedComponent, Naming, Source } from './dependencies-model.ts';
+import type { Check, CheckKind, Consent, Dependencies, DependencyFigures, NamedComponent, Naming, Source } from './dependencies-model.ts';
 import { FindingsPage, download } from './FindingsPage.tsx';
 import type { FindingsScope } from './FindingsPage.tsx';
-import { KnownAdvisories } from './KnownAdvisories.tsx';
-import { advisorySeverity, isAwaited } from './known-model.ts';
+import { AdvisoryMatches, MATCHES_ID, NOT_NARROWED, SOURCES_ID } from './KnownAdvisories.tsx';
+import type { Narrowing } from './KnownAdvisories.tsx';
+import { advisorySeverity, isAwaited, knownLimits, knownVerdict, matchesOf, ratings } from './known-model.ts';
+import type { Match } from './known-model.ts';
 import { shortCommit } from './scan-model.ts';
 import { ShareBar } from './ShareBar.tsx';
 import { findingsPath, readStanding } from './standing-model.ts';
@@ -104,10 +112,10 @@ function AdvisoryCell({ component, isCovered, consent }: { readonly component: N
     <span className="ws-cell-stack">
       {component.named.map(one => {
         const { label, look } = advisorySeverity(one);
-        return <StatusChip key={one.judgementId} look={look}>{label}, {one.uncertain ? 'may be affected' : 'affected'}: {one.advisoryId}</StatusChip>;
+        return <StatusMark key={one.judgementId} look={look}>{label}, {one.uncertain ? 'may be affected' : 'affected'}: {one.advisoryId}</StatusMark>;
       })}
-      {isCovered ? null : <StatusChip look={UNCOVERED.look}>{UNCOVERED.label}</StatusChip>}
-      <StatusChip look={advisoryLook(component)}>OSV: {checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
+      {isCovered ? null : <StatusMark look={UNCOVERED.look}>{UNCOVERED.label}</StatusMark>}
+      <StatusMark look={advisoryLook(component)}>OSV: {checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusMark>
       {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
     </span>
   );
@@ -162,7 +170,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
   const compared = useMemo(() => comparedWith(judged), [judged]);
   const chosen = naming ? found.filter(one => namingOf(one, compared) === naming) : found;
   const shown = chosen.slice(0, most);
-  const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
+  const mark = (check: Check | null, kind: CheckKind): ReactElement => <StatusMark look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusMark>;
   /* Where the feed says of none, that is said once above them all. */
   const advisories = (one: NamedComponent): ReactElement => <AdvisoryCell component={one} isCovered={compared?.(one) ?? true} consent={consent} />;
   return (
@@ -199,7 +207,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
               {shown.map(one => (
                 <tr key={one.ordinal}>
                   <th scope="row"><span className="ws-mono">{one.name} {one.version}</span><span className="ws-row-meta ws-under">{one.ecosystem}, in <span className="ws-mono">{one.path}</span></span></th>
-                  <td>{kindLabel(one)}</td><td>{advisories(one)}</td><td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
+                  <td>{kindLabel(one)}</td><td>{advisories(one)}</td><td>{mark(one.licence, 'licence')}</td><td>{mark(one.registry, 'registry')}</td>
                 </tr>
               ))}
             </tbody>
@@ -210,8 +218,8 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
                 <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
                 <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span></p>
                 <p className="ws-row-meta">Advisories: {advisories(one)}</p>
-                <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
-                <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>
+                <p className="ws-row-meta">Licence: {mark(one.licence, 'licence')}</p>
+                <p className="ws-row-meta">Registry: {mark(one.registry, 'registry')}</p>
               </li>
             ))}
           </ul>
@@ -228,13 +236,13 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
   );
 }
 
-/* The inventory of the latest succeeded scan: where it is from, how far it was checked, and each package. */
-function Inventory({ send, d, isOpen, sought }: { readonly send: Send; readonly d: Dependencies; readonly isOpen: boolean; readonly sought: string }): ReactElement {
-  const { scan, components, consent } = d;
+/* The inventory of the latest succeeded scan: where it is from, how far it was compared and checked, and each package. */
+function Inventory({ send, d, sought }: { readonly send: Send; readonly d: Dependencies; readonly sought: string }): ReactElement {
+  const { scan, components, consent, known } = d;
   const lookups = lookupsLine(d.lookups);
+  const judged = known?.judged;
   return (
     <>
-      <h4 className="ws-subtitle">Packages</h4>
       {scan ? (
         <dl className="ws-stats">
           <Stat label="From the scan of">
@@ -243,39 +251,53 @@ function Inventory({ send, d, isOpen, sought }: { readonly send: Send; readonly 
           <Stat label="Finished"><When at={scan.finishedAt} /></Stat>
           <Stat label="Repository read">{scan.coverageComplete ? 'In full' : 'In part'}</Stat>
           <Stat label="Packages kept" detail={`of ${scan.listed} listed`}>{scan.kept}</Stat>
+          {known?.feed ? <Stat label="Compared with the feed">{judged ? <When at={judged.judgedAt} /> : 'Not yet'}</Stat> : null}
         </dl>
       ) : null}
-      <p className="ws-summary">{advisoryVerdict(d)}</p>
+      {/* Two sources, each under its own name: the deployment's feed, and whoever the scan asked. */}
+      {known?.feed ? <p className="ws-text"><b>Advisory feed: </b>{knownVerdict(known)}</p> : null}
+      <p className="ws-text"><b>Lookups of the scan: </b>{advisoryVerdict(d)}</p>
       {scan?.inventory ? (
         <>
           <ul className="ws-list">
-            {[...scopeLines(scan), ...coverageLines(d.coverage, allows(consent, 'advisory')), ...(lookups ? [lookups] : [])].map(line => <li key={line}>{line}</li>)}
+            {[...(known?.feed ? knownLimits(known) : []), ...scopeLines(scan), ...coverageLines(d.coverage, allows(consent, 'advisory')), ...(lookups ? [lookups] : [])].map(line => <li key={line}>{line}</li>)}
           </ul>
           <SbomDownload send={send} d={d} commitSha={scan.commitSha} />
         </>
       ) : null}
-      {components.length ? (
-        <details className="ws-ids" open={isOpen}>
-          <summary>Each package: {components.length}</summary>
-          <div className="ws-opened"><Packages d={d} sought={sought} /></div>
-        </details>
-      ) : null}
+      {components.length ? <Packages d={d} sought={sought} /> : null}
     </>
   );
 }
 
+/* A repository in one line: how many packages, how many of them the feed was asked about, how many advisories name one, and what its list lacks. */
+function Glance({ d }: { readonly d: Dependencies }): ReactElement {
+  const { packages, compared, affected, possible } = dependencyFigures([d], 1);
+  return (
+    <>
+      <span className="ws-dep-count">{packages === null ? <NotKnown why="packages not known" /> : <>{count(packages)} <span className="ws-row-meta">{packages === 1 ? 'package' : 'packages'}</span></>}</span>
+      <span className="ws-dep-count ws-read">{packages && compared !== null ? <><Meter ratio={compared / packages} />{count(compared)}/{count(packages)} <span className="ws-row-meta">compared</span></> : null}</span>
+      <span className="ws-dep-count">{affected === null ? null : <>{count(affected)} <span className="ws-row-meta">{affected === 1 ? 'advisory' : 'advisories'}{possible ? `, +${possible} may` : ''}</span></>}</span>
+      <span className="ws-dep-notes ws-row-meta">{conditionWords(d).join(', ')}</span>
+    </>
+  );
+}
+
+/* What the page knows of one repository: its answer, when that came, and whether it is being asked for again. */
+interface RepositoryRead { readonly state: Loaded<Dependencies>; readonly at: string | null; readonly asking: boolean }
 /*
  * One repository's dependencies, read when the page opens and again after its consent changes or the page is `told` that
  * something of it was recorded; what is shown stays until the next answer, and a read again that fails is said above
- * it, with a way to ask again.
+ * it, with a way to ask again. What it reads it also tells the page, whose figures and list are of all of them.
  */
-function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
-  readonly send: Send; readonly link: PageLinkOf; readonly row: RepositoryRow; readonly told: number;
-  /* Whether its packages are laid open from the start, where it is the one that was asked for or the only one, and the word they are found by. */
+function RepositoryDependencies({ send, row, told, isOpen, sought, onRead }: {
+  readonly send: Send; readonly row: RepositoryRow; readonly told: number; readonly onRead: (assetId: string, read: RepositoryRead) => void;
+  /* Whether it is laid open from the start, where it is the one that was asked for or the only one, and the word its packages are found by. */
   readonly isOpen: boolean; readonly sought: string;
 }): ReactElement {
   const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
   const [stale, setStale] = useState<string | null>(null);
+  const [at, setAt] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const reload = useCallback(() => setAttempt(n => n + 1), []);
@@ -288,30 +310,81 @@ function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
       const read = loaded(answer, readDependencies, UNREADABLE);
       setState(now => afterAgain(now, read, answer));
       setStale(read.kind === 'failed' ? read.said : null);
+      if (read.kind === 'ready') setAt(new Date().toISOString());
       setAsking(false);
     })();
     return () => { live = false; };
   }, [send, row.assetId, attempt, told]);
+  useEffect(() => onRead(row.assetId, { state, at, asking }), [onRead, row.assetId, state, at, asking]);
   useAskAgain(!asking && state.kind === 'ready' && isAwaited(state.value.known), told, reload);
+  const name = <h3 className="ws-dep-name"><RepoName name={row.fullName} /></h3>;
   return (
     /* Named by the repository as written: the heading's parts may wrap apart. */
-    <section className="ws-block" aria-label={row.fullName}>
-      <h3 className="ws-section-title"><RepoName name={row.fullName} /></h3>
+    <section className="ws-dep" aria-label={row.fullName}>
+      {state.kind === 'ready' ? null : <div className="ws-dep-line">{name}</div>}
       {state.kind === 'loading' ? <Reading what="Reading this repository's dependencies…" /> : null}
       {state.kind === 'failed' ? <Failed said={state.said} retry={reload} takesFocus={state.isGone} /> : null}
       {state.kind === 'ready' ? (
         <>
           {stale ? <Failed said={`Refresh failed. ${stale} What is shown below is as last updated.`} retry={reload} /> : null}
-          <KnownAdvisories known={state.value.known} assetId={row.assetId} fullName={row.fullName} link={link} />
-          <Inventory send={send} d={state.value} isOpen={isOpen} sought={sought} />
-          <details className="ws-ids">
-            <summary>Third parties that may be asked about its packages: {consentWord(state.value.consent)}</summary>
-            <div className="ws-opened"><ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} /></div>
+          <details className="ws-ids" open={isOpen}>
+            <summary className="ws-dep-line">{name}<Glance d={state.value} /></summary>
+            <div className="ws-opened">
+              <Inventory send={send} d={state.value} sought={sought} />
+              <details className="ws-ids">
+                <summary>Third-party lookups: {consentWord(state.value.consent)}</summary>
+                <div className="ws-opened"><ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} /></div>
+              </details>
+            </div>
           </details>
         </>
       ) : null}
     </section>
   );
+}
+
+const PACKAGES_ID = 'wsDependenciesTitle';
+/* How old the data of the feed is, in a word, and whose it is; that there is a feed is told also where nothing says how old. */
+function feedTile({ feed, asOf }: DependencyFigures, now: string): { readonly value: string | null; readonly change: ReactNode } {
+  if (!feed?.takenAt) return { value: null, change: feed ? 'No feed taken yet' : 'No advisory feed' };
+  if (!asOf) return { value: null, change: <>Taken <WhenShort at={feed.takenAt} /></> };
+  return { value: agoText(asOf, now), change: feed.problem ? 'Latest file not taken' : feed.name };
+}
+/* As many severities as a tile has room to name; its bar has all of them. */
+const GRAVEST = 2;
+/* What the workspace depends on, in six figures; each leads to what it counts on this page. */
+function Figures({ figures, matches, all, onMatches, onRepositories }: {
+  readonly figures: DependencyFigures; readonly matches: readonly Match[]; readonly all: number; readonly onMatches: (state: Narrowing['state']) => void; readonly onRepositories: (isAffected: boolean) => void;
+}): ReactElement {
+  const { affected, possible, affectedIn, isAtLeast, packages, listed, inventories, compared } = figures;
+  const press = (act: () => void): Opens => (content, name, className) => <button type="button" className={className} aria-label={name} onClick={act}>{content}</button>;
+  const grave = ratings(matches.filter(one => one.isCertain));
+  const said = grave.filter(one => one.count).slice(0, GRAVEST).map(one => `${one.count} ${one.label.toLowerCase()}`).join(', ');
+  const { value: age, change } = feedTile(figures, new Date().toISOString());
+  const left = (packages ?? 0) - (compared ?? 0);
+  return (
+    <Tiles name="Key figures">
+      <Tile label="Advisory matches" value={affected} isAtLeast={isAtLeast && affected !== null} opens={affected ? press(() => onMatches('certain')) : null} see="See them in the list" change={said || (affected === null ? 'Nothing was compared' : 'None in what was compared')}
+        about={<MetricText names={['Advisory matches']} />} drawing={affected ? <span className="ws-kpi-parts"><Parts parts={grave.map(one => ({ key: one.key, count: one.count, fill: one.look.severity ?? 'none' }))} /></span> : null} />
+      <Tile label="May match" value={possible} isAtLeast={isAtLeast && possible !== null} opens={possible ? press(() => onMatches('possible')) : null} see="See them in the list" change={possible === null ? 'Nothing was compared' : 'Version not certain'}
+        about={<p>Advisories that may name a version in use, and none for certain: only a range is declared, or a version or a range is written in a form that is not compared here.</p>} />
+      <Tile label="Repositories affected" value={affectedIn} isAtLeast={isAtLeast && affectedIn !== null} of={affectedIn === null ? undefined : all} opens={affectedIn ? press(() => onRepositories(true)) : null} see="See these repositories" change={`${count(inventories)} with an inventory`}
+        about={<p>Repositories with a version that an advisory names for certain, out of those selected and still listed.</p>} />
+      <Tile label="Packages" value={packages} opens={packages ? press(() => onRepositories(false)) : null} see="See them by repository" change={packages !== null && packages < listed ? `of ${count(listed)} listed` : `in ${count(inventories)} ${inventories === 1 ? 'repository' : 'repositories'}`}
+        about={<p>The packages that each repository&apos;s latest successful scan listed from its manifests and lockfiles, added up over the repositories. None of them is seen installed or deployed.</p>} />
+      <Tile label="Compared with the feed" value={compared} of={compared === null ? undefined : packages ?? 0} opens={compared ? press(() => onRepositories(false)) : null} see="See by repository how many were" change={left ? `${count(left)} not compared` : 'All of them'}
+        drawing={compared === null ? null : <span className="ws-kpi-parts"><Parts of={packages ?? 0} parts={[{ key: 'compared', count: compared, fill: 'ink' }]} /></span>}
+        about={<p>Packages that the feed of advisories covers and was asked about. Of the others it is silent, and that is no good news.</p>} />
+      <Tile label="Feed age" value={age} change={change} opens={figures.feed ? press(() => openFold(SOURCES_ID)) : null} see="See its sources and dates"
+        about={<p>How old the oldest of the data is that these packages were compared with. What was published since is not in it.</p>} />
+    </Tiles>
+  );
+}
+/* Opens what is folded under this name, and goes on there. */
+function openFold(id: string): void {
+  const fold = document.getElementById(id);
+  if (fold instanceof HTMLDetailsElement) fold.open = true;
+  fold?.querySelector('summary')?.focus();
 }
 
 /* What a record changes of a repository's packages: a result published, or its packages judged again by the feed. */
@@ -348,46 +421,79 @@ function Repositories({ deps, link, workspaceId }: { readonly deps: PageDeps; re
     })();
     return () => { live = false; };
   }, [send, attempt]);
-  if (rows.kind === 'loading') return <Reading what="Reading the workspace's repositories…" />;
+  /* What each repository shown last said, for the figures and the list of matches, which are of all of them. */
+  const [reads, setReads] = useState<Readonly<Record<string, RepositoryRead>>>({});
+  const onRead = useCallback((assetId: string, read: RepositoryRead) => setReads(now => ({ ...now, [assetId]: read })), []);
+  const [narrowing, setNarrowing] = useState<Narrowing>(() => ({ ...NOT_NARROWED, assetId: named }));
+  const [isAffectedOnly, setIsAffectedOnly] = useState(false);
+  if (rows.kind === 'loading') return <><Reading what="Reading the workspace's repositories…" /><Shapes /></>;
   if (rows.kind === 'failed') return <Failed said={rows.said} retry={() => setAttempt(n => n + 1)} />;
-  if (!rows.value.length) return <p className="ws-text ws-muted">No repository is selected, so no package has been listed or checked.</p>;
+  if (!rows.value.length) {
+    return (
+      <section className="ws-card ws-card-quiet" aria-labelledby={PACKAGES_ID}>
+        <h2 className="ws-card-title" id={PACKAGES_ID}>No repository selected</h2>
+        <p className="ws-text">No repository is selected, so no package has been listed or checked. That is not a clean result.</p>
+        <div className="ws-actions">{link(ASSETS_PAGE, 'Select repositories in Assets')}</div>
+      </section>
+    );
+  }
   const first = asked ?? named;
   const shown = packagesFirst(rows.value, first).slice(0, DEPENDENCY_REPOSITORIES);
+  const own = shown.flatMap(({ assetId }) => reads[assetId] ?? []);
+  const read = own.flatMap(({ state }) => (state.kind === 'ready' ? [state.value] : []));
+  const isRead = own.some(({ state }) => state.kind !== 'loading');
+  const figures = dependencyFigures(read, rows.value.length);
+  const isAffected = (assetId: string): boolean => (dependencyFigures(read.filter(one => one.assetId === assetId), 1).affected ?? 0) > 0;
+  const at = own.flatMap(one => one.at ?? []).sort()[0] ?? null;
   return (
     <>
-      {rows.value.length > shown.length ? (
-        <Callout tone="info">
-          <p className="ws-text">Showing {shown.length} of {rows.value.length} repositories: first those that an advisory names, then those with the most findings open.</p>
-          <div className="ws-field">
-            <label className="ws-field-label" htmlFor={askId}>Show one of the others first</label>
-            <select id={askId} className="ws-select" value={asked ?? ''} onChange={event => ask(event.target.value || null)}>
+      <Freshness isAtTitle held={{ at, failed: null, busy: !own.length || own.some(one => one.asking) }} again={all} what="dependencies" />
+      {isRead ? (
+        <>
+          <Figures figures={figures} matches={matchesOf(read)} all={rows.value.length} onMatches={state => { setNarrowing({ ...NOT_NARROWED, state }); goTo(MATCHES_ID); }}
+            onRepositories={only => { setIsAffectedOnly(only); goTo(PACKAGES_ID); }} />
+          <AdvisoryMatches read={read} chosen={rows.value.find(one => one.assetId === narrowing.assetId) ?? null} figures={figures} narrowing={narrowing} onNarrow={setNarrowing} link={link} />
+        </>
+      ) : <Shapes />}
+      <section className="ws-card" aria-labelledby={PACKAGES_ID}>
+        <div className="ws-card-head">
+          <span className="ws-card-name">
+            <h2 className="ws-card-title" id={PACKAGES_ID} tabIndex={-1}>Packages by repository</h2>
+            <About of="Packages by repository"><p>The packages that each repository&apos;s latest successful scan listed from its manifests and lockfiles, and what the sources its owner allowed said about them. A package counts as checked only where the source answered; anything less is told as it is, never as clean.</p></About>
+          </span>
+          {isAffectedOnly ? <button type="button" className="ws-reset" onClick={() => { setIsAffectedOnly(false); goTo(PACKAGES_ID); }}>Affected only. Show all {shown.length}</button> : null}
+        </div>
+        {rows.value.length > shown.length ? (
+          <div className="ws-notes ws-row-meta">
+            <span>Showing {shown.length} of {rows.value.length} repositories: first those that an advisory names, then those with the most findings open.</span>
+            <label htmlFor={askId}>Show one of the others first</label>
+            <select id={askId} className="ws-select ws-select-quiet" value={asked ?? ''} onChange={event => ask(event.target.value || null)}>
               <option value="">None</option>
               {[...rows.value].sort((a, b) => a.fullName.localeCompare(b.fullName)).map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
             </select>
           </div>
-        </Callout>
-      ) : null}
-      {shown.map(row => (
-        <RepositoryDependencies key={row.assetId} send={send} link={link} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} isOpen={shown.length === 1 || row.assetId === first}
-          sought={row.assetId === named ? sought : ''} />
-      ))}
+        ) : null}
+        {/* One that is not among the affected is put out of sight and not away: it goes on being read. */}
+        <div className="ws-deps ws-room">
+          {shown.map(row => (
+            <div key={row.assetId} hidden={isAffectedOnly && !isAffected(row.assetId)}>
+              <RepositoryDependencies send={send} row={row} told={(told[''] ?? 0) + (told[row.assetId] ?? 0)} isOpen={shown.length === 1 || row.assetId === first} sought={row.assetId === named ? sought : ''} onRead={onRead} />
+            </div>
+          ))}
+        </div>
+      </section>
     </>
   );
 }
+/* Where the figures and the list will be. */
+const Shapes = (): ReactElement => <Skeleton what="Reading packages and advisories…"><div className="ws-wait-kpis" /><div className="ws-wait-pair"><div /></div></Skeleton>;
 
 export function DependenciesPage({ deps, link, scope, workspaceId }: {
   readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope: FindingsScope; readonly workspaceId: string;
 }): ReactElement {
   return (
     <>
-      <section className="ws-card" aria-labelledby="wsDependenciesTitle">
-        <h2 className="ws-card-title" id="wsDependenciesTitle">Packages and advisories</h2>
-        <p className="ws-text">
-          The packages each repository&apos;s latest successful scan listed from its manifests and lockfiles, and what the sources its owner allowed said
-          about them. A package counts as checked only where the source answered; anything less is said as it is, never as clean.
-        </p>
-        <Repositories deps={deps} link={link} workspaceId={workspaceId} />
-      </section>
+      <Repositories deps={deps} link={link} workspaceId={workspaceId} />
       <FindingsPage deps={deps} link={link} scope={scope} />
     </>
   );

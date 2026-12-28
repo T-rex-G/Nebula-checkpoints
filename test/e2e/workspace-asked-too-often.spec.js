@@ -246,8 +246,10 @@ test('a page that is left while its reads wait in turn asks for none of them, an
   const service = await open(page, '/workspace/security/code/assurance', { least: 2 });
   service.refuses = Infinity;
   /* A detail of one card is opened, and the page read again while that is out. */
-  for (const fold of await page.locator('.ws-fold[aria-expanded="false"]').all()) await fold.click();
-  await page.getByText('What it rests on', { exact: true }).first().click();
+  const folds = page.locator('.ws-fold[aria-expanded="false"]');
+  await expect(folds.first()).toBeVisible();
+  while (await folds.count()) await folds.first().click();
+  await page.getByText('Components it rests on', { exact: true }).first().click();
   await page.getByRole('button', { name: 'Refresh assurance' }).click();
   await settled(page);
   await expect(notice(page)).toContainText('so this page waits');

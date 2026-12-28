@@ -323,12 +323,12 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   });
   assert.match(model.nothingOpenText(assessment), /^No open findings in what was read, but 6 of 8 repositories have no scan that read it in full, so this is not a clean result\.$/);
   assert.ok(!/Nothing is open/.test(model.nothingOpenText(assessment)), 'incomplete coverage is never called clean');
-  assert.match(model.coverageCaveat(assessment), /6 of 8 repositories have no scan that read it in full \(1 not scanned, 1 scan in progress, 1 last scan failed, 1 last scan cancelled, 1 last scan stopped, 1 partial\)/);
+  assert.match(model.coverageCaveat(assessment), /^6 of 8 repositories not read in full \(1 not scanned, 1 scan in progress, 1 last scan failed, 1 last scan cancelled, 1 last scan stopped, 1 partial\)/);
 
   /* A last scan that failed after one read in full: read in full by its result, so the caveat neither counts nor names it. */
   const retried = model.assess(model.readStanding(answer([], [], 2, false, [olderResult, asset('partly', done(0, { complete: false, read: 10 }))])), NOW);
   assert.deepEqual([retried.complete, retried.byStatus.failed, retried.shortByStatus.failed], [1, 1, 0]);
-  assert.equal(model.coverageCaveat(retried), '1 of 2 repositories has no scan that read it in full (1 partial): findings there may be missing.');
+  assert.equal(model.coverageCaveat(retried), '1 of 2 repositories not read in full (1 partial): findings there may be missing.');
 
   /* The owner's website case: one repository, a result that skipped one oversize file. Not clean. */
   const website = model.assess(model.readStanding(answer([], [], 1, false, [asset('website', done(0, { complete: false, read: 19, oversize: 1 }))])), NOW);
@@ -484,6 +484,12 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.match(model.staleLine(['not_selected', 'aged'], 'Counted from an earlier scan'), /^Not current: /);
   assert.match(model.staleLine(['scan_in_progress', 'aged'], 'Counted from an earlier scan'), /^Counted from an earlier scan: a newer scan/);
   assert.match(model.staleLine(['newer_scan_unsuccessful'], 'Result from an earlier scan'), /^Result from an earlier scan: /);
+  /* In a row the same reasons stand in a few words: each has its own, and none is left out. */
+  const short = model.STALE_REASONS.map(one => model.staleShort([one]));
+  assert.equal(new Set(short).size, model.STALE_REASONS.length);
+  for (const said of short) assert.match(said, /^Not current: \S/);
+  assert.equal(model.staleShort(['scan_in_progress', 'aged']), 'Not current: newer scan in progress, result over 30 days old');
+  assert.match(model.staleShort(['head_moved']), /when last checked$/, 'what is known of the branch is of that moment');
 }
 
 /* ---- A finding the address names that is not listed: said, with only a reason the plane gave ---- */

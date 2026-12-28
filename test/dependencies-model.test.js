@@ -217,4 +217,30 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   assert.match(consentWord({ sources: ['osv'], registry: true, decidedAt: '2026-12-21T04:00:00Z', byYou: true }), /^OSV.*, its packages' registries$/);
 }
 
+/* ---- The figures of the page, over the repositories that were read ---- */
+{
+  const { dependencyFigures, conditionWords } = model;
+  const feed = { name: 'Synthetic feed', source: 'osv', asOf: '2026-12-20T04:00:00Z', takenAt: '2026-12-20T04:05:00Z', checkedAt: '2026-12-20T09:00:00Z', problem: null, old: false, lookedAt: true };
+  const judged = { asOf: feed.asOf, judgedAt: '2026-12-20T05:00:00Z', current: true, ofLatest: true, whole: true, components: 4, found: 1, kept: 1, uncovered: [], sources: [] };
+  const found = { advisoryId: 'GHSA-a', aliases: [], severity: 'high', summary: 'x', uncertain: null, idOnly: false };
+  const of = (assetId, known, scan = {}) => ({ ...read, assetId, scan: scan && { ...read.scan, ...scan }, known });
+  const whole = of('one', { feed, judged, found: [found], ended: [] });
+  const all = dependencyFigures([whole, of('two', { feed: { ...feed, asOf: '2026-12-19T04:00:00Z' }, judged: { ...judged, found: 2, kept: 2 }, found: [found, { ...found, advisoryId: 'GHSA-b', uncertain: 'declared' }], ended: [] })], 2);
+  assert.deepEqual([all.affected, all.possible, all.affectedIn, all.packages, all.compared, all.isAtLeast, all.limits], [1, 1, 2, 8, 8, false, []], 'an advisory is counted once, however many repositories it names');
+  assert.equal(all.asOf, '2026-12-19T04:00:00Z', 'as old as the oldest of what was compared');
+  /* Nobody compared anything: there is no figure, and no nought either. */
+  const unfed = dependencyFigures([of('one', null)], 1);
+  assert.deepEqual([unfed.affected, unfed.possible, unfed.affectedIn, unfed.compared, unfed.feed, unfed.packages], [null, null, null, null, null, 4]);
+  const unscanned = dependencyFigures([{ ...never, known: null }], 1);
+  assert.deepEqual([unscanned.packages, unscanned.inventories, unscanned.affected], [null, 0, null]);
+  /* What is not read, not covered, not listed or due is told, and the figure is then the least that there is. */
+  const short = dependencyFigures([of('one', { feed: { ...feed, old: true }, judged: { ...judged, uncovered: [1, 2], current: false, whole: false, found: 3 }, found: [found], ended: [] })], 3);
+  assert.deepEqual([short.affected, short.compared, short.isAtLeast], [1, 2, true]);
+  assert.deepEqual(short.limits, ['2 repositories not read here', '2 of 4 packages not compared with the feed', '1 repository pending reassessment', '1 repository with a partial inventory', '1 repository with more matches than are listed', 'feed data over a week old']);
+  assert.equal(dependencyFigures([of('one', { feed, judged: { ...judged, uncovered: null }, found: [found], ended: [] })], 1).compared, null, 'a feed that does not say what it covers');
+  assert.equal(dependencyFigures([of('one', { feed, judged: { ...judged, ofLatest: false }, found: [found], ended: [] })], 1).compared, null, 'nor is a comparison of an earlier inventory one of the packages that are listed');
+  assert.deepEqual([conditionWords(whole), conditionWords({ ...never, known: null }), conditionWords(of('one', { feed, judged: null, found: [], ended: [] })), conditionWords(of('one', null, { kept: 3 }))],
+    [[], ['No package inventory'], ['Not compared yet'], ['Partial inventory']]);
+}
+
 console.log(`dependencies model tests passed (${malformed.length} malformed answers refused)`);

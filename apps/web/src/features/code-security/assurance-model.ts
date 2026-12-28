@@ -378,7 +378,31 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
 
-export interface NextStep { readonly text: string; readonly link: { readonly to: string; readonly text: string } | null }
+/* The first of its reasons in a few words, and how many more there are, for a row; the sentences stand under it. */
+const atVersion = ({ name, then, ranged }: Reason): string => `${name}${ranged ? ' from' : ''} ${then}`;
+const SHORT_WORDS: Readonly<Record<Why, (reason: Reason) => string>> = Object.freeze({
+  access_ended: () => 'Repository access ended or not proven', advisory_affects: reason => `${reason.advisory} names ${atVersion(reason)}`,
+  advisory_may_affect: reason => `${reason.advisory} may name ${atVersion(reason)}`, component_changed: ({ name, now }) => `${name} is at ${now} now`,
+  revision_moved: ({ now }) => `Branch moved on to ${shortSha(now ?? '')}`, engine_changed: () => 'Other rules are in force now', policy_revoked: ({ then }) => `Policy ${then} was revoked`,
+  signature_uncounted: ({ now }) => (now === 'unsaid' ? 'Trusted builders could not be read' : 'Its signature does not count now'), advisory_gone: () => 'No advisory names its versions any more',
+  aged: () => 'Older than it may be relied on', push_told: ({ now }) => `Push to ${shortSha(now ?? '')} not looked at yet`, branch_changed: ({ now }) => `Default branch is ${now} now`,
+  not_observed: reason => `Not observed: ${partOf(reason)}`, rules_unsaid: () => 'Rules in force are not known', source_missing: () => 'No feed of advisories', source_unread: () => 'Not compared with the feed for minutes',
+  source_old: () => 'Feed data over a week old',
+  not_covered: ({ name, covered, of }) => {
+    if (name !== null) return `Feed does not say that it covers ${name}`;
+    return covered === null ? 'Feed does not say what it covers' : `Feed covers ${covered || 'none'} of ${of} packages`;
+  }
+});
+const PLAIN: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Nothing under it is known to have changed', fail: 'The check failed at this commit', unknown: 'The check could not say' });
+export function whyText({ state, outcome, because }: Pick<Claim, 'state' | 'outcome' | 'because'>): string {
+  const [first, ...rest] = because;
+  if (first) return `${SHORT_WORDS[first.why](first)}${rest.length ? `, and ${rest.length} more` : ''}`;
+  return state === null ? 'Not asked about since something changed' : PLAIN[outcome];
+}
+
+/* `short` is the same step in a few words, for a row. */
+export interface NextStep { readonly text: string; readonly short: string; readonly link: { readonly to: string; readonly text: string } | null }
+const BY_OPERATOR = 'For the operator';
 const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advisories.';
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
@@ -394,29 +418,31 @@ const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/secur
 /* What the owner does next, by the gravest reason; nothing where nothing is asked of them. */
 export function nextStep(claim: Claim, assetId: string): NextStep | null {
   const [first] = claim.because;
-  if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', link: scans(assetId) };
+  if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', short: 'Scan under way', link: scans(assetId) };
   if (!first || claim.state === 'current' || claim.state === 'replaced') return null;
-  if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
-  if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
-  if (first.why === 'signature_uncounted' && first.now === 'unsaid') return { text: TRUST_STEP, link: null };
-  if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
-  if (first.why === 'not_covered') return { text: claim.because.some(isOfRuntime) ? RUNTIME_STEP : FEED_WIDER_STEP, link: claim.scanId ? packages(assetId) : null };
+  if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', short: 'Verify the connection', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
+  if (first.why === 'rules_unsaid') return { text: RULES_STEP, short: BY_OPERATOR, link: null };
+  if (first.why === 'signature_uncounted' && first.now === 'unsaid') return { text: TRUST_STEP, short: BY_OPERATOR, link: null };
+  if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, short: BY_OPERATOR, link: null };
+  if (first.why === 'not_covered') return { text: claim.because.some(isOfRuntime) ? RUNTIME_STEP : FEED_WIDER_STEP, short: claim.scanId ? 'See its packages' : BY_OPERATOR, link: claim.scanId ? packages(assetId) : null };
   return claim.scanId ? scanStep(first, claim.because, assetId) : recordStep(first);
 }
 
 /* For what the service scans by itself, where the owner has it follow the branch: the branch or the rules are others (ADR-123). */
 const SCANNED_ANEW: ReadonlySet<Why> = new Set<Why>(['revision_moved', 'engine_changed', 'push_told', 'branch_changed']);
 function scanStep(reason: Reason, because: readonly Reason[], assetId: string): NextStep {
-  if (reason.why === 'advisory_affects') return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, link: packages(assetId) };
+  if (reason.why === 'advisory_affects') {
+    return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, short: reason.fixed ? `Move to ${reason.fixed}` : 'Change the version', link: packages(assetId) };
+  }
   /* A lockfile says more only of a range. Of a version that was read, what is not known is whether the advisory means it. */
   if (reason.why === 'advisory_may_affect') {
     const text = reason.ranged ? 'Commit its lockfile, which says what that is resolved to, then scan again.'
       : `Find out whether ${reason.name} ${reason.then} is affected. If it is, or you cannot tell, move to another version, then scan again.`;
-    return { text, link: packages(assetId) };
+    return { text, short: reason.ranged ? 'Commit its lockfile' : 'Check the version', link: packages(assetId) };
   }
   /* What one more scan lists would wait for the same comparison. */
-  if (because.some(({ why }) => why === 'source_unread')) return { text: FEED_LATE_STEP, link: null };
-  return { text: `Scan the repository again.${SCANNED_ANEW.has(reason.why) ? ' With automatic scans on, the service does so itself.' : ''}`, link: scans(assetId) };
+  if (because.some(({ why }) => why === 'source_unread')) return { text: FEED_LATE_STEP, short: BY_OPERATOR, link: null };
+  return { text: `Scan the repository again.${SCANNED_ANEW.has(reason.why) ? ' With automatic scans on, the service does so itself.' : ''}`, short: 'Scan again', link: scans(assetId) };
 }
 
 const AGAIN = 'check again, and add the new record here.';
@@ -428,7 +454,7 @@ const RECORD_STEPS: Readonly<Partial<Record<Why, (reason: Reason) => string>>> =
   signature_uncounted: () => 'Make the check again, have it signed by a key that is trusted for this repository, and add that here.',
   not_observed: reason => `Look at ${partOf(reason)}, ${AGAIN}`
 });
-const recordStep = (reason: Reason): NextStep => ({ text: RECORD_STEPS[reason.why]?.(reason) ?? 'Make the check again, and add the new record here.', link: null });
+const recordStep = (reason: Reason): NextStep => ({ text: RECORD_STEPS[reason.why]?.(reason) ?? 'Make the check again, and add the new record here.', short: 'Add a new record', link: null });
 
 /* What is known of an advisory that a reason names. */
 export function advisoryText(reason: Reason, advisories: Assurance['advisories']): string | null {

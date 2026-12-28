@@ -416,7 +416,7 @@
       { "id": "ASI09:2026", "name": "Human-Agent Trust Exploitation", "applies": false, "rows": [], "reason": "Not applicable to what runs: no agent takes part." },
       { "id": "ASI10:2026", "name": "Rogue Agents", "applies": false, "rows": [], "reason": "Not applicable to what runs: no agent takes part." }
     ],
-    "inertContracts": "native/crates/nv-authority-pg/tests/governed_agents.rs: two made-up agents and one made-up tool in a test's own database. Nothing of it is built into a program that is released."
+    "inertContracts": "The contracts of agents are one integration test of the authority's store: two made-up agents and one made-up tool in a test's own database. Nothing of it is built into a program that is released."
   },
   "agentControlStandard": {
     "version": "0.1.0",

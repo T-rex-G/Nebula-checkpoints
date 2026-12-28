@@ -2646,7 +2646,7 @@ test('what was checked here, what a builder signed and what a record only states
   await comesTo(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 1', 'Hold as signed 0', 'Hold 1']);
   await unfold();
   await expect(signed.locator('.ws-chip')).toHaveText('Not known');
-  await expect(signed).toContainText(`${store.signer} signed it with a key that was taken back as of before it was received here, so whose word it is is not known.`);
+  await expect(signed).toContainText(`It was signed with a key of ${store.signer} that was taken back as of before it was received here, so whose word it is is not known.`);
   await expect(signed).toContainText('That signature does not count now: that key was taken back as of ');
   await expect(signed).toContainText('What to do: Make the check again, have it signed by a key that is trusted for this repository, and add that here.');
   await expect(checked.locator('.ws-chip')).toHaveText('Holds');
@@ -2654,7 +2654,7 @@ test('what was checked here, what a builder signed and what a record only states
   /* What was said of it then is kept, by the name as the operator wrote it. */
   await card.getByText('What became of each result', { exact: true }).click();
   const became = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` }).locator(':scope > li').first().getByRole('listitem');
-  await expect(became.last()).toContainText(`: not known. ${store.signer} signed it with a key that was taken back`);
+  await expect(became.last()).toContainText(`: not known. It was signed with a key of ${store.signer} that was taken back`);
   await expect(became.first()).toContainText(`: holds, signed by ${store.signer}.`);
   await noSidewaysScroll(page);
 });

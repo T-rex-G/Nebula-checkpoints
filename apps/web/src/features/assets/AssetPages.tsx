@@ -52,13 +52,18 @@ export function useSend(deps: PageDeps): Send {
   }, [deps]);
 }
 
-/* Reads one after the other: the service reads what still stands of a workspace one at a time, and refuses who waits long for it. What the owner does waits for none. */
+/*
+ * Reads one after the other: the service reads what still stands of a workspace one at a time, and refuses who waits long
+ * for it. What the owner does waits for none. Once the page is left, what waits for its turn is not asked for any more.
+ */
 export function useInTurn(send: Send): Send {
   const last = useRef<Promise<unknown>>(Promise.resolve());
+  const isLeft = useRef(false);
+  useEffect(() => { isLeft.current = false; return () => { isLeft.current = true; }; }, []);
   return useCallback((method, path, body) => {
     if (method !== 'GET') return send(method, path, body);
     const before = last.current;
-    const answer = (async () => { await before; return send(method, path, body); })();
+    const answer = (async () => { await before; return isLeft.current ? null : send(method, path, body); })();
     last.current = answer;
     return answer;
   }, [send]);

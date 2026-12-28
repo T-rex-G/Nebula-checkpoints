@@ -59,7 +59,9 @@ ALTER TABLE nv_advisory_coverage
   ADD COLUMN source text CHECK (source ~ '^[a-z][a-z0-9-]{0,31}$'),
   ADD COLUMN complete boolean NOT NULL DEFAULT true,
   ADD COLUMN shares integer NOT NULL DEFAULT 0 CHECK (shares >= 0);
-UPDATE nv_advisory_coverage SET source = COALESCE((SELECT f.source FROM nv_advisory_feed f), 'unnamed');
+-- Of what a feed covered before nobody knows whether it had all of it: its
+-- archives were not compared with their source's own list.
+UPDATE nv_advisory_coverage SET complete = false, source = COALESCE((SELECT f.source FROM nv_advisory_feed f), 'unnamed');
 ALTER TABLE nv_advisory_coverage
   DROP CONSTRAINT nv_advisory_coverage_pkey,
   ADD PRIMARY KEY (ecosystem, name, source);
@@ -136,13 +138,14 @@ CREATE TABLE nv_workspace_advisory_texts (
   CHECK (until >= since),
   FOREIGN KEY (workspace_id, advisory_id) REFERENCES nv_workspace_advisories(workspace_id, advisory_id) ON DELETE CASCADE
 );
--- Which claims an advisory was ever among the reasons of.
+-- Which claims an advisory was ever among the reasons of. They are asked for by
+-- repository, and one advisory may have been a reason in each of thousands.
 CREATE TABLE nv_assurance_doubts (
   workspace_id uuid NOT NULL,
   advisory_id text NOT NULL,
   claim_id uuid NOT NULL,
   asset_id uuid NOT NULL,
-  PRIMARY KEY (workspace_id, advisory_id, claim_id),
+  PRIMARY KEY (workspace_id, advisory_id, asset_id, claim_id),
   FOREIGN KEY (workspace_id, advisory_id) REFERENCES nv_workspace_advisories(workspace_id, advisory_id) ON DELETE CASCADE,
   FOREIGN KEY (claim_id, asset_id, workspace_id) REFERENCES nv_assurance_claims(claim_id, asset_id, workspace_id) ON DELETE CASCADE
 );

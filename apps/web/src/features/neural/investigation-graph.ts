@@ -293,7 +293,7 @@ function cameText(one: InvestigationRecord): string {
   if (isNoneNamed(one.facts)) return 'None was named when it was made';
   const came = CAME[one.facts.outcome as Outcome], engine = [textOf(one, 'engine'), textOf(one, 'engineVersion')].filter(Boolean).join(' ');
   const signer = textOf(one, 'signer');
-  if (signer) return `${came}, as a record says that ${signer} signed`;
+  if (signer) return `${came}, as a record says that ${one.facts.signature === 'trusted' ? `${signer} signed` : `was signed with a key of ${signer}`}`;
   return one.facts.stated === true ? `${came}, as a record states` : `${came} when checked by ${engine}`;
 }
 /* What may be said of a result in a state, by what it came to and whose word that is. */

@@ -183,7 +183,7 @@ assert.equal(judgedOf(by({ compared: 'none' })).isKnown, true, 'a feed that does
 assert.deepEqual([true, false].map(lookedAt => judgedOf(by({ compared: 'some', current: false }), { feed: { ...posture.advisories.feed, lookedAt } }).partly), [0, 1]);
 const saidOf = (feed, figures = advisories) => model.feedSentence({ ...posture, advisories: { ...posture.advisories, feed } }, figures, at);
 const { feed } = posture.advisories;
-assert.equal(saidOf(feed), 'By the feed dated 2026-12-20T00:00. 1 of 2 repositories has yet to be compared with it as of the latest scan. It covers every package that was compared with it.');
+assert.equal(saidOf(feed), 'By the feed, as of 2026-12-20T00:00. 1 of 2 repositories has yet to be compared with it as of the latest scan. It covers every package that was compared with it.');
 /* What was left out is said, by the feed or by an inventory that is not whole, and where it does not say what it covers, that it is silent of what it does not hold. */
 assert.match(saidOf(feed, { ...advisories, partly: 1 }), / Not every package of 1 of 2 repositories was compared with it: of those nothing is said but what an earlier feed stated\.$/);
 /* What an earlier feed stated is counted for as long as it stands, also of a package that this one does not cover: the figure's own words say so. */
@@ -201,7 +201,7 @@ assert.match(saidOf(feed, { ...advisories, of: 0, current: 0 }), /No repository 
 assert.doesNotMatch(saidOf(feed, { ...advisories, current: 2 }), /yet to be compared/);
 /* A file that was not taken is said wherever the feed is, with why: what is said is by the one before, or by none. */
 const refused = { ...feed, problem: 'feed_older' };
-assert.match(saidOf(refused), /^By the feed dated .*\. The feed as it is now was not taken: it is older than the one taken last\. What is said here is by the one taken last\. 1 of 2 repositories has yet/);
+assert.match(saidOf(refused), /^By the feed, as of .*\. The feed as it is now was not taken: it is older than the one taken last\. What is said here is by the one taken last\. 1 of 2 repositories has yet/);
 assert.match(saidOf({ ...refused, lookedAt: false }), /was not taken: .* Nothing reads the feed any more/);
 assert.match(saidOf(refused, { ...advisories, of: 0, current: 0 }), /none is compared with it\. The feed as it is now was not taken/);
 assert.match(saidOf({ ...refused, asOf: null, takenAt: null, problem: 'feed_missing' }), /not a clean result\. The feed as it is now was not taken: its file is not there, .* Nothing has been judged by it yet\.$/);

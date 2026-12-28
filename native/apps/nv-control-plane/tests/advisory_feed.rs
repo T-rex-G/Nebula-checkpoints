@@ -157,6 +157,13 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
     });
     let mut soon = Seen::paced(100, Duration::ZERO, minute);
     assert_eq!(judge(&world.store, &mut soon).await, none);
+    // Each time that it fails it is left for twice as long: by the second time what was wrong is over, and it still waits.
+    let two = Duration::from_secs(2);
+    let mut slow = Seen::paced(100, two, minute);
+    assert_eq!(judge(&world.store, &mut slow).await, none);
+    tokio::time::sleep(two).await;
+    assert_eq!(judge(&world.store, &mut slow).await, none);
+    tokio::time::sleep(two).await;
     let [_, record] = &records;
     sqlx::query(spoil)
         .bind(record.to_string())
@@ -166,6 +173,11 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
         judge(&world.store, &mut seen).await,
         none,
         "left for a while"
+    );
+    assert_eq!(
+        judge(&world.store, &mut slow).await,
+        none,
+        "and for longer after the second time"
     );
     assert_eq!(judge(&world.store, &mut soon).await, one, "and then tried");
     let found: i64 =

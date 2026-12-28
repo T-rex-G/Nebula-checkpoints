@@ -559,8 +559,12 @@ async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
             reviewed(0, 1),
             "server.tests pass current",
         ),
-        // The source gives an earlier text again, though by the feed's date it had withdrawn that: it is its word now.
-        (runtime(2, "26.15.1"), reviewed(1, 0), affected),
+        // The source has an earlier text again. It is no word that the withdrawal was a mistake, nor that it stands.
+        (
+            runtime(2, "26.15.1"),
+            reviewed(1, 0),
+            "server.tests pass unknown not_covered(26.15.0)",
+        ),
         (runtime(6, "26.15.1"), reviewed(0, 0), affected),
     ];
     for (n, (record, changed, says)) in (2_u32..).zip(steps) {
@@ -2574,16 +2578,21 @@ async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
     let states = [("of-another", "1.0.0", "lock")];
     world.scan(&alice, &a, 1, true, &states).await?;
     let record = advisory("GHSA-0f-another", 1, "of-another", "0", "9.0.0");
-    world
-        .feed_saying(1, &[record], of(&[("npm", "of-another")]))
-        .await?;
+    let says = |made_at: &str| {
+        let mut from = of(&[("npm", "of-another")])(made_at)?;
+        for one in &mut from.sources {
+            one.lacks.insert("GHSA-1acked".to_owned(), None);
+        }
+        Some(from)
+    };
+    world.feed_saying(1, &[record], says).await?;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname LIKE 'nv\\_advisor%'
             AND relname <> 'nv_advisory_feed' ORDER BY relname",
     )
     .fetch_all(&mut world.owner)
     .await?;
-    assert_eq!(tables.len(), 7, "{tables:?}");
+    assert_eq!(tables.len(), 8, "{tables:?}");
     let role = world.scratch.role(&common::ASSET_WRITES).await?;
     let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
     for (setting, value, seen) in [

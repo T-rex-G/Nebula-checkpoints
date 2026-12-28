@@ -480,12 +480,17 @@ pub fn instant(text: &str) -> Option<&str> {
 
 /// An advisory's or an alias's id, as the plane's store has it.
 fn id_of(value: &Value) -> Option<String> {
-    let text = value.as_str()?;
+    let text = value.as_str().filter(|text| is_id(text))?;
+    Some(text.to_owned())
+}
+
+/// Whether an advisory that is kept may have this id.
+#[must_use]
+pub fn is_id(text: &str) -> bool {
     let mut bytes = text.bytes();
-    let shaped = (3..=64).contains(&text.len())
+    (3..=64).contains(&text.len())
         && bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    shaped.then(|| text.to_owned())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {

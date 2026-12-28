@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::time::Instant;
 
-use nv_authority::provenance::Term;
+use nv_authority::provenance::{Term, Worth};
 use nv_authority_pg::Limits;
 use nv_authority_pg::advisories::{self, Feed};
 use nv_authority_pg::assets::{AssetStore, Refused};
@@ -486,6 +486,16 @@ async fn where_nobody_reads_the_file_no_signature_counts() -> Outcome {
     );
     let waits = world.said(&alice, a).await?;
     assert_eq!(waits, ["server.tests pass unasked by Builder 1 unsaid"]);
+    // Nor is a part of the build told as one that somebody signed for, in either place that has it.
+    let is_signed = async |world: &World| -> Result<Vec<bool>, Failure> {
+        let (p, w) = (&alice.principal, &alice.workspace);
+        let read = world.store.assurance(p, w, Some(a)).await;
+        let read = read.map_err(fail)?.map_err(fail)?;
+        let one = read.assets.into_iter().next().ok_or("the repository")?;
+        let of = one.claims.iter().flat_map(|one| &one.rests_on);
+        Ok(of.chain(&one.parts).map(|one| one.signed).collect())
+    };
+    assert_eq!(is_signed(&world).await?, [false, false]);
     let unsaid =
         "server.tests pass unknown signature_uncounted(Builder 1, unsaid) by Builder 1 unsaid";
     assert_eq!(world.stands(&alice, a).await?, [unsaid]);
@@ -504,6 +514,7 @@ async fn where_nobody_reads_the_file_no_signature_counts() -> Outcome {
 
     world.store.trust_checked(None).await.map_err(fail)?;
     assert_eq!(world.stands(&alice, a).await?, signed);
+    assert_eq!(is_signed(&world).await?, [true, true]);
     world.end().await
 }
 
@@ -644,6 +655,8 @@ async fn what_another_key_signed_has_its_place_again_when_a_later_is_taken_back(
         .collect();
     assert_eq!(figures, [(0, 0, 1); 6]);
     for asset in &assets {
+        let waits = ["server.tests pass unasked by Builder 2 trusted"];
+        assert_eq!(world.said(&alice, asset).await?, waits);
         let reviewed = world.review(asset).await?.ok_or("a review")?;
         assert_eq!((reviewed.restored, reviewed.changed), (0, 1));
         assert_eq!(world.said(&alice, asset).await?, builder);
@@ -659,6 +672,53 @@ async fn what_another_key_signed_has_its_place_again_when_a_later_is_taken_back(
         states,
         ["current", "replaced", "current", "replaced", "current"]
     );
+    world.end().await
+}
+
+/// What a builder signed gave way to a newer word when their key was named no
+/// more. Signed again by the key that came after it, the same text has its place
+/// again: nobody has asked about it yet, and it is not said that another has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_that_is_signed_again_is_not_told_as_one_that_gave_way() -> Outcome {
+    let (mut world, alice, assets) = begun(1).await?;
+    let a = one(&assets)?;
+    let named = world.named(a, &[1, 2]).await?;
+    let [first, second] = named.as_slice() else {
+        return Err("two builders".into());
+    };
+    world.trust(std::slice::from_ref(first)).await?;
+    let of = |at: &str| build(at, "26.15.1", &[("server.tests", "pass")]);
+    let signed = of(&world.ago(9).await?);
+    world
+        .signed(&alice, a, &signed, &[1])
+        .await?
+        .map_err(fail)?;
+    world.trust(&[]).await?;
+    world.review(a).await?;
+    let stated = of(&world.ago(5).await?);
+    world.stated(&alice, a, &stated).await?.map_err(fail)?;
+    let newer = ["server.tests pass current by nobody"];
+    assert_eq!(world.stands(&alice, a).await?, newer);
+    world.trust(std::slice::from_ref(second)).await?;
+    assert_eq!(world.stands(&alice, a).await?, newer);
+
+    world
+        .signed(&alice, a, &signed, &[2])
+        .await?
+        .map_err(fail)?;
+    // Where the workspace's repositories stand beside each other, each check with the one that speaks for it.
+    let (p, w) = (&alice.principal, &alice.workspace);
+    let read = world.store.assurance(p, w, None).await;
+    let read = read.map_err(fail)?.map_err(fail)?;
+    let all: Vec<String> = read
+        .assets
+        .iter()
+        .flat_map(|one| &one.claims)
+        .map(told)
+        .collect();
+    assert_eq!(all, ["server.tests pass unasked by Builder 2 trusted"]);
+    let holds = ["server.tests pass current by Builder 2 trusted"];
+    assert_eq!(world.stands(&alice, a).await?, holds);
     world.end().await
 }
 
@@ -1357,7 +1417,206 @@ async fn a_key_that_was_taken_back_stays_so_whatever_a_later_file_says() -> Outc
             "{why}: the rest of the file is taken"
         );
         assert_eq!(world.stands(&alice, a).await?, [gone], "{why}");
+        // And the page says why, in the words that hold.
+        let claims = world.claims(&alice, a).await?;
+        let record = claims.first().and_then(|one| one.evidence.record.as_ref());
+        let told = record.and_then(|one| one.signature.as_ref());
+        let told = told.and_then(|one| one.revoked_why.as_deref());
+        assert_eq!(told, since.map(|(_, words)| words), "{why}");
     }
+    world.end().await
+}
+
+/// A key was taken back, as of now or as of a moment that was still to come, and
+/// a later file does not name it. It speaks at no time then: a thief gets
+/// nothing by it, what it signed before counts no more, and the owner may state
+/// the check again. A file of before gives it to nobody again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_that_is_named_no_more_speaks_at_no_time() -> Outcome {
+    for ahead in [0, HOUR] {
+        let (mut world, alice, assets) = begun(1).await?;
+        let a = one(&assets)?;
+        let mut named = world.named(a, &[1]).await?;
+        let good = named.clone();
+        world.trust(&named).await?;
+        let record = build(&world.ago(3).await?, "26.15.1", &[("server.tests", "pass")]);
+        world
+            .signed(&alice, a, &record, &[1])
+            .await?
+            .map_err(fail)?;
+        let holds = ["server.tests pass current by Builder 1 trusted"];
+        assert_eq!(world.stands(&alice, a).await?, holds);
+        let since = world.clock().await? + ahead;
+        for one in &mut named {
+            one.term.revoked_since = Some(since);
+        }
+        world.trust(&named).await?;
+        assert_eq!(world.stands(&alice, a).await?, holds, "it came before that");
+        for file in [&[][..], &world.named(a, &[2]).await?, &[]] {
+            world.trust(file).await?;
+            let trusted = world.trusted(&alice, a).await?.map_err(fail)?;
+            let trusted = trusted.ok_or("a file")?;
+            let of = trusted.signers.iter().filter(|one| one.name == name(1));
+            for one in of {
+                assert_ne!(one.term.at(trusted.at), Worth::Counts, "{ahead}");
+                assert_ne!(one.term.of(trusted.at, since - 1), Worth::Counts, "{ahead}");
+            }
+            let over = "server.tests pass unknown signature_uncounted(Builder 1, unlisted) by Builder 1 unlisted";
+            assert_eq!(world.stands(&alice, a).await?, [over], "{ahead}");
+        }
+        let again = build(&world.ago(1).await?, "26.15.1", &[("server.tests", "pass")]);
+        world.stated(&alice, a, &again).await?.map_err(fail)?;
+        let stated = ["server.tests pass current by nobody"];
+        assert_eq!(world.stands(&alice, a).await?, stated);
+        // The file of before, in which it was good.
+        world.trust(&good).await?;
+        let trusted = world.trusted(&alice, a).await?.map_err(fail)?;
+        let trusted = trusted.ok_or("a file")?;
+        let term = trusted.signers.first().ok_or("the builder")?.term;
+        assert_eq!(term.revoked_since, Some(since), "{ahead}");
+        world.end().await?;
+    }
+    Ok(())
+}
+
+/// Keys that were taken back stay, and may be more than are tried of one
+/// repository. None of them keeps out one that is good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_that_were_taken_back_keep_no_good_one_out() -> Outcome {
+    let (mut world, alice, assets) = begun(1).await?;
+    let a = one(&assets)?;
+    let mut builders: Vec<u8> = (1..=21).collect();
+    // The good one is the last of them in the order of their keys.
+    builders.sort_by_key(|n| sha256(&key(*n)));
+    let good = builders.pop().ok_or("a builder")?;
+    let mut old = world.named(a, &builders).await?;
+    for n in 0..old.len() {
+        take_back(&mut old, n, true)?;
+    }
+    world.trust(&old).await?;
+    let good_one = world.named(a, &[good]).await?;
+    world.trust(&good_one).await?;
+    let trusted = world.trusted(&alice, a).await?.map_err(fail)?;
+    let trusted = trusted.ok_or("a file")?;
+    assert_eq!(trusted.signers.len(), 20);
+    let of = trusted.signers.iter().find(|one| one.name == name(good));
+    let worth = of.map(|one| one.term.at(trusted.at));
+    assert_eq!(worth, Some(Worth::Counts));
+    world.end().await
+}
+
+/// One builder signs that a check passed, and another, later, that it failed.
+/// The file then names the second no more: what it said is its author's word
+/// still, and no older signature hides a failure. Taken back it is a thief's for
+/// all that anybody knows, and is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failure_is_heard_also_when_its_signer_is_named_no_more() -> Outcome {
+    let (mut world, alice, assets) = begun(1).await?;
+    let a = one(&assets)?;
+    let mut named = world.named(a, &[1, 2]).await?;
+    world.trust(&named).await?;
+    for (hours, outcomes, by) in [(9, ["pass", "fail"], 1), (5, ["fail", "pass"], 2)] {
+        let [server, web] = outcomes;
+        let checks = [("server.tests", server), ("web.pages", web)];
+        let record = build(&world.ago(hours).await?, "26.15.1", &checks);
+        world
+            .signed(&alice, a, &record, &[by])
+            .await?
+            .map_err(fail)?;
+    }
+    let both = [
+        "server.tests fail current by Builder 2 trusted",
+        "web.pages pass current by Builder 2 trusted",
+    ];
+    assert_eq!(world.stands(&alice, a).await?, both);
+    let first = named.get(..1).ok_or("the first")?.to_vec();
+    world.trust(&first).await?;
+    let unlisted = [
+        "server.tests fail current by Builder 2 unlisted",
+        "web.pages fail current by Builder 1 trusted",
+    ];
+    assert_eq!(world.stands(&alice, a).await?, unlisted);
+    let read = world
+        .store
+        .posture(&alice.principal, &alice.workspace, None, 30);
+    let read = read.await.map_err(fail)?.map_err(fail)?;
+    let figures = read.assurance.iter().map(|one| (one.holds, one.failed));
+    assert_eq!(figures.collect::<Vec<_>>(), [(0, 2)]);
+    take_back(&mut named, 1, true)?;
+    world.trust(&named).await?;
+    let taken_back = [
+        "server.tests pass current by Builder 1 trusted",
+        "web.pages fail current by Builder 1 trusted",
+    ];
+    assert_eq!(world.stands(&alice, a).await?, taken_back);
+    world.end().await
+}
+
+/// An owner stated that a check failed, and a thief signs after it that it
+/// passed. Once the key is taken back, or named no more, the failure is heard
+/// again, and so is one that is stated only then, though it is of before the
+/// thief's word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_does_not_count_hides_no_failure() -> Outcome {
+    for is_taken_back in [true, false] {
+        let (mut world, alice, assets) = begun(1).await?;
+        let a = one(&assets)?;
+        let mut named = world.named(a, &[1]).await?;
+        world.trust(&named).await?;
+        let of = |outcome, key| [(key, outcome)];
+        let failed = build(&world.ago(9).await?, "26.15.1", &of("fail", "server.tests"));
+        world.stated(&alice, a, &failed).await?.map_err(fail)?;
+        let checks = [("server.tests", "pass"), ("web.pages", "pass")];
+        let passed = build(&world.ago(5).await?, "26.15.1", &checks);
+        world
+            .signed(&alice, a, &passed, &[1])
+            .await?
+            .map_err(fail)?;
+        let thief = [
+            "server.tests pass current by Builder 1 trusted",
+            "web.pages pass current by Builder 1 trusted",
+        ];
+        assert_eq!(world.stands(&alice, a).await?, thief);
+        if is_taken_back {
+            take_back(&mut named, 0, true)?;
+            world.trust(&named).await?;
+        } else {
+            world.trust(&[]).await?;
+        }
+        let stands = world.stands(&alice, a).await?;
+        assert_eq!(nth(&stands, 0)?, "server.tests fail current by nobody");
+        assert!(nth(&stands, 1)?.contains("web.pages pass unknown signature_uncounted"));
+        let late = build(&world.ago(7).await?, "26.15.1", &of("fail", "web.pages"));
+        world.stated(&alice, a, &late).await?.map_err(fail)?;
+        let stands = world.stands(&alice, a).await?;
+        assert_eq!(nth(&stands, 1)?, "web.pages fail current by nobody");
+        world.end().await?;
+    }
+    Ok(())
+}
+
+/// One file of signers for the whole of a review: while another is being taken,
+/// it waits. It would else tell a pass by a key that the file does not name, and
+/// nobody would ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_waits_for_the_file_that_is_being_taken() -> Outcome {
+    let (mut world, alice, assets) = begun(1).await?;
+    let a = one(&assets)?;
+    let named = world.named(a, &[1]).await?;
+    world.trust(&named).await?;
+    let record = build(&world.ago(3).await?, "26.15.1", &[("server.tests", "pass")]);
+    world
+        .signed(&alice, a, &record, &[1])
+        .await?
+        .map_err(fail)?;
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM nv_provenance_trust FOR UPDATE")
+        .execute(&mut world.owner)
+        .await?;
+    let soon = std::time::Duration::from_millis(400);
+    assert!(tokio::time::timeout(soon, world.review(a)).await.is_err());
+    sqlx::raw_sql("ROLLBACK").execute(&mut world.owner).await?;
+    let holds = ["server.tests pass current by Builder 1 trusted"];
+    assert_eq!(world.stands(&alice, a).await?, holds);
     world.end().await
 }
 
@@ -1422,6 +1681,20 @@ async fn who_is_asked_about_again_is_whose_signers_are_others() -> Outcome {
     more.extend(world.named(a, &[3]).await?);
     assert!(world.trust(&more).await?);
     assert_eq!(world.due().await?, std::slice::from_ref(a));
+    world.review(a).await?;
+
+    // The builder of the first is given the repository of somebody else, and has it taken from them again: that is
+    // nothing to the first. Given the second's, which it signed nothing for, it is something to that one alone.
+    let theirs = more.iter().position(|one| one.n == 1).ok_or("it")?;
+    let second = world.number(b).await?;
+    for (with, whose) in [(Some(999), vec![]), (None, vec![]), (Some(second), vec![b])] {
+        let mut file = more.clone();
+        let one = file.get_mut(theirs).ok_or("it")?;
+        one.repositories.extend(with);
+        assert!(world.trust(&file).await?);
+        let due = world.due().await?;
+        assert_eq!(due.iter().collect::<Vec<_>>(), whose, "{with:?}");
+    }
     world.end().await
 }
 

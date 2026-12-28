@@ -436,11 +436,10 @@ every database, or the terms of the host that serves the export.
    than its size says.
 
    The list has when a record was changed last, and not whether it is new. So the program
-   also says of how many records that are listed there is nothing at all. One of them that the
-   last feed had was lost, and so was one of which the archive has only an earlier text than
-   that feed had. Whoever was told of it by then is told of it still, and that what it names is
-   not compared. To everybody else the archive is all that there is. The program says how many
-   were lost. Of more than about 180 a feed cannot say it, and then it makes none.
+   also says how many records are listed and not in an archive as they are listed, and names the
+   first. They may be new, or lost. Whoever was told of a later text of one than is there now is
+   told of it still, and that what it names is not compared. To everybody else the archive is
+   all that there is. A feed names 20,000 of them at the most, and of more it makes none.
    Where a folder is given and the latest change in its list is more than a
    week older than `--as-of`, the program says so too: then look whether the copy stood still.
 

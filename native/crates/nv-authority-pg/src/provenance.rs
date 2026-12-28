@@ -26,6 +26,10 @@ use crate::assets::{AssetStore, Outcome, Refused, Scope};
 pub(crate) const TRUSTED: &str = "trusted";
 /// Whether the record of the row `o` has one.
 pub(crate) const COUNTS: &str = "EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'trusted')";
+/// Whether the row `o` is only what somebody stated: nobody signed its record,
+/// or only by keys that the file does not name for it. What a key that is taken
+/// back signed may be a thief's, and is nobody's word.
+pub(crate) const STATED: &str = "(NOT o.signed OR NOT EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing <> 'unlisted'))";
 
 /// The signature that is told of a record: one that counts where there is any,
 /// and of those the one that was received first.
@@ -267,7 +271,9 @@ async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<()
 /// A key that was taken back stays so, from the earliest moment that any file
 /// gave, also where this one names it no more. A file of before may come after
 /// the one that took the key back: from another plane, or with a restored disk.
-/// It would else give a thief the key again.
+/// It would else give a thief the key again. But one that this file does not
+/// name speaks at no time, and what it signed before counts no more: its time is
+/// over as it begins, until a file names it again with another.
 fn after(before: &[Named], file: Vec<Named>) -> (Vec<Named>, Vec<String>) {
     let gone = before
         .iter()
@@ -285,23 +291,31 @@ fn after(before: &[Named], file: Vec<Named>) -> (Vec<Named>, Vec<String>) {
             stay.push(one.key_id.clone());
         }
     }
-    now.extend(gone.into_values().cloned());
+    for (mut one, repositories) in gone.into_values().cloned() {
+        one.term.until = one.term.from.saturating_add(1);
+        now.push((one, repositories));
+    }
     now.sort_unstable_by(|a, b| a.0.key_id.cmp(&b.0.key_id));
     (now, stay)
 }
 
-/// The repositories of which any signer is another by these than by those.
+/// The repositories of which any signer is another by these than by those. One
+/// that is the same, and is given a repository more or less, is another for that
+/// one alone: else a workspace would see its results asked about again when
+/// somebody else's repository is given to the builder that they share.
 fn others(before: &[Named], now: &[Named]) -> Vec<i64> {
     let of = |all: &[Named], than: &[Named]| -> Vec<i64> {
         let than: HashMap<&str, &Named> = than
             .iter()
             .map(|one| (one.0.key_id.as_str(), one))
             .collect();
-        let is_other = |one: &&Named| than.get(one.0.key_id.as_str()) != Some(one);
-        all.iter()
-            .filter(is_other)
-            .flat_map(|one| one.1.clone())
-            .collect()
+        let others = all.iter().flat_map(|(signer, repositories)| {
+            let same = than.get(signer.key_id.as_str());
+            let same = same.filter(|(other, _)| other == signer);
+            let had = same.map_or(&[][..], |(_, repositories)| repositories);
+            repositories.iter().filter(|one| !had.contains(one))
+        });
+        others.copied().collect()
     };
     [of(before, now), of(now, before)].concat()
 }

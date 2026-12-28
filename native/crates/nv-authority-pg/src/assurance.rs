@@ -45,13 +45,13 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::advisories::{
-    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, later_than_its_copy,
+    EVERYBODYS, JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, later_than_its_copy,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
 pub use crate::assurance_record::{LONGEST, Record};
 use crate::assurance_view::read;
 use crate::findings::{fit, size};
-use crate::provenance::{self, COUNTS, Signed, TRUSTED};
+use crate::provenance::{self, COUNTS, STATED, Signed, TRUSTED};
 use crate::told::{self, Known as Heard};
 
 /// How long what a scan claims is fresh.
@@ -120,18 +120,24 @@ fn worse(at: &str, outcome: &str) -> String {
 
 /// The claim of each check of these repositories that is asked about, as
 /// `newest` with its repository and key: the first with a signature that counts,
-/// or the first that nobody signed of those that are [`worse`]; and where there
-/// is no signature that counts, the first of all. It is found in the index,
+/// or the first that is only [`STATED`] of those that are [`worse`]; and where
+/// there is no signature that counts, the first of all. But a pass whose
+/// signature does not count takes the place of no failure: a thief would else
+/// hide one for good, also once the key is taken back. It is found in the index,
 /// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
     let check = ["each.asset_id", "each.key"];
-    let stated = format!(
-        " AND NOT o.signed AND {}",
-        worse("o.observed_at", "o.outcome")
+    let stated = format!(" AND {STATED} AND {}", worse("o.observed_at", "o.outcome"));
+    let id = |such: &str, and: &str| {
+        let first = first(check, such);
+        format!("(SELECT one.claim_id FROM ({first}) one{and})")
+    };
+    let failed = id(
+        " AND NOT (o.signed AND o.outcome = 'pass')",
+        " WHERE one.good = 0",
     );
-    let id = |such: &str| format!("(SELECT one.claim_id FROM ({}) one)", first(check, such));
-    let (vouched, worse, any) = (vouched(check), id(&stated), id(""));
+    let (vouched, worse, any) = (vouched(check), id(&stated, ""), id("", ""));
     format!(
         "WITH RECURSIVE each AS (
            SELECT one.asset_id, first.key FROM {assets} AS one(asset_id) CROSS JOIN LATERAL (
@@ -139,7 +145,7 @@ pub(crate) fn newest_claims(assets: &str) -> String {
            UNION ALL
            SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
              SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
-         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
+         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {failed}, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
     )
 }
 
@@ -1181,7 +1187,7 @@ async fn before<'a>(
     });
     let (ids, kinds): (Vec<&str>, Vec<&str>) = of.unzip();
     let told: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT a.advisory_id, b.kind, a.source, EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = a.advisory_id AND p.source IS NULL), {}
+        "SELECT DISTINCT a.advisory_id, b.kind, a.source, {EVERYBODYS}, {}
            FROM unnest($2::text[], $3::text[]) AS b(advisory_id, kind) JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = b.advisory_id",
         later_than_its_copy("b.kind")
     )))
@@ -1226,8 +1232,8 @@ async fn needs(
         .map(|(kind, name)| (kind.as_str(), name.as_str()))
         .collect();
     // A feed is heard of what it covers for this workspace, and of nothing else.
-    let hears = told::hears(c, workspace, &packages).await?;
-    let known = told::naming(c, &packages, &hears).await?;
+    let mut hears = told::hears(c, workspace, &packages).await?;
+    let known = told::naming(c, workspace, &packages, &mut hears).await?;
     let before = before(c, workspace, claims).await?;
     let mut by_part: HashMap<(&str, [Option<&str>; 4]), Vec<&Before<'_>>> = HashMap::new();
     for one in &before {

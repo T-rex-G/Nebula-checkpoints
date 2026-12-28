@@ -7,10 +7,11 @@
 //! and then no package is known to have been asked about. The other form has
 //! `schema`, `madeAt` and `sources`: of each source what was read and when, its
 //! advisories, which packages those are all of (`covers`) or only some of
-//! (`partly`), and which records it lost (`lost`); and by `list` and `cut`
-//! which list of packages it was made for and from where on it had no room, so
-//! that it speaks to each workspace of its own (NX-9). The form between the two (NX-8) said what it covers to everybody
-//! at once. It is read no more: such a feed is made again.
+//! (`partly`), and which records its own list has and its archives do not as
+//! they are listed (`lacks`); and by `list` and `cut` which list of packages it
+//! was made for and from where on it had no room, so that it speaks to each
+//! workspace of its own (NX-9). The form between the two (NX-8) said what it
+//! covers to everybody at once. It is read no more: such a feed is made again.
 //!
 //! The plane reads the file and asks nobody anything: how it comes to be there
 //! is the operator's, who may have this program make it
@@ -48,11 +49,11 @@ const AT_ONCE: i64 = 100;
 /// The largest file that is read, and the most advisories in one.
 pub(crate) const LARGEST: u64 = 8 << 20;
 pub(crate) const MOST: usize = 10_000;
-/// The longest name a feed may have, the longest id of its source, and how much
-/// the ids of what that one lost may take.
+/// The longest name a feed may have, and the longest id of its source.
 const LONGEST_NAME: usize = 80;
 const LONGEST_SOURCE: usize = 32;
-const MOST_LOST: usize = 4 << 10;
+/// Of how many records it may say that their source's archives lack them.
+pub(crate) const MOST_LACKED: usize = 20_000;
 /// What the form that says where it is from calls itself.
 pub const SCHEMA: &str = "nebulavisory.advisory-feed/3";
 /// What is read of a record here. A file may leave any other field out of its
@@ -319,10 +320,11 @@ struct Part {
     covers: Vec<Covered>,
     partly: Vec<Covered>,
     advisories: Vec<Record>,
-    /// The records that were lost since an earlier feed had them, by their ids,
-    /// and when each was changed by then. Left out where there is none.
+    /// The records that its list has and its archives do not have as they are
+    /// listed, by their ids: of when the text is that is there, or `null` where
+    /// nothing is. Left out where there is none.
     #[serde(default)]
-    lost: BTreeMap<String, String>,
+    lacks: BTreeMap<String, Option<String>>,
 }
 
 /// Packages of an ecosystem, each with how much of a feed it takes; or all of
@@ -409,13 +411,6 @@ fn advisories(
     Ok(all)
 }
 
-/// Whether these ids are more than a feed may say were lost: its database keeps
-/// them beside what the feed was made from, as text of 8,192 letters (059).
-pub(crate) fn are_too_many<T: AsRef<str>>(lost: impl Iterator<Item = T>) -> bool {
-    let size = lost.map(|id| id.as_ref().len().saturating_add(", \"\"".len()));
-    size.fold(0, usize::saturating_add) > MOST_LOST
-}
-
 /// What it has of a source, or why that does not hold together: it covers a
 /// package only by a snapshot that has all that there was.
 fn source(part: Part, ids: &mut HashSet<String>) -> Result<Source, String> {
@@ -474,10 +469,13 @@ fn source(part: Part, ids: &mut HashSet<String>) -> Result<Source, String> {
             }
         }
     }
-    let dated = part.lost.values().all(|at| instant(at).is_some());
-    if !dated || are_too_many(part.lost.keys()) {
+    let mut lacks = part.lacks.iter();
+    let sound = lacks.all(|(one, at)| {
+        advisory::is_id(one) && at.as_deref().is_none_or(|at| instant(at).is_some())
+    });
+    if !sound || part.lacks.len() > MOST_LACKED {
         return Err(format!(
-            "what it says that {id} lost is not as a feed has it"
+            "what it says that {id} lacks is not as a feed has it"
         ));
     }
     Ok(Source {
@@ -485,7 +483,7 @@ fn source(part: Part, ids: &mut HashSet<String>) -> Result<Source, String> {
         id,
         snapshots: part.snapshots,
         covers,
-        lost: part.lost,
+        lacks: part.lacks,
     })
 }
 

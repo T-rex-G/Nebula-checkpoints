@@ -90,7 +90,7 @@ pub(crate) fn of_these(made_at: &str, covers: &[(&str, &str)]) -> Option<Provena
             snapshots: snapshots.collect(),
             covers: covers.collect(),
             advisories: Vec::new(),
-            lost: BTreeMap::new(),
+            lacks: BTreeMap::new(),
         }],
     })
 }

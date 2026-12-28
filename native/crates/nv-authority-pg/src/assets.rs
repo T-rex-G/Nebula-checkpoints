@@ -260,6 +260,12 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             row_security: true,
         },
         TableGrant {
+            table: "nv_advisory_lacks",
+            // DELETE: what the archives of the feed before lacked.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
             table: "nv_advisory_lists",
             // DELETE: a list that no feed was made for in its time.
             writes: &[Write::Insert, Write::Update, Write::Delete],

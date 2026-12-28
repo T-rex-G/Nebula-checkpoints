@@ -215,7 +215,7 @@ fn questions(asset: &str) -> Vec<(&'static str, String)> {
         ("its packages as a file", format!("{one}/dependencies/sbom")),
         ("what changed", format!("{one}/changes")),
         ("findings", format!("{code}/findings")),
-        ("scans", format!("{code}/scans")),
+        ("its scans", format!("{code}/scans?assetId={asset}")),
         ("earlier results", format!("{code}/assurance")),
         ("its earlier results", format!("{one}/assurance")),
         ("posture", format!("{code}/posture")),

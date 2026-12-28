@@ -25,6 +25,7 @@ const SHORT: Bounds = Bounds {
     largest: 12 << 20,
     quiet: Duration::from_millis(400),
     whole: Duration::from_secs(20),
+    held: Bounds::DEFAULT.held,
 };
 
 /// One file of an archive; and what is said of it, where that is not so.
@@ -1391,11 +1392,10 @@ async fn where_a_feed_ends_does_not_tell_that_two_name_the_same() -> Outcome {
     Ok(())
 }
 
-/// A list says when a record was changed, and not whether it is new. One that
-/// the last feed had was lost where the archive has nothing of it and the list
-/// still has it. The feed says so, and has nothing else of it: that somebody
-/// named its package is told to nobody by it. That goes on until the archive has
-/// it again, or its source no more.
+/// A list says when a record was changed, and not whether it is new. So the feed
+/// names each that its list has and the archive has not, whatever it is about:
+/// one that the last feed had, and one that nobody here ever heard of. That goes
+/// on until the archive has it again, or its source no more.
 #[tokio::test]
 async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
     let lab = Lab::new("lost")?;
@@ -1415,8 +1415,8 @@ async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
         let packages = "npm/lodash\nnpm/minimist\n";
         lab.run(&from, &more, &["npm"], packages).await
     };
-    // Which packages it has all of, each with how much of a feed it takes; the advisory's own summary; what was lost, and
-    // when it was changed by then; and what is listed and not there.
+    // Which packages it has all of, each with how much of a feed it takes; the advisory's own summary; what the archive
+    // lacks, and of when what it has instead is; and how much is listed and not there.
     let told_of = |feed: &Value| {
         let of = |place: &str| at(feed, &format!("/sources/0/{place}")).cloned();
         let summary = of("advisories/0/summary");
@@ -1427,7 +1427,7 @@ async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
         (
             of("covers/0/packages"),
             summary,
-            of("lost"),
+            of("lacks"),
             [count("absent"), count("leftOut")],
         )
     };
@@ -1443,16 +1443,16 @@ async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
     // It was edited at six, and one that nobody knew came at seven. The archive of midnight has neither.
     let since = "2026-12-20T07:00:00Z,GHSA-newr-0001\n2026-12-20T06:00:00Z,GHSA-weak-0001\n";
     give(&others, since)?;
-    let lost = Some(json!({ "GHSA-weak-0001": "2026-12-01T00:00:00Z" }));
+    let lacks = Some(json!({ "GHSA-newr-0001": null, "GHSA-weak-0001": null }));
     for round in 0..2 {
         let told = run("2026-12-21T00:00:00Z").await?;
         let feed = lab.feed()?;
         assert_eq!(at(&feed, "/asOf"), Some(&json!("2026-12-20T05:59:59Z")));
-        let now = (covers(0), None, lost.clone(), [Some(2), Some(0)]);
+        let now = (covers(0), None, lacks.clone(), [Some(2), Some(0)]);
         assert_eq!(told_of(&feed), now, "{round}");
         assert_eq!(at(&feed, "/sources/0/partly"), Some(&json!([])));
         for said in [
-            "1 records of the last feed were lost, GHSA-weak-0001 the first",
+            "2 records are in a list and in no archive as they are listed, GHSA-newr-0001 the first",
             "it has nothing at all of 2 of them: whether those are new or were lost it does not say",
         ] {
             assert!(told.contains(said), "{said}: {told}");
@@ -1481,33 +1481,32 @@ async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
     let still = "the latest change that its list has is of 2026-12-01T00:00:00Z, and its date was given by hand";
     assert!(told.contains(still), "{told}");
 
-    // More than a feed can say were lost: there is none, and the last one stands.
-    let packages = (0..300).fold(String::new(), |all, n| all + &format!("npm/filler-{n}\n"));
-    let more = ["--as-of", "2026-12-21T00:00:00Z"];
-    lab.run(&from, &more, &["npm"], &packages).await?;
-    let before = std::fs::read(lab.out())?;
+    // As many as a feed can say, and they take of its room; with one more there is none, and the last one stands.
     let at = "2026-12-21T06:00:00Z";
-    let since = others
-        .iter()
-        .filter_map(|one| Some(format!("{at},{}\n", one.name.strip_suffix(".json")?)));
-    let new = (0..300).map(|n| entry(&record(&format!("GHSA-newr-{n:04}"), 1, &[("npm", "new")])));
-    let new: Vec<Entry> = new.collect();
-    give(&new, &since.collect::<String>())?;
-    let more = ["--as-of", "2026-12-22T00:00:00Z"];
-    let said = lab.run(&from, &more, &["npm"], &packages).await;
-    let said = said.err().ok_or("refused")?;
-    let why = "300 records of the last feed were lost";
+    let since = |many: usize| (0..many).map(move |n| format!("{at},GHSA-late-{n:05}\n"));
+    give(&others, &since(20_000).collect::<String>())?;
+    run("2026-12-22T00:00:00Z").await?;
+    let feed = lab.feed()?;
+    let lacks = feed
+        .pointer("/sources/0/lacks")
+        .and_then(Value::as_object)
+        .ok_or("what it lacks")?;
+    assert_eq!(lacks.len(), 20_000);
+    let before = std::fs::read(lab.out())?;
+    give(&others, &since(20_001).collect::<String>())?;
+    let said = run("2026-12-22T00:00:00Z").await.err().ok_or("refused")?;
+    let why = "the lists have 20001 records that the archives do not have as they are listed";
     assert!(said.contains(why), "{said}");
     assert_eq!(std::fs::read(lab.out())?, before);
     Ok(())
 }
 
-/// Of a record that an archive has in an older text than the last feed was made
-/// from, that older text is no word that it was corrected. The feed has it, and
-/// says that the later one was lost, whatever the list says and where there is
-/// none, until the archive has that text again or one that came after it.
+/// Of a record that an archive has in an older text than its list says, the feed
+/// has that text, and says of when it is: whoever was told a later one goes by
+/// that. Where the list has the older one as well, or there is none, there is
+/// nothing to say.
 #[tokio::test]
-async fn an_older_text_of_a_record_is_no_word_that_it_was_corrected() -> Outcome {
+async fn of_an_older_text_of_a_record_it_is_said_of_when_it_is() -> Outcome {
     let lab = Lab::new("behind")?;
     let of = |modified: &str, summary: &str| {
         let one = record("GHSA-weak-0001", 1, &[("npm", "lodash")]);
@@ -1526,10 +1525,10 @@ async fn an_older_text_of_a_record_is_no_word_that_it_was_corrected() -> Outcome
         let more = ["--as-of", as_of];
         Ok::<_, Failure>(lab.run(&from, &more, &["npm"], packages).await?)
     };
-    // The text of the one about lodash, and what was lost.
+    // The text of the one about lodash, and what the archive lacks.
     let has = |feed: &Value| {
         let of = |place: &str| at(feed, &format!("/sources/0/{place}")).cloned();
-        (of("advisories/1/summary"), of("lost"))
+        (of("advisories/1/summary"), of("lacks"))
     };
     let late = of("2026-12-17T00:00:00Z", "Synthetic: the later text");
     let early = of("2026-12-02T00:00:00Z", "Synthetic: the text before it");
@@ -1542,17 +1541,18 @@ async fn an_older_text_of_a_record_is_no_word_that_it_was_corrected() -> Outcome
     // It was edited since, or the list lost the later text as the archive did, or there is no list.
     let since = "2026-12-20T02:00:00Z,GHSA-weak-0001\n";
     let list_before = "2026-12-02T00:00:00Z,GHSA-weak-0001\n";
-    let lost = Some(json!({ "GHSA-weak-0001": "2026-12-17T00:00:00Z" }));
-    for (list, as_of) in [
-        (Some(since), "2026-12-20T06:00:00Z"),
-        (Some(list_before), "2026-12-20T07:00:00Z"),
-        (None, "2026-12-20T08:00:00Z"),
+    let lacks = Some(json!({ "GHSA-weak-0001": "2026-12-02T00:00:00Z" }));
+    for (list, as_of, lacks) in [
+        (Some(since), "2026-12-20T06:00:00Z", lacks),
+        (Some(list_before), "2026-12-20T07:00:00Z", None),
+        (None, "2026-12-20T08:00:00Z", None),
     ] {
         let told = run(&early, list, as_of).await?;
-        let now = has(&lab.feed()?);
-        assert_eq!(now, (before.clone(), lost.clone()), "{as_of}");
-        let says = "1 records of the last feed were lost, GHSA-weak-0001 the first";
-        assert!(told.contains(says), "{as_of}: {told}");
+        let is_said = told.contains(
+            "1 records are in a list and in no archive as they are listed, GHSA-weak-0001 the first",
+        );
+        assert_eq!(is_said, lacks.is_some(), "{as_of}: {told}");
+        assert_eq!(has(&lab.feed()?), (before.clone(), lacks), "{as_of}");
     }
 
     // The same instant, written with a fraction or without, is no older one.
@@ -1615,6 +1615,207 @@ async fn the_latest_text_of_a_record_speaks_whoever_asks_for_what() -> Outcome {
                 of.then(|| one.get("packages")?.get(name)?.as_i64())?
             });
             assert_eq!(takes, Some(has), "{what}: {asked}");
+        }
+    }
+    Ok(())
+}
+
+/// The packages of the first source that it has all of, and those that it has
+/// some of, each as `ecosystem/name` with how much of the feed it takes.
+fn held(feed: &Value) -> [Vec<String>; 2] {
+    ["covers", "partly"].map(|place| {
+        let all = at(feed, &format!("/sources/0/{place}")).and_then(Value::as_array);
+        let each = all.into_iter().flatten().filter_map(|one| {
+            let of = one.get("ecosystem")?.as_str()?;
+            let packages = one.get("packages")?.as_object()?.iter();
+            Some(packages.map(move |(name, takes)| format!("{of}/{name} {takes}")))
+        });
+        each.flatten().collect()
+    })
+}
+
+/// The latest text of a record may not say what it is about. What an earlier one
+/// names, in the archive of another hour, it may be about still: so of that
+/// nothing is known, whichever of the two archives is read first, and whether or
+/// not anybody asks for a package beside the later one.
+#[tokio::test]
+async fn a_later_text_that_does_not_say_what_it_is_about_ends_nothing() -> Outcome {
+    let text = |day: u32, names: &[(&str, &str)]| record("GHSA-both-0001", day, names);
+    let entries = |affected: Value| entry(&with(text(9, &[]), "affected", affected));
+    let nothing = json!([]);
+    let nameless = |ours: &str, of: &str| json!([{ "package": { "ecosystem": of, "name": ours } }, { "package": { "ecosystem": of } }]);
+    for (ours, theirs, first, other) in [
+        ("npm", "PyPI", "npm", "pypi"),
+        ("PyPI", "npm", "pypi", "npm"),
+    ] {
+        for later in [nothing.clone(), nameless("ours", ours)] {
+            for also in ["", &format!("{other}/theirs\n")] {
+                let lab = Lab::new("silent")?;
+                let named = [(ours, "ours"), (theirs, "theirs")];
+                lab.give(ours, &[entry(&text(2, &named))])?;
+                lab.give(theirs, &[entries(later.clone())])?;
+                let asked = format!("{first}/ours\n{also}");
+                let told = lab.made(&["npm", "pypi"], &asked).await?;
+                let [covers, partly] = held(&lab.feed()?);
+                let what = format!("{ours}, {later}, {also:?}: {told}");
+                assert_eq!(covers, Vec::<String>::new(), "{what}");
+                let is_known = partly.contains(&format!("{first}/ours 0"));
+                assert!(is_known, "{partly:?}: {what}");
+                let says = format!("{first}/ours is not covered: \"GHSA-both-0001\"");
+                assert!(told.contains(&says), "{what}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Of two texts of one instant one speaks, and which of them does not hang on
+/// what is asked for: else an owner would be told of one, or not, by what
+/// another one uses.
+#[tokio::test]
+async fn which_of_two_texts_of_one_instant_speaks_is_nobodys_doing() -> Outcome {
+    for swapped in [false, true] {
+        let mut told = Vec::new();
+        for also in ["", "npm/theirs\n"] {
+            let lab = Lab::new("tie")?;
+            let says = |text: &str, names: (&str, &str)| {
+                let one = record("GHSA-both-0001", 9, &[names]);
+                entry(&with(one, "summary", text))
+            };
+            let [one, other] = if swapped { ["b", "a"] } else { ["a", "b"] };
+            lab.give("npm", &[says(one, ("npm", "theirs"))])?;
+            lab.give("PyPI", &[says(other, ("PyPI", "ours"))])?;
+            lab.made(&["npm", "pypi"], &format!("pypi/ours\n{also}"))
+                .await?;
+            let [covers, _] = held(&lab.feed()?);
+            let ours = covers.into_iter().find(|one| one.starts_with("pypi/ours"));
+            told.push(ours.ok_or("it is covered")?);
+        }
+        assert_eq!(told.first(), told.last(), "{swapped}");
+    }
+    Ok(())
+}
+
+/// One package whose records weigh more than all that is held at once leaves
+/// itself out, and nobody else.
+#[tokio::test]
+async fn one_package_does_not_keep_a_feed_from_everybody() -> Outcome {
+    let lab = Lab::new("heavy")?;
+    let versions: Vec<String> = (0..2_000).map(|n| format!("1.0.0-beta.{n:05}")).collect();
+    let heavy = |n: usize| {
+        let mut names = vec![
+            json!({ "package": { "ecosystem": "npm", "name": "heavy" }, "versions": versions }),
+        ];
+        if n == 0 {
+            names.push(json!({ "package": { "ecosystem": "npm", "name": "light" } }));
+        }
+        let one = with(
+            record(&format!("GHSA-many-{n:04}"), 1, &[]),
+            "affected",
+            names,
+        );
+        Entry {
+            stored: true,
+            ..entry(&one)
+        }
+    };
+    let mut all: Vec<Entry> = (0..60).map(heavy).collect();
+    all.push(entry(&record("GHSA-fine-0001", 1, &[("npm", "lodash")])));
+    lab.give("npm", &all)?;
+    let from = lab.0.display().to_string();
+    let words = format!(
+        "advisories import --from {from} --out {} --as-of {AS_OF} --first --ecosystem npm",
+        lab.out().display()
+    );
+    let words: Vec<String> = words.split(' ').map(str::to_owned).collect();
+    let Asked::Import(asked) = asked(&words)? else {
+        return Err("it is no import".into());
+    };
+    let bounds = Bounds {
+        held: 1 << 20,
+        ..SHORT
+    };
+    let packages = listed("npm/heavy\nnpm/light\nnpm/lodash\n");
+    let told = import(&asked, &packages, &bounds).await?;
+    let feed = lab.feed()?;
+    let of = held(&feed).map(|all| {
+        let names = all.iter().filter_map(|one| one.split_once(' '));
+        names
+            .map(|(name, _)| name.to_owned())
+            .collect::<Vec<String>>()
+    });
+    assert_eq!(of, [vec!["npm/light", "npm/lodash"], vec!["npm/heavy"]]);
+    // What is about another package too is there for that one.
+    assert_eq!(ids(&feed), ["GHSA-fine-0001", "GHSA-many-0000"]);
+    let says = "npm/heavy is not covered: with the records about it, all of them are more than 1048576 bytes";
+    assert!(told.contains(says), "{told}");
+    Ok(())
+}
+
+/// Two runs may overlap. What lies there by the end of one has to be what it was
+/// compared with: a slow run with older archives would else take the place of a
+/// quick one with newer ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_does_not_take_the_place_of_one_that_was_quicker() -> Outcome {
+    let lab = Lab::new("quicker")?;
+    let good = [entry(&record("GHSA-good-0001", 1, &[("npm", "lodash")]))];
+    let (bytes, list) = (zip(&good, false)?, list_of(&good));
+    let answer = |hour: u32, parts: Vec<Vec<u8>>| {
+        let long: usize = parts.iter().map(Vec::len).sum();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nlast-modified: Fri, 18 Dec 2026 {hour:02}:00:00 GMT\r\ncontent-length: {long}\r\n\r\n"
+        );
+        Answer {
+            head,
+            parts,
+            holds: false,
+        }
+    };
+    let slowly: Vec<Vec<u8>> = bytes.chunks(bytes.len() / 8).map(<[u8]>::to_vec).collect();
+    let (base, heard) = serve(vec![
+        ("/old/npm/all.zip", answer(8, slowly)),
+        (
+            "/old/npm/modified_id.csv",
+            answer(9, vec![list.clone().into()]),
+        ),
+        ("/new/npm/all.zip", answer(10, vec![bytes])),
+        ("/new/npm/modified_id.csv", answer(11, vec![list.into()])),
+    ])
+    .await?;
+    let run = async |of: &str| {
+        let packages = "npm/lodash\n";
+        lab.run(
+            &format!("{base}/{of}"),
+            &["--allow-loopback-http"],
+            &["npm"],
+            packages,
+        )
+        .await
+    };
+    for round in 0..2 {
+        let quick = async {
+            // Once the slow one has asked for its archive it has read what lies there.
+            let asked = || heard.lock().map_or(0, |all| all.len());
+            let before = 6 * round;
+            while asked() <= before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            run("new").await
+        };
+        let (slow, quick) = tokio::join!(run("old"), quick);
+        quick?;
+        let newer = std::fs::read(lab.out())?;
+        let said = slow.err().ok_or("refused")?;
+        assert!(
+            said.contains("is another feed than when this run began"),
+            "{round}: {said}"
+        );
+        assert_eq!(std::fs::read(lab.out())?, newer);
+        assert_eq!(lab.left()?, Vec::<String>::new());
+        // The next round begins with an older feed there, and not with none.
+        if round == 0 {
+            std::fs::remove_file(lab.out())?;
+            run("old").await?;
         }
     }
     Ok(())

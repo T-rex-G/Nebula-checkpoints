@@ -15,10 +15,11 @@ use std::time::Duration;
 use nv_authority::site::Class;
 use nv_authority_pg::Limits;
 use nv_authority_pg::activity::{Cursor, Page};
-use nv_authority_pg::advisories::MOST_NAMED;
+use nv_authority_pg::advisories::{Feed, MOST_NAMED, Taken};
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::Quotas;
 use nv_authority_pg::investigation::Start;
+use nv_manifests::advisory::Advisory;
 use serde::Serialize;
 
 mod common;
@@ -41,6 +42,24 @@ fn shown<T: Serialize, E: std::fmt::Debug>(read: Result<T, E>) -> Result<String,
 }
 
 impl Lived {
+    /// Takes a file of the operator's own, which does not say where it is from.
+    async fn says(&mut self, records: &[serde_json::Value]) -> Outcome {
+        self.feeds = self.feeds.saturating_add(1);
+        let read = records
+            .iter()
+            .map(|record| Some((Advisory::read(record)?, record.to_string())));
+        let feed = Feed {
+            name: "The operator's own".to_owned(),
+            as_of: self.ago(60_u32.saturating_sub(self.feeds)).await?,
+            provenance: None,
+            digest: format!("{:064x}", self.feeds),
+            advisories: read.collect::<Option<_>>().ok_or("advisories")?,
+        };
+        let taken = self.world.hand_in(feed).await?;
+        assert!(matches!(taken, Taken::New { .. }), "{taken:?}");
+        self.settle().await
+    }
+
     /// Everything that the workspace is told, by the page that tells it.
     async fn told(&self) -> Result<BTreeMap<String, String>, Failure> {
         let (p, w, asset) = (&self.who.principal, &self.who.workspace, &self.asset);
@@ -523,6 +542,59 @@ async fn an_advisory_corrected_to_name_another_s_package_is_over_here() -> Outco
     both.end().await
 }
 
+/// A file of the operator's own is their word to everybody, and a source's text
+/// of the same record is in the feed for whoever has its package in the list. In
+/// whatever order the two come, and whichever is the later text, nobody can tell
+/// by it what somebody else names: not who guesses the package, nor who was told
+/// of the record before it was corrected to name that package alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_operators_own_file_tells_of_nobody_beside_a_source() -> Outcome {
+    let text = |day: u32, says: &str, name: &str| {
+        advisory(
+            WEAK,
+            day,
+            &format!("Synthetic: {says}"),
+            "HIGH",
+            &[(name, "2.0.0")],
+        )
+    };
+    let theirs: [&[&str]; 2] = [&[PRIVATE], &["left-pad"]];
+    for (own_first, own_is_later) in [(true, false), (true, true), (false, false), (false, true)] {
+        let when = format!("own first: {own_first}, own is later: {own_is_later}");
+        let (own, of_source) = if own_is_later { (3, 2) } else { (2, 3) };
+        let mut both = Both::of(theirs).await?;
+        for lived in &mut both.0 {
+            lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+            lived.build("our-parser").await?;
+            lived
+                .import(&[text(1, "of the parser", "our-parser")])
+                .await?;
+            for is_own in [own_first, !own_first] {
+                if is_own {
+                    lived.says(&[text(own, "by hand", PRIVATE)]).await?;
+                } else {
+                    let archive = [text(of_source, "of the source", PRIVATE)];
+                    lived.import(&archive).await?;
+                }
+            }
+        }
+        both.agree(&format!("corrected, {when}")).await?;
+        for lived in &mut both.0 {
+            let guess = [("our-parser", "1.0.1", "lock"), (PRIVATE, "1.0.0", "lock")];
+            lived.scan(2, &guess).await?;
+            lived.settle().await?;
+        }
+        both.agree(&format!("guessed, {when}")).await?;
+        for lived in &mut both.0 {
+            let archive = [text(of_source, "of the source", PRIVATE)];
+            lived.import(&archive).await?;
+        }
+        both.agree(&format!("asked for by both, {when}")).await?;
+        both.end().await?;
+    }
+    Ok(())
+}
+
 /// Where a list has no room for all that is named, where it ends says how much
 /// that is. A package that is guessed, and that another workspace has too, is
 /// counted for both: so the end is where it is if that one has another package.
@@ -684,6 +756,52 @@ async fn the_newest_events_are_told_without_going_through_all_of_them() -> Outco
     lived.world.end().await
 }
 
+/// Each statement of a page is planned as `assets.rs` says: by one plan, by
+/// indexes, and priced as in memory; and the lists that take any choice of
+/// filters by the values asked for. Each of these is held by itself here, since
+/// what a page goes through hardly shows it when one of them is missing.
+#[tokio::test]
+async fn an_owner_s_pages_are_planned_as_is_said() -> Outcome {
+    let mut lived = Lived::new(&[PRIVATE]).await?;
+    lived.built = lived.ago(90).await?;
+    lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+    lived.build("our-parser").await?;
+    // Every row that a page reads of these tables asks how the statement is planned, and refuses it where it is otherwise.
+    let expects = async |lived: &mut Lived, modes: &str| {
+        let how = format!(
+            "CREATE OR REPLACE FUNCTION nv_test_planned() RETURNS boolean LANGUAGE plpgsql STABLE AS $$ BEGIN
+               IF current_setting('enable_seqscan') <> 'off' OR current_setting('random_page_cost') <> '1.1'
+                  OR current_setting('plan_cache_mode') NOT IN ({modes}) THEN RAISE EXCEPTION 'planned otherwise'; END IF;
+               RETURN true; END $$"
+        );
+        let how = sqlx::raw_sql(sqlx::AssertSqlSafe(how));
+        how.execute(&mut lived.world.owner).await
+    };
+    let (once, by_values) = ("'force_generic_plan'", "'force_custom_plan'");
+    expects(&mut lived, &format!("{once}, {by_values}")).await?;
+    for table in ["nv_code_scans", "nv_asset_audit", "nv_assurance_claims"] {
+        let policy = format!(
+            "CREATE POLICY nv_test_planned ON {table} AS RESTRICTIVE FOR SELECT USING (nv_test_planned())"
+        );
+        let policy = sqlx::raw_sql(sqlx::AssertSqlSafe(policy));
+        policy.execute(&mut lived.world.owner).await?;
+    }
+    lived.told().await?;
+
+    let (p, w) = (lived.who.principal.clone(), lived.who.workspace.clone());
+    expects(&mut lived, by_values).await?;
+    let store = lived.world.store.clone();
+    assert!(store.findings(&p, &w, None).await.map_err(fail)?.is_ok());
+    assert!(store.activity(&p, &w).await.map_err(fail)?.is_ok());
+    let otherwise = store.assurance(&p, &w, None).await;
+    assert!(otherwise.is_err(), "and what is planned once is not");
+    expects(&mut lived, once).await?;
+    assert!(store.assurance(&p, &w, None).await.map_err(fail)?.is_ok());
+    assert!(store.overview(&p, &w).await.map_err(fail)?.is_ok());
+    assert!(store.activity(&p, &w).await.is_err());
+    lived.world.end().await
+}
+
 /// No page of an owner reads the feed itself, or what it is made for: with the
 /// right to it taken away every page says what it said. So none of them can
 /// tell of it, by its words or by how long it takes.
@@ -710,6 +828,7 @@ async fn an_owner_s_pages_need_nothing_of_the_feed() -> Outcome {
         "nv_advisories",
         "nv_advisory_packages",
         "nv_advisory_coverage",
+        "nv_advisory_lacks",
         "nv_advisory_snapshots",
         "nv_advisory_lists",
         "nv_advisory_list_names",

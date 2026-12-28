@@ -101,6 +101,16 @@ impl Operator {
         self.settle(lived).await
     }
 
+    /// Has the plane read a file of the operator's own, which does not say where it is from.
+    async fn says(&mut self, lived: &Lived, records: &[Value], day: u32) -> Outcome {
+        let own = self.folder.join("own.json");
+        let as_of = format!("2026-12-{day:02}T00:00:00Z");
+        let file = json!({ "feed": "Synthetic", "asOf": as_of, "advisories": records });
+        std::fs::write(&own, file.to_string())?;
+        advisory_feed::look(&lived.world.store, &own, &mut self.seen).await;
+        self.settle(lived).await
+    }
+
     async fn settle(&mut self, lived: &Lived) -> Outcome {
         let store = &lived.world.store;
         while advisory_feed::judge(store, &mut self.seen).await.more {}
@@ -217,7 +227,16 @@ async fn the_archive_of_an_ecosystem_that_others_use_says_the_same_where_nobody_
 #[tokio::test]
 async fn what_an_archive_lost_does_not_tell_that_somebody_named_its_package() -> Outcome {
     let guess = [("npm", PRIVATE)];
-    for has in [false, true] {
+    // Its list has a newer change by then; or the one that the last feed had, from an archive that lacked something else.
+    let (id, other) = ("GHSA-secr-0001", ("2026-12-21T00:00:00Z", "GHSA-else-0001"));
+    let newer = (vec![], vec![("2026-12-24T06:00:00Z", id)]);
+    let the_same = (vec![other], vec![other, ("2026-12-22T00:00:00Z", id)]);
+    for (has, (first, then)) in [
+        (false, newer.clone()),
+        (true, newer),
+        (false, the_same.clone()),
+        (true, the_same),
+    ] {
         let mut worlds = Vec::new();
         for theirs in [PRIVATE, "acme-billing-corf"] {
             let mut lived = Lived::new(&[theirs]).await?;
@@ -231,7 +250,7 @@ async fn what_an_archive_lost_does_not_tell_that_somebody_named_its_package() ->
                 "9.0.0",
                 &guess,
             ));
-            operator.give("npm", &all, &[])?;
+            operator.give("npm", &all, &first)?;
             operator.feeds(&lived, &["npm"], 24).await?;
 
             // Lost from here on, for as long as three feeds, and guessed between the first two of them.
@@ -245,7 +264,7 @@ async fn what_an_archive_lost_does_not_tell_that_somebody_named_its_package() ->
                     &guess,
                 ));
             }
-            operator.give("npm", &all, &[("2026-12-24T06:00:00Z", "GHSA-secr-0001")])?;
+            operator.give("npm", &all, &then)?;
             let states: [States<'_>; 2] =
                 [("lodash", "4.17.20", "lock"), (PRIVATE, "1.0.0", "lock")];
             let mut one = Vec::new();
@@ -274,6 +293,193 @@ async fn what_an_archive_lost_does_not_tell_that_somebody_named_its_package() ->
         assert_eq!(last.get("uncovered"), Some(&json!([])));
     }
     Ok(())
+}
+
+/// A record named this owner's package, and was corrected to name another's
+/// alone. Then the archive lost it. That nothing is known of it any more is told
+/// to whoever was told of it, whether or not somebody here names that other
+/// package, which had the last feed have it.
+#[tokio::test]
+async fn what_was_corrected_and_then_lost_is_told_alike_whoever_it_names_now() -> Outcome {
+    let id = "GHSA-weak-0001";
+    let mut worlds = Vec::new();
+    for theirs in ["their-parser", "acme-tool"] {
+        let mut lived = Lived::new(&[theirs]).await?;
+        lived.built = lived.ago(90).await?;
+        lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+        lived.build("our-parser").await?;
+        let mut operator = Operator::new()?;
+        let of = |day: u32, name: &str| record(id, day, "Synthetic", "9.0.0", &[("npm", name)]);
+        let with = |one: Option<Value>| [of_nobody(), one.into_iter().collect()].concat();
+        let mut one = Vec::new();
+        for (day, there, since) in [
+            (23, Some(of(2, "our-parser")), vec![]),
+            (24, Some(of(22, "their-parser")), vec![]),
+            (25, None, vec![("2026-12-24T06:00:00Z", id)]),
+            (26, None, vec![("2026-12-24T06:00:00Z", id)]),
+        ] {
+            operator.give("npm", &with(there), &since)?;
+            operator.feeds(&lived, &["npm"], day).await?;
+            one.push((told(&lived).await?, result(&lived).await?));
+        }
+        worlds.push(one);
+        lived.world.end().await?;
+    }
+    assert_eq!(worlds.first(), worlds.last(), "named by another and not");
+    let one = worlds.first().ok_or("what it was told")?;
+    let uncovered = one.iter().map(|(told, _)| told.get("uncovered").cloned());
+    let uncovered: Vec<_> = uncovered.flatten().collect();
+    assert_eq!(uncovered, [json!([]), json!([]), json!([0]), json!([0])]);
+    let ended = json!([[id, "our-parser", "1.0.0", "Synthetic", "silent"]]);
+    let told = one.last().and_then(|(told, _)| told.get("ended"));
+    assert_eq!(told, Some(&ended), "what was over stays so");
+    Ok(())
+}
+
+/// The latest text of a record may not say what it is about, and is in the
+/// archive of another ecosystem. A run may leave an ecosystem out. An archive and
+/// its list may both have gone back to an earlier text. Through all of that what
+/// an owner was told stands, their result stays failed, and the package is not
+/// said to be covered.
+#[tokio::test]
+async fn what_an_owner_was_told_stands_until_there_is_a_word_of_it() -> Outcome {
+    let id = "GHSA-weak-0001";
+    let ours = [("npm", "our-parser"), ("PyPI", "of-nobody")];
+    let told_first = record(id, 20, "Synthetic: told", "9.0.0", &ours);
+    let says_nothing = record(id, 24, "Synthetic: open", "9.0.0", &[]);
+    // By this one 1.0.0 is not affected.
+    let earlier = record(id, 2, "Synthetic: earlier", "0.5.0", &ours);
+    let since = [("2026-12-24T06:00:00Z", id)];
+    let theirs = record(
+        "PYSEC-2026-0001",
+        1,
+        "Synthetic",
+        "9.0.0",
+        &[("PyPI", "acme-tool")],
+    );
+    let with = |one: Option<&Value>| [of_nobody(), one.cloned().into_iter().collect()].concat();
+    // By story: a feed without npm between the two, what npm's archive has then, its list, and what PyPI's has beside.
+    let stories = [
+        (
+            "a later text says nothing",
+            false,
+            with(Some(&told_first)),
+            &since[..],
+            Some(&says_nothing),
+        ),
+        (
+            "npm was left out for a day",
+            true,
+            with(None),
+            &since[..],
+            None,
+        ),
+        ("both went back", false, with(Some(&earlier)), &[][..], None),
+    ];
+    for (what, without, npm, listed, beside) in stories {
+        let mut lived = Lived::new(&["acme-tool"]).await?;
+        let own = "UPDATE nv_code_scan_components SET ecosystem = 'pypi' WHERE name = 'acme-tool'";
+        sqlx::query(own).execute(&mut lived.world.owner).await?;
+        lived.built = lived.ago(90).await?;
+        lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+        lived.build("our-parser").await?;
+        let mut operator = Operator::new()?;
+        operator.give("npm", &with(Some(&told_first)), &[])?;
+        operator.give("PyPI", std::slice::from_ref(&theirs), &[])?;
+        operator.feeds(&lived, &["npm", "pypi"], 22).await?;
+        let stands = json!([[id, "our-parser", "1.0.0", "Synthetic: told", null]]);
+        let first = told(&lived).await?;
+        assert_eq!(first.get("found"), Some(&stands), "{what}");
+        assert_eq!(first.get("uncovered"), Some(&json!([])), "{what}");
+        if without {
+            operator.feeds(&lived, &["pypi"], 23).await?;
+        }
+        operator.give("npm", &npm, listed)?;
+        let beside = [Some(&theirs), beside].into_iter().flatten().cloned();
+        operator.give("PyPI", &beside.collect::<Vec<_>>(), &[])?;
+        for day in 25..27 {
+            operator.feeds(&lived, &["npm", "pypi"], day).await?;
+            let now = told(&lived).await?;
+            assert_eq!(now.get("found"), Some(&stands), "{what} {day}");
+            assert_eq!(now.get("ended"), Some(&json!([])), "{what} {day}");
+            assert_eq!(now.get("uncovered"), Some(&json!([0])), "{what} {day}");
+            let now = result(&lived).await?;
+            assert!(now.contains("advisory_affects"), "{what} {day}: {now}");
+        }
+        lived.world.end().await?;
+    }
+    Ok(())
+}
+
+/// A file of the operator's own is their word to everybody. A source may state
+/// the same record by a later text, and is in the feed with it since somebody
+/// names its package. Whoever guesses that name is told by the operator's file,
+/// as they would be if nobody had it; and whoever has it in the list by the
+/// later one.
+#[tokio::test]
+async fn a_source_does_not_take_the_operators_word_away_from_others() -> Outcome {
+    let guess = [("npm", PRIVATE)];
+    let id = "GHSA-secr-0001";
+    let own = record(id, 2, "Synthetic: the operator's", "9.0.0", &guess);
+    let later = record(id, 22, "Synthetic: the source's", "9.0.0", &guess);
+    let mut worlds = Vec::new();
+    for theirs in [PRIVATE, "acme-billing-corf"] {
+        let mut lived = Lived::new(&[theirs]).await?;
+        lived.scan(1, &[("lodash", "4.17.20", "lock")]).await?;
+        let mut operator = Operator::new()?;
+        operator
+            .says(&lived, std::slice::from_ref(&own), 20)
+            .await?;
+        operator.give("npm", &[of_nobody(), vec![later.clone()]].concat(), &[])?;
+        operator.feeds(&lived, &["npm"], 24).await?;
+        let states: [States<'_>; 1] = [(PRIVATE, "1.0.0", "lock")];
+        lived.scan(2, &states).await?;
+        operator.settle(&lived).await?;
+        let mut one = vec![told(&lived).await?];
+        operator.feeds(&lived, &["npm"], 25).await?;
+        one.push(told(&lived).await?);
+        // The source has it no more, and the operator's word stands.
+        operator.give("npm", &of_nobody(), &[])?;
+        operator.feeds(&lived, &["npm"], 26).await?;
+        one.push(told(&lived).await?);
+        worlds.push(one);
+        lived.world.end().await?;
+    }
+    assert_eq!(worlds.first(), worlds.last(), "with others and without");
+    let of = |says: &str| json!([[id, PRIVATE, "1.0.0", says, null]]);
+    let one = worlds.into_iter().next().unwrap_or_default();
+    let found: Vec<_> = one.iter().filter_map(|one| one.get("found")).collect();
+    let [own, later] = ["Synthetic: the operator's", "Synthetic: the source's"].map(of);
+    assert_eq!(found, [&own, &later, &own]);
+    Ok(())
+}
+
+/// A record that is to be withdrawn is not yet, and stands until then.
+#[tokio::test]
+async fn a_withdrawal_that_is_still_to_come_is_none() -> Outcome {
+    let id = "GHSA-weak-0001";
+    let mut lived = Lived::new(&["acme-tool"]).await?;
+    lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+    let mut operator = Operator::new()?;
+    let of = |day: u32, withdrawn: Value| {
+        let mut one = record(id, day, "Synthetic", "9.0.0", &[("npm", "our-parser")]);
+        if let Some(fields) = one.as_object_mut() {
+            fields.insert("withdrawn".to_owned(), withdrawn);
+        }
+        [of_nobody(), vec![one]].concat()
+    };
+    for (day, withdrawn, stands) in [
+        (23, Value::Null, true),
+        (24, json!("2126-12-01T00:00:00Z"), true),
+        (25, json!("2026-12-24T12:00:00Z"), false),
+    ] {
+        operator.give("npm", &of(day - 1, withdrawn.clone()), &[])?;
+        operator.feeds(&lived, &["npm"], day).await?;
+        let now = told(&lived).await?;
+        let found = now.get("found").and_then(Value::as_array).map(Vec::len);
+        assert_eq!(found, Some(usize::from(stands)), "{withdrawn}: {now}");
+    }
+    lived.world.end().await
 }
 
 /// Whoever was told of a record goes on as it was once an archive has nothing of

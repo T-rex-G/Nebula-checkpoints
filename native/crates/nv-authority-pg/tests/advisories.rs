@@ -839,9 +839,11 @@ async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Out
                 .all(|one| Some(&one.source) == source.as_ref() && one.complete)
         );
         assert_eq!(known.feed.ok_or("a feed")?.source, source);
-        // And of each advisory, who stated it last.
+        // And of each advisory whose word it is. A feed that does not speak to her of the package is not told of: then it
+        // is the operator's own file, which said the same and stands beside every feed.
+        let whose = source.filter(|_| !of.is_empty());
         let by: Vec<_> = known.found.iter().map(|one| &one.stated_by).collect();
-        assert_eq!(by, [&source], "feed {n}");
+        assert_eq!(by, [&whose], "feed {n}");
         assert_eq!(
             world.compared(&alice).await?,
             [(0, Compared::All), (1, compared)],
@@ -968,7 +970,7 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
             vec![of_own, of_both, of_other],
             2,
         ),
-        // It states one of them in the same words. From then on it is its word, and the silence of the source is none.
+        // It states one of them in the same words. From then on it is its word, and no silence of a source ends that.
         (
             7,
             vec![both.clone()],
@@ -990,7 +992,13 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
             vec![of_own, of_both, of_other],
             2,
         ),
-        (10, vec![], from("osv", &day(10), &npm), vec![of_own], 4),
+        (
+            10,
+            vec![],
+            from("osv", &day(10), &npm),
+            vec![of_own, of_both, of_other],
+            2,
+        ),
     ] {
         let feed = Feed {
             provenance,
@@ -1021,13 +1029,14 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
     world.end().await
 }
 
-/// A record is replaced by one that its database changed later. Of a source that
-/// says as of when it speaks there is more to hear: where it states an earlier
-/// text of what was changed before that, it has taken the later one back, and so
-/// it has where it leaves it out. What was changed after that it may not have
-/// known, and stays. A change dated ahead of the clock is no later word.
+/// What is kept of a source is its word as the feed has it, be that an earlier
+/// text than before: that there was a later one says that somebody here named its
+/// package. Whoever was told the later one goes by it: an earlier text is no word
+/// that it was corrected, and until there is another the package is not covered.
+/// Where the source leaves it out, that is a word of what was changed before its
+/// date. A change dated ahead of the clock is no later word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn what_a_source_takes_back_is_not_judged_by_its_earlier_word() -> Outcome {
+async fn an_earlier_word_of_a_source_does_not_undo_what_was_told() -> Outcome {
     let mut world = World::new().await?;
     let (alice, assets) = world.owner_of(7, 1).await?;
     let a = assets.first().cloned().unwrap_or_default();
@@ -1039,20 +1048,21 @@ async fn what_a_source_takes_back_is_not_judged_by_its_earlier_word() -> Outcome
     if let Some(at) = ahead.get_mut("modified") {
         *at = "2126-12-01T00:00:00Z".into();
     }
-    for (n, records, came, stands) in [
-        // By this one 4.17.20 is not affected.
-        (10, vec![text(9, "1.0.0")], new(1, 0), false),
-        (11, vec![text(2, "4.17.21")], new(1, 0), true),
+    // Whether a match stands, and whether her package is covered.
+    for (n, records, came, stands, covered) in [
+        // By this one 4.17.20 is not affected, so she is not told of it.
+        (10, vec![text(9, "1.0.0")], new(1, 0), false, true),
+        (11, vec![text(2, "4.17.21")], new(1, 0), true, true),
         // Part of what the feed was made from is later than its date.
-        (12, vec![text(14, "1.0.0")], new(1, 0), false),
-        (13, vec![text(2, "4.17.21")], new(0, 1), false),
-        (15, vec![text(2, "4.17.21")], new(1, 0), true),
-        (16, vec![ahead], new(1, 0), false),
-        (17, vec![text(2, "4.17.21")], new(1, 0), true),
+        (12, vec![text(14, "1.0.0")], new(1, 0), false, true),
+        (13, vec![text(2, "4.17.21")], new(1, 0), false, false),
+        (15, vec![text(2, "4.17.21")], new(0, 0), false, false),
+        (16, vec![ahead], new(1, 0), false, true),
+        (17, vec![text(2, "4.17.21")], new(1, 0), true, true),
         // Left out: before its date it is taken back, and after it that is not said.
-        (18, vec![text(20, "4.17.22")], new(1, 0), true),
-        (19, vec![], new(0, 0), true),
-        (21, vec![], new(0, 0), false),
+        (18, vec![text(20, "4.17.22")], new(1, 0), true, true),
+        (19, vec![], new(0, 0), true, true),
+        (21, vec![], new(0, 0), false, true),
     ] {
         let feed = Feed {
             provenance: of_these(&day(n), &[("npm", "lodash")]),
@@ -1062,16 +1072,29 @@ async fn what_a_source_takes_back_is_not_judged_by_its_earlier_word() -> Outcome
         world.judge(&a).await?;
         let known = world.known(&alice, &a).await?;
         assert_eq!(!known.found.is_empty(), stands, "feed {n}");
+        assert_eq!(
+            left_out(&known).is_some_and(|all| all.is_empty()),
+            covered,
+            "feed {n}"
+        );
     }
 
-    // From elsewhere an earlier text is no word of that source, whether or not it is said where it is from.
+    // From elsewhere an earlier text is no word of that source, whether or not it is said where it is from. Once that
+    // source says nothing of it any more, what the operator's own file says is heard: and by it 4.17.20 is not affected.
     let ours = [text(23, "4.17.22")];
     let from =
         |source: &str, n: u32| of_these(&day(n), &[("npm", "lodash")]).map(|one| by(source, one));
-    for (n, records, provenance, came) in [
-        (23, ours.to_vec(), from("synthetic", 23), new(1, 0)),
-        (24, vec![text(2, "1.0.0")], from("another", 24), new(0, 1)),
-        (25, vec![text(2, "1.0.0")], None, new(0, 1)),
+    for (n, records, provenance, came, stands) in [
+        (23, ours.to_vec(), from("synthetic", 23), new(1, 0), 1),
+        (
+            24,
+            vec![text(2, "1.0.0")],
+            from("another", 24),
+            new(1, 0),
+            1,
+        ),
+        (25, vec![text(2, "1.0.0")], None, new(1, 0), 1),
+        (26, vec![], from("synthetic", 26), new(0, 0), 0),
     ] {
         let feed = Feed {
             provenance,
@@ -1081,11 +1104,54 @@ async fn what_a_source_takes_back_is_not_judged_by_its_earlier_word() -> Outcome
         world.judge(&a).await?;
         assert_eq!(
             world.known(&alice, &a).await?.found.len(),
-            1,
-            "feed {n}: it stands by the text that is there"
+            stands,
+            "feed {n}: it stands by what she was told"
         );
     }
+    let ended = world.known(&alice, &a).await?.ended;
+    let why = ended.first().and_then(|one| one.ended_reason.clone());
+    assert_eq!(why.as_deref(), Some("corrected"));
     world.end().await
+}
+
+/// What a source's copies lack says nothing of another source. That the one she
+/// was told by has it no more is an answer, whatever another lacks; and what
+/// another covers is covered, though the one she was told by lacks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_one_source_lacks_is_no_word_about_another() -> Outcome {
+    for (lacks_it, stands) in [("another", 0), ("synthetic", 1)] {
+        let mut world = World::new().await?;
+        let (alice, assets) = world.owner_of(7, 1).await?;
+        let a = assets.first().cloned().unwrap_or_default();
+        world
+            .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+            .await?;
+        let said = |n: u32| of_these(&day(n), &[("npm", "lodash")]).ok_or("a source");
+        let told = Feed {
+            provenance: Some(said(2)?),
+            ..feed(2, &[advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")])?
+        };
+        assert_eq!(world.take(told).await?, new(1, 0));
+        assert_eq!(world.judge(&a).await?, judged(1, 0));
+
+        let mut both = said(3)?;
+        both.sources.extend(by("another", said(3)?).sources);
+        for one in both.sources.iter_mut().filter(|one| one.id == lacks_it) {
+            one.lacks.insert("GHSA-1odash".to_owned(), None);
+        }
+        let without = Feed {
+            provenance: Some(both),
+            ..feed(3, &[])?
+        };
+        assert_eq!(world.take(without).await?, new(0, 0));
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        assert_eq!(known.found.len(), stands, "{lacks_it} lacks it");
+        let left = left_out(&known).map(|all| all.len());
+        assert_eq!(left, Some(0), "{lacks_it} lacks it, and it is covered");
+        world.end().await?;
+    }
+    Ok(())
 }
 
 /// Which packages are named here changes, and what was once stated about them

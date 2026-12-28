@@ -71,7 +71,7 @@ pub(crate) fn and_of_others(from: &mut Provenance) {
         snapshots: vec![snapshot("npm", "2020-03-01T00:00:00Z", false)],
         covers: BTreeMap::from([has("npm", "node", false)]),
         advisories: Vec::new(),
-        lost: BTreeMap::new(),
+        lacks: BTreeMap::new(),
     });
 }
 

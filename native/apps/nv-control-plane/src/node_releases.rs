@@ -45,8 +45,8 @@ struct Release {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Releases {
     pub snapshot: Snapshot,
-    /// An advisory for each security release, with the microsecond of its day.
-    pub records: Vec<(i64, Value)>,
+    /// An advisory for each security release, changed on its day.
+    pub records: Vec<Value>,
 }
 
 /// The line of a release: its first number, and before the first line of that
@@ -115,18 +115,15 @@ pub(crate) fn read(bytes: &[u8], as_of: &str) -> Result<Releases, String> {
         }
         let number = version.trim_start_matches('v');
         let (field, unknown) = BEGINS_UNKNOWN;
-        records.push((
-            at,
-            json!({
-                "id": format!("NODEJS-{version}"), "modified": day,
-                "summary": format!("Node.js {number} is a security release. No earlier release of {line} has what it fixed."),
-                "affected": [{
-                    "package": { "ecosystem": "npm", "name": PACKAGE.1 },
-                    "ranges": [{ "type": "SEMVER", "events": [{ "introduced": format!("{begins}-0") }, { "fixed": number }] }],
-                    "database_specific": { field: unknown },
-                }],
-            }),
-        ));
+        records.push(json!({
+            "id": format!("NODEJS-{version}"), "modified": day,
+            "summary": format!("Node.js {number} is a security release. No earlier release of {line} has what it fixed."),
+            "affected": [{
+                "package": { "ecosystem": "npm", "name": PACKAGE.1 },
+                "ranges": [{ "type": "SEMVER", "events": [{ "introduced": format!("{begins}-0") }, { "fixed": number }] }],
+                "database_specific": { field: unknown },
+            }],
+        }));
     }
     Ok(Releases {
         snapshot: Snapshot {
@@ -164,11 +161,7 @@ mod tests {
     /// The versions among these that a list's advisories name, and by which: each may be affected, since nobody says in
     /// which release what was mended began.
     fn named(read: &Releases, versions: &[&str]) -> Vec<Vec<String>> {
-        let advisories: Vec<Advisory> = read
-            .records
-            .iter()
-            .filter_map(|(_, record)| Advisory::read(record))
-            .collect();
+        let advisories: Vec<Advisory> = read.records.iter().filter_map(Advisory::read).collect();
         assert_eq!(advisories.len(), read.records.len(), "each is an advisory");
         let by = |version: &&str| {
             let stated = Stated::read("npm", "node", version, true);
@@ -228,7 +221,7 @@ mod tests {
             release("v26.15.1", "2026-12-17", false),
             release("v27.0.0-alpha.0.4.0", "2026-12-17", true),
         ])?;
-        assert_eq!(read.records, []);
+        assert_eq!(read.records, Vec::<Value>::new());
         Ok(())
     }
 

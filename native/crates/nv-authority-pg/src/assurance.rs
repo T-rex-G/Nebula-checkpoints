@@ -45,7 +45,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::advisories::{
-    EVERYBODYS, JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, later_than_its_copy,
+    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, everybodys, later_than_its_copy,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
 pub use crate::assurance_record::{LONGEST, Record};
@@ -122,8 +122,9 @@ fn worse(at: &str, outcome: &str) -> String {
 /// `newest` with its repository and key: the first with a signature that counts,
 /// or the first that is only [`STATED`] of those that are [`worse`]; and where
 /// there is no signature that counts, the first of all. But a pass whose
-/// signature does not count takes the place of no failure: a thief would else
-/// hide one for good, also once the key is taken back. It is found in the index,
+/// signature does not count takes the place of no failure, and neither does an
+/// unknown by a key that is taken back: a thief, who chooses the word, would
+/// else hide one for good. It is found in the index,
 /// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
@@ -133,10 +134,10 @@ pub(crate) fn newest_claims(assets: &str) -> String {
         let first = first(check, such);
         format!("(SELECT one.claim_id FROM ({first}) one{and})")
     };
-    let failed = id(
-        " AND NOT (o.signed AND o.outcome = 'pass')",
-        " WHERE one.good = 0",
+    let heard = format!(
+        " AND (o.outcome = 'fail' OR NOT o.signed OR (o.outcome = 'unknown' AND {STATED}))"
     );
+    let failed = id(&heard, " WHERE one.good = 0");
     let (vouched, worse, any) = (vouched(check), id(&stated, ""), id("", ""));
     format!(
         "WITH RECURSIVE each AS (
@@ -1187,8 +1188,9 @@ async fn before<'a>(
     });
     let (ids, kinds): (Vec<&str>, Vec<&str>) = of.unzip();
     let told: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT a.advisory_id, b.kind, a.source, {EVERYBODYS}, {}
+        "SELECT DISTINCT a.advisory_id, b.kind, a.source, {}, {}
            FROM unnest($2::text[], $3::text[]) AS b(advisory_id, kind) JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = b.advisory_id",
+        everybodys(),
         later_than_its_copy("b.kind")
     )))
     .bind(workspace)
@@ -1232,8 +1234,8 @@ async fn needs(
         .map(|(kind, name)| (kind.as_str(), name.as_str()))
         .collect();
     // A feed is heard of what it covers for this workspace, and of nothing else.
-    let mut hears = told::hears(c, workspace, &packages).await?;
-    let known = told::naming(c, workspace, &packages, &mut hears).await?;
+    let hears = told::hears(c, workspace, &packages).await?;
+    let known = told::naming(c, workspace, &packages, &hears).await?;
     let before = before(c, workspace, claims).await?;
     let mut by_part: HashMap<(&str, [Option<&str>; 4]), Vec<&Before<'_>>> = HashMap::new();
     for one in &before {

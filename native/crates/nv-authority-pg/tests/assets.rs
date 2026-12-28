@@ -1078,6 +1078,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             standards: None,
             subject: None,
             secret: None,
+            waived: None,
         }),
         ..finding(path, Some(line))
     };

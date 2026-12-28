@@ -25,7 +25,7 @@ import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, repositoryChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
-  DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, withAnswers
+  DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, waivedSentence, withAnswers
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -419,6 +419,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
   return (
     <div className="ws-evidence">
       <p className="ws-text">{kindSentence(evidence.kind)}{evidence.origin ? ` Input: ${evidence.origin}.` : ''}</p>
+      {evidence.waived ? <p className="ws-text">{waivedSentence(evidence.waived)}</p> : null}
       {evidence.trace.length ? (
         <ol className="ws-trace" data-tone={finding.severity} aria-label={`Flow in ${evidence.trace.length} steps, from where input enters to where it is used`}>
           {evidence.trace.map((step, at) => (
@@ -679,6 +680,7 @@ function FindingRow({ finding, due, selected, onSelect }: {
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
           {MARKED.has(finding.trend) ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
           {status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
+          {status === 'open' && finding.evidence?.waived ? <><span aria-hidden="true"> · </span>Waived in the repository, not here</> : null}
           {due ? <><span aria-hidden="true"> · </span>{due.overdue ? <StatusMark look={OVERDUE_LOOK}>Overdue since <When at={due.dueAt} /></StatusMark> : <>Due <When at={due.dueAt} /></>}</> : null}
           <span aria-hidden="true"> · </span><StatusMark look={verdictLook(finding.verdict)}>{verdictLabel(finding.verdict)}</StatusMark>
           {typeof finding.evidence?.subject?.credential === 'string' ? <><span aria-hidden="true"> · </span>{finding.evidence.subject.credential}</> : null}

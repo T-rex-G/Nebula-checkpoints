@@ -120,10 +120,15 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     source_old: [{}, /more than a week old/, /current feed/, /current feed/],
     not_covered: [{ ...about, name: 'left-pad' }, /^The feed of advisories does not say that it covers left-pad, so nobody would say if an advisory named what it rests on\.$/, /has the feed cover these packages too/, /has the feed cover these packages too/]
   };
-  /* The runtime goes by the name of a package, and the public source that can be imported has only some of its advisories. So nobody is told to have that cover it, whatever else is left out. */
+  /* The runtime goes by the name of a package, and no source that can be imported has all of its advisories. So nobody is told to have a feed cover it, whatever else is left out. */
   for (const more of [[], [reason('not_covered', { ...about, layer: 'resolved', name: 'left-pad' })]]) {
     const [ofRuntime] = read(claim({ state: 'unknown', because: [...more, reason('not_covered', about)] }));
-    assert.equal(model.nextStep(ofRuntime, ASSET).text, 'Whoever runs this deployment has the feed hold the advisories that Node.js publishes itself. An import from OSV.dev has only some of them, so it never covers the runtime.');
+    assert.equal(model.nextStep(ofRuntime, ASSET).text, 'No source that this service can be given has every advisory of Node.js, so no feed covers the runtime. Whoever runs it compares its version with the security releases that the Node.js project announces.');
+  }
+  /* Of what is no runtime a wider feed is the way, and of a package of that name elsewhere too. */
+  for (const over of [{ name: 'node-fetch' }, { kind: 'pypi' }]) {
+    const [other] = read(claim({ state: 'unknown', because: [reason('not_covered', { ...about, ...over })] }));
+    assert.match(model.nextStep(other, ASSET).text, /has the feed cover these packages too/, JSON.stringify(over));
   }
   for (const [why, [more, says, byRecord, byScan]] of Object.entries(reasons)) {
     const because = [reason(why, more)];

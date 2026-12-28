@@ -246,7 +246,7 @@ export function AdvisoryCard({ posture, view, rows, link }: Part): ReactElement 
   return (
     <Card id="wsAdvisoriesTitle" title="Known advisories" to={link(dependenciesLink(view), 'Dependencies')}>
       {/* Where no package is known to have been compared with a feed, none named is not nothing found. */}
-      {posture.advisories.feed?.asOf && figures.isKnown ? (
+      {posture.advisories.feed?.takenAt && figures.isKnown ? (
         <dl className="ws-stats">
           <Stat label="Affected" detail={`${inUse ? `in ${things(inUse, 'repository', 'repositories')}; ` : ''}${figures.grave} rated critical or high`}>{least}{figures.affected}</Stat>
           <Stat label="Maybe affected" detail="The version is not certain">{least}{figures.possible}</Stat>

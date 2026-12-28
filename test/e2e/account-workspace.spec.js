@@ -2004,7 +2004,7 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   answer = { ...answer, known: { ...answer.known, feed: { ...known.feed, problem: 'feed_unreadable', old: true }, judged: { ...known.judged, whole: false } } };
   await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c4' }] } });
   await expect(section).toContainText('What is said here is by the one taken last.');
-  await expect(section).toContainText('The feed is more than a week old');
+  await expect(section).toContainText('What the feed has of these packages is more than a week old');
   await expect(section).toContainText('none is said to be over because it was not read');
   await expect(advisories).toHaveCount(3);
   await noGraveViolation(page);
@@ -2025,7 +2025,7 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   const { known, ...rest } = answered(packagesPath);
   const [lodash, padding] = known.found;
   /* Beside the export, the list of its releases that a project publishes, which is never all of what is known of it. */
-  const runtime = { source: 'nodejs', ecosystem: 'npm', sha256: 'b'.repeat(64), asOf: '2026-12-19T00:00:00Z', complete: false };
+  const runtime = { source: 'nodejs', ecosystem: 'npm', sha256: 'b'.repeat(64), asOf: '2026-12-19T00:00:00Z', complete: false, absent: 0 };
   await openPopulated(page, '/workspace');
   await page.route(url => url.pathname === packagesPath, route => route.fulfill({
     contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2], sources: [...known.judged.sources, runtime] }, found: [lodash, { ...padding, statedBy: null }] } })
@@ -2427,6 +2427,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(every).toHaveCount(1);
   await expect(server).toHaveCount(0);
   await expect(fold).toHaveText('The 2 results that still stand');
+  await expect(page.locator('.ws-page')).toContainText('What an earlier feed stated counts until it is taken back.');
   await expect(fold).toHaveAttribute('aria-expanded', 'false');
   await fold.click();
   await expect(fold).toHaveAttribute('aria-expanded', 'true');
@@ -4221,6 +4222,20 @@ test('an investigation asks again for what is still to be settled, and tells of 
   await page.clock.runFor(200_000);
   await settled(page);
   expect(asked.length, 'nothing is waited for any more').toBe(3);
+});
+
+test('what has to be known before an investigation is believed lies open, and the rest is folded', async ({ page }) => {
+  const told = structuredClone(NAMED);
+  told.unknown.push(...['id_only', 'to_compare', 'told_before'].map(reason => ({ part: 'advisory', reason, assetId: null })));
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, told);
+  await page.goto(following('&view=list'));
+  const card = story(page), folded = card.getByText('What is not known here (2)', { exact: true }), rest = card.locator('details').filter({ hasText: 'What is not known here' }).getByRole('listitem');
+  for (const words of ['Only the id of it was kept', 'Something here is still to be compared with the feed as it is now', 'That one says nothing of it here']) await expect(card.getByText(words)).toBeVisible();
+  await expect(rest.first()).toBeHidden();
+  await folded.click();
+  await expect(rest).toHaveCount(2);
+  await expect(rest.first()).toBeVisible();
 });
 
 test('an advisory asked of one repository says so and leads to all of them, and asking of another loses no focus', async ({ page }) => {

@@ -136,6 +136,8 @@ const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === '
 assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
 assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
 assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
+for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Being asked about', 'nor does the last answer say by itself that the result holds');
+assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Holds', 'at its own moment it is what was answered');
 for (const { at: moment } of corrected.steps) {
   for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
 }
@@ -259,7 +261,7 @@ const former = (states, newerIs = {}) => otherwise(CORRECTED, document => {
   those.forEach((one, nth) => {
     one.state = states[nth];
     if (one.state !== 'replaced') return;
-    const { state = untouched.state, ...facts } = newerIs;
+    const { state = untouched.state, ...facts } = Array.isArray(newerIs) ? newerIs[nth] : newerIs;
     const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, state, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid', ...facts } };
     document.nodes.push(newer);
     document.edges.push({ ...clone(document.edges.find(edge => edge.relation === 'claimed')), id: `replaced_by:${one.id}>${newer.id}`, source: one.id, target: newer.id, relation: 'replaced_by' });
@@ -289,6 +291,8 @@ for (const [state, one, two] of [
   assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and a newer check has taken its place: ${one}.`), state);
   assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and newer checks have taken their place: ${two}.`), state);
 }
+/* Two of them that stand differently are told each for itself. */
+assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and newer checks have taken their place: 1 holds, 1 is not known to hold.'));
 assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
 const byFeed = (document, change = () => {}) => {
   const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));

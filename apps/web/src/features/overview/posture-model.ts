@@ -275,8 +275,9 @@ export function advisoryFigures({ advisories }: Posture, rows: readonly Reposito
 export function feedSentence({ advisories: { feed } }: Posture, { compared, current, partly, of }: AdvisoryFigures, when: (at: string) => string): string {
   /* That a later file was not taken, and why, is said wherever something is said by the feed. */
   const problem = feed && feedProblem(feed);
-  if (!feed?.asOf) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
-  const dated = `By the feed dated ${when(feed.asOf)}`;
+  if (!feed?.takenAt) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
+  /* Its date is of what these repositories were compared with, and there is none where that was nothing. */
+  const dated = feed.asOf ? `By the feed dated ${when(feed.asOf)}` : `By the feed taken here ${when(feed.takenAt)}`;
   if (!of) return `${dated}. No repository has a result yet, so none is compared with it.${problem ? ` ${problem}` : ''}`;
   const [waiting, never] = [of - current, of - compared];
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;
@@ -308,7 +309,7 @@ export function followedSentence({ looks, followed: { lookedAt } }: Posture, { a
  * Earlier results are asked about again after a change, and packages are compared with a feed that is still read.
  */
 export function isAwaiting({ advisories: { feed }, assurance }: Posture, rows: readonly RepositoryRow[]): boolean {
-  const isRead = Boolean(feed?.asOf && feed.lookedAt);
+  const isRead = Boolean(feed?.takenAt && feed.lookedAt);
   return assurance.some(one => !one.asked || one.unasked > 0 || (isRead && one.uncompared && one.access)) || (isRead && rows.some(one => one.result && !one.known?.current));
 }
 
@@ -411,6 +412,6 @@ export const METRICS: readonly Metric[] = Object.freeze([
   { name: 'New, back and no longer found', counts: 'Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.', outOf: 'Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.', when: 'In the days chosen, by the day in UTC on which the result was finished.', not: 'Why a finding went. A renamed file or a changed line gives a finding another name.' },
   { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
   { name: 'Scan time', counts: 'How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.', outOf: 'Scans that finished with a result in the days chosen, with how many there were.', when: 'In the days chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
-  { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names. What an earlier feed stated counts until it is taken back.', outOf: 'Packages listed by each repository\'s latest scan that the feed covers, and those of which an earlier feed stated an advisory.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
+  { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names. What an earlier feed stated counts until it is taken back.', outOf: 'Packages listed by each repository\'s latest scan that the feed covers, and those of which an earlier feed stated an advisory.', when: 'By the date of what the feed was made from for these repositories, and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
   { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as not known.', not: 'That a result stated in a record was checked here.' }
 ]);

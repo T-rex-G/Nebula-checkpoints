@@ -284,7 +284,7 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   rules_unsaid: () => 'For minutes nobody has said by which rules this service checks, so whether these are still those is not known.',
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
   source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
-  source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.',
+  source_old: () => 'What the feed of advisories has of what it rests on is more than a week old: what became known since is not in it.',
   not_covered: uncoveredText
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
@@ -294,8 +294,8 @@ const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advis
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
 const FEED_WIDER_STEP = 'Whoever runs this deployment has the feed cover these packages too. Nothing has to be scanned or checked again for that.';
-/* The runtime goes by the name of a package of npm, and the import from the public source never covers that (ADR-125, addendum). */
-const RUNTIME_STEP = 'Whoever runs this deployment has the feed hold the advisories that Node.js publishes itself. An import from OSV.dev has only some of them, so it never covers the runtime.';
+/* The runtime goes by the name of a package of npm, and no source that this service can be given has all that is known of it (ADR-125, second addendum). */
+const RUNTIME_STEP = 'No source that this service can be given has every advisory of Node.js, so no feed covers the runtime. Whoever runs it compares its version with the security releases that the Node.js project announces.';
 const isOfRuntime = ({ why, kind, name }: Reason): boolean => why === 'not_covered' && kind === 'npm' && name === 'node';
 const RULES_STEP = 'Whoever runs this deployment finds out why the service does not say by which rules it checks.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });

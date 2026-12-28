@@ -226,7 +226,11 @@ function toldAt(one: InvestigationRecord, story: Story, moment: string): Investi
   const facts = Object.fromEntries(Object.entries(words.facts).filter(([name]) => name !== 'feedName' && name !== 'feedAsOf'));
   return { ...one, state: words.facts.withdrawnAt === undefined ? 'stated' : 'withdrawn', severity: words.severity, facts };
 }
+/* The last answer about a result that something under it has changed since: what it said is no more to be said now, though nobody has answered anew. */
+const isOvertaken = (one: InvestigationRecord, story: Story): boolean =>
+  one.kind === 'standing' && one.until === null && story.records.some(claim => claim.id === claimOf(one.id) && claim.state === 'unasked');
 function stateAt(one: InvestigationRecord, story: Story, moment: string | null): string | null {
+  if ((moment === null || moment === story.asOf) && isOvertaken(one, story)) return 'unasked';
   if (moment === null) return one.state;
   if (one.kind === 'dependency') return String(one.facts.match);
   if (one.kind === 'claim') return resultAt(one, story, moment);
@@ -276,7 +280,7 @@ const assurancePage = (assetId: string | null, state: string | null = null): str
 type Ending = keyof typeof ENDED;
 const isEnding = (why: string | null): why is Ending => why !== null && Object.hasOwn(ENDED, why);
 const ENDINGS: Readonly<Record<Ending, string>> = Object.freeze({
-  withdrawn: 'Advisory withdrawn', corrected: 'Advisory corrected', restated: 'Stated otherwise now', not_declared: 'No longer found', not_kept: 'Not kept'
+  withdrawn: 'Advisory withdrawn', corrected: 'Advisory corrected', silent: 'Its source is silent now', restated: 'Stated otherwise now', not_declared: 'No longer found', not_kept: 'Not kept'
 });
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Passed', fail: 'Failed', unknown: 'Could not say' });
 /* What an earlier result came to when it was made. That no advisory named a package then is no pass by itself, and one may have since. */
@@ -367,7 +371,8 @@ const SAY = Object.freeze<Record<Kind, Say>>({
   },
   standing: (one, state, story) => {
     const because = textOf(one, 'because'), { label, look } = verdictOf(one.facts, state, story.stated.has(claimOf(one.id)));
-    return { label: textOf(one, 'claim') ?? '', status: label, look, detail: [because ? `Because ${reasonsText(because)}` : 'Nothing it rests on was known to have changed'], to: assurancePage(one.assetId) };
+    const why = because ? `Because ${reasonsText(because)}` : 'Nothing it rests on was known to have changed';
+    return { label: textOf(one, 'claim') ?? '', status: label, look, detail: [state === 'unasked' ? 'Something it rests on has changed since' : why], to: assurancePage(one.assetId) };
   },
   event: one => {
     const stage = textOf(one, 'stage') ?? '';

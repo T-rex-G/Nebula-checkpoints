@@ -174,7 +174,7 @@ export const REASONS: Readonly<Record<string, string>> = Object.freeze({
   advisory_gone: 'no advisory names these versions any more', aged: 'it was to be relied on only until then', push_told: 'a push says that the branch has moved on',
   branch_changed: 'the default branch is another', advisory_may_affect: 'an advisory may name a version it rests on', not_observed: 'a part it rests on was not observed',
   rules_unsaid: 'nobody said by which rules the service checks', source_missing: 'there was no feed of advisories', source_unread: 'nobody had compared it with the feed of advisories',
-  source_old: 'the feed of advisories was more than a week old', not_covered: 'the feed of advisories does not cover what it rests on'
+  source_old: 'what the feed of advisories had of what it rests on was more than a week old', not_covered: 'the feed of advisories does not cover what it rests on'
 });
 export const reasonsText = (because: string): string => because.split(' ').map(from(REASONS)).join('; ');
 const asSentence = (said: string): string => `${said.slice(0, 1).toUpperCase()}${said.slice(1)}`;
@@ -280,6 +280,8 @@ export const GAPS: Readonly<Record<string, string>> = Object.freeze({
   'advisory:not_in_feed': 'The feed of advisories has told this workspace nothing of it: it does not hold it, or has named nothing here by it. What is told is from records of this workspace that name it.',
   'advisory:of_unnamed_source': 'The feed that stated this did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
   'advisory:texts_not_kept': 'What this workspace was told of the advisory was not kept from the start, so it may have been told otherwise before the first text that is shown.',
+  'advisory:id_only': 'Only the id of it was kept: what it said when it named something here, and whose word that was, is not known any more. What is told is from records of this workspace that name it.',
+  'advisory:to_compare': 'This is what this workspace was told last. Something here is still to be compared with the feed as it is now, so whether that one says the same, something else or nothing is not known yet.',
   'advisory:told_before': 'This is what this workspace was told last, and not the word of the feed as it is now. That one says nothing of it here: its source leaves it out, or is not known to have been read whole, or it is about packages that this workspace does not name. Whether it was changed since is not known here.',
   'advisory:others_go_by_it': 'More than one advisory goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',

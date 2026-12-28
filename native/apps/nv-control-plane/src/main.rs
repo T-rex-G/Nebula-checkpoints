@@ -66,6 +66,7 @@
 //! schema moved stops the service, which then exits failed.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -397,8 +398,9 @@ fn broker(assets: Assets) -> Result<Assets, String> {
     }
 }
 
-/// The packages that this deployment names, a line for each, as many as a feed
-/// may cover. That there are more is said apart: the lines go into a file.
+/// The packages that this deployment names, as a list that is given out: its
+/// id, from which turn on it had no room, and a line for each package with its
+/// turn. That there are more is said apart as well: the lines go into a file.
 async fn packages() -> Result<String, String> {
     let address = variable("NV_NATIVE_ASSETS_DATABASE_URL")?
         .ok_or("NV_NATIVE_ASSETS_DATABASE_URL is needed to ask which packages are named")?;
@@ -407,12 +409,17 @@ async fn packages() -> Result<String, String> {
         .packages(MOST_NAMED)
         .await
         .map_err(|error| format!("which packages are named could not be read: {error:?}"))?;
-    if named.more {
+    let mut lines = format!("# list {}\n", named.list);
+    if let Some(cut) = named.cut {
+        let _ = writeln!(lines, "# cut {cut}");
         eprintln!(
-            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and the rest are not covered: they are of the workspaces that name most"
+            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and those from turn {cut} on are not covered: they are of the workspaces that name most"
         );
     }
-    Ok(named.packages.into_iter().map(|one| one + "\n").collect())
+    for (turn, package) in &named.packages {
+        let _ = writeln!(lines, "{turn} {package}");
+    }
+    Ok(lines)
 }
 
 /// What a command comes to, to be told on the program's output.

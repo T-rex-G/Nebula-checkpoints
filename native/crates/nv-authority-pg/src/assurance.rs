@@ -37,12 +37,13 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::advisories::{
-    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, by_package, naming, uncovered,
+    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, later_than_its_copy,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
 pub use crate::assurance_record::{LONGEST, Record};
 use crate::assurance_view::read;
 use crate::findings::{fit, size};
+use crate::told::{self, Known as Heard};
 
 /// How long what a scan claims is fresh.
 const FRESH_DAYS: i64 = 30;
@@ -827,14 +828,14 @@ fn since(kind: &str, version: Option<&str>, last: Vec<String>) -> Option<String>
     Some(other.unwrap_or_else(|| version.to_owned()))
 }
 
-/// What the claims of records rest on, by claim, and what names each now.
-async fn needs(
+/// What the claims of records rest on: each part with the claim that rests on it.
+async fn rested(
     c: &mut sqlx::PgConnection,
     asset: &str,
     claims: &[&str],
-) -> Result<HashMap<String, Vec<Rests>>, sqlx::Error> {
+) -> Result<Vec<(String, Rests)>, sqlx::Error> {
     // Each part is looked up once, however many claims rest on it.
-    let rows = sqlx::query(
+    sqlx::query(
         "WITH n AS MATERIALIZED (
            SELECT n.claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in FROM unnest($2::uuid[]) AS one(claim_id)
              JOIN nv_assurance_needs n USING (claim_id) JOIN nv_assurance_components o USING (record_id, layer, kind, name))
@@ -850,29 +851,114 @@ async fn needs(
     .bind(asset)
     .bind(claims)
     .fetch_all(&mut *c)
-    .await?;
-    let mut rests: Vec<(String, Rests)> = rows
-        .iter()
-        .map(|row| {
-            let kind: String = row.try_get("kind")?;
-            let version: Option<String> = row.try_get("version")?;
-            Ok((
-                row.try_get("claim_id")?,
-                Rests {
-                    layer: row.try_get("layer")?,
-                    watched: advisory::covers(&kind),
-                    name: row.try_get("name")?,
-                    found_in: row.try_get("found_in")?,
-                    since: since(&kind, version.as_deref(), row.try_get("last")?),
-                    kind,
-                    version,
-                    ranged: false,
-                    covered: false,
-                    named: Vec::new(),
-                },
-            ))
+    .await?
+    .iter()
+    .map(|row| {
+        let kind: String = row.try_get("kind")?;
+        let version: Option<String> = row.try_get("version")?;
+        Ok((
+            row.try_get("claim_id")?,
+            Rests {
+                layer: row.try_get("layer")?,
+                watched: advisory::covers(&kind),
+                name: row.try_get("name")?,
+                found_in: row.try_get("found_in")?,
+                since: since(&kind, version.as_deref(), row.try_get("last")?),
+                kind,
+                version,
+                ranged: false,
+                covered: false,
+                named: Vec::new(),
+            },
+        ))
+    })
+    .collect()
+}
+
+/// An advisory that was among the reasons of a claim when it was last asked
+/// about: which part it named, and whose word it was.
+struct Before<'a> {
+    claim: &'a str,
+    part: [Option<&'a str>; 4],
+    advisory: &'a str,
+    certain: bool,
+    fixed: Option<&'a str>,
+    source: Option<String>,
+    /// Whether what is kept of it now is everybody's to know, since its file
+    /// does not say where it is from.
+    everybodys: bool,
+    /// Whether its text is later than its source's copy ([`later_than_its_copy`]).
+    later: bool,
+}
+
+/// The advisories among the reasons that these claims have.
+async fn before<'a>(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    claims: &[&'a Asked],
+) -> Result<Vec<Before<'a>>, sqlx::Error> {
+    let of = |claim: &&'a Asked| {
+        let claim: &'a Asked = claim;
+        let reasons = claim.because.as_array().into_iter().flatten();
+        reasons.filter_map(move |one| {
+            let text = |key: &str| one.get(key).and_then(Value::as_str);
+            Some(Before {
+                claim: &claim.id,
+                part: ["layer", "kind", "name", "then"].map(text),
+                advisory: text("advisory")?,
+                certain: text("why") == Some(Why::AdvisoryAffects.code()),
+                fixed: text("fixed"),
+                source: None,
+                everybodys: false,
+                later: false,
+            })
         })
-        .collect::<Result<_, sqlx::Error>>()?;
+    };
+    let mut before: Vec<Before<'a>> = claims.iter().flat_map(of).collect();
+    if before.is_empty() {
+        return Ok(before);
+    }
+    let of = before.iter().map(|one| {
+        let [_, kind, ..] = one.part;
+        (one.advisory, kind.unwrap_or_default())
+    });
+    let (ids, kinds): (Vec<&str>, Vec<&str>) = of.unzip();
+    let told: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT a.advisory_id, b.kind, a.source, EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = a.advisory_id AND p.source IS NULL), {}
+           FROM unnest($2::text[], $3::text[]) AS b(advisory_id, kind) JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = b.advisory_id",
+        later_than_its_copy("b.kind")
+    )))
+    .bind(workspace)
+    .bind(ids)
+    .bind(kinds)
+    .fetch_all(&mut *c)
+    .await?;
+    let told = told.iter();
+    let told: HashMap<(&str, &str), _> = told
+        .map(|(id, kind, source, everybodys, later)| {
+            ((id.as_str(), kind.as_str()), (source, everybodys, later))
+        })
+        .collect();
+    for one in &mut before {
+        let [_, kind, ..] = one.part;
+        let of = told.get(&(one.advisory, kind.unwrap_or_default()));
+        if let Some((source, everybodys, later)) = of {
+            one.source.clone_from(source);
+            (one.everybodys, one.later) = (**everybodys, **later);
+        }
+    }
+    Ok(before)
+}
+
+/// What the claims of records rest on, by claim, and what names each now; and
+/// the advisories by which it does.
+async fn needs(
+    c: &mut sqlx::PgConnection,
+    [workspace, asset]: [&str; 2],
+    claims: &[&Asked],
+) -> Result<(HashMap<String, Vec<Rests>>, Vec<Heard>), sqlx::Error> {
+    let ids: Vec<&str> = claims.iter().map(|one| one.id.as_str()).collect();
+    let mut rests = rested(c, asset, &ids).await?;
     let watched = |one: &&(String, Rests)| one.1.watched && one.1.version.is_some();
     let keys: HashSet<(String, String)> = rests
         .iter()
@@ -883,36 +969,54 @@ async fn needs(
         .iter()
         .map(|(kind, name)| (kind.as_str(), name.as_str()))
         .collect();
-    // A feed is heard of what it says that it covers, and of nothing else.
-    let left_out = uncovered(c, packages.clone()).await?;
-    let known = naming(c, packages).await?;
-    let by_package = by_package(&known);
-    for (n, (_, one)) in rests.iter_mut().enumerate() {
+    // A feed is heard of what it covers for this workspace, and of nothing else.
+    let hears = told::hears(c, workspace, &packages).await?;
+    let known = told::naming(c, &packages, &hears).await?;
+    let before = before(c, workspace, claims).await?;
+    let mut by_part: HashMap<(&str, [Option<&str>; 4]), Vec<&Before<'_>>> = HashMap::new();
+    for one in &before {
+        by_part.entry((one.claim, one.part)).or_default().push(one);
+    }
+    let by_package = told::by_package(&known);
+    for (n, (claim, one)) in rests.iter_mut().enumerate() {
         if n % JUDGED_AT_ONCE == 0 {
             tokio::task::yield_now().await;
         }
         let Some(version) = one.version.as_deref().filter(|_| one.watched) else {
             continue;
         };
-        let part = (one.kind.clone(), name_key(&one.kind, &one.name));
-        one.covered = left_out.as_ref().is_some_and(|all| !all.contains(&part));
-        let naming = by_package.get(&(part.0.as_str(), part.1.as_str()));
+        let key = name_key(&one.kind, &one.name);
+        let package = (one.kind.as_str(), key.as_str());
+        one.covered = hears.covers(package);
+        let naming = by_package.get(&package).map_or(&[][..], Vec::as_slice);
         let stated = advisory::Stated::read(&one.kind, &one.name, version, true);
-        one.named = naming
-            .into_iter()
-            .flatten()
-            .filter_map(|(advisory, _)| match advisory.judge(&stated) {
-                Answer::NotAffected => None,
-                Answer::Affected { fixed } => Some((advisory.id.clone(), true, fixed)),
-                Answer::MayBe(_) => Some((advisory.id.clone(), false, None)),
-            })
-            .collect();
+        let of = |by: &&Heard| match by.advisory.judge(&stated) {
+            Answer::NotAffected => None,
+            Answer::Affected { fixed } => Some((by.advisory.id.clone(), true, fixed)),
+            Answer::MayBe(_) => Some((by.advisory.id.clone(), false, None)),
+        };
+        let now = naming.iter().filter(|by| by.stands()).filter_map(of);
+        // What was said of this very part stands where the feed says nothing of it here, and that is no answer.
+        let part = [&*one.layer, &*one.kind, &*one.name, version].map(Some);
+        let was_named = by_part.get(&(claim.as_str(), part));
+        let unsaid = |was: &&&Before<'_>| {
+            let said = naming.iter().any(|by| by.advisory.id == was.advisory);
+            let heard_out = !was.later && hears.heard_out(package, was.source.as_deref());
+            !said && !was.everybodys && !heard_out
+        };
+        let stands = was_named.into_iter().flatten().filter(unsaid).map(|was| {
+            let fixed = was.fixed.map(str::to_owned);
+            (was.advisory.to_owned(), was.certain, fixed)
+        });
+        let mut named: Vec<_> = now.chain(stands).collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        one.named = named;
     }
     let mut by_claim: HashMap<String, Vec<Rests>> = HashMap::new();
     for (claim, one) in rests {
         by_claim.entry(claim).or_default().push(one);
     }
-    Ok(by_claim)
+    Ok((by_claim, known))
 }
 
 /// What the feed names of the asset's own inventory now, as its last judgement
@@ -1162,12 +1266,9 @@ async fn review_one(
 
     let (claims, more) = asked(c, asset).await?;
     let heads: Vec<&Asked> = claims.iter().filter(|one| one.head == one.id).collect();
-    let of_records: Vec<&str> = heads
-        .iter()
-        .filter(|one| one.scan.is_none())
-        .map(|one| one.id.as_str())
-        .collect();
-    let mut rests = needs(c, asset, &of_records).await?;
+    let of_records = heads.iter().filter(|one| one.scan.is_none());
+    let of_records: Vec<&Asked> = of_records.copied().collect();
+    let (mut rests, known) = needs(c, [&workspace, asset], &of_records).await?;
     if let Some(one) = heads.iter().find(|one| one.key == DEPENDENCIES) {
         rests.insert(one.id.clone(), matches(c, asset).await?);
     }
@@ -1178,6 +1279,7 @@ async fn review_one(
         listed: row.try_get("listed_id")?,
     };
     let decided = decide(&claims, &rests, &now, &waits);
+    keep_told(c, [&workspace, asset], &known, &decided.written).await?;
     write(c, [asset, &workspace], decided.written).await?;
     if decided.asks_again {
         look_again(c, asset).await?;
@@ -1191,6 +1293,28 @@ async fn review_one(
     }
     tell(c, [asset, &workspace, correlation], reviewed).await?;
     Ok(Some(reviewed))
+}
+
+/// Keeps for the workspace what it is told of the advisories that the reasons
+/// name which are to be written, and which claims each put in doubt.
+async fn keep_told(
+    c: &mut sqlx::PgConnection,
+    of: [&str; 2],
+    known: &[Heard],
+    written: &[Value],
+) -> Result<(), sqlx::Error> {
+    let doubts = |one: &'_ Value| -> Vec<(String, String)> {
+        let claim = one.get("id").and_then(Value::as_str).unwrap_or_default();
+        let because = one.get("because").unwrap_or(&Value::Null);
+        let ids = told::advisories_in(because);
+        ids.map(|id| (claim.to_owned(), id.to_owned())).collect()
+    };
+    let doubts: Vec<(String, String)> = written.iter().flat_map(doubts).collect();
+    let named: HashSet<&str> = doubts.iter().map(|(_, id)| id.as_str()).collect();
+    let anew = |one: &Heard| named.contains(one.advisory.id.as_str());
+    told::tell(c, of[0], known, anew).await?;
+    let doubts: Vec<(&str, &str)> = doubts.iter().map(|(claim, id)| (&**claim, &**id)).collect();
+    told::doubt(c, of, &doubts).await
 }
 
 /// What asking about every claim of a repository came to.

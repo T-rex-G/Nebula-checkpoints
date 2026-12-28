@@ -26,6 +26,7 @@
 
 pub mod advisory_feed;
 pub mod advisory_import;
+mod advisory_index;
 pub mod archive;
 pub mod assets;
 pub mod assurance;
@@ -36,6 +37,7 @@ pub mod dependencies;
 pub mod head;
 pub mod investigation;
 pub mod lookups;
+mod node_releases;
 pub mod posture;
 pub mod probe;
 pub mod provider;

@@ -104,7 +104,7 @@ impl Telling<'_> {
             digest: format!("{:064x}", self.told),
             advisories,
         };
-        self.world.store.take_feed(feed).await.map_err(fail)?;
+        self.world.hand_in(feed).await?;
         self.state_of_feed().await
     }
 
@@ -416,7 +416,8 @@ async fn told(
 ) -> Result<HashMap<String, &'static str>, Failure> {
     // A deployment has one feed: what the case before heard of it is taken out first.
     sqlx::raw_sql(
-        "DELETE FROM nv_asset_advisories; DELETE FROM nv_asset_advisory_judgements; DELETE FROM nv_advisory_feed; DELETE FROM nv_advisories;",
+        "DELETE FROM nv_asset_advisories; DELETE FROM nv_asset_advisory_judgements; DELETE FROM nv_advisory_feed; DELETE FROM nv_advisories;
+         DELETE FROM nv_advisory_snapshots; DELETE FROM nv_advisory_coverage; DELETE FROM nv_advisory_lists;",
     )
     .execute(&mut world.owner)
     .await?;

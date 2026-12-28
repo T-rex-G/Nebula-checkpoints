@@ -637,7 +637,7 @@ async fn advisories(
             SELECT o.advisory_id, bool_or(o.state = 'affected') AS affected FROM counted JOIN nv_asset_advisories o USING (asset_id)
              WHERE o.workspace_id = $1::uuid AND o.ended_at IS NULL AND $3::int IS NOT NULL GROUP BY 1)
          SELECT a.severity, count(*) FILTER (WHERE n.affected) AS affected, count(*) FILTER (WHERE NOT n.affected) AS possible
-           FROM named n JOIN nv_advisories a USING (advisory_id) GROUP BY 1
+           FROM named n JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = n.advisory_id GROUP BY 1
           ORDER BY array_position(ARRAY['critical', 'high', 'moderate', 'low'], a.severity) NULLS LAST"
     );
     let open = ask.rows(c, statement).await?;
@@ -656,7 +656,8 @@ async fn advisories(
              ORDER BY o.asset_id, o.advisory_id, o.ecosystem, o.name, o.version, o.since DESC)
          SELECT 'begun' AS what, count(*) AS count FROM each WHERE since >= {FROM}
           UNION ALL
-         SELECT CASE WHEN a.withdrawn IS NULL THEN each.reason ELSE 'withdrawn' END, count(*) FROM each JOIN nv_advisories a USING (advisory_id)
+         SELECT CASE WHEN a.withdrawn IS NULL THEN each.reason ELSE 'withdrawn' END, count(*)
+           FROM each JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = each.advisory_id
           WHERE NOT each.names AND each.ended_at >= {FROM}
             AND (a.withdrawn IS NOT NULL OR a.advisory_id NOT IN (SELECT l.advisory_id FROM latest l WHERE l.ended_reason = 'not_kept'))
           GROUP BY 1 ORDER BY 1"

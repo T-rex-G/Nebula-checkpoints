@@ -139,7 +139,7 @@ async function main() {
       if (/^(postgres|caddy):/.test(image)) await docker(['pull', '-q', image]);
       images[image] = await docker(['image', 'inspect', '-f', '{{.Id}}', image]);
     }
-    const held = ['scripts/genesis-host.js', 'package.json', 'scripts/db-role-grants.js', 'db/migrations/059_advisory_source.sql'];
+    const held = ['scripts/genesis-host.js', 'package.json', 'scripts/db-role-grants.js', 'db/migrations/060_told_advisories.sql'];
     const inImage = (await docker(['run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', `nebulavisory-genesis:${tag}`, ...held])).split('\n').map(line => line.split(' ')[0]);
     assert.deepEqual(inImage, held.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, file))).digest('hex')), 'the image is this checkout\'s: build it again');
 
@@ -301,8 +301,9 @@ async function main() {
 
     /*
      * ---- A feed of advisories (section 6) ----
-     * The guide's own file and commands, taken from its page. In the place of the source's archives stands one made
-     * record, and the package it is about is said by a file, since no repository is connected here.
+     * The guide's own file and commands, taken from its page. In the place of the source's archives stand one made
+     * record and the list of it. The package it is about is written into the list that the program gave out, since no
+     * repository is connected here.
      */
     await check('a feed of advisories as the guide says: made by the app\'s own program or carried in, taken by the plane, and closed to the server and the worker', async () => {
       const guide = fs.readFileSync(path.join(ROOT, 'docs/operations/DEPLOY_VPS.md'), 'utf8');
@@ -314,10 +315,11 @@ async function main() {
       const inApp = (script, input) => compose(['exec', '-T', 'app', 'sh', '-c', script], { input });
       await inApp(/chown root:10001 \S+ && chmod 0750 [^\s']+/.exec(guide)[0]);
       const [program] = /export NV_NATIVE_ASSETS_DATABASE_URL="[^\n]*"\n\s*exec bin\/nv-control-plane advisories/.exec(guide);
-      assert.equal(await inApp(`${program} packages`), '', 'no package is named where no repository is connected');
-      const [feed, made] = ['/var/lib/nv-advisories/feed.json', '/tmp/made'];
-      await inApp(`mkdir -p ${made}/npm && echo npm/lodash > ${made}/packages.txt && cat > ${made}/npm/GHSA-made-0001.json`, JSON.stringify({
-        schema_version: '1.6.0', id: 'GHSA-made-0001', modified: new Date(Date.now() - 7_200_000).toISOString(), summary: 'Synthetic: lodash',
+      const list = await inApp(`${program} packages`);
+      assert.match(list, /^# list [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'a list of no package is given out where no repository is connected');
+      const [feed, made, modified] = ['/var/lib/nv-advisories/feed.json', '/tmp/made', new Date(Date.now() - 7_200_000).toISOString()];
+      await inApp(`mkdir -p ${made}/npm && printf '%s\\n' '${list}' '1 npm/lodash' > ${made}/packages.txt && echo '${modified},GHSA-made-0001' > ${made}/npm/modified_id.csv && cat > ${made}/npm/GHSA-made-0001.json`, JSON.stringify({
+        schema_version: '1.6.0', id: 'GHSA-made-0001', modified, summary: 'Synthetic: lodash',
         affected: [{ package: { ecosystem: 'npm', name: 'lodash' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '4.17.21' }] }] }]
       }));
       const told = await inApp(`${program} import --first --from ${made} --loose --as-of ${new Date(Date.now() - 3_600_000).toISOString()} --ecosystem npm --packages ${made}/packages.txt --out ${feed}`);

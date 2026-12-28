@@ -210,7 +210,9 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             row_security: false,
         },
         // The operator's feed of advisories, which is nobody's in particular,
-        // and what it says of each repository (057, advisories.rs).
+        // and what it says of each repository (057, advisories.rs). It is made
+        // of what every workspace names, so all of it but its state as a whole
+        // is read by the service's own work alone (059, 060).
         TableGrant {
             table: "nv_advisory_feed",
             writes: INSERT_UPDATE,
@@ -218,21 +220,51 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_advisories",
-            // DELETE: what its source states no longer and nothing here is of, where there is no room (059).
+            // DELETE: what the feed as it is now does not state of a source (060).
             writes: &[Write::Insert, Write::Update, Write::Delete],
-            row_security: false,
+            row_security: true,
         },
         TableGrant {
             table: "nv_advisory_packages",
             // DELETE: what an advisory named before it was changed.
             writes: &[Write::Insert, Write::Delete],
-            row_security: false,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_snapshots",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_lists",
+            // DELETE: a list that no feed was made for in its time.
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_list_names",
+            writes: INSERT,
+            row_security: true,
+        },
+        // What a workspace was told of an advisory (060, told.rs).
+        TableGrant {
+            table: "nv_workspace_advisories",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_workspace_advisory_texts",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_doubts",
+            writes: INSERT,
+            row_security: true,
         },
         TableGrant {
             table: "nv_advisory_coverage",
-            // DELETE: what the feed before covered and this one does not. Row
-            // security: it is made of every workspace's packages, and is read
-            // by the service's own work alone (059).
+            // DELETE: what the feed before covered and this one does not.
             writes: &[Write::Insert, Write::Delete],
             row_security: true,
         },
@@ -240,7 +272,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             table: "nv_advisory_feed_history",
             // DELETE: the oldest states that no judgement was made by.
             writes: &[Write::Insert, Write::Delete],
-            row_security: false,
+            row_security: true,
         },
         TableGrant {
             table: "nv_asset_advisory_judgements",
@@ -308,6 +340,14 @@ impl Mode {
         }
     }
 }
+
+/// Has a read act for a principal, and each of its statements be planned once
+/// for a connection. `PostgreSQL` would else plan one again each time where it
+/// thinks that worth it, and it goes by how much of a table every workspace
+/// has: beside a large one, an answer to a small one took a millisecond longer
+/// (ADR-125). What it is planned by is still of the table as a whole, and no
+/// more of one question than of another.
+const ACT_FOR_A_READ: &str = "SELECT set_config('nv.request_principal', $1, true), set_config('plan_cache_mode', 'force_generic_plan', true)";
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -714,7 +754,7 @@ impl AssetStore {
                 return Err(problem);
             }
             let result = async {
-                if let Some(refused) = Self::enter(connection, scope).await? {
+                if let Some(refused) = Self::enter(connection, mode, scope).await? {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));
                 }
@@ -754,6 +794,7 @@ impl AssetStore {
     /// active owner of the workspace.
     async fn enter(
         connection: &mut sqlx::PgConnection,
+        mode: Mode,
         scope: Scope<'_>,
     ) -> Result<Option<Refused>, sqlx::Error> {
         match scope {
@@ -767,7 +808,11 @@ impl AssetStore {
                 principal,
                 workspace,
             } => {
-                sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
+                let act_for = match mode {
+                    Mode::Write(_) => "SELECT set_config('nv.request_principal', $1, true)",
+                    Mode::Read => ACT_FOR_A_READ,
+                };
+                sqlx::query(act_for)
                     .bind(principal)
                     .execute(&mut *connection)
                     .await?;

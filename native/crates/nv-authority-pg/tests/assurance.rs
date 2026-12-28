@@ -161,7 +161,7 @@ impl World {
             digest: format!("{n:064x}"),
             advisories,
         };
-        match self.store.take_feed(feed).await.map_err(fail)? {
+        match self.hand_in(feed).await? {
             advisories::Taken::New { .. } => Ok(()),
             other => Err(format!("the feed is not taken as a new one: {other:?}").into()),
         }
@@ -2503,21 +2503,34 @@ async fn a_record_holds_only_where_the_feed_covers_what_it_rests_on() -> Outcome
     world.end().await
 }
 
-/// The list of what is covered is made of what every workspace here names. No
-/// read of an owner's can see it, whichever statement asks.
+/// What the feed holds is made of what every workspace here names. No read of
+/// an owner's can see any of it, whichever statement asks: what it covers and
+/// states, what it was made from, and the lists that it was made for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
     let mut world = World::new().await?;
-    let (alice, _) = world.owner_of(7, 1).await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    // Hers too is in the list: it is not told by reading there, but as what she was told.
+    let states = [("of-another", "1.0.0", "lock")];
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let record = advisory("GHSA-0f-another", 1, "of-another", "0", "9.0.0");
     world
-        .feed_saying(1, &[], of(&[("npm", "of-another")]))
+        .feed_saying(1, &[record], of(&[("npm", "of-another")]))
         .await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname LIKE 'nv\\_advisor%'
+            AND relname <> 'nv_advisory_feed' ORDER BY relname",
+    )
+    .fetch_all(&mut world.owner)
+    .await?;
+    assert_eq!(tables.len(), 7, "{tables:?}");
     let role = world.scratch.role(&common::ASSET_WRITES).await?;
     let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
     for (setting, value, seen) in [
-        ("nv.request_principal", alice.principal.as_str(), 0_i64),
-        ("nv.request_principal", "", 0),
-        ("nv.asset_scope", "system", 1),
+        ("nv.request_principal", alice.principal.as_str(), false),
+        ("nv.request_principal", "", false),
+        ("nv.asset_scope", "system", true),
     ] {
         sqlx::raw_sql("BEGIN").execute(&mut service).await?;
         sqlx::query("SELECT set_config($1, $2, true)")
@@ -2525,14 +2538,16 @@ async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
             .bind(value)
             .execute(&mut service)
             .await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_advisory_coverage")
-            .fetch_one(&mut service)
-            .await?;
-        assert_eq!(count, seen, "{setting} {value}");
-        let written = sqlx::raw_sql("INSERT INTO nv_advisory_coverage VALUES ('npm', 'forged')")
-            .execute(&mut service)
-            .await;
-        assert_eq!(written.is_ok(), seen == 1, "{setting} {value}");
+        for table in &tables {
+            let read = format!("SELECT count(*) FROM {table}");
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(read))
+                .fetch_one(&mut service)
+                .await?;
+            assert_eq!(count > 0, seen, "{table} {setting} {value}");
+        }
+        let forged = "INSERT INTO nv_advisory_coverage(ecosystem, name, source) VALUES ('npm', 'forged', 'synthetic')";
+        let written = sqlx::raw_sql(forged).execute(&mut service).await;
+        assert_eq!(written.is_ok(), seen, "{setting} {value}");
         sqlx::raw_sql("ROLLBACK").execute(&mut service).await?;
     }
     service.close().await?;

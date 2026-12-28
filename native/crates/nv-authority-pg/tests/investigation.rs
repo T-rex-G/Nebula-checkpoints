@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 mod common;
 
 use common::scanned::{
-    CORRELATION, States, World, advisory, fail, of_everything, of_these, whole_coverage,
+    CORRELATION, States, World, advisory, by, fail, of_everything, of_these, whole_coverage,
 };
 use common::{ASSET_WRITES, Account, Failure, Outcome};
 
@@ -141,7 +141,7 @@ impl World {
             digest: format!("{n:064x}"),
             advisories,
         };
-        self.store.take_feed(feed).await.map_err(fail)?;
+        self.hand_in(feed).await?;
         Ok(())
     }
 
@@ -639,10 +639,6 @@ async fn an_advisory_is_followed_to_what_it_put_in_doubt_and_no_further() -> Out
     );
     let known = gaps(&told);
     assert!(known.contains(&("deployed", "no_collector")), "{known:?}");
-    assert!(
-        known.contains(&("advisory", "kept_as_it_is_now")),
-        "{known:?}"
-    );
 
     // By another id it goes by it is the same question.
     let again = world.followed(&alice, &alias, None).await?;
@@ -871,7 +867,7 @@ async fn a_finding_is_followed_to_where_it_was_seen_and_what_was_decided() -> Ou
         [format!("finding Synthetic: names-it > advisory {alias}")]
     );
     assert_eq!(kinds(&told).get("place"), Some(&1));
-    assert!(gaps(&told).contains(&("advisory", "kept_as_it_is_now")));
+    assert!(gaps(&told).contains(&("advisory", "as_told_last")));
 
     // Among more that are gone than the findings' page tells of it is found by its id.
     world.publish(&alice, &a, 5, 0, &[], &[]).await?;
@@ -1035,6 +1031,13 @@ async fn in_doubt_once(world: &mut World, who: &Account, all: &[String]) -> Outc
         .bind(reason.to_string())
         .execute(&mut world.owner)
         .await?;
+    // Of one from before what was told was kept, its id is known and nothing that it said.
+    sqlx::raw_sql(
+        "INSERT INTO nv_workspace_advisories(workspace_id, advisory_id, known_since) SELECT workspace_id, 'GHSA-once', min(at) FROM nv_assurance_changes GROUP BY 1;
+         INSERT INTO nv_assurance_doubts(workspace_id, advisory_id, claim_id, asset_id) SELECT DISTINCT workspace_id, 'GHSA-once', claim_id, asset_id FROM nv_assurance_changes",
+    )
+    .execute(&mut world.owner)
+    .await?;
     let told = world.followed(who, "GHSA-once", None).await?;
     let named = repositories(&told);
     assert_eq!(named.len(), REPOSITORIES);
@@ -1365,8 +1368,9 @@ async fn each_where_it_did_something(id: &str) -> Outcome {
     assert!(gaps(&told).contains(&("advisory", "others_go_by_it")));
 
     // In the third a finding cites that name, of a package that neither is about. It is told there of the one that the
-    // whole workspace is told of, by that name as by the id that the page goes on with; and what the feed says of each
-    // is told there as it is of the workspace, though only an answer in another repository joins one to it.
+    // whole workspace is told of, by that name as by the id that the page goes on with; and what she was told of each
+    // is told there as it is of the workspace, though only an answer in another repository joins one to it. What the
+    // feed says of them now is about a package that nobody names here, and is not told: neither here nor there.
     for (asset, package) in [(cites, "JSONStream"), (last, "express")] {
         let found = [cites_it_for(package)];
         world.publish(&alice, asset, 1, 10, &[], &found).await?;
@@ -1385,7 +1389,9 @@ async fn each_where_it_did_something(id: &str) -> Outcome {
             let of_feed = told.nodes.iter().filter(|node| node.kind == "advisory");
             let known: Vec<_> = of_feed.map(|node| node.state.as_deref()).collect();
             let as_many = known.len();
-            assert_eq!(known, vec![Some("in_feed"); as_many], "{asked} {of:?}");
+            let before = vec![Some("told_before"); as_many];
+            assert_eq!(known, before, "{asked} {of:?}");
+            assert!(!serde_json::to_string(&told)?.contains("request"));
         }
     }
 
@@ -1419,11 +1425,10 @@ async fn each_where_it_did_something(id: &str) -> Outcome {
     world.end().await
 }
 
-/// How long an answer takes would tell her as well what others use. So her
-/// earlier answers are looked through once for an id that no feed has, and
-/// once for one that the feed has for others, whether one goes by it or
-/// twelve; and beside one of hers too, which those do not hide. Asked by its
-/// own id one that names something of hers needs none of that.
+/// How long an answer takes would tell her as well what others use. So as much
+/// is read for an id that no feed has as for one that the feed has for others,
+/// whether one goes by it or twelve; and as much for one of hers whether those
+/// go by its names or not, asked by a name or by its own id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_work_of_an_answer_says_nothing_of_what_others_use() -> Outcome {
     let mut world = World::new().await?;
@@ -1462,14 +1467,10 @@ async fn the_work_of_an_answer_says_nothing_of_what_others_use() -> Outcome {
     }));
     world.feed(1, &records).await?;
     world.settle().await?;
-    let mut has: Vec<i64> = Vec::new();
-    for asset in [None, Some(d.as_str())] {
-        let counted = "SELECT count(*) FROM nv_assurance_changes WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid)";
-        let counted = sqlx::query_scalar(counted)
-            .bind(&alice.workspace)
-            .bind(asset);
-        has.push(counted.fetch_one(&mut world.owner).await?);
-    }
+    let answers = "SELECT count(*) FROM nv_assurance_changes WHERE workspace_id = $1::uuid";
+    let answers = sqlx::query_scalar(answers).bind(&alice.workspace);
+    let answers: i64 = answers.fetch_one(&mut world.owner).await?;
+    assert!(answers > 0, "there are some to look through");
     world.count_reads().await?;
 
     for asset in [None, Some(a.as_str())] {
@@ -1492,21 +1493,21 @@ async fn the_work_of_an_answer_says_nothing_of_what_others_use() -> Outcome {
         let [unknown, by_name, by_id] = read.as_slice() else {
             return Err("three of them".into());
         };
-        // Once through all of hers, and of one repository too: what it is told has to fit what the workspace is.
-        assert_eq!(Some(&unknown.answers), has.first());
-        assert_eq!(unknown.parts, 0, "what builds state is looked up by name");
-        let more = by_name.answers.saturating_sub(by_id.answers);
-        assert_eq!(Some(&more), has.first());
+        // Which claims an advisory was among the reasons of is kept by its id: no earlier answer is looked through.
+        assert_eq!((unknown.answers, unknown.parts), (0, 0));
+        assert_eq!(by_name, by_id);
     }
-    // Where it names something of hers elsewhere, that repository alone is looked through.
-    let start = Start::Advisory {
-        id: "GHSA-hhhh",
-        asset: Some(&d),
-    };
-    let (told, read) = world.counted(&alice, start).await?;
-    assert_eq!(told, Err(Refused::Unknown));
-    assert_eq!(Some(&read.answers), has.last());
-    assert!(has.last() < has.first() && read.answers > 0, "{has:?}");
+    // So it is where it names something of hers, and nothing of the repository that is asked about: what that one's
+    // builds state is looked up by the packages that she was told it is about, and is hers.
+    let mut each = BTreeSet::new();
+    for id in ["GHSA-hhhh", "GHSA-iiii", "GHSA-zzzz", alone, beside, behind] {
+        let asset = Some(d.as_str());
+        let (told, read) = world.counted(&alice, Start::Advisory { id, asset }).await?;
+        assert_eq!(told, Err(Refused::Unknown), "{id}");
+        each.insert(read);
+    }
+    assert_eq!(each.len(), 1, "{each:?}");
+    assert!(each.iter().all(|read| read.answers == 0), "{each:?}");
 
     // However many answers name it, whether she may read a repository is worked out once for each.
     let by_name = Start::Advisory {
@@ -1736,29 +1737,40 @@ async fn what_was_so_once_is_not_denied() -> Outcome {
     world.end().await
 }
 
-/// What is said of whose word the advisory is: its state, the feed it is dated
-/// by, and why it is dated by none.
+/// What is said of whose word the advisory is: its state, the feed that has it
+/// so now, and why there is none.
 fn word(told: &Investigation) -> Result<(String, String, Option<&'static str>), Failure> {
     let root = told.nodes.iter().find(|node| node.id == told.root);
     let root = root.ok_or("the advisory")?;
-    let dated = [fact(root, "feedName"), fact(root, "feedAsOf")];
-    assert_eq!(dated[0] == "-", dated[1] == "-", "a feed and its date");
-    let said = [
-        "of_another_feed",
-        "of_unnamed_source",
-        "maybe_earlier",
-        "not_in_feed",
-    ];
+    let [name, as_of] = [fact(root, "feedName"), fact(root, "feedAsOf")];
+    let said = ["told_before", "of_unnamed_source", "not_in_feed"];
     let mut said = said
         .into_iter()
         .filter(|reason| gaps(told).contains(&("advisory", *reason)));
     let why = said.next();
     assert_eq!(said.next(), None, "one reason, and no other");
-    Ok((
-        root.state.clone().unwrap_or_default(),
-        dated[0].to_owned(),
-        why,
-    ))
+    assert_eq!(name == "-", why.is_some(), "named, or said why not");
+    let undated = matches!(why, Some("of_unnamed_source" | "not_in_feed"));
+    assert_eq!(as_of == "-", undated, "of what date a source's word is");
+    Ok((root.state.clone().unwrap_or_default(), name.to_owned(), why))
+}
+
+/// The earlier texts that are told of the advisory, the latest first: what each
+/// said, how grave it was, and whether it began when the one before it ended.
+fn earlier(told: &Investigation) -> Vec<(String, String, bool)> {
+    let of = told
+        .edges
+        .iter()
+        .filter(|one| one.relation == "said_before");
+    let of = of.filter_map(|one| told.nodes.iter().find(|node| node.id == one.target));
+    let texts: Vec<&Node> = of.collect();
+    let before = texts.iter().skip(1).map(Some).chain([None]);
+    let each = texts.iter().zip(before).map(|(one, before)| {
+        let grave = one.severity.clone().unwrap_or_default();
+        let follows = before.is_some_and(|before| before.until == one.at);
+        (fact(one, "summary").to_owned(), grave, follows)
+    });
+    each.collect()
 }
 
 /// The advisory, with one of its fields said otherwise.
@@ -1775,16 +1787,12 @@ fn of_left_pad(made_at: &str) -> Option<Provenance> {
 }
 
 fn of_another(made_at: &str) -> Option<Provenance> {
-    of_everything(made_at).map(|own| Provenance {
-        source: "another".to_owned(),
-        ..own
-    })
+    of_everything(made_at).map(|own| by("another", own))
 }
 
 /// The word of a source stands while the feed in place is made from another,
-/// or does not cover what the advisory names here, and is not dated by that
-/// one; and what its own source leaves out is in no feed any more, while what
-/// it did here is told still.
+/// or does not cover what the advisory names here, and is said to be of before;
+/// and so it is once its own source leaves it out, which ends what it named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whose_word_an_advisory_is_is_told() -> Outcome {
     let mut world = World::new().await?;
@@ -1797,50 +1805,18 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
     let taken_back = [saying(runtime(2, "26.15.1"), "withdrawn", withdrawn)];
     let own: fn(&str) -> Option<Provenance> = of_everything;
     let unnamed: fn(&str) -> Option<Provenance> = |_| None;
-    let feed = "Synthetic feed";
+    let (feed, before) = ("Synthetic feed", "told_before");
     for (n, records, says, state, dated, why, ended) in [
         (1, named.as_slice(), own, "in_feed", feed, None, false),
-        (
-            2,
-            &[],
-            of_another,
-            "in_feed",
-            "-",
-            Some("of_another_feed"),
-            false,
-        ),
-        (
-            3,
-            &[],
-            of_left_pad,
-            "in_feed",
-            "-",
-            Some("maybe_earlier"),
-            false,
-        ),
-        (4, &[], own, "not_in_feed", "-", Some("not_in_feed"), true),
+        (2, &[], of_another, before, "-", Some(before), false),
+        (3, &[], of_left_pad, before, "-", Some(before), false),
+        (4, &[], own, before, "-", Some(before), true),
         // Withdrawn by its own source, and that word is no other feed's either.
         (5, &taken_back, own, "withdrawn", feed, None, true),
-        (
-            6,
-            &[],
-            of_another,
-            "withdrawn",
-            "-",
-            Some("of_another_feed"),
-            true,
-        ),
+        (6, &[], of_another, "withdrawn", "-", Some(before), true),
         // Left out since by its own source, whose word of it is an earlier one's.
-        (7, &[], own, "withdrawn", "-", Some("maybe_earlier"), true),
-        (
-            8,
-            &[],
-            unnamed,
-            "withdrawn",
-            "-",
-            Some("of_another_feed"),
-            true,
-        ),
+        (7, &[], own, "withdrawn", "-", Some(before), true),
+        (8, &[], unnamed, "withdrawn", "-", Some(before), true),
     ] {
         world.feed_saying(n, records, says).await?;
         if n > 1 {
@@ -1904,22 +1880,21 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
     let own: fn(&str) -> Option<Provenance> = of_everything;
     for (n, records, says, dated, why) in [
         (1, named.as_slice(), own, "Synthetic feed", None),
-        (2, &[], of_left_pad, "-", Some("maybe_earlier")),
+        (2, &[], of_left_pad, "-", Some("told_before")),
         (3, named.as_slice(), own, "Synthetic feed", None),
     ] {
         world.feed_saying(n, records, says).await?;
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
         sound(&told);
-        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        let expected = (why.unwrap_or("in_feed").to_owned(), dated.to_owned(), why);
         assert_eq!(word(&told)?, expected, "feed {n}");
     }
     // Between a feed and the look at the results it is not known what it covers of them.
     world.feed_saying(4, &named, own).await?;
     let told = world.followed(&alice, RUNTIME, None).await?;
     assert_eq!(word(&told)?.1, "-");
-    // Only what passed rests on what the feed covers, and only on a version: of what failed, and of a part that nobody
-    // saw, nothing is said that could be told from.
+    // What the workspace was told for one repository is its own to know of another, whatever came of the check there.
     let at = world.ago(80).await?;
     let failed = build(&at, "26.15.0").to_string();
     let failed = failed.replace(r#""outcome":"pass""#, r#""outcome":"fail""#);
@@ -1933,7 +1908,7 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
         world.state(&alice, asset, &document).await?;
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, Some(asset)).await?;
-        assert_eq!(word(&told)?.1, "-", "{document}");
+        assert_eq!(word(&told)?.1, "Synthetic feed", "{document}");
     }
     // A finding that cites it says nothing of the feed: whether that has it is told, and since when is not.
     world.settle().await?;
@@ -1953,9 +1928,9 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
 }
 
 /// That a feed covers a package is not that it states an advisory. One that
-/// covers the first of two that an advisory named, and does not state it, is
-/// silent of the second; and one that was changed after the feed's own date
-/// may be left out for that. Neither is dated by that feed.
+/// covers another of the packages that an advisory named is silent of this one;
+/// and what was changed after the feed's own date may be left out for that.
+/// Neither is said to be of that feed, and what it named stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_feed_covers_and_does_not_state_is_not_its_word() -> Outcome {
     let mut world = World::new().await?;
@@ -1978,16 +1953,18 @@ async fn what_a_feed_covers_and_does_not_state_is_not_its_word() -> Outcome {
         |made_at| of_these(made_at, &[("npm", "jsonstream")]);
     for (n, records, says, dated, why) in [
         (1, vec![both], of_the_first, "Synthetic feed", None),
-        (2, vec![], of_left_pad, "-", Some("maybe_earlier")),
-        (3, vec![changed_since], own, "-", Some("maybe_earlier")),
-        (4, vec![], own, "-", Some("maybe_earlier")),
+        (2, vec![], of_left_pad, "-", Some("told_before")),
+        (3, vec![changed_since], own, "Synthetic feed", None),
+        (4, vec![], own, "-", Some("told_before")),
     ] {
         world.feed_saying(n, &records, says).await?;
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
         sound(&told);
-        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        let expected = (why.unwrap_or("in_feed").to_owned(), dated.to_owned(), why);
         assert_eq!(word(&told)?, expected, "feed {n}");
+        let mut versions = told.nodes.iter().filter(|node| node.kind == "dependency");
+        assert!(versions.all(|one| one.until.is_none()), "feed {n}");
     }
     world.end().await
 }
@@ -2011,7 +1988,7 @@ async fn a_text_is_not_the_word_of_a_source_that_states_an_older_one() -> Outcom
             runtime(1, "26.14.0"),
             of_another,
             "-",
-            Some("maybe_earlier"),
+            Some("told_before"),
         ),
         (3, runtime(3, "26.15.1"), own, feed, None),
     ] {
@@ -2019,8 +1996,9 @@ async fn a_text_is_not_the_word_of_a_source_that_states_an_older_one() -> Outcom
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
         sound(&told);
-        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        let expected = (why.unwrap_or("in_feed").to_owned(), dated.to_owned(), why);
         assert_eq!(word(&told)?, expected, "feed {n}");
+        assert_eq!(earlier(&told), [], "it was told in one text all along");
     }
     world.end().await
 }
@@ -2055,15 +2033,77 @@ async fn what_was_cut_off_a_results_reasons_is_not_taken_for_covered() -> Outcom
     let own: fn(&str) -> Option<Provenance> = of_everything;
     for (n, records, says, dated, why) in [
         (1, about, own, "Synthetic feed", None),
-        (2, vec![], of_left_pad, "-", Some("maybe_earlier")),
+        (2, vec![], of_left_pad, "-", Some("told_before")),
     ] {
         world.feed_saying(n, &records, says).await?;
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
         sound(&told);
-        let expected = ("in_feed".to_owned(), dated.to_owned(), why);
+        let expected = (why.unwrap_or("in_feed").to_owned(), dated.to_owned(), why);
         assert_eq!(word(&told)?, expected, "feed {n}");
     }
+    world.end().await
+}
+
+/// What the workspace was told that an advisory says is kept when it is told
+/// something else, with when it was told: each text from when the one before it
+/// ended. What was told before that was kept is said to be missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_advisory_said_before_is_told_with_when_it_was_told() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let a = hers.into_iter().next().unwrap_or_default();
+    let states = [("node", "26.15.0", "lock")];
+    world.publish(&alice, &a, 1, 20, &states, &[]).await?;
+    let said = |day: u32, says: &str, severity: &str| {
+        let one = saying(runtime(day, "26.15.1"), "summary", json!(says));
+        saying(one, "database_specific", json!({ "severity": severity }))
+    };
+    let first = said(1, "Synthetic: may hang", "LOW");
+    let again = said(2, "Synthetic: runs what it is sent", "CRITICAL");
+    let withdrawn = saying(
+        said(3, "Synthetic: no fault", "LOW"),
+        "withdrawn",
+        json!("2026-12-03T00:00:00Z"),
+    );
+    let hangs = ("Synthetic: may hang".to_owned(), "low".to_owned());
+    let runs = (
+        "Synthetic: runs what it is sent".to_owned(),
+        "critical".to_owned(),
+    );
+    for (n, record, state, before) in [
+        (1, &first, "in_feed", vec![]),
+        // In the same words again it is no other text.
+        (2, &first, "in_feed", vec![]),
+        (3, &again, "in_feed", vec![(&hangs, false)]),
+        (
+            4,
+            &withdrawn,
+            "withdrawn",
+            vec![(&runs, true), (&hangs, false)],
+        ),
+    ] {
+        world.feed(n, std::slice::from_ref(record)).await?;
+        world.settle().await?;
+        let told = world.followed(&alice, RUNTIME, None).await?;
+        sound(&told);
+        assert_eq!(word(&told)?.0, state, "feed {n}");
+        let before: Vec<_> = before
+            .into_iter()
+            .map(|((says, severity), follows)| (says.clone(), severity.clone(), follows))
+            .collect();
+        assert_eq!(earlier(&told), before, "feed {n}");
+        let missing = ("advisory", "texts_not_kept");
+        assert!(!gaps(&told).contains(&missing), "feed {n}");
+    }
+    // Of one that was known here before its texts were kept, that is said.
+    sqlx::raw_sql(
+        "UPDATE nv_workspace_advisories SET known_since = known_since - interval '1 day'",
+    )
+    .execute(&mut world.owner)
+    .await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    assert!(gaps(&told).contains(&("advisory", "texts_not_kept")));
     world.end().await
 }
 

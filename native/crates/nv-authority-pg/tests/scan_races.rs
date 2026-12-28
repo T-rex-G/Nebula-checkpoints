@@ -4894,6 +4894,10 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_advisories(advisory_id, revision, modified, summary, aliases, record, taken_seq)
          VALUES ('GHSA-35jh-r3h4-6jhm', repeat('d', 64), now(), '', ARRAY[]::text[], '{{}}', 1);
+         INSERT INTO nv_workspace_advisories(workspace_id, advisory_id, revision, modified, told_seq, known_since, since)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', repeat('d', 64), now(), 1, now(), now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_workspace_advisory_texts(workspace_id, advisory_id, until, revision, modified, summary, aliases)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', now(), repeat('e', 64), now(), '', '{{}}' FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_advisory_judgements(asset_id, workspace_id, scan_id, seq, as_of, whole, components, found, kept)
          SELECT asset_id, workspace_id, scan_id, 1, now(), true, 1, 1, 1 FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_advisories(judgement_id, workspace_id, asset_id, advisory_id, revision, ecosystem, name, version, source,
@@ -4911,6 +4915,8 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
          SELECT '{claimed}', workspace_id, '{claimed}', 'installed', 'npm', 'node' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_doubts(workspace_id, advisory_id, claim_id, asset_id)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', '{claimed}', asset_id FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
          SELECT '{claimed}', workspace_id, asset_id, 'current', '[]', 1, now() FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_changes(claim_id, seq, workspace_id, asset_id, state, because)
@@ -4929,9 +4935,9 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .execute(&mut owner)
     .await?;
     let tables: Vec<String> = sqlx::query_scalar(
-        // What the feed covers is of no workspace, and no owner reads it at all: assurance.rs has a test of its own for it.
+        // The feed's own tables are of no workspace, and no owner reads them at all: assurance.rs has a test of its own for them.
         "SELECT relname::text FROM pg_class
-          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname <> 'nv_advisory_coverage' ORDER BY relname",
+          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname NOT LIKE 'nv\\_advisor%' ORDER BY relname",
     )
     .fetch_all(&mut owner)
     .await?;

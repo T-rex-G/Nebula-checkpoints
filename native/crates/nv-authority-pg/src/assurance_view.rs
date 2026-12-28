@@ -21,6 +21,7 @@ use crate::assurance::{
     NEWEST, Named, Part, RecordView, facts,
 };
 use crate::findings::size;
+use crate::told::advisories_in;
 
 /// The most repositories that one read tells of.
 const MOST_ASSETS: i64 = 50;
@@ -303,23 +304,17 @@ async fn parts(
     .collect()
 }
 
-/// The advisories that these reasons name.
-fn advisories_in(because: &Value) -> impl Iterator<Item = String> {
-    because
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|one| Some(one.get("advisory")?.as_str()?.to_owned()))
-}
-
-/// What these advisories say of themselves.
+/// What these advisories say of themselves, as the workspace was told last.
 async fn named(
     c: &mut sqlx::PgConnection,
+    workspace: &str,
     ids: HashSet<String>,
 ) -> Result<Vec<Named>, sqlx::Error> {
     sqlx::query(
-        "SELECT advisory_id, aliases, severity, summary, withdrawn IS NOT NULL AS withdrawn FROM nv_advisories WHERE advisory_id = ANY($1) ORDER BY advisory_id",
+        "SELECT advisory_id, aliases, severity, summary, withdrawn IS NOT NULL AS withdrawn FROM nv_workspace_advisories
+          WHERE workspace_id = $1::uuid AND advisory_id = ANY($2) ORDER BY advisory_id",
     )
+    .bind(workspace)
     .bind(ids.into_iter().collect::<Vec<_>>())
     .fetch_all(&mut *c)
     .await?
@@ -536,12 +531,12 @@ async fn told(
     });
     let mut ids: HashSet<String> = HashSet::new();
     for one in claimed.values().flatten() {
-        ids.extend(advisories_in(&one.because));
+        ids.extend(advisories_in(&one.because).map(str::to_owned));
         for change in &one.changes {
-            ids.extend(advisories_in(&change.because));
+            ids.extend(advisories_in(&change.because).map(str::to_owned));
         }
     }
-    let advisories = named(c, ids).await?;
+    let advisories = named(c, workspace, ids).await?;
     let [overdue, uncompared] = overdue(c, &assets).await?;
 
     let assets = rows

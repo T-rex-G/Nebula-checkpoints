@@ -124,6 +124,10 @@ pub struct Source {
     pub covers: BTreeMap<(String, String), Covers>,
     /// Each advisory once, with its record's own text.
     pub advisories: Vec<(Advisory, String)>,
+    /// Those that an earlier feed had and the source's copy lost since, be it
+    /// that there is only an earlier text of one, by when each was changed. To
+    /// a workspace that was told of one its silence is no answer.
+    pub lost: BTreeMap<String, String>,
 }
 
 /// How a feed has a package.
@@ -518,14 +522,14 @@ pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kep
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
 
-/// Whose latest inventory was not judged against the feed as it is, the one
-/// longest without a judgement first: all of them, or the one `$1` names. Only
-/// a repository its owner has selected is: what is kept of one let go of stays
-/// as it was. An inventory is whole where its scan says so of it, whatever else
-/// that scan did not read, and one from before scans did is not.
+/// Whose latest inventory was not judged against the feed as it is: all of
+/// them, or the one `$1` names. Only a repository its owner has selected is:
+/// what is kept of one let go of stays as it was. An inventory is whole where
+/// its scan says so of it, whatever else that scan did not read, and one from
+/// before scans did is not.
 fn due() -> String {
     format!(
-        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq, j.judged_at,
                 COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
                 COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.all_kept AS whole
            FROM nv_advisory_feed f
@@ -533,9 +537,7 @@ fn due() -> String {
             AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
           CROSS JOIN LATERAL ({LISTED}) s
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
-          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq
-          ORDER BY j.judged_at NULLS FIRST, r.asset_id
-          LIMIT $2"
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq"
     )
 }
 
@@ -622,24 +624,33 @@ impl AssetStore {
         .map_err(|_| StoreError::Unavailable)
     }
 
-    /// The repositories that are to be judged, the one longest without a
-    /// judgement first.
+    /// The repositories that are to be judged, but those of `aside`: one of each
+    /// workspace in turn, so that none waits for all of another's, and of one
+    /// workspace the one longest without a judgement first.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
-    pub async fn to_judge(&self, limit: i64) -> Result<Vec<String>, StoreError> {
+    pub async fn to_judge(
+        &self,
+        aside: Vec<String>,
+        limit: i64,
+    ) -> Result<Vec<String>, StoreError> {
         self.snapshot(Scope::System, move |c| {
             Box::pin(async move {
-                let due = sqlx::query(sqlx::AssertSqlSafe(due()))
-                    .bind(None::<String>)
-                    .bind(limit)
-                    .fetch_all(&mut *c)
-                    .await?;
-                Ok(Ok(due
-                    .iter()
-                    .map(|row| row.try_get("asset_id"))
-                    .collect::<Result<_, _>>()?))
+                let due = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT asset_id FROM (
+                       SELECT asset_id, judged_at, row_number() OVER (PARTITION BY workspace_id ORDER BY judged_at NULLS FIRST, asset_id) AS turn
+                         FROM ({}) due WHERE asset_id <> ALL($2::text[])) each
+                      ORDER BY turn, judged_at NULLS FIRST, asset_id LIMIT $3",
+                    due()
+                )))
+                .bind(None::<String>)
+                .bind(aside)
+                .bind(limit)
+                .fetch_all(&mut *c)
+                .await?;
+                Ok(Ok(due))
             })
         })
         .await?
@@ -690,18 +701,24 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .await?;
     let provenance = feed.provenance.as_ref();
     let made_at = provenance.map(|one| one.made_at.as_str());
+    // Each part of it has a date of its own, and one ahead of the clock would keep every right one of that part out.
+    let of_sources = provenance.map_or(&[][..], |one| &one.sources);
+    let of_parts = of_sources.iter().flat_map(|one| &one.snapshots);
+    let of_parts = of_parts.map(|one| one.as_of.as_str());
+    let dates: Vec<&str> = of_parts.chain(made_at).chain([&*feed.as_of]).collect();
     // Of two of one date the one made later is the newer. Where a file does not say when it was made, nothing says which is.
     let now = sqlx::query(
         "SELECT COALESCE(digest = $1, false) AS same,
                 COALESCE($2::timestamptz < as_of OR ($2::timestamptz = as_of AND $4::timestamptz < made_at), false) AS older,
                 COALESCE($2::timestamptz = as_of AND ($4::timestamptz IS NULL OR $4::timestamptz = made_at), false) AS dated_the_same,
-                GREATEST($2::timestamptz, $4::timestamptz) > clock_timestamp() + $3 * interval '1 minute' AS ahead
+                (SELECT max(one::timestamptz) FROM unnest($5::text[]) AS one) > clock_timestamp() + $3 * interval '1 minute' AS ahead
            FROM nv_advisory_feed",
     )
     .bind(&feed.digest)
     .bind(&feed.as_of)
     .bind(AHEAD_MINUTES)
     .bind(made_at)
+    .bind(dates)
     .fetch_one(&mut *c)
     .await?;
     if now.try_get("same")? {
@@ -728,7 +745,6 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
         checked(c, refused).await?;
         return Ok(Taken::Refused(why));
     }
-    let of_sources = provenance.map_or(&[][..], |one| &one.sources);
     let mut parts: BTreeMap<[Option<&str>; 2], Vec<&(Advisory, String)>> = BTreeMap::new();
     parts.insert([None, None], feed.advisories.iter().collect());
     for source in of_sources {
@@ -911,7 +927,8 @@ async fn remember_sources(
 }
 
 /// Adds the state of the feed just taken to those that are remembered, by
-/// which a judgement is traced to what the feed was made from.
+/// which a judgement is traced to what the feed was made from, and knows what
+/// was lost of that ([`told::hears`]).
 async fn remember_state(
     c: &mut sqlx::PgConnection,
     feed: &Feed,
@@ -928,10 +945,11 @@ async fn remember_state(
     .await?;
     let provenance = feed.provenance.as_ref();
     let sources = provenance.map_or(&[][..], |one| &one.sources);
-    let snapshots: Vec<Value> = sources
-        .iter()
-        .map(|one| json!({ "source": one.id, "snapshots": one.snapshots }))
-        .collect();
+    let each = |one: &Source| match one.lost.keys().collect::<Vec<_>>() {
+        none if none.is_empty() => json!({ "source": one.id, "snapshots": one.snapshots }),
+        lost => json!({ "source": one.id, "snapshots": one.snapshots, "lost": lost }),
+    };
+    let snapshots: Vec<Value> = sources.iter().map(each).collect();
     let stated = sources.iter().map(|one| one.advisories.len());
     let stated = stated.fold(feed.advisories.len(), usize::saturating_add);
     let covered = sources.iter().map(|one| one.covers.len());
@@ -1049,7 +1067,6 @@ async fn judge_one(
         .await?;
     let due = sqlx::query(sqlx::AssertSqlSafe(due()))
         .bind(asset)
-        .bind(1_i64)
         .fetch_optional(&mut *c)
         .await?;
     let Some(due) = due else {

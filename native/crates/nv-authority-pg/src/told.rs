@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 
 /// How many records are held in memory at once while they are read.
-const RECORDS_AT_ONCE: i64 = 100;
+const RECORDS_AT_ONCE: usize = 100;
 
 /// Of which packages the feed as it is now speaks to a workspace, which
 /// sources have something of each in it, and of when their copies are.
@@ -33,9 +33,31 @@ pub(crate) struct Hears {
     dates: HashMap<(String, String), i64>,
     /// The date of a feed that does not say where it is from: there is no other.
     dated: Option<i64>,
+    /// The advisories that were lost since this workspace was told of them.
+    lost: HashSet<String>,
 }
 
+/// An advisory that was lost: its id, whose it is, and which packages it was
+/// about for the workspace, each as `ecosystem/name`.
+type Lost = (String, String, Vec<String>);
+
 impl Hears {
+    /// Has what was lost be no answer here. What the feed has of one is an
+    /// earlier text than the workspace was told, or nothing. So it is not heard
+    /// of one, what stands by it goes on, and what it is about is not covered.
+    fn go_on_without(&mut self, all: Vec<Lost>) {
+        for (id, source, about) in all {
+            for (ecosystem, name) in about.iter().filter_map(|one| one.split_once('/')) {
+                let names = self.by.get_mut(ecosystem);
+                let of = names.and_then(|names| names.get_mut(name));
+                for (_, complete) in of.into_iter().flatten().filter(|(by, _)| *by == source) {
+                    *complete = false;
+                }
+            }
+            self.lost.insert(id);
+        }
+    }
+
     fn sources(&self, (ecosystem, name): (&str, &str)) -> Option<&Vec<(String, bool)>> {
         self.by.get(ecosystem)?.get(name)
     }
@@ -113,6 +135,26 @@ async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
     Ok((copies, own))
 }
 
+/// Which advisories the source's copy lost since this workspace was told of
+/// them, be it that the feed has only an earlier text of one.
+///
+/// Nobody else is told that they were lost. An earlier feed had each of them
+/// since somebody here named a package of it: a workspace that was not told of
+/// one and names that package now would learn that from it.
+async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT w.advisory_id, w.source, w.about
+           FROM nv_advisory_feed f JOIN nv_advisory_feed_history h USING (seq)
+          CROSS JOIN LATERAL jsonb_array_elements(h.snapshots) AS s(one)
+          CROSS JOIN LATERAL jsonb_array_elements_text(s.one -> 'lost') AS l(id)
+           JOIN nv_workspace_advisories w ON w.workspace_id = $1::uuid AND w.advisory_id = l.id AND w.source = s.one ->> 'source'
+          WHERE NOT EXISTS (SELECT 1 FROM nv_advisories a WHERE a.advisory_id = w.advisory_id AND a.modified >= w.modified)",
+    )
+    .bind(workspace)
+    .fetch_all(&mut *c)
+    .await
+}
+
 /// What the feed as it is now may say to the workspace of these packages, each
 /// an ecosystem and the key of a name in it.
 pub(crate) async fn hears(
@@ -149,6 +191,7 @@ pub(crate) async fn hears(
         by: HashMap::new(),
         dates: copies,
         dated: own,
+        lost: HashSet::new(),
     };
     for row in &rows {
         hears.says = row.try_get("says")?;
@@ -160,6 +203,7 @@ pub(crate) async fn hears(
             of.entry(name).or_default().push(by);
         }
     }
+    hears.go_on_without(lost(c, workspace).await?);
     Ok(hears)
 }
 
@@ -216,23 +260,39 @@ pub(crate) async fn naming(
 ) -> Result<Vec<Known>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
     let spoken: Vec<bool> = packages.iter().map(|one| hears.speaks(*one)).collect();
-    let (mut known, mut after): (Vec<Known>, String) = (Vec::new(), String::new());
-    loop {
-        // A part at a time: a record is far larger than what is read of it.
-        let part = sqlx::query(
-            "SELECT a.advisory_id, a.record, a.revision, a.source, array_agg(p.ecosystem) AS ecosystems, array_agg(p.name) AS names
-               FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
-               JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND (a.source IS NULL OR w.heard)
-              WHERE p.advisory_id > $4 GROUP BY a.advisory_id ORDER BY a.advisory_id LIMIT $5",
+    // Which they are is asked once, for all of the packages. That goes through every package that they name, and asked
+    // again for each part it had a repository of thousands never judged in time.
+    let found: Vec<(String, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT a.advisory_id, array_agg(p.ecosystem), array_agg(p.name)
+           FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
+           JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND (a.source IS NULL OR w.heard)
+          GROUP BY a.advisory_id",
+    )
+    .bind(&ecosystems)
+    .bind(&names)
+    .bind(&spoken)
+    .fetch_all(&mut *c)
+    .await?;
+    let still = found.iter().filter(|(id, ..)| !hears.lost.contains(id));
+    let still: HashMap<&str, HashSet<(&str, &str)>> = still
+        .map(|(id, of, names)| {
+            let of = of.iter().map(String::as_str);
+            let of = of.zip(names.iter().map(String::as_str));
+            (id.as_str(), of.collect())
+        })
+        .collect();
+    let mut ids: Vec<&str> = still.keys().copied().collect();
+    ids.sort_unstable();
+    let mut known = Vec::with_capacity(ids.len());
+    // A part at a time: a record is far larger than what is read of it.
+    for part in ids.chunks(RECORDS_AT_ONCE) {
+        let rows = sqlx::query(
+            "SELECT advisory_id, record, revision, source FROM nv_advisories WHERE advisory_id = ANY($1::text[]) ORDER BY advisory_id",
         )
-        .bind(&ecosystems)
-        .bind(&names)
-        .bind(&spoken)
-        .bind(&after)
-        .bind(RECORDS_AT_ONCE)
+        .bind(part)
         .fetch_all(&mut *c)
         .await?;
-        for row in &part {
+        for row in &rows {
             // It was read before it was kept. One this build cannot read has the
             // judgement fail: what stood stays, and is said to be of before.
             let record: String = row.try_get("record")?;
@@ -240,27 +300,18 @@ pub(crate) async fn naming(
                 .ok()
                 .and_then(|record: Value| Advisory::read(&record))
                 .ok_or_else(|| sqlx::Error::Decode("an advisory".into()))?;
-            let of: Vec<String> = row.try_get("ecosystems")?;
-            let names: Vec<String> = row.try_get("names")?;
-            let still: HashSet<(&str, &str)> = of
-                .iter()
-                .map(String::as_str)
-                .zip(names.iter().map(String::as_str))
-                .collect();
-            advisory
-                .affected
-                .retain(|one| still.contains(&(one.ecosystem, one.name.as_str())));
+            let of = still.get(row.try_get::<&str, _>("advisory_id")?);
+            advisory.affected.retain(|one| {
+                of.is_some_and(|of| of.contains(&(one.ecosystem, one.name.as_str())))
+            });
             known.push(Known {
                 advisory,
                 revision: row.try_get("revision")?,
                 source: row.try_get("source")?,
             });
-            after = row.try_get("advisory_id")?;
-        }
-        if i64::try_from(part.len()).unwrap_or(i64::MAX) < RECORDS_AT_ONCE {
-            return Ok(known);
         }
     }
+    Ok(known)
 }
 
 /// Those of `known` that name each package, by its ecosystem and the key of its name.

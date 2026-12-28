@@ -41,10 +41,10 @@ use crate::envelope::{Envelope, Why};
 use crate::mint_correlation_id;
 use crate::scans::{ENGINE_VERSION, PREFIX, STANDING_BYTES};
 
-/// How long a repository that could not be asked about is left before it is
-/// tried again: a minute, twice as long each time after, and about an hour at
-/// the most.
-const AGAIN: Duration = Duration::from_secs(60);
+/// How long a repository that could not be asked about, or judged by the feed of
+/// advisories, is left before it is tried again: a minute, twice as long each
+/// time after, and about an hour at the most.
+pub(crate) const AGAIN: Duration = Duration::from_secs(60);
 const DOUBLED_AT_MOST: u32 = 6;
 /// How long it is remembered that one failed: longer than it is ever left.
 const FORGOTTEN: Duration = Duration::from_hours(3);
@@ -136,8 +136,21 @@ pub(crate) async fn place_for(workspace: &str) -> Option<Place> {
 /// The repositories that could not be asked about: when last, and how often in a row.
 pub type Failed = HashMap<String, (Instant, u32)>;
 
-fn left_for(times: u32) -> Duration {
-    AGAIN.saturating_mul(2_u32.pow(times.saturating_sub(1).min(DOUBLED_AT_MOST)))
+/// Those that are left still, each for `again` after it first failed. How often
+/// one failed is forgotten some time after.
+pub(crate) fn aside(failed: &mut Failed, again: Duration) -> Vec<String> {
+    failed.retain(|_, (at, _)| at.elapsed() < FORGOTTEN);
+    let left_for =
+        |times: u32| again.saturating_mul(2_u32.pow(times.saturating_sub(1).min(DOUBLED_AT_MOST)));
+    let still = failed.iter();
+    let still = still.filter(|(_, (at, times))| at.elapsed() < left_for(*times));
+    still.map(|(asset, _)| asset.clone()).collect()
+}
+
+/// Counts that this one failed, now and once more.
+pub(crate) fn fails(failed: &mut Failed, asset: String) {
+    let (at, times) = failed.entry(asset).or_insert((Instant::now(), 0));
+    (*at, *times) = (Instant::now(), times.saturating_add(1));
 }
 
 /// Asks about what is due for as long as it is let run. Where the deployment
@@ -182,13 +195,7 @@ pub async fn attend(store: &AssetStore, pin: Option<&str>) {
 /// while, and holds up no other.
 pub async fn round(store: &AssetStore, failed: &mut Failed, most: Duration) -> bool {
     let begun = Instant::now();
-    failed.retain(|_, (at, _)| at.elapsed() < FORGOTTEN);
-    let aside = failed
-        .iter()
-        .filter(|(_, (at, times))| at.elapsed() < left_for(*times))
-        .map(|(asset, _)| asset.clone())
-        .collect();
-    let due = match store.to_review(aside, AT_ONCE).await {
+    let due = match store.to_review(aside(failed, AGAIN), AT_ONCE).await {
         Ok(due) => due,
         Err(error) => {
             tracing::warn!(
@@ -232,8 +239,7 @@ pub async fn round(store: &AssetStore, failed: &mut Failed, most: Duration) -> b
                     asset,
                     "a repository's claims could not be asked about"
                 );
-                let times = failed.get(&asset).map_or(0, |(_, times)| *times);
-                failed.insert(asset, (Instant::now(), times.saturating_add(1)));
+                fails(failed, asset);
             }
         }
     }

@@ -74,7 +74,7 @@ impl World {
     }
 
     async fn due(&self) -> Result<Vec<String>, Failure> {
-        let mut due = self.store.to_judge(100).await.map_err(fail)?;
+        let mut due = self.store.to_judge(Vec::new(), 100).await.map_err(fail)?;
         due.sort();
         Ok(due)
     }
@@ -679,7 +679,7 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
         .execute(&mut world.owner)
         .await?;
     // The one that was never judged comes first, though its id is the greater.
-    let waiting = world.store.to_judge(100).await.map_err(fail)?;
+    let waiting = world.store.to_judge(Vec::new(), 100).await.map_err(fail)?;
     assert_eq!(waiting, [b.clone(), a.clone()]);
     assert!(world.judge(&a).await.is_err());
     assert_eq!(world.judge(&b).await?, judged(1, 0));
@@ -1608,5 +1608,124 @@ async fn a_repository_is_judged_in_time_beside_one_that_names_much() -> Outcome 
     }
     let judged = world.known(&alice, &a).await?.judged.ok_or("judged")?;
     assert_eq!((judged.uncovered, judged.found), (Some(vec![]), 1));
+    world.end().await
+}
+
+/// What names a repository's packages is read by its ids, a part at a time. So
+/// what is gone through for it grows with how much that is: read anew for each
+/// part, one repository that much is known of was never judged in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_names_many_packages_is_gone_through_once() -> Outcome {
+    let many = 1_500_i64;
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let names: Vec<String> = (0..many).map(|n| format!("package-{n}")).collect();
+    let states = names.iter().map(|name| (name.as_str(), "1.0.0", "lock"));
+    let states: Vec<States<'_>> = states.collect();
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let each = names.iter().enumerate();
+    let known = each.map(|(n, name)| advisory(&format!("GHSA-n-{n}"), 1, name, "0", "9.0.0"));
+    let known: Vec<Value> = known.collect();
+    world.take(feed(2, &known)?).await?;
+    sqlx::raw_sql("VACUUM ANALYZE")
+        .execute(&mut world.owner)
+        .await?;
+    // What a connection read is counted once it is gone, so each step has a store of its own.
+    let mut read = Vec::new();
+    for judges in [false, true] {
+        let address = world.scratch.role(&ASSET_WRITES).await?;
+        let own = AssetStore::connect_lazy_in(&address, "public", common::PATIENT);
+        drop(std::mem::replace(&mut world.store, own.map_err(fail)?));
+        if judges {
+            assert_eq!(world.judge(&a).await?, judged(1_500, 0));
+            let address = world.scratch.role(&ASSET_WRITES).await?;
+            let own = AssetStore::connect_lazy_in(&address, "public", common::PATIENT);
+            drop(std::mem::replace(&mut world.store, own.map_err(fail)?));
+        }
+        let open = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'";
+        for _ in 0..100 {
+            let open: i64 = sqlx::query_scalar(open).fetch_one(&mut world.owner).await?;
+            if open == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        sqlx::raw_sql("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut world.owner)
+            .await?;
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT (s.seq_tup_read + (SELECT COALESCE(sum(i.idx_tup_read), 0) FROM pg_stat_user_indexes i WHERE i.relid = s.relid))::int8
+               FROM pg_stat_user_tables s WHERE s.relname = 'nv_advisory_packages'",
+        )
+        .fetch_one(&mut world.owner)
+        .await?;
+        read.push(rows);
+    }
+    let gone_through = read.iter().fold(0, |before, now| now - before);
+    assert!(
+        (many..=many * 2).contains(&gone_through),
+        "{gone_through} entries for {many} packages"
+    );
+    world.end().await
+}
+
+/// A feed dates each of its sources and ecosystems by itself, and is as old as
+/// the oldest. One of them that is dated ahead of the clock keeps the feed from
+/// being taken: kept, it would keep every right one of it out until then.
+#[tokio::test]
+async fn no_part_of_a_feed_is_dated_ahead_of_the_clock() -> Outcome {
+    let world = World::new().await?;
+    let of = |n: u32, theirs: &str| -> Result<Feed, Failure> {
+        let covers = [("npm", "*"), ("pypi", "*")];
+        let mut provenance = of_these(&day(n), &covers).ok_or("it says where it is from")?;
+        for source in &mut provenance.sources {
+            for one in &mut source.snapshots {
+                if one.ecosystem == "pypi" {
+                    theirs.clone_into(&mut one.as_of);
+                }
+            }
+        }
+        Ok(Feed {
+            provenance: Some(provenance),
+            ..feed(n, &[])?
+        })
+    };
+    let ahead = world.take(of(2, "2126-12-02T00:00:00Z")?).await?;
+    assert_eq!(ahead, Taken::Refused("feed_ahead"));
+    assert_eq!(world.take(of(3, &day(3))?).await?, new(0, 0));
+    world.end().await
+}
+
+/// Whose turn it is goes from one workspace to the next: one with many that wait,
+/// be it that none of them can be judged, keeps nobody else waiting for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspaces_take_turns_and_what_is_set_aside_is_not_asked_for() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 3).await?;
+    let (bob, his) = world.owner_of(8, 2).await?;
+    let lodash: [States<'_>; 1] = [("lodash", "4.17.20", "lock")];
+    for (who, assets) in [(&alice, &hers), (&bob, &his)] {
+        for asset in assets {
+            world.scan(who, asset, 1, true, &lodash).await?;
+        }
+    }
+    let known = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
+    world.take(feed(2, &known)?).await?;
+    for asset in &his {
+        assert_eq!(world.judge(asset).await?, judged(1, 0));
+    }
+    // Hers were never judged, and his were by the feed before this one.
+    world.take(feed(3, &[])?).await?;
+    let due = world.store.to_judge(Vec::new(), 100).await.map_err(fail)?;
+    let of_hers = due.iter().map(|one| hers.contains(one));
+    assert_eq!(
+        of_hers.collect::<Vec<_>>(),
+        [true, false, true, false, true]
+    );
+    let two = world.store.to_judge(Vec::new(), 2).await.map_err(fail)?;
+    assert_eq!(Some(&*two), due.get(..2));
+    let aside = world.store.to_judge(hers, 100).await.map_err(fail)?;
+    assert_eq!(aside, his, "the one that waits longest is first");
     world.end().await
 }

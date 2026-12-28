@@ -1,6 +1,8 @@
 //! Owners with selected repositories whose finished scans published an
 //! inventory, for what is judged of them afterwards. Every row is synthetic.
 
+use std::collections::BTreeMap;
+
 use nv_authority::connection::{ConnectionState, issuer_id};
 use nv_authority_pg::advisories::{Covers, EVERY, Feed, Provenance, Snapshot, Source, Taken};
 use nv_authority_pg::assets::{AssetStore, Observation, RepositoryFacts};
@@ -88,6 +90,7 @@ pub(crate) fn of_these(made_at: &str, covers: &[(&str, &str)]) -> Option<Provena
             snapshots: snapshots.collect(),
             covers: covers.collect(),
             advisories: Vec::new(),
+            lost: BTreeMap::new(),
         }],
     })
 }

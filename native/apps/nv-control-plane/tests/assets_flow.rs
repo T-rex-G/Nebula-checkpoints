@@ -2347,6 +2347,106 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     let his = gate.plane("GET", posture, Some(&bob_cookie)).await?;
     assert_eq!(told(&his), (200, json!(null), Some(0)));
+    // How it was: today is the last of the days, and says of what is open what the posture says.
+    let trends = "/api/code-security/v1/trends";
+    let answer = gate.plane("GET", trends, Some(&alice_cookie)).await?;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    let of_today = |key: &str| {
+        let list = at(&answer.body, &[key]).as_array();
+        list.and_then(|list| list.last())
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        (
+            at(&answer.body, &["contract"]),
+            at(&answer.body, &["zone"]),
+            at(&answer.body, &["buckets"]).as_array().map(Vec::len),
+        ),
+        (&json!("nv.trends/1"), &json!("UTC"), Some(30))
+    );
+    assert_eq!(of_today("open").pointer("/counts/0/count"), Some(&json!(1)));
+    assert_eq!(of_today("changes").pointer("/first"), Some(&json!(1)));
+    let of_alpha = format!("?assetId={alpha}");
+    let both = format!("{of_alpha}&connectionId={alpha}");
+    for (asked, status) in [
+        ("?zone=Europe%2FParis", 200),
+        ("?from=2025-10-01&to=2025-10-31&zone=Europe/Paris", 200),
+        (&of_alpha, 200),
+        ("?from=2025-10-01", 400),
+        ("?from=2025-01-01&to=2025-10-31", 400),
+        ("?from=2099-01-01&to=2099-01-02", 400),
+        ("?zone=Europe/Atlantis", 400),
+        ("?days=7", 400),
+        (&both, 400),
+    ] {
+        let path = format!("{trends}{asked}");
+        let answer = gate.plane("GET", &path, Some(&alice_cookie)).await?;
+        let code = at(&answer.body, &["code"]).as_str().unwrap_or_default();
+        let expected = if status == 400 {
+            "TRENDS_REQUEST_INVALID"
+        } else {
+            ""
+        };
+        assert_eq!((answer.status, code), (status, expected), "{asked}");
+    }
+    assert_eq!(gate.plane("GET", trends, None).await?.status, 401);
+    let not_his = gate
+        .plane("GET", &format!("{trends}{of_alpha}"), Some(&bob_cookie))
+        .await?;
+    let nobodys = format!("{trends}?assetId=01234567-89ab-4cde-8f01-23456789abcd");
+    let nobodys = gate.plane("GET", &nobodys, Some(&bob_cookie)).await?;
+    for refused in [not_his, nobodys] {
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (404, &json!("ASSET_NOT_FOUND"))
+        );
+    }
+    // The activity by day counts the records that a page of it gives, narrowed to the same.
+    let activity = "/api/assets/v1/activity";
+    for asked in [
+        "",
+        "&source=you",
+        "&decision=record&source=service",
+        &format!("&assetId={alpha}"),
+        "&q=alpha",
+    ] {
+        let page = format!("{activity}?limit=200{asked}");
+        let page = gate.plane("GET", &page, Some(&alice_cookie)).await?;
+        let listed = at(&page.body, &["events"]).as_array().map(Vec::len);
+        assert_eq!(
+            (page.status, at(&page.body, &["truncated"])),
+            (200, &json!(false)),
+            "{asked}"
+        );
+        let days = format!("{activity}/days?zone=UTC{asked}");
+        let days = gate.plane("GET", &days, Some(&alice_cookie)).await?;
+        assert_eq!(at(&days.body, &["contract"]), &json!("nv.activity-days/1"));
+        let counts = at(&days.body, &["counts"]).as_array().ok_or("counts")?;
+        let of = |day: &Value, key: &str| day.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let counted: u64 = counts
+            .iter()
+            .flat_map(|day| ["allow", "deny", "record"].map(|key| of(day, key)))
+            .sum();
+        assert_eq!(usize::try_from(counted).ok(), listed, "{asked}");
+        assert!(counted > 0, "{asked}");
+    }
+    for asked in [
+        "?source=nobody",
+        "?q=a",
+        "/days?from=2025-10-01",
+        "/days?zone=CET",
+        "/days?limit=5",
+    ] {
+        let answer = gate
+            .plane("GET", &format!("{activity}{asked}"), Some(&alice_cookie))
+            .await?;
+        assert_eq!(
+            (answer.status, at(&answer.body, &["code"])),
+            (400, &json!("ACTIVITY_REQUEST_INVALID")),
+            "{asked}"
+        );
+    }
     // The finding followed from its own record, and nothing of it for anybody else.
     let found = at(&standing.body, &["tracked"]).as_array();
     let found = found.and_then(|rows| rows.first()).ok_or("the finding")?;
@@ -2363,13 +2463,37 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         ),
         (&json!("nv.investigation/1"), &json!(root))
     );
+    // An earlier result of it, by the id that Assurance has it by. The plane's own round makes it, and none runs here.
+    let store = &gate.assets.store;
+    store
+        .review(&alpha, "7f3a0000-0000-4000-8000-0000000000c1")
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let assured = format!("/api/code-security/v1/assets/{alpha}/assurance");
+    let assured = gate.plane("GET", &assured, Some(&alice_cookie)).await?;
+    let claim = assured.body.pointer("/assets/0/claims/0/claimId");
+    let claim = claim.and_then(Value::as_str).ok_or("an earlier result")?;
+    let of_claim = format!("{investigation}?assetId={alpha}&claimId={claim}");
+    let followed = gate.plane("GET", &of_claim, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (followed.status, at(&followed.body, &["root"])),
+        (200, &json!(format!("claim:{claim}")))
+    );
     let nowhere = format!("{investigation}?advisory=GHSA-none-none-none");
+    let guess = "76543210-89ab-4cde-8f01-23456789abcd";
+    let guess = format!("{investigation}?assetId={alpha}&claimId={guess}");
+    let alone = format!("{investigation}?claimId={claim}");
     let [hers, his] = [&alice_cookie, &bob_cookie].map(|cookie| Some(cookie.as_str()));
     for (asked, cookie, status) in [
         (investigation, hers, 400),
+        (&alone, hers, 400),
         (&nowhere, hers, 404),
+        (&guess, hers, 404),
         (&of_finding, his, 404),
+        (&of_claim, his, 404),
+        (&guess, his, 404),
         (&of_finding, None, 401),
+        (&of_claim, None, 401),
     ] {
         let answer = gate.plane("GET", asked, cookie).await?;
         assert_eq!(answer.status, status, "{asked}");
@@ -4404,8 +4528,9 @@ const SITE_ROUTES: [&str; 10] = [
     "GET /api/assets/v1/sites/ID/observations",
 ];
 /// The repository half's, as the browser or GitHub does.
-const REPOSITORY_ROUTES: [&str; 33] = [
+const REPOSITORY_ROUTES: [&str; 34] = [
     "GET /api/code-security/v1/posture",
+    "GET /api/code-security/v1/trends",
     "GET /api/code-security/v1/investigation",
     "GET /api/code-security/v1/assurance",
     "POST /api/code-security/v1/assurance/policies/revoke",
@@ -4451,7 +4576,10 @@ const WORKER_ROUTES: [&str; 9] = [
     "POST /internal/scans/v1/ID/publish",
     "POST /internal/scans/v1/ID/end",
 ];
-const ACTIVITY: &str = "GET /api/assets/v1/activity";
+const SHARED_ROUTES: [&str; 2] = [
+    "GET /api/assets/v1/activity",
+    "GET /api/assets/v1/activity/days",
+];
 
 /// How many paths `routes` names.
 fn paths(routes: &[&str]) -> usize {
@@ -4481,7 +4609,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
         declared(&[include_str!("../src/sites.rs")])
     );
     assert_eq!(
-        paths(&REPOSITORY_ROUTES) + paths(&WORKER_ROUTES) + 1,
+        paths(&REPOSITORY_ROUTES) + paths(&WORKER_ROUTES) + paths(&SHARED_ROUTES),
         declared(&[
             include_str!("../src/assets.rs"),
             include_str!("../src/scans.rs"),
@@ -4491,6 +4619,8 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             include_str!("../src/repo_watch.rs"),
             include_str!("../src/relationships.rs"),
             include_str!("../src/posture.rs"),
+            include_str!("../src/trends.rs"),
+            include_str!("../src/activity.rs"),
             include_str!("../src/investigation.rs"),
             include_str!("../src/assurance.rs"),
         ])
@@ -4508,7 +4638,7 @@ async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outco
             (sites, &SITE_ROUTES),
             (repositories, &REPOSITORY_ROUTES),
             (repositories, &WORKER_ROUTES),
-            (sites || repositories, &[ACTIVITY]),
+            (sites || repositories, &SHARED_ROUTES),
         ];
         for (served, listed) in halves {
             for route in listed {

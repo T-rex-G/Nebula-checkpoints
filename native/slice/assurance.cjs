@@ -85,7 +85,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const standing = { 'server.tests': 'pass current', 'native.tests': 'pass current', 'web.pages': 'pass current', 'deployed.runtime': 'unknown unknown not_observed' };
   await until('the results of the build', standing);
   await page.goto(`/workspace/security/code/assurance?repo=${asset}`);
-  await chip('The server\'s tests pass', 'Holds as stated');
+  await chip('The server\'s tests pass', 'Current, author-stated');
 
   /* An advisory names that runtime: what rests on it falls, on the page left open, and nothing else does. */
   const put = putInPlace(file, feed(ago(40), [record(ADVISORY, ago(45), 'node', '26.0.0', PATCHED, { aliases: ['CVE-2026-90002'] })]));
@@ -93,10 +93,10 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   await until('what the advisory recalls', recalled);
   const [{ at }] = await query(
     `SELECT (extract(epoch FROM max(at)) * 1000)::int8 AS at FROM nv_asset_audit WHERE asset_id = $1::uuid AND reason = 'claims_changed' AND claims_recalled = 2`, [asset]);
-  await chip('The server\'s tests pass', 'To check again');
+  await chip('The server\'s tests pass', 'Requalification required');
   const lag = { recalledMs: Number(at) - put, seenMs: Date.now() - put };
   await result('The server\'s tests pass').getByText(`Build with node ${PATCHED} or later`, { exact: false }).waitFor();
-  await chip('The native core\'s tests pass', 'Holds as stated');
+  await chip('The native core\'s tests pass', 'Current, author-stated');
   await accessible(page, 'Assurance, after an advisory');
   await shoot(page, 'assurance-recalled');
 
@@ -110,7 +110,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   const patched = recordOf(ROOT, { outcomes: { 'server.tests': 'pass', 'web.pages': 'pass' }, node: PATCHED, observedAt: ago(1) });
   assert.equal((await add(patched)).status, CREATED);
   await until('the patched build', standing);
-  await chip('The server\'s tests pass', 'Holds as stated');
+  await chip('The server\'s tests pass', 'Current, author-stated');
   const all = (await told()).claims.filter(one => one.key === 'server.tests');
   const [now, then] = all;
   assert.deepEqual([all.length, then.state, then.replacedBy, then.outcome], [2, 'replaced', now.claimId, 'pass']);
@@ -167,7 +167,7 @@ async function followSignatures({ file, ask, cookie, stranger, asset, fullName, 
   assert.deepEqual(changed.body.code, 'PROVENANCE_SIGNATURE_WRONG');
   assert.equal((await add(signed, stranger)).status, NOT_FOUND);
   await until('what the builder signed', 'pass current');
-  await chip(title, `Holds, signed by ${BUILDER}`);
+  await chip(title, `Current, signed by ${BUILDER}`);
   await result(title).getByText('This service did not check what it says.', { exact: false }).waitFor();
   /* What nobody signed does not take its place, though it is newer. */
   const stated = built(0);
@@ -181,7 +181,7 @@ async function followSignatures({ file, ask, cookie, stranger, asset, fullName, 
   await until('what the key takes with it', 'pass unknown signature_uncounted');
   const [{ at }] = await query(
     `SELECT (extract(epoch FROM max(at)) * 1000)::int8 AS at FROM nv_asset_audit WHERE asset_id = $1::uuid AND reason = 'claims_changed'`, [asset]);
-  await chip(title, 'Not known');
+  await chip(title, 'Unknown');
   Object.assign(lag, { takenBackMs: Number(at) - back, seenMs: Date.now() - back });
   await result(title).getByText('that was taken back as of before it was received here', { exact: false }).waitFor();
   await shoot(page, 'assurance-signature-ended');
@@ -190,7 +190,7 @@ async function followSignatures({ file, ask, cookie, stranger, asset, fullName, 
   /* Nobody's signature is claimed over any more, so the check may be stated, and is told as that. */
   assert.equal((await add(stated)).status, CREATED);
   await until('what is only stated', 'pass current');
-  await chip(title, 'Holds as stated');
+  await chip(title, 'Current, author-stated');
   return lag;
 }
 

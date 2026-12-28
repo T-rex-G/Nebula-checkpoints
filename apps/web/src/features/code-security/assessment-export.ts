@@ -29,7 +29,7 @@ import { top25Of } from '../../../../../packages/contracts/src/cwe-top25.ts';
 import { SEVERITIES, limitShort, scanReasonText, stateSentence } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  assetStanding, coverageComplete, csvCell, findingFacts, headState, resolvedSentence, roleLabel, statusLabel, statusOf
+  assetStanding, coverageComplete, csvCell, findingFacts, headState, resolvedSentence, roleLabel, statusLabel, statusOf, waivedSentence
 } from './standing-model.ts';
 import type { AssetStanding, FindingFacts, Resolved, ResolvedState, ScanRecord, Standing, Tracked } from './standing-model.ts';
 
@@ -280,6 +280,14 @@ const location = (path: string, line: number | null): Record<string, unknown> =>
   physicalLocation: { artifactLocation: { uri: uriOf(path), uriBaseId: SARIF_BASE }, ...(line ? { region: { startLine: line } } : {}) }
 });
 
+/* The owner's decision; or, of one still open, that the scanned repository waives it, which nobody here accepted: by SARIF's rule such a result is not suppressed. */
+function suppressions(one: Tracked): Record<string, unknown> {
+  const status = statusOf(one);
+  const by = one.evidence?.waived;
+  if (status !== 'open' && one.disposition) return { suppressions: [{ kind: 'external', status: 'accepted', justification: `${statusLabel(status)}: ${one.disposition.reason}` }] };
+  return status === 'open' && by ? { suppressions: [{ kind: 'inSource', status: 'underReview', justification: waivedSentence(by) }] } : {};
+}
+
 function result({ finding: one, facts }: Exported): Record<string, unknown> {
   const status = statusOf(one);
   return {
@@ -295,9 +303,7 @@ function result({ finding: one, facts }: Exported): Record<string, unknown> {
       }]
     } : {}),
     partialFingerprints: { 'nebulavisory/findingId': one.findingId },
-    ...(status !== 'open' && one.disposition ? {
-      suppressions: [{ kind: 'external', status: 'accepted', justification: `${statusLabel(status)}: ${one.disposition.reason}` }]
-    } : {}),
+    ...suppressions(one),
     properties: {
       severity: one.severity, verdict: one.verdict, status, asset: one.fullName, scanId: one.scanId, commit: one.commit, trend: one.trend,
       firstSeen: one.firstSeen, occurrences: one.occurrences, evidence: one.evidence?.kind ?? null, advisoryBinding: one.advisoryBinding, ...facts

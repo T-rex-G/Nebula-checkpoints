@@ -42,7 +42,7 @@ use nv_authority::site::{
 };
 use nv_authority_pg::activity::Cursor;
 use nv_authority_pg::assets::{Outcome, Refused};
-use nv_authority_pg::sites::{MAX_HISTORY, Observed, Reservation, SiteView};
+use nv_authority_pg::sites::{MAX_HISTORY, Observed, Reservation, SiteView, Totals};
 use nv_github::codec;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -652,7 +652,11 @@ async fn list(State(assets): State<SitePlane>, headers: HeaderMap) -> Response {
                 "off"
             };
             let sites: Vec<SiteView> = sites.into_iter().map(|site| shown(&assets, site)).collect();
-            (StatusCode::OK, json!({ "checks": checks, "sites": sites }))
+            let totals = Totals::of(&sites);
+            (
+                StatusCode::OK,
+                json!({ "checks": checks, "sites": sites, "totals": totals }),
+            )
         },
     )
 }

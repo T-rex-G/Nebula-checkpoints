@@ -13,7 +13,7 @@
     ]
   },
   "historicalPaths": {
-    "reason": "Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger, report and recorded inventories, the decision log's earlier decisions, the evidence and qualification records of earlier candidates, and the patches of engine candidates that quote code deleted since.",
+    "reason": "Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger, report and recorded inventories, the decision log's earlier decisions, the evidence and qualification records of earlier candidates, the patches of engine candidates that quote code deleted since, and made-up records that the earlier product's last release signed, which show that its signatures still verify.",
     "paths": [
       "docs/history/",
       "docs/superpowers/",
@@ -33,7 +33,8 @@
       "docs/qualification/uranus-3.0-results.json",
       "docs/release/EVIDENCE_INDEX.md",
       "PUBLIC_ALPHA_PROVENANCE.json",
-      "test/public-alpha-provenance.test.js"
+      "test/public-alpha-provenance.test.js",
+      "test/fixtures/earlier-chains.json"
     ]
   },
   "namingRecords": {

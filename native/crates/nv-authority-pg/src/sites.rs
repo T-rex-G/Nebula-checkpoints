@@ -73,8 +73,10 @@ use crate::scans::standing;
 use crate::site_findings::{self, SiteFinding, Unjudged};
 
 mod schedule;
+mod totals;
 
 pub use schedule::{Due, Look, Renewal};
+pub use totals::{Shown, Totals};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";

@@ -121,7 +121,7 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   assert(of(named, 'claim').some(one => one.facts.touched === 'never'), 'the results that it did not touch are told apart');
   await row(doubted.id).click();
   const detail = story.getByRole('complementary', { name: doubted.label });
-  await detail.getByText('To check again', { exact: true }).first().waitFor();
+  await detail.getByText('Requalification required', { exact: true }).first().waitFor();
   await detail.getByRole('list', { name: /^Path in \d+ steps?$/ }).waitFor();
   await accessible(page, 'Neural, an advisory followed');
   await shoot(page, 'investigation-advisory');
@@ -149,7 +149,7 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   const stale = of(corrected, 'standing').find(one => one.facts.namesIt);
   await story.getByRole('combobox', { name: 'As of' }).selectOption(stale.at);
   await row(version.id).getByText(/^Affected · /).waitFor();
-  await row(doubted.id).getByText('To check again', { exact: true }).waitFor();
+  await row(doubted.id).getByText('Requalification required', { exact: true }).waitFor();
   await accessible(page, 'Neural, a moment gone back to');
   await shoot(page, 'investigation-moment');
 

@@ -1,0 +1,89 @@
+/*
+ * What pages choose and explain with (NX-9; components/controls.tsx): a panel from its button, what a figure means,
+ * lists to choose from, a few choices side by side, a sheet over the page, and the shapes that wait for figures. What
+ * moves of them is in workspace.css with everything else that does.
+ */
+
+/* -- A panel from a button --------------------------------------------------------- */
+.ws-popover{position:fixed;inset:auto;margin:0;width:max-content;max-width:min(21rem,calc(100vw - 2*var(--space-2)));max-height:min(26rem,calc(100dvh - 2*var(--space-4)));padding:var(--space-2);overflow-y:auto;overscroll-behavior:contain;
+  color:var(--text-primary);background:var(--surface-overlay);border:1px solid var(--border-default);border-radius:var(--radius-md);box-shadow:var(--shadow-overlay);font-size:var(--font-size-sm);--ws-ground:var(--surface-overlay)}
+/* Open and not yet in its place, it is not seen: the place comes with the next paint. */
+.ws-popover:not([data-placed]){visibility:hidden}
+
+/* The button that says what a figure means: small beside the word, and as large to press as a pointer needs. */
+.ws-about{appearance:none;display:inline-grid;place-items:center;width:24px;height:24px;flex:none;padding:0;border:0;border-radius:var(--radius-sm);background:none;color:var(--text-tertiary);cursor:pointer}
+.ws-about:hover,.ws-about:has(+.ws-popover:popover-open){color:var(--text-primary);background:var(--surface-hover)}
+.ws-about svg,.ws-icon-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ws-about-text{display:grid;gap:var(--space-3);width:19rem;max-width:100%;padding:var(--space-2);line-height:1.5}
+.ws-about-text p{margin:0}
+.ws-metric{display:grid;gap:var(--space-2)}
+.ws-metric-name{font-weight:var(--font-weight-medium)}
+.ws-metric dl{margin:0;display:grid;gap:var(--space-2);font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-metric dt{color:var(--text-tertiary)}
+.ws-metric dd{margin:0}
+
+/* -- Choices ------------------------------------------------------------------------ */
+.ws-choices{min-width:0;margin:0;padding:0;border:0;display:grid;gap:var(--space-2)}
+.ws-choices-list{display:grid}
+.ws-choice{display:flex;align-items:center;gap:var(--space-2);min-height:32px;padding:0 var(--space-2);border-radius:var(--radius-sm);cursor:pointer;overflow-wrap:anywhere}
+.ws-choice:hover{background:var(--surface-hover)}
+.ws-choice input{width:14px;height:14px;margin:0;flex:none;accent-color:var(--ink)}
+
+/* A few choices side by side: the one taken is ringed in the control edge, since its ground alone is too faint to see. */
+.ws-segmented{display:inline-flex;flex-wrap:wrap;flex:0 1 auto;padding:2px;border:1px solid var(--border-default);border-radius:var(--radius-sm);background:var(--surface-sunken)}
+.ws-segmented-one{appearance:none;min-height:26px;padding:0 10px;border:0;border-radius:var(--radius-xs);background:none;color:var(--text-secondary);font:inherit;font-size:var(--font-size-sm);cursor:pointer;white-space:nowrap}
+.ws-segmented-one:hover{color:var(--text-primary)}
+.ws-segmented-one:is([aria-pressed="true"],[data-on]){background:var(--surface-selected);color:var(--text-primary);box-shadow:inset 0 0 0 1px var(--border-control)}
+
+/* A filter by its name, and what is chosen of it. */
+.ws-filter{appearance:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;max-width:100%;padding:0 var(--space-2) 0 10px;border:1px solid var(--border-default);border-radius:var(--radius-sm);
+  background:none;color:var(--text-secondary);font:inherit;font-size:var(--font-size-sm);cursor:pointer;white-space:nowrap}
+.ws-filter:hover{border-color:var(--border-strong);color:var(--text-primary)}
+.ws-filter b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:var(--font-weight-medium);color:var(--text-primary)}
+.ws-filter[data-on]{border-color:var(--border-control)}
+.ws-filter-mark{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+/* A quiet button that reads as a word. */
+.ws-reset{appearance:none;min-height:28px;padding:0 var(--space-1);border:0;border-radius:var(--radius-xs);background:none;color:var(--text-secondary);font:inherit;font-size:var(--font-size-sm);cursor:pointer}
+.ws-reset:hover{color:var(--text-primary);text-decoration:underline;text-underline-offset:3px}
+.ws-reset[aria-disabled="true"]{color:var(--text-tertiary);cursor:default;text-decoration:none}
+.ws-dates{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:var(--space-2);padding:var(--space-1)}
+.ws-dates .ws-btn{justify-self:end}
+.ws-icon-button{appearance:none;display:inline-grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:var(--radius-sm);background:none;color:var(--text-secondary);cursor:pointer}
+.ws-icon-button:hover{color:var(--text-primary);background:var(--surface-hover)}
+
+/* -- A sheet over the page ------------------------------------------------------------- */
+.ws-sheet{width:min(28rem,100%);max-width:none;height:100dvh;max-height:none;margin:0 0 0 auto;padding:0;border:0;border-left:1px solid var(--border-default);color:var(--text-primary);background:var(--surface-overlay);box-shadow:var(--shadow-modal);
+  --ws-ground:var(--surface-overlay)}
+.ws-sheet::backdrop{background:var(--surface-scrim)}
+.ws-sheet-box{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%;max-height:inherit}
+.ws-sheet-head{display:flex;align-items:center;justify-content:space-between;padding:var(--space-2) var(--space-2) var(--space-2) var(--space-4);border-bottom:1px solid var(--border-subtle)}
+.ws-sheet-body{display:grid;align-content:start;gap:var(--space-4);padding:var(--space-4);overflow-y:auto;overscroll-behavior:contain}
+.ws-sheet-foot{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-3);padding:var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom,0px));border-top:1px solid var(--border-subtle)}
+.ws-sheet-part{display:grid;gap:var(--space-1);min-width:0}
+.ws-sheet-name{margin:0;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary)}
+@media (max-width:719.98px){
+  .ws-sheet{width:100%;height:auto;max-height:86dvh;margin:auto 0 0;border-left:0;border-top:1px solid var(--border-default);border-radius:var(--radius-lg) var(--radius-lg) 0 0}
+}
+
+/* -- While something is read --------------------------------------------------------------- */
+/* Shapes of the size of what comes: not before a moment has passed, as most reads take less and a flash says nothing. */
+.ws-waiting{display:grid;gap:var(--space-4)}
+.ws-waiting [class|="ws-wait"]>div,.ws-wait-kpis{border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--surface-wash)}
+.ws-waiting[data-late="false"]{visibility:hidden}
+.ws-wait-kpis{height:120px}
+.ws-wait-pair,.ws-wait-three{display:grid;gap:var(--space-4);grid-auto-rows:240px}
+@media (min-width:1180px){.ws-wait-pair{grid-template-columns:2fr 1fr;grid-auto-rows:400px}.ws-wait-three{grid-template-columns:repeat(3,1fr)}}
+/* What is shown until a newer answer comes: still there to read, and seen not to be the latest. */
+[data-old]{opacity:.55}
+
+/* A finger needs a larger target than a pointer, and a phone zooms into a field whose words are smaller than 16px. */
+@media (pointer:coarse){
+  .ws-filter,.ws-choice,.ws-reset{min-height:44px}
+  .ws-segmented-one{min-height:40px}
+  .ws-icon-button{width:44px;height:44px}
+  .ws-choice input{width:18px;height:18px}
+  .ws-input,.ws-select{font-size:var(--font-size-lg)}
+}
+@media (forced-colors:active){
+  .ws-segmented-one:is([aria-pressed="true"],[data-on]){forced-color-adjust:none;background:Highlight;color:HighlightText}
+}

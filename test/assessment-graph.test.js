@@ -8,10 +8,10 @@
  */
 const assert = require('node:assert/strict');
 const {
-  ASSESSMENT_COLUMNS, NO_ASSESSMENT_FILTERS, assessmentFiltersSet, assessmentFocus, assessmentKindLabel, buildAssessmentGraph, visibleAssessment
+  ASSESSMENT_COLUMNS, ASSESSMENT_LANES, NO_ASSESSMENT_FILTERS, assessmentFiltersSet, assessmentFocus, assessmentKindLabel, buildAssessmentGraph, visibleAssessment
 } = require('../apps/web/src/features/neural/assessment-graph.ts');
 const { explainFinding, readSites } = require('../apps/web/src/features/sites/sites-model.ts');
-const { layoutColumns, relationsOf, searchNodes } = require('../apps/web/src/features/neural/workspace-graph.ts');
+const { relationsOf, searchNodes } = require('../apps/web/src/features/neural/workspace-graph.ts');
 
 const sites = readSites(require('./fixtures/sites/sites.json'));
 assert.ok(sites, 'the fixture reads');
@@ -73,9 +73,9 @@ assert.deepEqual(buildAssessmentGraph([{ ...proven, state: 'removed' }]).nodes.m
 const partly = buildAssessmentGraph([{ ...proven, findings: [], unjudged: [
   { class: 'tls_certificate', reason: 'certificate_end' }, { class: 'tls_certificate', reason: 'certificate_names' }
 ] }]).nodes.filter(node => node.kind === 'check');
-assert.deepEqual(partly.map(node => [node.detail, node.look.glyph, node.facts.length]), [
-  ['example-fixture.com · nothing found in what was read, not judged in full', 'alert', 3],
-  ['example-fixture.com · nothing found in what was read', 'check', 1], ['example-fixture.com · nothing found in what was read', 'check', 1]
+assert.deepEqual(partly.map(node => [node.detail, node.look.glyph, node.facts.filter(([label]) => label === 'Not judged').length]), [
+  ['example-fixture.com · nothing found in what was read, not judged in full', 'alert', 2],
+  ['example-fixture.com · nothing found in what was read', 'check', 0], ['example-fixture.com · nothing found in what was read', 'check', 0]
 ]);
 
 /* ---- A check whose reading is not current says so and why, as does each finding of it; one tried and never read is drawn, never as clean ---- */
@@ -83,7 +83,7 @@ const failed = { observationId: 'o9', state: 'unavailable', admittedAt: '2026-12
 const aged = buildAssessmentGraph([{ ...proven, findings: [proven.findings[0]], checks: proven.checks.map((one, at) => (at < 2 ? { ...one, current: false, reason: 'last_read_failed', lastAttempt: failed } : one)) }]);
 const agedOf = one => aged.nodes.find(node => node.id === one);
 assert.deepEqual([agedOf(`check:${D}/tls_certificate`).reading, agedOf(`check:${D}/tls_certificate`).detail], ['old', 'example-fixture.com · 1 finding, not current']);
-assert.deepEqual(agedOf(`check:${D}/tls_certificate`).facts.map(([label]) => label), ['Site', 'Not current', 'Last try']);
+assert.deepEqual(agedOf(`check:${D}/tls_certificate`).facts.map(([label]) => label).slice(0, 3), ['Site', 'Not current', 'Last try']);
 assert.deepEqual([agedOf(`check:${D}/dns_email_policy`).detail, agedOf(`check:${D}/dns_email_policy`).look.glyph], ['example-fixture.com · nothing found in what was read, not current', 'alert']);
 assert.deepEqual([agedOf(`check:${D}/security_headers`).reading, agedOf(`check:${D}/security_headers`).look.glyph], ['current', 'check']);
 const oldFinding = agedOf(`finding:${D}/${proven.findings[0].findingId}`);
@@ -132,14 +132,11 @@ assert.deepEqual(visibleAssessment(gaps, { ...NO_ASSESSMENT_FILTERS, reading: 'u
 assert.deepEqual([assessmentFiltersSet(NO_ASSESSMENT_FILTERS), assessmentFiltersSet({ severity: 'high', check: 'all', reading: 'old' })], [0, 2]);
 
 /* ---- The shared drawing: columns, search and relations read this experience as they read Code Security's ---- */
-const { placed, hidden } = layoutColumns(graph.nodes, ASSESSMENT_COLUMNS);
-assert.deepEqual([...new Set(placed.map(one => `${one.node.kind}@${one.x}`))], ['site@0', 'proof@280', 'policy@560', 'check@840', 'finding@1120']);
-assert.equal(placed.length, graph.nodes.length);
-assert.deepEqual(hidden, {}, 'nothing is left out');
+assert.deepEqual(ASSESSMENT_COLUMNS.map(one => one.kinds), [['site'], ['proof', 'policy'], ['check'], ['finding']]);
 assert.deepEqual([...searchNodes(graph.nodes, 'spf')], [`finding:${D}/dns_email_policy/spf_missing`]);
 assert.deepEqual([...searchNodes(graph.nodes, 'shop')], [`site:${H}`]);
 assert.equal(relationsOf(graph.nodes, graph.edges, `check:${D}/dns_email_policy`).length, 4, 'its site and policy, and its two findings');
 assert.deepEqual([assessmentKindLabel('check'), assessmentKindLabel('policy', 2)], ['Check', 'Policies']);
-assert.deepEqual([[...ASSESSMENT_COLUMNS.kinds], ASSESSMENT_COLUMNS.hub], [['site', 'proof', 'policy', 'check', 'finding'], 'site']);
+assert.deepEqual([...ASSESSMENT_LANES.kinds], ['site', 'proof', 'policy', 'check', 'finding']);
 
 console.log(`assessment graph tests passed (${graph.nodes.length} nodes, ${graph.edges.length} edges)`);

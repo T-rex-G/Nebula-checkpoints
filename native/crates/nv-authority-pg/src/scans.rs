@@ -292,6 +292,10 @@ pub struct Evidence {
     pub subject: Option<Subject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretMark>,
+    /// The scanned repository waives it: by a note beside the code (`source`)
+    /// or in its own policy file (`policy`). It decides nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waived: Option<String>,
 }
 
 /// The most lines a credential's finding names.
@@ -463,6 +467,10 @@ impl Evidence {
             && standards
             && subject
             && self.secret.as_ref().is_none_or(SecretMark::holds)
+            && self
+                .waived
+                .as_deref()
+                .is_none_or(|by| matches!(by, "source" | "policy"))
     }
 }
 

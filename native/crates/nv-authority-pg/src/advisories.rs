@@ -61,7 +61,7 @@ pub const OLD_DAYS: i64 = 7;
 pub(crate) const LOOKED_MINUTES: i64 = 5;
 /// How far ahead of the clock a feed may be dated. One dated further would
 /// keep every later one out.
-const AHEAD_MINUTES: i64 = 5;
+pub(crate) const AHEAD_MINUTES: i64 = 5;
 /// The most advisories that are kept, and the most their records take as they
 /// are stored: a feed of a workspace's ecosystems, and not a mirror of a database.
 /// Past it a file that does not say where it is from is refused. Of one that
@@ -124,6 +124,11 @@ pub struct Source {
     pub covers: BTreeMap<(String, String), Covers>,
     /// Each advisory once, with its record's own text.
     pub advisories: Vec<(Advisory, String)>,
+    /// Those that the source's own list has, and its copy does not have as they
+    /// are listed, whatever they are about: of when the text is that the copy
+    /// has, or none where it has nothing. To a workspace that was told a later
+    /// text of one the copy's word of it, or its silence, is no answer.
+    pub lacks: BTreeMap<String, Option<String>>,
 }
 
 /// How a feed has a package.
@@ -513,29 +518,28 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [Heard]) -> Vec<Finding<'a>>
 
 /// The latest result of the repository `r` that published an inventory. One
 /// without says nothing of its packages, and does not take the one before it away.
-pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
+pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.listed, i.kept
               FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
+/// Whether that inventory, of the scan `s`, is whole: its scan says so of it,
+/// whatever else that scan did not read, and all that it listed is kept. One
+/// from before scans said so is not.
+pub(crate) const WHOLE: &str = "(COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.kept = s.listed)";
 
-/// Whose latest inventory was not judged against the feed as it is, the one
-/// longest without a judgement first: all of them, or the one `$1` names. Only
-/// a repository its owner has selected is: what is kept of one let go of stays
-/// as it was. An inventory is whole where its scan says so of it, whatever else
-/// that scan did not read, and one from before scans did is not.
+/// Whose latest inventory was not judged against the feed as it is: all of
+/// them, or the one `$1` names. Only a repository its owner has selected is:
+/// what is kept of one let go of stays as it was.
 fn due() -> String {
     format!(
-        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
-                COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
-                COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.all_kept AS whole
+        "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq, j.judged_at,
+                COALESCE(j.scan_id = s.scan_id, false) AS same_inventory, {WHOLE} AS whole
            FROM nv_advisory_feed f
            JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
             AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
           CROSS JOIN LATERAL ({LISTED}) s
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
-          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq
-          ORDER BY j.judged_at NULLS FIRST, r.asset_id
-          LIMIT $2"
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq"
     )
 }
 
@@ -622,24 +626,33 @@ impl AssetStore {
         .map_err(|_| StoreError::Unavailable)
     }
 
-    /// The repositories that are to be judged, the one longest without a
-    /// judgement first.
+    /// The repositories that are to be judged, but those of `aside`: one of each
+    /// workspace in turn, so that none waits for all of another's, and of one
+    /// workspace the one longest without a judgement first.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
-    pub async fn to_judge(&self, limit: i64) -> Result<Vec<String>, StoreError> {
+    pub async fn to_judge(
+        &self,
+        aside: Vec<String>,
+        limit: i64,
+    ) -> Result<Vec<String>, StoreError> {
         self.snapshot(Scope::System, move |c| {
             Box::pin(async move {
-                let due = sqlx::query(sqlx::AssertSqlSafe(due()))
-                    .bind(None::<String>)
-                    .bind(limit)
-                    .fetch_all(&mut *c)
-                    .await?;
-                Ok(Ok(due
-                    .iter()
-                    .map(|row| row.try_get("asset_id"))
-                    .collect::<Result<_, _>>()?))
+                let due = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT asset_id FROM (
+                       SELECT asset_id, judged_at, row_number() OVER (PARTITION BY workspace_id ORDER BY judged_at NULLS FIRST, asset_id) AS turn
+                         FROM ({}) due WHERE asset_id <> ALL($2::text[])) each
+                      ORDER BY turn, judged_at NULLS FIRST, asset_id LIMIT $3",
+                    due()
+                )))
+                .bind(None::<String>)
+                .bind(aside)
+                .bind(limit)
+                .fetch_all(&mut *c)
+                .await?;
+                Ok(Ok(due))
             })
         })
         .await?
@@ -690,18 +703,24 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .await?;
     let provenance = feed.provenance.as_ref();
     let made_at = provenance.map(|one| one.made_at.as_str());
+    // Each part of it has a date of its own, and one ahead of the clock would keep every right one of that part out.
+    let of_sources = provenance.map_or(&[][..], |one| &one.sources);
+    let of_parts = of_sources.iter().flat_map(|one| &one.snapshots);
+    let of_parts = of_parts.map(|one| one.as_of.as_str());
+    let dates: Vec<&str> = of_parts.chain(made_at).chain([&*feed.as_of]).collect();
     // Of two of one date the one made later is the newer. Where a file does not say when it was made, nothing says which is.
     let now = sqlx::query(
         "SELECT COALESCE(digest = $1, false) AS same,
                 COALESCE($2::timestamptz < as_of OR ($2::timestamptz = as_of AND $4::timestamptz < made_at), false) AS older,
                 COALESCE($2::timestamptz = as_of AND ($4::timestamptz IS NULL OR $4::timestamptz = made_at), false) AS dated_the_same,
-                GREATEST($2::timestamptz, $4::timestamptz) > clock_timestamp() + $3 * interval '1 minute' AS ahead
+                (SELECT max(one::timestamptz) FROM unnest($5::text[]) AS one) > clock_timestamp() + $3 * interval '1 minute' AS ahead
            FROM nv_advisory_feed",
     )
     .bind(&feed.digest)
     .bind(&feed.as_of)
     .bind(AHEAD_MINUTES)
     .bind(made_at)
+    .bind(dates)
     .fetch_one(&mut *c)
     .await?;
     if now.try_get("same")? {
@@ -728,17 +747,12 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
         checked(c, refused).await?;
         return Ok(Taken::Refused(why));
     }
-    let of_sources = provenance.map_or(&[][..], |one| &one.sources);
-    let mut parts: BTreeMap<[Option<&str>; 2], Vec<&(Advisory, String)>> = BTreeMap::new();
-    parts.insert([None, None], feed.advisories.iter().collect());
-    for source in of_sources {
-        for one in &source.advisories {
-            let of = [Some(source.id.as_str()), copied(source, &one.0)];
-            parts.entry(of).or_default().push(one);
-        }
-    }
+    let_go(c, of_sources).await?;
+    let parts = of_sources
+        .iter()
+        .map(|one| (Some(one.id.as_str()), &one.advisories));
     let (mut changed, mut older) = (0_usize, 0_i64);
-    for (source, advisories) in parts {
+    for (source, advisories) in parts.chain([(None, &feed.advisories)]) {
         for part in advisories.chunks(TAKEN_AT_ONCE) {
             let (new, before) = take_part(c, part, source).await?;
             changed = changed.saturating_add(new);
@@ -759,7 +773,7 @@ async fn take(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<Taken, sqlx::Er
     .fetch_one(&mut *c)
     .await?;
     cover(c, of_sources).await?;
-    let_go(c, feed).await?;
+    lack(c, of_sources).await?;
     remember_sources(c, of_sources, seq).await?;
     remember_state(c, feed, changed, older).await?;
     checked(c, None).await?;
@@ -824,22 +838,53 @@ async fn too_many(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<bool, sqlx:
     .await
 }
 
-/// Lets go of what a source stated and the feed just taken does not: from here
-/// on an advisory that names its source is one of the feed as it is now. Whoever
-/// was told of one keeps what they were told (`told`), and a match stands until
-/// a feed that covers its package is silent of it.
-async fn let_go(c: &mut sqlx::PgConnection, feed: &Feed) -> Result<(), sqlx::Error> {
-    let of_sources = feed.provenance.iter().flat_map(|one| &one.sources);
-    let stated: Vec<&str> = of_sources
-        .flat_map(|one| &one.advisories)
-        .chain(&feed.advisories)
-        .map(|(one, _)| &*one.id)
-        .collect();
+/// Lets go of what a source stated and the feed just taken does not: an
+/// advisory that names its source is one of the feed as it is now, and in the
+/// words of that. What an earlier one had, it had since somebody here named a
+/// package of it, and to keep that would tell whoever names the package now.
+/// Whoever was told of one keeps what they were told (`told`), and a match
+/// stands until a feed that covers its package is silent of it.
+async fn let_go(c: &mut sqlx::PgConnection, of_sources: &[Source]) -> Result<(), sqlx::Error> {
+    let stated = of_sources.iter().flat_map(|source| {
+        let of = source.advisories.iter();
+        of.map(|(one, _)| (one.id.as_str(), source.id.as_str()))
+    });
+    let (stated, by): (Vec<&str>, Vec<&str>) = stated.unzip();
     sqlx::query(
-        "WITH said AS MATERIALIZED (SELECT unnest($1::text[]) AS advisory_id)
-         DELETE FROM nv_advisories a WHERE a.source IS NOT NULL AND NOT EXISTS (SELECT 1 FROM said WHERE said.advisory_id = a.advisory_id)",
+        "WITH said AS MATERIALIZED (SELECT * FROM unnest($1::text[], $2::text[]) AS s(advisory_id, source))
+         DELETE FROM nv_advisories a WHERE a.source IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM said s WHERE s.advisory_id = a.advisory_id AND s.source = a.source)",
     )
     .bind(stated)
+    .bind(by)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// Has what the sources' copies lack be what the feed just taken says.
+async fn lack(c: &mut sqlx::PgConnection, sources: &[Source]) -> Result<(), sqlx::Error> {
+    let lacks = sources.iter().flat_map(|source| {
+        let of = source.lacks.iter();
+        of.map(|(id, has)| (source.id.as_str(), id.as_str(), has.as_deref()))
+    });
+    let (mut by, mut ids, mut has) = (Vec::new(), Vec::new(), Vec::new());
+    for one in lacks {
+        by.push(one.0);
+        ids.push(one.1);
+        has.push(one.2);
+    }
+    // From one feed to the next most of them are others.
+    sqlx::query("DELETE FROM nv_advisory_lacks")
+        .execute(&mut *c)
+        .await?;
+    sqlx::query(
+        "INSERT INTO nv_advisory_lacks(source, advisory_id, has)
+         SELECT source, advisory_id, date_trunc('second', has::timestamptz) FROM unnest($1::text[], $2::text[], $3::text[]) AS l(source, advisory_id, has)",
+    )
+    .bind(by)
+    .bind(ids)
+    .bind(has)
     .execute(&mut *c)
     .await?;
     Ok(())
@@ -928,10 +973,8 @@ async fn remember_state(
     .await?;
     let provenance = feed.provenance.as_ref();
     let sources = provenance.map_or(&[][..], |one| &one.sources);
-    let snapshots: Vec<Value> = sources
-        .iter()
-        .map(|one| json!({ "source": one.id, "snapshots": one.snapshots }))
-        .collect();
+    let each = |one: &Source| json!({ "source": one.id, "snapshots": one.snapshots });
+    let snapshots: Vec<Value> = sources.iter().map(each).collect();
     let stated = sources.iter().map(|one| one.advisories.len());
     let stated = stated.fold(feed.advisories.len(), usize::saturating_add);
     let covered = sources.iter().map(|one| one.covers.len());
@@ -951,31 +994,19 @@ async fn remember_state(
     Ok(())
 }
 
-/// Of when the copy is that an advisory of this source was read from: the
-/// oldest of the ecosystems that it names a package of. That another copy of the
-/// source is older is nothing to it, and says what others use.
-fn copied<'a>(source: &'a Source, advisory: &Advisory) -> Option<&'a str> {
-    let names = |one: &&Snapshot| {
-        let mut of = advisory.affected.iter();
-        of.any(|of| of.ecosystem == one.ecosystem)
-    };
-    let copies = source.snapshots.iter().filter(names);
-    copies.map(|one| one.as_of.as_str()).min()
-}
-
 /// Keeps what some of a feed's advisories say: how many of them are new or say
 /// something else than before, and how many are stated as they were before.
 ///
-/// What a `source` states is its word now, be it an earlier text than before: it
-/// was read from a copy that is no older. Only what was changed after that
-/// copy's date (`copied`) it may not have known, and that stays. What another source
-/// states, or a file that does not say where it is from, may be older than it
-/// says: there a record takes the place of another only where its database
-/// changed it no earlier. A change dated ahead of the clock is no later word.
+/// What a `source` states is what is kept of its word, be it an earlier text
+/// than before. A later one that is here is here since somebody named a package
+/// of it, and whoever was told that one goes on with it ([`told::naming`]). A
+/// file that does not say where it is from may be older than it says: there a
+/// record takes the place of another only where its database changed it later.
+/// A change dated ahead of the clock is no later word.
 async fn take_part(
     c: &mut sqlx::PgConnection,
-    part: &[&(Advisory, String)],
-    [source, copied]: [Option<&str>; 2],
+    part: &[(Advisory, String)],
+    source: Option<&str>,
 ) -> Result<(usize, i64), sqlx::Error> {
     let (mut records, mut packages) = (Vec::new(), Vec::new());
     for (advisory, text) in part {
@@ -993,40 +1024,39 @@ async fn take_part(
          SELECT g.advisory_id, g.revision, g.modified, g.withdrawn, g.severity, g.summary, g.aliases, g.record, $2, f.seq + 1
            FROM nv_advisory_feed f, jsonb_to_recordset($1::jsonb)
                 AS g(advisory_id text, revision text, modified timestamptz, withdrawn timestamptz, severity text, summary text, aliases text[], record text)
-         ON CONFLICT (advisory_id) DO UPDATE
+         ON CONFLICT (advisory_id, of_source) DO UPDATE
             SET revision = EXCLUDED.revision, modified = EXCLUDED.modified, withdrawn = EXCLUDED.withdrawn, severity = EXCLUDED.severity,
-                summary = EXCLUDED.summary, aliases = EXCLUDED.aliases, record = EXCLUDED.record, source = EXCLUDED.source, taken_seq = EXCLUDED.taken_seq
-          WHERE (a.source, a.revision) IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.revision)
-            AND (a.modified > clock_timestamp() + $4 * interval '1 minute'
-                 OR CASE WHEN a.source = EXCLUDED.source THEN a.modified <= GREATEST(EXCLUDED.modified, $3::timestamptz)
-                         WHEN a.source IS NULL AND EXCLUDED.source IS NULL THEN a.modified < EXCLUDED.modified
-                         ELSE a.modified <= EXCLUDED.modified END)
+                summary = EXCLUDED.summary, aliases = EXCLUDED.aliases, record = EXCLUDED.record, taken_seq = EXCLUDED.taken_seq
+          WHERE a.revision <> EXCLUDED.revision
+            AND (a.source IS NOT NULL OR a.modified < EXCLUDED.modified OR a.modified > clock_timestamp() + $3 * interval '1 minute')
          RETURNING advisory_id",
     )
     .bind(&records)
     .bind(source)
-    .bind(copied)
     .bind(AHEAD_MINUTES)
     .fetch_all(&mut *c)
     .await?;
     let older: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM jsonb_to_recordset($1::jsonb) AS g(advisory_id text, revision text)
-           JOIN nv_advisories a USING (advisory_id) WHERE a.revision <> g.revision",
+           JOIN nv_advisories a ON a.advisory_id = g.advisory_id AND a.of_source = COALESCE($2, '') WHERE a.revision <> g.revision",
     )
     .bind(&records)
+    .bind(source)
     .fetch_one(&mut *c)
     .await?;
-    sqlx::query("DELETE FROM nv_advisory_packages WHERE advisory_id = ANY($1)")
+    sqlx::query("DELETE FROM nv_advisory_packages WHERE advisory_id = ANY($1) AND of_source = COALESCE($2, '')")
         .bind(&changed)
+        .bind(source)
         .execute(&mut *c)
         .await?;
     sqlx::query(
-        "INSERT INTO nv_advisory_packages(ecosystem, name, advisory_id)
-         SELECT p.ecosystem, p.name, p.advisory_id FROM jsonb_to_recordset($1::jsonb) AS p(ecosystem text, name text, advisory_id text)
+        "INSERT INTO nv_advisory_packages(ecosystem, name, advisory_id, of_source)
+         SELECT p.ecosystem, p.name, p.advisory_id, COALESCE($3, '') FROM jsonb_to_recordset($1::jsonb) AS p(ecosystem text, name text, advisory_id text)
           WHERE p.advisory_id = ANY($2) ON CONFLICT DO NOTHING",
     )
     .bind(Value::from(packages).to_string())
     .bind(&changed)
+    .bind(source)
     .execute(&mut *c)
     .await?;
     Ok((changed.len(), older))
@@ -1049,7 +1079,6 @@ async fn judge_one(
         .await?;
     let due = sqlx::query(sqlx::AssertSqlSafe(due()))
         .bind(asset)
-        .bind(1_i64)
         .fetch_optional(&mut *c)
         .await?;
     let Some(due) = due else {
@@ -1073,8 +1102,8 @@ async fn judge_one(
         .iter()
         .map(|(_, (of, name))| (of.as_str(), name.as_str()));
     packages.extend(of_findings);
-    let hears = told::hears(c, &workspace, &packages).await?;
-    let known = told::naming(c, &packages, &hears).await?;
+    let mut hears = told::hears(c, &workspace, &packages).await?;
+    let known = told::naming(c, &workspace, &packages, &mut hears).await?;
     // Of what the inventory itself lists: a page says of each of those whether it was asked about.
     let uncovered = hears.says().then(|| places(&stated, &hears));
     if !whole {
@@ -1294,6 +1323,13 @@ async fn stands_unsaid(
     Ok(())
 }
 
+/// Whether a file that does not say where it is from has an advisory in a text
+/// no earlier than the one of `a`, which a workspace was told: that is
+/// everybody's to know, and where it names a package no more, that is an answer.
+pub(crate) const EVERYBODYS: &str =
+    "EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = a.advisory_id AND p.source IS NULL
+                    AND (p.modified < a.modified) IS NOT TRUE)";
+
 /// Whether the text of `a`, as a workspace was told it, was changed after the
 /// date of the copy that the feed was last made from, of its source and this
 /// ecosystem: that copy may not have known it, and then its silence is no
@@ -1308,8 +1344,7 @@ pub(crate) fn later_than_its_copy(ecosystem: &str) -> String {
 async fn open(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Open>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT o.judgement_id::text AS id, o.advisory_id, o.ecosystem, o.name, o.version, o.source, o.direct, o.dev, o.path, NULL::int4 AS place, o.scan_id::text AS scan_id,
-                o.state, o.uncertain, o.revision, a.source AS by, EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = o.advisory_id AND p.source IS NULL) AS everybodys,
-                {} AS later
+                o.state, o.uncertain, o.revision, a.source AS by, {EVERYBODYS} AS everybodys, {} AS later
            FROM nv_asset_advisories o JOIN nv_workspace_advisories a USING (workspace_id, advisory_id)
           WHERE o.asset_id = $1::uuid AND o.ended_at IS NULL",
         later_than_its_copy("o.ecosystem")

@@ -52,7 +52,7 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
 /* `to` is where the finding is looked into and decided about; none where the scan shown is not the one that its repository's findings are counted from. */
 function FindingItem({ finding, to, link }: { readonly finding: Finding; readonly to: string | null; readonly link: PageLinkOf }): ReactElement {
   return (
-    <li className="ws-finding" data-tone={finding.severity}>
+    <li className="ws-finding" data-severity={finding.severity}>
       <p className="ws-row-title">{to ? link(to, finding.title) : finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
@@ -419,7 +419,7 @@ function NotReadAgain({ said, of, retry }: { readonly said: string | null; reado
   return (
     <LeavesFocus to={() => document.getElementById(of)?.focus()}>
       <Callout tone="serious" alert>
-        <p className="ws-text">{said} What is shown is from the earlier read. <button type="button" className="ws-link-button" onClick={retry}>Read it again</button></p>
+        <p className="ws-text">Refresh failed. {said} What is shown is as last updated. <button type="button" className="ws-link-button" onClick={retry}>Refresh</button></p>
       </Callout>
     </LeavesFocus>
   );
@@ -630,7 +630,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       {watches.loaded.kind === 'failed' ? <Failed said={watches.loaded.said} retry={() => setWatchesAgain(n => n + 1)} takesFocus={watches.loaded.isGone} /> : null}
-      {watches.failed ? <Callout tone="serious" alert><p className="ws-text">{watches.failed} What is shown of automatic scans is what the service last said. It is asked again every fifteen seconds.</p></Callout> : null}
+      {watches.failed ? <Callout tone="serious" alert><p className="ws-text">{watches.failed} What is shown of continuous monitoring is as last updated. It is refreshed every fifteen seconds.</p></Callout> : null}
       {watchesRead && chosen ? (
         <RepositoryWatch key={chosen} assetId={chosen} fullName={chosenName} standing={watchesRead} send={send}
           onOpen={scanId => { wanted.current = scanId; setOpen(scanId); setDetailAgain(n => n + 1); }}

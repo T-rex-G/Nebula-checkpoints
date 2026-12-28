@@ -416,20 +416,28 @@ every database, or the terms of the host that serves the export.
    nothing of what is used here. The archive lies in the volume while it is read. It ends
    with 0, or with 1 and the old feed as it was.
 
+   Each ecosystem that you name is fetched whole in every run, also one that nobody here uses
+   by now: a record may be about packages of two of them, and read for some alone it would
+   tell one workspace what another uses. An archive that is not right ends the run for all.
+   So name those that the repositories use, and no more.
+
    **A 0 does not say that everything is covered. Read what the program prints.** It says of
    each archive whether that has all that its list has. One that lacks records of long ago is
    refused. One without a list, or with records that its list does not have, covers nothing:
    what it has is told, and its packages are told as not compared. The program names what else
    it left out and why: a record that it cannot read, an ecosystem that you did not ask for,
-   or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
+   or no room. One that does not say which packages it is about leaves its whole ecosystem not
+   compared. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
    taken in turns, one of each workspace at a time, and the last ones are left out. A package
    that three workspaces use counts three times, with its advisories: so a feed is full sooner
    than its size says.
 
    The list has when a record was changed last, and not whether it is new. So the program
-   also says of how many records that are listed there is nothing at all. One of them that the
-   last feed had was lost: what that feed had of it goes on standing, and its packages are told
-   as not compared. Where a folder is given and the latest change in its list is more than a
+   also says how many records are listed and not in an archive as they are listed, and names the
+   first. They may be new, or lost. Whoever was told of a later text of one than is there now is
+   told of it still, and that what it names is not compared. To everybody else the archive is
+   all that there is. A feed names 20,000 of them at the most, and of more it makes none.
+   Where a folder is given and the latest change in its list is more than a
    week older than `--as-of`, the program says so too: then look whether the copy stood still.
 
    Each workspace is told of its own packages alone, as they were when the feed was made. What
@@ -450,7 +458,8 @@ every database, or the terms of the host that serves the export.
    - Leave the last feed where it is. Each archive is compared with the one that it was made
      from. One that is older is refused, and so is one with fewer records by more than one in a
      hundred: what an archive and its list lost alike would read as taken back. Where you know
-     that so few are right, say `--fewer npm` in that run.
+     that so few are right, say `--fewer npm` in that run. The copy of Node's list is held to
+     the same. None of them may be dated ahead of the clock.
    - A feed is as old as the oldest of its archives that is whole, and none that is older than
      the last one is taken. Each owner is told the date of what their own repositories were
      compared with, and only results that rest on an old archive are held back by it. A new ecosystem is taken once its archive is later than the
@@ -538,8 +547,15 @@ workspace. So root alone writes it. The owner who adds a record does not.
    mv /etc/nebulavisory/provenance/trust.new /etc/nebulavisory/provenance/trust.json
    ```
 
-   The plane (10001) reads it. A file that its group or everybody may write is not taken. The
-   folder is not looked at: whoever may write there can put another file in its place.
+   The plane (10001) reads it. A file that its group or everybody may write is not taken. Two
+   things are not looked at, and nobody will tell you of them: who owns the file, and who may
+   write to the folders above it. The owner can write it, and whoever may write to one of those
+   folders can put another file in its place. So see to it that all of them belong to root and
+   that nobody else may write there:
+
+   ```bash
+   namei -l /etc/nebulavisory/provenance/trust.json
+   ```
 3. **Give it to the plane.** Write `compose.provenance.yaml` beside `compose.yaml`, keep it out
    of Git, add it to `COMPOSE_FILE` in `.env`, and run `docker compose up -d app`. Mount the
    folder and never the file alone, for the reason that a feed has:
@@ -558,6 +574,10 @@ workspace. So root alone writes it. The owner who adds a record does not.
    all. Until a right one is there, the signers of the last one stay for five minutes, and then no
    signature counts: every pass by one is told as not known. Alert on that line.
 
+   Alert as well on "another file of trusted builders was in force". Once, after a database was
+   restored or put back, it is what you expect. At every look it means that another plane on
+   this database has another file: give both the same one.
+
 **To take a key back,** give its signer when that is so from and why, and put the file in place
 as in step 2:
 
@@ -571,8 +591,26 @@ later whatever was received since that moment is told as not known, with the rea
 received before stays. Leave the signer in the file: one that is only removed has all of its
 signatures count no more, also those from before.
 
+A key that was taken back stays taken back. A later file that does not say so, or names a later
+moment, is taken but for that, and the log says "a key that was taken back stays so" with the
+key's id. An earlier moment is taken. **If you took a key back by mistake,** have the builder make
+a new one and add it as below. What the old key signed since that moment is signed again by the
+new one.
+
 **To give a builder another key,** add a second signer and let the old one's `until` pass. What
 was received in its time goes on counting.
+
+**To stop using signatures,** do not only take the setting away: the checks that were signed
+could then neither be signed nor stated again as passed. First put a file in place that names
+nobody:
+
+```json
+{ "schema": "nebulavisory.provenance-trust/1", "signers": [] }
+```
+
+Wait until the plane's log says that the file of trusted builders was taken. Then take the
+setting and the mount out, and run `docker compose up -d app`. What was signed is told as not
+known, and an owner may state those checks again.
 
 A build is signed with `node scripts/qualification-record.js --archive <zip> --out <record>
 --repository <GitHub's number>:<owner>/<name> --sign <private key>`, which writes the envelope
@@ -678,7 +716,9 @@ been moved to another ("Going back").
 
    It applies the migrations and verifies them, and prints what it applied and the latest
    migration. If it is cut off, run it again: it goes on from the last one it finished.
-5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
+5. **Re-run the grants**, after the migration and never before it: they are of the new
+   schema. A new table gives the runtime role nothing until they run, and what this
+   release no longer needs is taken back by them.
    `node scripts/db-role-grants.js sql <runtime> <owner> <database> > grants.sql`. Read
    the file: it holds statements and no secret. Its last statements set the runtime role's
    own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
@@ -695,6 +735,31 @@ been moved to another ("Going back").
    site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
+
+**The upgrade that passes migration 062.** The 57 tables of the earlier product stay in the
+database with every row. From here on no role that runs holds a right on them. The steps are
+the ones above, in that order: migrate, grant, check, start. What you see when one is out of
+place:
+
+- **The grants before the migration.** The release that is running still reads those tables
+  when somebody signs in for the first time. Whoever has an account goes on, and everybody
+  new gets a 500. `/readyz` stays at 200 and the check of step 6 passes, so neither tells
+  you. Go on with step 4, or run the grants of the release that is running.
+- **No grants after it.** The new server starts, `/healthz` answers 200, and `/readyz`
+  answers 503 with `role-excess`. Every API request is refused. The log's
+  `database-role-privileges` line names each right that is one too many, such as
+  `SELECT on nv_sessions`. Run step 5: the same process is ready in about 15 seconds.
+- **The release before, still running.** Within a minute its `/readyz` says
+  `migration-mismatch`. Do not run its grants again either: they give the rights back, and
+  within a minute the new server says `role-excess`.
+
+The server no longer deletes old events and sessions of the earlier product by their age: it
+may not touch them. Take `NV_EVENT_RETENTION_DAYS` and `NV_SESSION_RETENTION_DAYS` out of
+`app.env` if they are there. Nothing reads those rows. `nv_sessions` can hold sealed tokens
+of a provider. On the owner's word, and with the backup of step 3 at hand, they go with
+`DELETE FROM nv_sessions;`, run as the owner. What becomes of the other tables is the
+owner's decision, and no migration makes it: [what there is to decide, and how to export
+them first](../../db/candidates/README.md).
 
 **Going back.** When the release fails after its migration, follow
 [runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the
@@ -720,7 +785,9 @@ order, and what is lost. Its steps that are this machine's own:
      `secrets/env/`.
 
    `docker image inspect nebulavisory-genesis:<previous commit>` must find its image. If
-   it does not, `docker compose build app` makes it, from that checkout and no other.
+   it does not, `docker compose build app` makes it, from that checkout and no other. Where
+   the deployment has a feed of advisories, keep its `feed.json` from before the upgrade and
+   put it back here: the release before may not read the one that this release made.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
 5. Save the failed release's log (§7), which says why it failed. Then

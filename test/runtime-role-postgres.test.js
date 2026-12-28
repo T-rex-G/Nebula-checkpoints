@@ -40,7 +40,7 @@ const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { RUNTIME_ROLE_SETTINGS } = require('../apps/api/src/platform/persistence/role-settings.ts');
-const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
+const { accountScopeKey, createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
 
@@ -115,16 +115,16 @@ async function main() {
     assert(asOwner.excess.some(line => /^it owns \d+ relations of the schema$/.test(line)));
     const standing = await readRuntimeStanding(runtime);
     assert.deepEqual(standing.tables.nv_schema_migrations, ['SELECT']);
-    assert.deepEqual(standing.tables.nv_evidence_chain, ['SELECT', 'INSERT']);
-    assert.deepEqual(standing.tables.nv_sessions, ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
+    assert.deepEqual(standing.tables.nv_account_sessions, ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
+    assert.deepEqual([standing.tables.nv_evidence_chain, standing.tables.nv_sessions], [[], []], 'nothing on the earlier product\'s tables (062)');
     assert.equal(standing.functionsReadingTheSessionPath, 0, 'every function of the schema reads the schema\'s own tables: a migration that adds one pins its search path');
     /* A privilege given back by hand is reported. */
     await owner.query(`GRANT DELETE ON nv_identity_events TO ${RUNTIME}`);
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).excess, ['DELETE on nv_identity_events']);
     await owner.query(`REVOKE DELETE ON nv_identity_events FROM ${RUNTIME}`);
-    await owner.query(`REVOKE UPDATE ON nv_sessions FROM ${RUNTIME}`);
-    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).missing, ['UPDATE on nv_sessions']);
-    await owner.query(`GRANT UPDATE ON nv_sessions TO ${RUNTIME}`);
+    await owner.query(`REVOKE UPDATE ON nv_account_sessions FROM ${RUNTIME}`);
+    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).missing, ['UPDATE on nv_account_sessions']);
+    await owner.query(`GRANT UPDATE ON nv_account_sessions TO ${RUNTIME}`);
     /* So is what reaches it another way: the owner's defaults to everybody, the setting that stops triggers, and PostgreSQL 17's MAINTAIN. */
     const excess = async () => runtimeDifferences(await readRuntimeStanding(runtime)).excess;
     await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO PUBLIC`);
@@ -144,7 +144,7 @@ async function main() {
     }
     assert.deepEqual(await excess(), []);
 
-    /* 3. The key a provider's ids derive, worked out by the database, is the one an earlier release worked out. */
+    /* 3. The key a provider's ids derive, worked out by the database, is the one this release works out for an account, and an earlier one worked out for its own. */
     const derived = async account => {
       const subject = providerSubject(account);
       return (await runtime.query('SELECT nv_identity_derived_key($1,$2,$3) AS key', [subject.provider, subject.authority, subject.connection])).rows[0].key;
@@ -154,7 +154,9 @@ async function main() {
       { provider: 'github', authMethod: 'github-app', installationId: 990001, installationAccountId: 880002, authorizedById: 770003, authorizedByLogin: 'other' }]) {
       assert.equal(await derived(account), keyOf(account), `the database derives the key of ${JSON.stringify(account)} as that release did`);
     }
-    assert.equal((await runtime.query(`SELECT nv_identity_derived_key('github','github.com','account:user_2fixture') AS key`)).rows[0].key, null, 'a connection of another shape derives no key');
+    const today = { authority: 'fixture.clerk.accounts.dev', subject: 'user_2fixture' };
+    assert.equal((await runtime.query(`SELECT nv_identity_derived_key('clerk',$1,'account:' || $2) AS key`, [today.authority, today.subject])).rows[0].key, accountScopeKey(today));
+    assert.equal((await runtime.query(`SELECT nv_identity_derived_key('clerk','fixture.clerk.accounts.dev','account:user-2fixture') AS key`)).rows[0].key, null, 'a connection of another shape derives no key');
 
     /* 4. As the runtime role the directory signs people in. */
     const asService = createIdentityDirectory({ pool: () => runtime });
@@ -167,8 +169,9 @@ async function main() {
       [{ state: 'owned', basis: 'provider-id', origin: 'legacy' }, keyOf(earlierById)], 'a held key the account\'s own provider id derives is taken by the service, as before');
     assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_identity_scope_claims WHERE scope_key=$1`, [LOGIN_KEY])).rows[0].n, 1, 'and signing in under the login is recorded as a claim');
     const sessionOf = (pool, sid, keys, principals) => pool.query('INSERT INTO nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES ($1,$2,$3::text[],$4::uuid[],now())', [sid, 'sealed', keys, principals]);
-    await sessionOf(runtime, 'runtime-own', [admitted.scopeKey], [admitted.principalId]);
-    await assert.rejects(sessionOf(runtime, 'runtime-held', [LOGIN_KEY], [admitted.principalId]), refusedAs('23514', /NV_SESSION_SCOPE_UNOWNED/));
+    await assert.rejects(sessionOf(runtime, 'runtime-own', [admitted.scopeKey], [admitted.principalId]), DENIED, 'the service writes no session of the earlier product');
+    await sessionOf(owner, 'earlier-own', [admitted.scopeKey], [admitted.principalId]);
+    await assert.rejects(sessionOf(owner, 'earlier-held', [LOGIN_KEY], [admitted.principalId]), refusedAs('23514', /NV_SESSION_SCOPE_UNOWNED/));
 
     /* 5. As the runtime role nothing is decided: through the directory, and by its own statements. */
     await assert.rejects(asService.releaseScope({ scopeKey: LOGIN_KEY, principalId: admitted.principalId, retireCurrent: true, ...decided }), OPERATOR_ONLY);
@@ -208,7 +211,7 @@ async function main() {
     await assert.rejects(runtime.query(`UPDATE nv_identity_scopes SET state='retired',basis='operator' WHERE scope_key=$1`, [LOGIN_KEY]), OPERATOR_ONLY);
     const issue = key => runtime.query(
       `INSERT INTO nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) VALUES ($1,'owned','issued','provider-id',$2,$3,$4,$5,'account:8101')`, [key, ...own]);
-    await assert.rejects(issue(UNREGISTERED), OPERATOR_ONLY, 'a scope the service issues is not one rows are already kept under');
+    await assert.rejects(issue(UNREGISTERED), OPERATOR_ONLY, 'a scope the service issues is under the account\'s own key, and not one that rows are kept under');
     await assert.rejects(runtime.query(`INSERT INTO nv_identity_scopes(scope_key,state,origin,basis) VALUES ($1,'held','issued','operator')`, ['d'.repeat(64)]), OPERATOR_ONLY);
     await assert.rejects(runtime.query('UPDATE nv_identity_principals SET status=$2 WHERE principal_id=$1', [admitted.principalId, 'closed']), OPERATOR_ONLY);
     await assert.rejects(runtime.query('UPDATE nv_identity_principals SET session_epoch=session_epoch+1 WHERE principal_id=$1', [admitted.principalId]), OPERATOR_ONLY);
@@ -241,7 +244,8 @@ async function main() {
     await assert.rejects(runtime.query('TRUNCATE nv_evidence_chain'), OWNER_ONLY);
     for (const statement of statements) await owner.query(statement);
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)), { excess: [], missing: [] }, 'the statements, run again, take back what was given by hand');
-    await runtime.query(`INSERT INTO nv_evidence_chain(repo_key,kind,record_id,previous_hash,record_hash,payload_hash) VALUES ('safety:' || $1,'safety-change','r1','0','h1','p1')`, [admitted.scopeKey]);
+    await assert.rejects(runtime.query(`INSERT INTO nv_evidence_chain(repo_key,kind,record_id,previous_hash,record_hash,payload_hash) VALUES ('safety:' || $1,'safety-change','r1','0','h1','p1')`, [admitted.scopeKey]),
+      DENIED, 'nor is the chain added to: nothing writes it any more');
 
     /*
      * What the owner defines later gives the runtime role nothing: a table defined after the statements ran, and one defined
@@ -288,16 +292,17 @@ async function main() {
       await assert.rejects(runtime.query(statement), error => { assert.match(String(error.code), /^(42501|0LP01|42704)$/, `${what}: ${error.code} ${error.message}`); return true; }, what);
     }
     /* It holds its privileges without the right to pass them on: asked to, PostgreSQL grants nothing and says so in a warning. */
-    await runtime.query('GRANT SELECT ON nv_sessions TO PUBLIC');
-    assert.equal((await owner.query(`SELECT count(*)::int AS n FROM information_schema.role_table_grants WHERE table_name='nv_sessions' AND grantee='PUBLIC'`)).rows[0].n, 0);
+    await runtime.query('GRANT SELECT ON nv_account_sessions TO PUBLIC');
+    assert.equal((await owner.query(`SELECT count(*)::int AS n FROM information_schema.role_table_grants WHERE table_name='nv_account_sessions' AND grantee='PUBLIC'`)).rows[0].n, 0);
     /* Were temporary tables allowed after all, one in front of the directory's own would not be read by the rule. */
     await owner.query(`GRANT TEMPORARY ON DATABASE ${DATABASE} TO ${RUNTIME}`);
     const shadowing = await runtime.connect();
     try {
-      await shadowing.query(`CREATE TEMP TABLE nv_identity_scopes AS SELECT $1::text AS scope_key, 'owned'::text AS state, 'provider-id'::text AS basis, $2::uuid AS principal_id`, [LOGIN_KEY, admitted.principalId]);
-      await shadowing.query(`CREATE TEMP TABLE nv_identity_principals AS SELECT $1::uuid AS principal_id, 'active'::text AS status`, [admitted.principalId]);
-      await assert.rejects(shadowing.query('INSERT INTO public.nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES ($1,$2,$3::text[],$4::uuid[],now())', ['shadowed', 'sealed', [LOGIN_KEY], [admitted.principalId]]),
-        refusedAs('23514', /NV_SESSION_SCOPE_UNOWNED/), 'the session rule reads the schema\'s table, not the session\'s');
+      /* Read here, the account's own key would be a retired one, and the service free to issue it another. */
+      await shadowing.query(`CREATE TEMP TABLE nv_identity_scopes AS SELECT $1::text AS scope_key, 'retired'::text AS state, NULL::uuid AS principal_id`, [admitted.scopeKey]);
+      await assert.rejects(shadowing.query(
+        `INSERT INTO public.nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) VALUES ($1,'owned','issued','provider-id',$2,$3,$4,$5,'account:8101')`, [UNREGISTERED, ...own]),
+        OPERATOR_ONLY, 'the rule reads the schema\'s table, not the session\'s');
     } finally { shadowing.release(true); }
     await owner.query(`REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM ${RUNTIME}`);
 
@@ -309,7 +314,7 @@ async function main() {
     assert.deepEqual((await tool(['purge', '--key', LOGIN_KEY, '--backup', 'fixture-backup-2026-12-07', '--confirm', 'PURGE'])).purged.removed,
       [{ table: 'nv_security_state', count: 1 }, { table: 'nv_evidence_chain', count: 1 }]);
     await asOperator.setPrincipalStatus({ principalId: admitted.principalId, status: 'suspended', ...decided });
-    assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions WHERE sid='runtime-own'`)).rows[0].n, 0, 'a decision removes the session the service wrote');
+    assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions WHERE sid='earlier-own'`)).rows[0].n, 0, 'a decision goes on ending the earlier product\'s sessions');
     await asOperator.setPrincipalStatus({ principalId: admitted.principalId, status: 'active', ...decided });
     assert.deepEqual((await owner.query(`SELECT actor FROM nv_identity_events WHERE kind='scope.purged'`)).rows, [{ actor: 'operator:fixture-operator' }]);
 

@@ -2355,6 +2355,11 @@ mod tests {
             !with("blocker", json!("x".repeat(601))),
             "a blocker past its bound"
         );
+        assert!(with("waived", json!("source")) && with("waived", json!("policy")));
+        assert!(
+            !with("waived", json!("a demo")) && !with("waived", json!(true)),
+            "by whom it was waived, and never in whose words"
+        );
         assert!(
             evidence(json!({ "v": 1, "kind": "fact", "value": "secret" })).is_none(),
             "an unknown field is refused"

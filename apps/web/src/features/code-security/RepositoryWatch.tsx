@@ -106,7 +106,7 @@ export function RepositoryWatch({ assetId, fullName, standing, send, onChanged, 
   return (
     <section className="ws-block" aria-labelledby={title}>
       <div className="ws-block-head">
-        <h2 className="ws-section-title" id={title} ref={heading} tabIndex={-1}>Automatic scans</h2>
+        <h2 className="ws-section-title" id={title} ref={heading} tabIndex={-1}>Continuous monitoring</h2>
         <StatusChip look={watchLook(watch, standing)}>{watchLabel(watch, standing)}</StatusChip>
       </div>
       <p className="ws-text">{watchSentence(watch, standing, formatInstant)}</p>

@@ -813,7 +813,8 @@ async fn whoever_has_a_stolen_key_cannot_date_back() -> Outcome {
     );
 
     let mut taken_back = signer;
-    let revoked = json!({ "since": stolen_at, "why": "The runner was taken over" });
+    let revoked =
+        json!({ "since": stolen_at, "why": "Its PRIVATE KEY was copied from the runner" });
     put(&mut taken_back, "revoked", revoked)?;
     served.trust(&[taken_back]).await?;
     // Of a time long before the theft, by what it says of itself; and the envelope of before once more.
@@ -971,6 +972,92 @@ async fn whoever_hands_an_envelope_in_again_changes_nothing() -> Outcome {
         201
     );
     assert_eq!(served.told(0).await?, fails);
+    served.end().await
+}
+
+/// Whoever may hand records in, and signs none, says that a build failed that its
+/// builder said had passed: that takes its place, as nobody's word. That it passed
+/// does not, whatever its time, until the builder says so again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_signs_nothing_can_only_make_it_worse() -> Outcome {
+    let mut served = Served::new(1).await?;
+    let builder = Builder::ed25519("Release builder")?;
+    let number = served.number(0).await?;
+    let named = served.named(&builder, &[number]).await?;
+    served.trust(&[named]).await?;
+    let mut times = Vec::new();
+    for minutes in [-300, -400, -200, -100, -50] {
+        times.push(served.at(minutes).await?);
+    }
+    let [first, before, after, later, last] = &times[..] else {
+        return Err("five times".into());
+    };
+    let signed = |at: &str| builder.envelope(&text(&statement(number, &record(at, "pass"))));
+    assert_eq!(served.envelope(0, &signed(first)?)?.status, 201);
+    let unsigned = refused(409, "ASSURANCE_RECORD_UNSIGNED");
+    for (at, outcome) in [(before, "fail"), (before, "pass"), (after, "pass")] {
+        let answer = served.hand_in(0, &text(&record(at, outcome)))?;
+        assert_eq!(answer.why()?, unsigned, "{outcome}: {}", answer.text);
+    }
+    let holds = ["pass current [] Release builder trusted"];
+    assert_eq!(served.told(0).await?, holds);
+    assert_eq!(
+        served.hand_in(0, &text(&record(after, "fail")))?.status,
+        201
+    );
+    let failed = ["fail current [] nobody nobody"];
+    assert_eq!(served.told(0).await?, failed);
+    // Nor does whoever said that take it back so.
+    let taken_back = served.hand_in(0, &text(&record(later, "pass")))?;
+    assert_eq!(taken_back.why()?, unsigned);
+    assert_eq!(served.told(0).await?, failed);
+    assert_eq!(served.envelope(0, &signed(last)?)?.status, 201);
+    assert_eq!(served.told(0).await?, holds);
+    served.end().await
+}
+
+/// Two planes serve one database, and only one of the two machines has the
+/// operator's new file, which takes a stolen key back and names a new builder.
+/// Whichever plane looked last, the stolen key signs nothing any more; and the
+/// new file is in force again as soon as its plane has looked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plane_with_the_file_of_before_gives_no_stolen_key_back() -> Outcome {
+    let mut served = Served::new(1).await?;
+    let (stolen, new) = (
+        Builder::ed25519("Release builder")?,
+        Builder::p256("Its successor")?,
+    );
+    let number = served.number(0).await?;
+    let mut signer = served.named(&stolen, &[number]).await?;
+    served.trust(std::slice::from_ref(&signer)).await?;
+    let elsewhere = served.file.with_extension("other");
+    std::fs::copy(&served.file, &elsewhere)?;
+    let revoked = json!({ "since": served.at(0).await?, "why": "Stolen" });
+    put(&mut signer, "revoked", revoked)?;
+    let successor = served.named(&new, &[number]).await?;
+    served.trust(&[signer, successor]).await?;
+    let (mut of_the_other, ago) = (Seen::default(), served.at(-60).await?);
+    let mut nth = 0;
+    let mut hand_in = |served: &Served, by: &Builder| {
+        nth += 1;
+        let record = with(record(&ago, "pass"), "/name", json!(format!("Build {nth}")))?;
+        let answer = served.envelope(0, &by.envelope(&text(&statement(number, &record)))?)?;
+        Ok::<_, Failure>(answer.why()?.1)
+    };
+    for round in 0..2 {
+        look(&served.world.store, &elsewhere, &mut of_the_other).await;
+        let said = [hand_in(&served, &stolen)?, hand_in(&served, &new)?];
+        let expected = ["PROVENANCE_SIGNER_REVOKED", "PROVENANCE_SIGNER_UNKNOWN"];
+        assert_eq!(said, expected, "after the other plane, {round}");
+        served.look().await;
+        let said = [hand_in(&served, &stolen)?, hand_in(&served, &new)?];
+        assert_eq!(
+            said,
+            ["PROVENANCE_SIGNER_REVOKED", "none"],
+            "after ours, {round}"
+        );
+    }
+    std::fs::remove_file(&elsewhere)?;
     served.end().await
 }
 

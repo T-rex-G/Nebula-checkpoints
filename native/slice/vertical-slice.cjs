@@ -534,26 +534,26 @@ async function main() {
     assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
     const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
     assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
-    /* The Findings page: where things stand, each count out of what it counts; a finding opened shows how it was found. */
+    /* The Findings page: its summary, each count out of what it counts; a finding opened shows how it was found. */
     await first.page.goto('/workspace/findings');
-    await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Findings summary' }).waitFor();
     const listed = await first.page.locator('#wsMain').innerText();
     assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
     /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
     const posture = await first.page.evaluate(() => ({
       tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
       open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
-      parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
-      hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
+      parts: [...document.querySelectorAll('.ws-split-block .ws-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split-block .ws-parts').getAttribute('aria-hidden'),
       legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
       fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
-      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Past due')) || null,
+      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Overdue')) || null,
       /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
       rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
     }));
     assert.equal(posture.tiles, 6, `the posture is six tiles: ${JSON.stringify(posture)}`);
-    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Not known". */
-    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Not known'), `what is past due is counted on known days: ${JSON.stringify(posture.due)}`);
+    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Unknown". */
+    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Unknown'), `what is overdue is counted on known days: ${JSON.stringify(posture.due)}`);
     assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
     assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
@@ -598,8 +598,8 @@ async function main() {
     await accessible(first.page, 'Reports');
     await shoot(first.page, 'reports');
     await first.page.goto('/workspace');
-    await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
-    await first.page.getByText('in 1 repository with a result', { exact: false }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Finding lifecycle' }).waitFor();
+    await first.page.getByRole('list', { name: 'Key figures' }).waitFor();
     /* The page's heading took focus from the page, so a screen reader says it, and draws no ring; the next control, reached by a key, does. */
     const heading = await first.page.evaluate(() => ({ heading: document.activeElement.matches('h1.ws-title:focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
     assert.deepEqual(heading, { heading: true, ring: 'none' }, 'the page\'s heading has focus and draws no ring');
@@ -684,15 +684,15 @@ async function main() {
     const reopened = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0002' },
       body: { disposition: 'open', reason: 'Synthetic fixture: reopened in the slice.' } });
     assert.equal(reopened.status, 201, JSON.stringify(reopened.body));
-    await first.page.getByRole('button', { name: 'Read again' }).click();
-    await first.page.getByText('1 new since the last read.').waitFor();
+    await first.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await first.page.getByText('1 new since the last refresh.').waitFor();
     const found = await first.page.evaluate(() => ({
       rows: document.querySelectorAll('.ws-activity-item').length,
       marked: [...document.querySelectorAll('.ws-activity-item[data-new]')].map(one => one.innerText),
       moving: document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations }))
     }));
     assert.equal(found.rows, rowsBefore + 1, 'the read again adds the one record made since');
-    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last read'),
+    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last refresh'),
       `only the record made since is marked new: ${JSON.stringify(found.marked)}`);
     assert(found.moving.every(one => Number.isFinite(one.iterations)), `nothing repeats: ${JSON.stringify(found.moving)}`);
     await accessible(first.page, 'Activity, read again');
@@ -867,7 +867,7 @@ async function main() {
     const overviewPage = await watchOverview({ ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: front, eventually, accessible, shoot });
 
     await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
-    const own = first.page.getByRole('region', { name: 'Automatic scans' });
+    const own = first.page.getByRole('region', { name: 'Continuous monitoring' });
     await own.getByText('Off. This repository is scanned only when you ask.').waitFor();
     await own.getByRole('button', { name: 'Turn on for 90 days' }).click();
     await own.getByText('Scanned when main moves, until', { exact: false }).waitFor();
@@ -987,7 +987,7 @@ async function main() {
     /* The page left open holds them too, with no reload, and says what a result changed. */
     const records = live.getByRole('region', { name: 'Recorded activity' });
     await records.getByText('Scan requested: made on its own, on its schedule', { exact: false }).first().waitFor();
-    await records.getByText(/New since [0-9a-f]{7}: \d+\. No longer found since [0-9a-f]{7}: \d+\./).first().waitFor();
+    await records.getByText(/New since [0-9a-f]{7}: \d+\. Verified resolved since [0-9a-f]{7}: \d+\./).first().waitFor();
     await records.getByText('New records appear here as they are written', { exact: false }).waitFor();
     await accessible(live, 'Activity, followed');
     await shoot(live, 'activity-followed');

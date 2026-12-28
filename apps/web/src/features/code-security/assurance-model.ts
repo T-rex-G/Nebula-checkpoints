@@ -236,29 +236,29 @@ const look = (tone: Look['tone'], glyph: Look['glyph']): Look => Object.freeze({
 /* What is not known is in ink: it is no warning, and the tone of one would say how grave it is. */
 const NOT_KNOWN = look('neutral', 'dash');
 const STANDS: Readonly<Record<Outcome, Verdict>> = Object.freeze({
-  pass: { label: 'Holds', look: look('good', 'check') },
+  pass: { label: 'Current', look: look('good', 'check') },
   fail: { label: 'Failed', look: look('critical', 'cross') },
   unknown: { label: 'Could not say', look: NOT_KNOWN }
 });
 /* The same where a record says so: nothing it rests on is known to have changed, and nobody here checked it. */
 const STATED: Readonly<Record<Outcome, Verdict>> = Object.freeze({
-  pass: { label: 'Holds as stated', look: look('neutral', 'dot') },
-  fail: { label: 'Failed as stated', look: look('critical', 'cross') },
+  pass: { label: 'Current, author-stated', look: look('neutral', 'dot') },
+  fail: { label: 'Failed, author-stated', look: look('critical', 'cross') },
   unknown: STANDS.unknown
 });
 /* And where somebody signed that whose signature counts. The mark is no severity's, and not the one of what was checked here. */
 export const SIGNED: Look = look('info', 'key');
 const signed = (outcome: Outcome, signer: string): Verdict => {
   if (outcome === 'unknown') return STANDS.unknown;
-  return outcome === 'pass' ? { label: `Holds, signed by ${signer}`, look: SIGNED } : { label: `Failed, signed by ${signer}`, look: STATED.fail.look };
+  return outcome === 'pass' ? { label: `Current, signed by ${signer}`, look: SIGNED } : { label: `Failed, signed by ${signer}`, look: STATED.fail.look };
 };
 const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.freeze({
-  stale: { label: 'To check again', look: look('serious', 'alert') },
-  requalifying: { label: 'Being checked again', look: look('pending', 'ring') },
-  unknown: { label: 'Not known', look: NOT_KNOWN },
-  replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
+  stale: { label: 'Requalification required', look: look('serious', 'alert') },
+  requalifying: { label: 'Requalification under way', look: look('pending', 'ring') },
+  unknown: { label: 'Unknown', look: NOT_KNOWN },
+  replaced: { label: 'Another check took its place', look: look('neutral', 'dash') }
 });
-export const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
+export const UNASKED: Verdict = Object.freeze({ label: 'Pending reassessment', look: look('pending', 'ring') });
 
 /* What a record says of whose word it is; null of a check that this service made. */
 export type Word = { readonly signature: Pick<RecordSignature, 'signer' | 'standing'> | null } | null;
@@ -362,7 +362,7 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and a record that is no older has it at ${reason.now}.`,
   revision_moved: ({ then, now }) => `The branch has moved on, from ${shortSha(then ?? '')} to ${shortSha(now ?? '')}.`,
   engine_changed: ({ then, now }) => `It was checked by other rules${then ? ` (${rulesName(then)})` : ''} than those in force now${now ? ` (${rulesName(now)})` : ''}.`,
-  policy_revoked: ({ then }) => `The policy it was made under was taken back: ${then}.`,
+  policy_revoked: ({ then }) => `The policy it was made under was revoked: ${then}.`,
   signature_uncounted: ({ then, now }) => UNCOUNTED_WORDS[now ?? '']?.(then ?? '') ?? '',
   advisory_gone: () => 'No advisory names these versions any more, which is what it failed for or could not say.',
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
@@ -476,25 +476,24 @@ export const isHistoryCut = ({ state, changes }: Pick<Claim, 'state' | 'changes'
 
 /* How many of so many are so by a record's word, signed or only stated: a check that nobody here made is never counted as one that this service did. */
 function whoseWord(signedBy: number, stated: number, all: number): string {
-  if (signedBy === all && all) return ' as signed';
-  if (stated === all && all) return ' as stated';
-  return [signedBy ? `, ${signedBy} as signed` : '', stated ? `, ${stated} as stated` : ''].join('');
+  const words: readonly (readonly [number, string])[] = [[signedBy, 'signed'], [stated, 'author-stated']];
+  return words.filter(([count]) => count > 0).map(([count, word]) => (count === all ? `, ${word}` : `, ${count} ${word}`)).join('');
 }
 
 /* The gravest of it first, and that all is well only where all of it is here, was asked about, was compared with the feed, and was checked by this service. */
 export function tallyVerdict({ claims, asked, uncompared, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'uncompared' | 'truncated'>): Verdict {
   const { holds: held, stated, signed: signedBy, failed, failedStated, failedSigned, again, unasked, unknown, all } = tally(claims);
-  if (again) return { label: `${again} to check again`, look: look('serious', 'alert') };
+  if (again) return { label: `${again} ${again === 1 ? 'requires' : 'require'} requalification`, look: look('serious', 'alert') };
   if (failed) return { label: `${failed} failed${whoseWord(failedSigned, failedStated, failed)}`, look: look('critical', 'cross') };
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
-  if (unknown) return { label: `${unknown} not known`, look: NOT_KNOWN };
+  if (unknown) return { label: `${unknown} unknown`, look: NOT_KNOWN };
   const whose = whoseWord(signedBy, stated, held);
   const cut = isCut({ claims, truncated });
-  if (cut || uncompared) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: NOT_KNOWN };
+  if (cut || uncompared) return { label: `${held} current${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: NOT_KNOWN };
   /* As sure as the least sure of them. */
   const marks: readonly (readonly [number, Look])[] = [[stated, STATED.pass.look], [signedBy, SIGNED]];
-  return { label: `${held === 1 ? 'It holds' : `All ${held} hold`}${whose}`, look: marks.find(([count]) => count > 0)?.[1] ?? STANDS.pass.look };
+  return { label: `${held === 1 ? 'Current' : `All ${held} current`}${whose}`, look: marks.find(([count]) => count > 0)?.[1] ?? STANDS.pass.look };
 }
 
 /*
@@ -522,7 +521,7 @@ const rankOf = (claim: Claim): number => {
 export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
   claims.filter(one => one.state !== 'replaced').sort((a, b) => rankOf(a) - rankOf(b) || a.title.localeCompare(b.title));
 
-/* What may be said of a result now, as the page is narrowed by it; one that a newer check took the place of is of none of them. */
+/* What may be said of a result now, as the page is narrowed by it; one that another check took the place of is of none of them. */
 export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'signed', 'holds'] as const);
 export type Standing = (typeof STANDINGS)[number];
 export function standingAs(state: State | null, outcome: Outcome, word: Word): Standing | null {
@@ -536,8 +535,7 @@ export function standingAs(state: State | null, outcome: Outcome, word: Word): S
 export const standingOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null => standingAs(state, outcome, record);
 /* What a record says to hold, signed or only stated, is apart from what this service checked, and never with its mark. */
 const STANDING_VIEW: Readonly<Record<Standing, Verdict>> = Object.freeze({
-  again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Hold as stated', look: STATED.pass.look }, signed: { label: 'Hold as signed', look: SIGNED },
-  holds: { label: 'Hold', look: STANDS.pass.look }
+  again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Author-stated', look: STATED.pass.look }, signed: { label: 'Signed', look: SIGNED }, holds: { label: 'Current', look: STANDS.pass.look }
 });
 const claimsOf = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly Claim[] => repositories.flatMap(one => one.claims);
 export const standings = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly (Verdict & { readonly key: Standing; readonly count: number; readonly isUnsure: boolean })[] =>
@@ -546,13 +544,13 @@ export const standings = (repositories: readonly Pick<AssuredRepository, 'claims
 /* All of them in a sentence, with whose word it is where that is a record's. One that is being asked about is not said to stand, nor that it does not. */
 export function standingText(repositories: readonly Pick<AssuredRepository, 'claims'>[]): string {
   const { holds: held, stated, signed: signedBy, unasked, all } = tally(claimsOf(repositories));
-  if (!all) return 'No check has a result yet, so nothing can be relied on or not.';
-  if (unasked === all) return `${all === 1 ? 'The only earlier result is' : `All ${all} earlier results are`} being asked about, and until that is done none is said to stand.`;
-  const words: readonly (readonly [number, string])[] = [[signedBy, 'as a trusted builder signed'], [stated, 'by a record\'s word alone']];
+  if (!all) return 'No check has a result yet.';
+  if (unasked === all) return `${all === 1 ? 'The only result is' : `All ${all} results are`} pending reassessment.`;
+  const words: readonly (readonly [number, string])[] = [[signedBy, 'signed by a trusted builder'], [stated, 'author-stated']];
   const said = words.filter(([count]) => count > 0).map(([count, word]) => (count === held ? word : `${count} of them ${word}`));
   const whose = said.length ? `, ${said.join(' and ')}` : '';
-  if (all === 1) return `The only earlier result ${held ? 'still stands' : 'does not stand now'}${whose}.`;
-  return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}${unasked ? `; ${unasked} ${unasked === 1 ? 'is' : 'are'} being asked about` : ''}.`;
+  if (all === 1) return `The only result is ${held ? 'current' : 'not current'}${whose}.`;
+  return `${held || 'None'} of ${all} results ${held > 1 ? 'are' : 'is'} current${whose}${unasked ? `; ${unasked} pending reassessment` : ''}.`;
 }
 /*
  * The same over a page that also tells of repositories that are in no figure: how many those are, and that what is said is

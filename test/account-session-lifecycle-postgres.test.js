@@ -31,7 +31,7 @@ const { runMigrations } = require('../apps/api/src/platform/persistence/migratio
 const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
 const { createIdentityDirectory, createAccountSessions } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
-const { retentionRules, sweep } = require('../apps/api/src/platform/persistence/retention.ts');
+const { RETENTION_RULES, sweep } = require('../apps/api/src/platform/persistence/retention.ts');
 
 const root = path.join(__dirname, '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -365,8 +365,7 @@ async function main() {
       const spent = (await owner.query(`SELECT guard_kind, guard_key FROM nv_single_use_guards ORDER BY guard_key LIMIT 3`)).rows;
       await owner.query(`UPDATE nv_single_use_guards SET expires_at = now() - interval '1 second' WHERE guard_key = ANY($1)`, [spent.map(row => row.guard_key)]);
       const guardsBefore = (await owner.query('SELECT count(*)::int AS n FROM nv_single_use_guards')).rows[0].n;
-      const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
-      const ruleOf = table => rules.find(rule => rule.table === table);
+      const ruleOf = table => RETENTION_RULES.find(rule => rule.table === table);
       assert.deepEqual(await sweep(pools[1], ruleOf('nv_account_sessions')), { table: 'nv_account_sessions', removed: 1, statements: 1 });
       assert.deepEqual(await sweep(pools[1], ruleOf('nv_single_use_guards')), { table: 'nv_single_use_guards', removed: 3, statements: 1 });
       assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE expires_at < now()')).rows[0].n, 0);

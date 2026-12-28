@@ -11,6 +11,8 @@
 //! repository, by those there are now ([`weigh`]). The signature is never
 //! changed. What it is worth stands beside it.
 
+use std::collections::HashMap;
+
 use nv_authority::provenance::{Term, Worth};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -24,6 +26,10 @@ use crate::assets::{AssetStore, Outcome, Refused, Scope};
 pub(crate) const TRUSTED: &str = "trusted";
 /// Whether the record of the row `o` has one.
 pub(crate) const COUNTS: &str = "EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'trusted')";
+/// Whether the row `o` is only what somebody stated: nobody signed its record,
+/// or only by keys that the file does not name for it. What a key that is taken
+/// back signed may be a thief's, and is nobody's word.
+pub(crate) const STATED: &str = "(NOT o.signed OR NOT EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing <> 'unlisted'))";
 
 /// The signature that is told of a record: one that counts where there is any,
 /// and of those the one that was received first.
@@ -61,13 +67,29 @@ pub struct Signer {
     pub revoked_why: Option<String>,
 }
 
+/// The most keys of one repository: every signature that is handed in for it is
+/// tried with each of those.
+pub const KEYS_PER_REPOSITORY: i64 = 20;
+
+/// A signer with the repositories that it may speak for, by GitHub's ids.
+type Named = (Signer, Vec<i64>);
+
 /// The operator's file as it was read, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trust {
     /// The SHA-256 of the file.
     pub digest: String,
-    /// Each with the repositories that it may speak for, by GitHub's ids.
-    pub signers: Vec<(Signer, Vec<i64>)>,
+    pub signers: Vec<Named>,
+}
+
+/// What became of a file that was handed in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Took {
+    /// Whether another was the last one that was taken, or none was.
+    pub new: bool,
+    /// The keys that it calls good, or good for longer, and that are taken back
+    /// all the same: an earlier file took them back.
+    pub stay_taken_back: Vec<String>,
 }
 
 /// By what a record of one repository is judged as it is received.
@@ -105,14 +127,15 @@ pub struct Signed {
 
 impl AssetStore {
     /// Has these be the signers that are trusted, in the place of all before
-    /// them, and says whether they are others.
+    /// them but the keys that were taken back, where another file was the last
+    /// one; and says what that came to.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`]; those before them stay then.
-    pub async fn take_trust(&self, trust: Trust) -> Result<bool, StoreError> {
+    pub async fn take_trust(&self, trust: Trust) -> Result<Took, StoreError> {
         self.transact(Scope::System, move |c| {
-            Box::pin(async move { Ok(Ok(take(c, &trust).await?)) })
+            Box::pin(async move { Ok(Ok(take(c, trust).await?)) })
         })
         .await?
         .map_err(|_| StoreError::Unavailable)
@@ -187,6 +210,16 @@ fn term_of(row: &PgRow) -> Result<Option<Term>, sqlx::Error> {
     }))
 }
 
+fn signer_of(row: &PgRow) -> Result<Signer, sqlx::Error> {
+    Ok(Signer {
+        key_id: row.try_get("key_id")?,
+        name: row.try_get("name")?,
+        key: row.try_get("key")?,
+        term: term_of(row)?.ok_or_else(|| sqlx::Error::Decode("a signer's time".into()))?,
+        revoked_why: row.try_get("revoked_why")?,
+    })
+}
+
 async fn trusted_for(
     c: &mut sqlx::PgConnection,
     repository: i64,
@@ -200,22 +233,18 @@ async fn trusted_for(
     let Some((seq, at)) = state else {
         return Ok(None);
     };
+    // No more than are tried. A key that is taken back stays here when the file names it no more, and is tried last: by none
+    // of those does anything count.
     let signers = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT k.key_id, k.name, k.key, {TERM} FROM nv_provenance_signers k WHERE $1 = ANY(k.repositories) ORDER BY k.key_id"
+        "SELECT k.key_id, k.name, k.key, {TERM} FROM nv_provenance_signers k WHERE $1 = ANY(k.repositories)
+          ORDER BY k.revoked_since DESC NULLS FIRST, k.key_id LIMIT $2"
     )))
     .bind(repository)
+    .bind(KEYS_PER_REPOSITORY)
     .fetch_all(&mut *c)
     .await?
     .iter()
-    .map(|row| {
-        Ok(Signer {
-            key_id: row.try_get("key_id")?,
-            name: row.try_get("name")?,
-            key: row.try_get("key")?,
-            term: term_of(row)?.ok_or_else(|| sqlx::Error::Decode("a signer's time".into()))?,
-            revoked_why: row.try_get("revoked_why")?,
-        })
-    })
+    .map(signer_of)
     .collect::<Result<_, sqlx::Error>>()?;
     Ok(Some(Trusted {
         seq,
@@ -236,18 +265,105 @@ async fn checked(c: &mut sqlx::PgConnection, problem: Option<&str>) -> Result<()
     Ok(())
 }
 
-async fn take(c: &mut sqlx::PgConnection, trust: &Trust) -> Result<bool, sqlx::Error> {
-    // Its row is held from here on, so two planes take one after the other.
+/// Whom to trust by a file, where these were trusted before it, each once and in
+/// the order of their keys; and which keys it calls good that are taken back.
+///
+/// A key that was taken back stays so, from the earliest moment that any file
+/// gave, also where this one names it no more. A file of before may come after
+/// the one that took the key back: from another plane, or with a restored disk.
+/// It would else give a thief the key again. But one that this file does not
+/// name speaks at no time, and what it signed before counts no more: its time is
+/// over as it begins, until a file names it again with another.
+fn after(before: &[Named], file: Vec<Named>) -> (Vec<Named>, Vec<String>) {
+    let gone = before
+        .iter()
+        .filter(|one| one.0.term.revoked_since.is_some());
+    let mut gone: HashMap<&str, &Named> = gone.map(|one| (one.0.key_id.as_str(), one)).collect();
+    let (mut now, mut stay) = (file, Vec::new());
+    for (one, repositories) in &mut now {
+        repositories.sort_unstable();
+        let since = one.term.revoked_since;
+        let was = gone.remove(one.key_id.as_str()).map(|(was, _)| was);
+        let is_later = |was: &&Signer| since.is_none() || since > was.term.revoked_since;
+        if let Some(was) = was.filter(is_later) {
+            one.term.revoked_since = was.term.revoked_since;
+            one.revoked_why.clone_from(&was.revoked_why);
+            stay.push(one.key_id.clone());
+        }
+    }
+    for (mut one, repositories) in gone.into_values().cloned() {
+        one.term.until = one.term.from.saturating_add(1);
+        now.push((one, repositories));
+    }
+    now.sort_unstable_by(|a, b| a.0.key_id.cmp(&b.0.key_id));
+    (now, stay)
+}
+
+/// The repositories of which any signer is another by these than by those. One
+/// that is the same, and is given a repository more or less, is another for that
+/// one alone: else a workspace would see its results asked about again when
+/// somebody else's repository is given to the builder that they share.
+fn others(before: &[Named], now: &[Named]) -> Vec<i64> {
+    let of = |all: &[Named], than: &[Named]| -> Vec<i64> {
+        let than: HashMap<&str, &Named> = than
+            .iter()
+            .map(|one| (one.0.key_id.as_str(), one))
+            .collect();
+        let others = all.iter().flat_map(|(signer, repositories)| {
+            let same = than.get(signer.key_id.as_str());
+            let same = same.filter(|(other, _)| other == signer);
+            let had = same.map_or(&[][..], |(_, repositories)| repositories);
+            repositories.iter().filter(|one| !had.contains(one))
+        });
+        others.copied().collect()
+    };
+    [of(before, now), of(now, before)].concat()
+}
+
+async fn take(c: &mut sqlx::PgConnection, trust: Trust) -> Result<Took, sqlx::Error> {
+    // Its row is held from here on, so two planes take one after the other, and no review goes on meanwhile.
     checked(c, None).await?;
     let same = "SELECT COALESCE(digest = $1, false) FROM nv_provenance_trust";
     let same = sqlx::query_scalar(same).bind(&trust.digest);
     if same.fetch_one(&mut *c).await? {
-        return Ok(false);
+        return Ok(Took::default());
     }
+    let before = "SELECT k.key_id, k.name, k.key, k.repositories, {TERM} FROM nv_provenance_signers k ORDER BY k.key_id";
+    let before = sqlx::query(sqlx::AssertSqlSafe(before.replace("{TERM}", TERM)));
+    let before = before.fetch_all(&mut *c).await?;
+    let named = |row: &PgRow| Ok((signer_of(row)?, row.try_get("repositories")?));
+    let before = before
+        .iter()
+        .map(named)
+        .collect::<Result<Vec<Named>, sqlx::Error>>()?;
+    let (now, stay_taken_back) = after(&before, trust.signers);
+    sqlx::query(
+        "UPDATE nv_provenance_trust SET seq = CASE WHEN $2 OR seq = 0 THEN seq + 1 ELSE seq END, digest = $1, taken_at = clock_timestamp()",
+    )
+    .bind(&trust.digest)
+    .bind(now != before)
+    .execute(&mut *c)
+    .await?;
+    let took = Took {
+        new: true,
+        stay_taken_back,
+    };
+    if now == before {
+        return Ok(took);
+    }
+    // What was signed for a repository is asked about again where its own signers are others, and nowhere else: two planes
+    // with two files would else have everything asked again at each look of either.
+    sqlx::query(
+        "UPDATE nv_assurance_reviews v SET facts = '' FROM nv_asset_repositories r
+          WHERE r.asset_id = v.asset_id AND r.provider_repository_id = ANY($1) AND EXISTS (SELECT 1 FROM nv_assurance_signatures g WHERE g.asset_id = r.asset_id)",
+    )
+    .bind(others(&before, &now))
+    .execute(&mut *c)
+    .await?;
     sqlx::query("DELETE FROM nv_provenance_signers")
         .execute(&mut *c)
         .await?;
-    for (one, repositories) in &trust.signers {
+    for (one, repositories) in &now {
         sqlx::query(
             "INSERT INTO nv_provenance_signers(key_id, name, key, repositories, valid_from, valid_until, revoked_since, revoked_why)
              VALUES ($1, $2, $3, $4, timestamptz 'epoch' + $5::int8 * interval '1 microsecond', timestamptz 'epoch' + $6::int8 * interval '1 microsecond',
@@ -264,13 +380,7 @@ async fn take(c: &mut sqlx::PgConnection, trust: &Trust) -> Result<bool, sqlx::E
         .execute(&mut *c)
         .await?;
     }
-    sqlx::query(
-        "UPDATE nv_provenance_trust SET seq = seq + 1, digest = $1, taken_at = clock_timestamp()",
-    )
-    .bind(&trust.digest)
-    .execute(&mut *c)
-    .await?;
-    Ok(true)
+    Ok(took)
 }
 
 /// Keeps these signatures of a record, each as one that counts, and says

@@ -326,8 +326,14 @@ of them what it holds on a new table. The rules of migration 035 are restored wi
 meanwhile. After a restore, run the statements of step 2 again, and the check
 of step 4.
 
+After a migration run them again too, and never before it. Migration 062 takes
+back every right on the earlier product's tables: what a server says when the
+order is another is in [DEPLOY_VPS](DEPLOY_VPS.md) §8, "The upgrade that passes
+migration 062".
+
 The runtime role cannot: make an operator's identity decision; write the
-record of migrations; rewrite the evidence chain or the identity record;
+record of migrations; rewrite the identity record; read or write a table of
+the earlier product;
 define, alter, drop or empty anything; create a temporary table; switch
 triggers off; or give itself more.
 
@@ -454,9 +460,7 @@ switch (section 2).
 ```text
 NV_LIVE_CLIENTS_PER_REPO=2
 NV_LIVE_CLIENTS_TOTAL=10
-NV_EVENT_RETENTION_DAYS=30
-NV_SESSION_RETENTION_DAYS=7
 ```
 
-The first two bound how many live streams one process holds, for one account and
+They bound how many live streams one process holds, for one account and
 in all. Do not raise them without checking memory and database connections.

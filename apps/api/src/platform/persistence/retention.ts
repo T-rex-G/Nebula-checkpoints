@@ -28,9 +28,8 @@ export const RETENTION_BATCH = 10000;
 export interface RetentionRule {
   /* The table, as the log names it. */
   readonly table: string;
-  /* Removes one batch: $1 is the batch's size, and the values after it are the rule's own. Answers what it found and what it removed. */
+  /* Removes one batch, whose size is $1. Answers what it found and what it removed. */
   readonly statement: string;
-  readonly values: readonly unknown[];
 }
 
 export interface SweepOutcome {
@@ -38,27 +37,6 @@ export interface SweepOutcome {
   readonly removed: number;
   readonly statements: number;
 }
-
-const EVENTS = `WITH doomed AS (
-    SELECT ctid FROM nv_intelligence_events WHERE created_at < now() - ($2::int * interval '1 day') LIMIT $1 FOR UPDATE SKIP LOCKED
-  ), gone AS (
-    DELETE FROM nv_intelligence_events AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
-  )
-  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
-
-const SESSIONS = `WITH doomed AS (
-    SELECT ctid FROM nv_sessions WHERE updated < now() - ($2::int * interval '1 day') LIMIT $1 FOR UPDATE SKIP LOCKED
-  ), gone AS (
-    DELETE FROM nv_sessions AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
-  )
-  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
-
-const IDEMPOTENCY = `WITH doomed AS (
-    SELECT ctid FROM nv_governance_idempotency WHERE created_at < now() - interval '24 hours' LIMIT $1 FOR UPDATE SKIP LOCKED
-  ), gone AS (
-    DELETE FROM nv_governance_idempotency AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
-  )
-  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
 
 /* An account session past its end opens nothing (account-sessions.ts), so it is kept no longer. */
 const ACCOUNT_SESSIONS = `WITH doomed AS (
@@ -94,17 +72,17 @@ const RATE_COUNTERS = `WITH doomed AS (
 /* Swept with the rest, and on a shorter round of its own (database-lifecycle.ts). */
 export const RATE_COUNTER_TABLE = 'nv_rate_limit_buckets';
 
-/* Events and sessions past their retention, idempotency keys past their day, account sessions and single-use guards past their end, and closed counters. */
-export function retentionRules(keep: { readonly eventDays: number; readonly sessionDays: number }): readonly RetentionRule[] {
-  return Object.freeze([
-    Object.freeze({ table: 'nv_intelligence_events', statement: EVENTS, values: Object.freeze([keep.eventDays]) }),
-    Object.freeze({ table: 'nv_sessions', statement: SESSIONS, values: Object.freeze([keep.sessionDays]) }),
-    Object.freeze({ table: 'nv_governance_idempotency', statement: IDEMPOTENCY, values: Object.freeze([]) }),
-    Object.freeze({ table: 'nv_account_sessions', statement: ACCOUNT_SESSIONS, values: Object.freeze([]) }),
-    Object.freeze({ table: 'nv_single_use_guards', statement: SINGLE_USE_GUARDS, values: Object.freeze([]) }),
-    Object.freeze({ table: RATE_COUNTER_TABLE, statement: RATE_COUNTERS, values: Object.freeze([]) })
-  ]);
-}
+/*
+ * Account sessions and single-use guards past their end, and closed counters.
+ * The earlier product's rows are not swept: the server's role may not touch
+ * them, and what becomes of them is decided for all of them together
+ * (docs/operations/DEPLOY_VPS.md, section 8).
+ */
+export const RETENTION_RULES: readonly RetentionRule[] = Object.freeze([
+  Object.freeze({ table: 'nv_account_sessions', statement: ACCOUNT_SESSIONS }),
+  Object.freeze({ table: 'nv_single_use_guards', statement: SINGLE_USE_GUARDS }),
+  Object.freeze({ table: RATE_COUNTER_TABLE, statement: RATE_COUNTERS })
+]);
 
 function count(value: unknown): number {
   const number = Number(value);
@@ -121,7 +99,7 @@ export async function sweep(db: Queryable, rule: RetentionRule, batch: number = 
   let removed = 0;
   let statements = 0;
   for (;;) {
-    const answer = await db.query(rule.statement, [batch, ...rule.values]);
+    const answer = await db.query(rule.statement, [batch]);
     statements += 1;
     const row = answer.rows?.[0];
     const found = count(row?.found);

@@ -55,6 +55,7 @@ Vision describes intent; it never proves delivery or qualification.
 - [Security deployment](operations/SECURITY_DEPLOYMENT.md)
 - [Self-audit: what is publicly known of our own stack](operations/SELF_AUDIT.md)
 - [Operator runbooks](operations/runbooks/OPERATOR_CHECKLIST.md)
+- [What becomes of the earlier product's tables](../db/candidates/README.md) — a migration that nothing applies, and what its owner has to decide first
 - [Public-alpha cohort checklist](qualification/PUBLIC_ALPHA_COHORT_CHECKLIST.md)
 - [Known limitations](qualification/PUBLIC_ALPHA_KNOWN_LIMITATIONS.md)
 - [Manual accessibility audit](qualification/accessibility/PUBLIC_ALPHA_MANUAL_AUDIT.md)

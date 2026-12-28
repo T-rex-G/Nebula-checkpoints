@@ -94,9 +94,6 @@ export interface ServerSettings {
   readonly nativeAssets: URL | null;
   /* Which halves of the connected assets that plane serves: neither without one. */
   readonly nativeAssetHalves: AssetHalves;
-  /* How long rows of the earlier product's events and sessions are kept: they age out until a migration drops their tables. */
-  readonly eventRetentionDays: number;
-  readonly sessionRetentionDays: number;
   /* Live streams open for one account, and in the process. */
   readonly liveClientsPerRepo: number;
   readonly liveClientsTotal: number;
@@ -109,8 +106,6 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   const nativeAssets = loadNativeAssetsUrl(env);
   return Object.freeze({
     databaseUrl, accountIdentity, nativeAssets, nativeAssetHalves: assetHalves(nativeAssets !== null, env.NV_NATIVE_ASSETS_SERVES),
-    eventRetentionDays: hostedLimits?.eventRetentionDays ?? clamped(env.NV_EVENT_RETENTION_DAYS, 90, 7, 730),
-    sessionRetentionDays: hostedLimits?.sessionRetentionDays ?? clamped(env.NV_SESSION_RETENTION_DAYS, 35, 7, 365),
     liveClientsPerRepo: hostedLimits?.liveClientsPerRepo ?? clamped(env.NV_LIVE_CLIENTS_PER_REPO, 5, 1, 20),
     liveClientsTotal: hostedLimits?.liveClientsTotal ?? clamped(env.NV_LIVE_CLIENTS_TOTAL, 100, 10, 500)
   });

@@ -23,7 +23,8 @@
  *     quietly undo an earlier one;
  *   - the keyboard's ring reaches everything in the workspace, a selected or
  *     current row is ringed in the control edge, which holds 3:1, and the page
- *     in view is an ink pill in the rail.
+ *     in view has an ink mark at the rail's edge;
+ *   - the sheets of the controls, the charts and the Overview move nothing.
  */
 
 const assert = require('node:assert/strict');
@@ -39,8 +40,11 @@ const isGrey = colour => colour[0] === colour[1] && colour[1] === colour[2];
 const said = one => `${tidy(one.selector)} { ${one.prop}: ${one.value} }`;
 
 const WORKSPACE = sheet('workspace.css');
-const every = declarations(WORKSPACE);
-const topRules = rules(WORKSPACE).filter(rule => !rule.within.length);
+/* Neural's workbench has a sheet of its own, by the same rules. */
+const SHEETS = [WORKSPACE, sheet('neural.css')];
+const every = SHEETS.flatMap(one => declarations(one));
+const ruled = SHEETS.flatMap(one => rules(one));
+const topRules = ruled.filter(rule => !rule.within.length);
 
 /* A declaration that moves something, by shorthand or longhand. Example: transition, animation-name, transition-duration. */
 const MOVES = /^(transition|animation)(-|$)/i;
@@ -94,10 +98,12 @@ check('the readers are right before anything is read with them', () => {
 check('everything that moves waits for a reader who has not asked for less motion', () => {
   assert.ok(moving.length > 0, 'the workspace moves nothing at all, so this check holds nothing');
   assert.deepEqual(moving.filter(one => !optedIn(one)).map(said), [], 'a transition or an animation plays for a reader who asked for reduced motion');
-  const blocks = WORKSPACE.nodes.filter(node => node.type === 'atrule' && squash(`${node.name}${node.params}`).toLowerCase() === NO_PREFERENCE);
-  assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
-  /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
-  assert.ok(WORKSPACE.nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+  SHEETS.forEach(({ nodes }) => {
+    const blocks = nodes.filter(node => node.type === 'atrule' && squash(`${node.name}${node.params}`).toLowerCase() === NO_PREFERENCE);
+    assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
+    /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
+    assert.ok(nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+  });
 });
 
 /* A rule that waits for the product's motion switch not to be off. Example: ':root:not([data-motion="off"]) .ws-btn'; not '.ws-btn'. */
@@ -106,10 +112,15 @@ const inKeyframes = rule => rule.within.some(at => /^keyframes\s/i.test(at));
 check('nothing moves once the product\'s own motion switch is off', () => {
   const unswitched = moving.flatMap(one => one.decl.parent.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)).map(selector => `${selector} { ${one.prop}: ${one.value} }`));
   assert.deepEqual(unswitched, [], 'a transition or an animation plays when the product\'s own motion switch is off');
-  const block = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE) && !inKeyframes(rule));
+  const block = ruled.filter(rule => rule.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE) && !inKeyframes(rule));
   assert.ok(block.length > 0, 'the no-preference block holds no rule, so this check holds nothing');
   const loose = block.flatMap(rule => rule.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)));
   assert.deepEqual(loose, [], 'a rule in the no-preference block applies whatever the product\'s motion switch says');
+});
+
+check('the controls, the charts and the Overview move nothing of their own', () => {
+  const still = ['controls.css', 'charts.css', 'overview.css'].flatMap(name => declarations(sheet(name)).filter(one => /^(transition|animation)/.test(one.prop)).map(one => `${name}: ${said(one)}`));
+  assert.deepEqual(still, [], 'what moves is not in the one block of workspace.css that waits for the reader');
 });
 
 check('nothing moves forever, and every animation names keyframes the file holds', () => {
@@ -167,21 +178,20 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   const offColour = topRules.filter(rule => rule.decl.outline && !NO_OUTLINE.test(rule.decl.outline.trim()) && !/var\(--focus-ring\)/.test(rule.decl.outline))
     .flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
   assert.deepEqual(offColour, [], 'a focus ring is drawn in another colour than the focus ring');
-  /* A rail list clips what slides, so it leaves room for the ring around an entry: the ring's width and its offset. */
+  /* A rail list clips what slides, so the ring of an entry stands inside it: as far in as it is wide. */
   const px = value => parseFloat(/(-?[\d.]+)px/.exec(value || '')?.[1] ?? 'NaN');
   const reach = px(ring.decl.outline) + px(topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-item:focus-visible'))?.decl['outline-offset']);
-  const clips = topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-fold>.ws-rail-list'));
-  assert.equal(clips.decl.overflow, 'hidden');
-  assert.ok(px(clips.decl.padding) >= reach && px(clips.decl.margin) === -px(clips.decl.padding), `the rail's ring (${reach}px out) is cut off by the list that clips it`);
+  assert.equal(topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-fold>.ws-rail-list')).decl.overflow, 'hidden');
+  assert.ok(reach <= 0, `the rail's ring (${reach}px out) is cut off by the list that clips it`);
   const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-account-item[aria-current="page"]'];
   SELECTED.forEach(selector => {
     const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));
     assert.ok(own.some(rule => /var\(--border-control\)/.test(rule.decl['box-shadow'] || '')), `${selector} is not ringed in the control edge`);
     assert.ok(own.every(rule => !Object.values(rule.decl).some(value => /--border-strong/.test(value))), `${selector} is edged in --border-strong, which is too faint to mark a state`);
   });
-  /* The page in view: the ink pill, ink on its ground at the highest contrast the two allow (design-tokens.test.js), its words in the ink's own contrast. */
-  const pill = topRules.filter(rule => rule.selectors.map(tidy).includes('.ws-rail-item[aria-current="page"]'));
-  assert.ok(pill.some(rule => (rule.decl.background || '').trim() === 'var(--ink)' && /var\(--ink-contrast\)/.test(rule.decl.color || '')), 'the page in view is not an ink pill in the rail');
+  /* The page in view: a mark in ink at the rail's edge, at the highest contrast the two allow (design-tokens.test.js), and its words in the first ink. */
+  const [inView, mark] = ['', '::before'].map(part => topRules.filter(rule => rule.selectors.map(tidy).includes(`.ws-rail-item[aria-current="page"]${part}`)));
+  assert.ok(mark.some(rule => (rule.decl.background || '').trim() === 'var(--ink)') && inView.some(rule => /var\(--text-primary\)/.test(rule.decl.color || '')), 'the page in view has no ink mark in the rail');
   /* And a high-contrast theme draws it in its own highlight, since it paints no ground. */
   const forced = rules(WORKSPACE).filter(rule => rule.within.some(at => /forced-colors:\s*active/.test(at)));
   ['.ws-rail-item[aria-current="page"]', '.ws-account-item[aria-current="page"]'].forEach(selector => {
@@ -190,7 +200,7 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
 });
 
 check('a finger reaches every control that stands alone: 44px each way', () => {
-  const coarse = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at) === 'media(pointer:coarse)') && /^44px$/.test(rule.decl['min-height'] || ''));
+  const coarse = ruled.filter(rule => rule.within.some(at => squash(at) === 'media(pointer:coarse)') && /^44px$/.test(rule.decl['min-height'] || ''));
   const held = coarse.flatMap(rule => rule.selectors.map(tidy));
   ['.ws-copy-chip', '.ws-copy-button', '.ws-ids summary', ':is(.ws-neural-relations,.ws-neural-path) .ws-link-button'].forEach(selector => {
     assert.ok(held.includes(selector), `${selector} is smaller than a finger on a touch screen`);
@@ -199,6 +209,20 @@ check('a finger reaches every control that stands alone: 44px each way', () => {
 
 /* A tone map entry. Example: ".ws [data-tone="critical"]" reads "critical"; ".ws-chip[data-tone="pending"]" is not one. */
 const TONE_RULE = /^\.ws \[data-tone="([a-z]+)"\]$/;
+/* And of how grave a thing would be. Example: ".ws :is([data-severity="serious"],[data-severity="high"])" reads both. */
+const SEVERITY_RULE = /^\.ws (?:\[data-severity="[a-z]+"\]|:is\((?:\[data-severity="[a-z]+"\],?)+\))$/;
+check('every severity somebody can give has its place in the map of severities, after the tones, so that it is drawn by that', () => {
+  const { GRAVITIES } = require('../apps/web/src/features/assets/assets-model.ts');
+  const maps = topRules.filter(rule => rule.decl['--tone']).map(rule => ({ selector: tidy(rule.selector), tone: rule.decl['--tone'] }));
+  const severities = maps.filter(one => SEVERITY_RULE.test(one.selector));
+  const named = severities.flatMap(one => [...one.selector.matchAll(/data-severity="([a-z]+)"/g)].map(match => match[1]));
+  assert.deepEqual([...named].sort(), [...GRAVITIES].sort(), 'a severity has no colour in the stylesheet, or has two');
+  assert.ok(severities.every(one => /^var\(--severity-[a-z]+\)$/.test(one.tone)), 'a severity is drawn in a colour of another scale');
+  const states = maps.filter(one => TONE_RULE.test(one.selector));
+  assert.ok(states.every(one => !one.tone.includes('--severity-')), 'a state is drawn as a severity');
+  assert.ok(maps.indexOf(severities[0]) > maps.indexOf(states.at(-1)), 'a thing with a severity is drawn by its state');
+});
+
 check('every tone a status can be drawn in has its place in the one tone map', () => {
   const { TONES } = require('../apps/web/src/features/assets/assets-model.ts');
   const mapped = new Set(topRules.filter(rule => rule.decl['--tone']).flatMap(rule => rule.selectors.map(tidy).map(one => TONE_RULE.exec(one)?.[1]).filter(Boolean)));

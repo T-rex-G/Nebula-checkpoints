@@ -41,10 +41,10 @@ use crate::envelope::{Envelope, Why};
 use crate::mint_correlation_id;
 use crate::scans::{ENGINE_VERSION, PREFIX, STANDING_BYTES};
 
-/// How long a repository that could not be asked about is left before it is
-/// tried again: a minute, twice as long each time after, and about an hour at
-/// the most.
-const AGAIN: Duration = Duration::from_secs(60);
+/// How long a repository that could not be asked about, or judged by the feed of
+/// advisories, is left before it is tried again: a minute, twice as long each
+/// time after, and about an hour at the most.
+pub(crate) const AGAIN: Duration = Duration::from_secs(60);
 const DOUBLED_AT_MOST: u32 = 6;
 /// How long it is remembered that one failed: longer than it is ever left.
 const FORGOTTEN: Duration = Duration::from_hours(3);
@@ -62,10 +62,7 @@ const LONGEST_REASON: usize = 500;
 /// The most that is handed in, which is what the account's server passes on: an
 /// envelope says more than the record in it, and has all of it in base64.
 const MOST_HANDED_IN: usize = 64 << 10;
-/// How many answers are read at once, which is fewer than the store has
-/// connections, and how long a caller waits for a place among them. Of these
-/// one workspace has one at the most: whoever asks often waits for themself.
-static READS: Semaphore = Semaphore::const_new(2);
+/// How long a caller waits for a place among the answers that are read.
 const PATIENT: Duration = Duration::from_secs(2);
 /// Whoever waits has one of the places that the plane has for all of its
 /// answers. So of one workspace no more than these are let wait or read, and
@@ -73,36 +70,33 @@ const PATIENT: Duration = Duration::from_secs(2);
 const IN_LINE: usize = 4;
 /// And of all of them together no more than half of the plane's places: what
 /// changed for many at once is asked about by many at once, and the scan
-/// workers, GitHub's deliveries and the activity are answered meanwhile. The
-/// last of these are kept for whoever has nothing under way: two that ask
-/// often would else keep every other one out.
+/// workers, GitHub's deliveries and the activity are answered meanwhile.
 const ALL_IN_LINE: usize = 8;
-const FOR_OTHERS: usize = ALL_IN_LINE / 2;
-static LINE: Semaphore = Semaphore::const_new(ALL_IN_LINE);
 
 /// The way of one workspace to its answers.
 struct Lane {
     line: Arc<Semaphore>,
     reads: Arc<Semaphore>,
 }
-/// Each for as long as an answer of its workspace is under way.
-static LANES: Mutex<BTreeMap<String, Weak<Lane>>> = Mutex::new(BTreeMap::new());
 
-/// The lane of a workspace, which it shares with no other: whether it has
-/// something under way is said of it alone.
-fn lane(workspace: &str) -> Arc<Lane> {
-    let mut lanes = LANES.lock().unwrap_or_else(PoisonError::into_inner);
-    lanes.retain(|_, lane| lane.strong_count() > 0);
-    let known = lanes.get(workspace).and_then(Weak::upgrade);
-    known.unwrap_or_else(|| {
-        let lane = Arc::new(Lane {
-            line: Arc::new(Semaphore::new(IN_LINE)),
-            reads: Arc::new(Semaphore::new(1)),
-        });
-        lanes.insert(workspace.to_owned(), Arc::downgrade(&lane));
-        lane
-    })
+/// The way of all of them to one kind of answer.
+pub(crate) struct Queue {
+    reads: Semaphore,
+    line: Semaphore,
+    /// The last places of the line, for whoever has nothing under way: two that
+    /// ask often would else keep every other one out.
+    for_others: usize,
+    /// Each for as long as an answer of its workspace is under way.
+    lanes: Mutex<BTreeMap<String, Weak<Lane>>>,
 }
+
+/// What is true now, two answers at once. Of these one workspace has one at the
+/// most: whoever asks often waits for themself.
+static NOW: Queue = Queue::new(2, ALL_IN_LINE);
+/// How it was, over days. That takes longest, and has a line of its own so that
+/// nobody waits for it who asks how it is. Both together read on fewer
+/// connections than the store has, and leave a quarter of the plane's places.
+pub(crate) static OVER_TIME: Queue = Queue::new(1, ALL_IN_LINE / 2);
 
 /// A place among the answers that are read, until it is dropped.
 pub(crate) struct Place {
@@ -111,33 +105,79 @@ pub(crate) struct Place {
     _lane: Arc<Lane>,
 }
 
-/// A place in the lane of a workspace, and then one among the answers that are
-/// read; none where its line or that of all is full, or nobody made way in time.
-pub(crate) async fn place_for(workspace: &str) -> Option<Place> {
-    let lane = lane(workspace);
-    let is_first = lane.line.available_permits() == IN_LINE;
-    if !is_first && LINE.available_permits() <= FOR_OTHERS {
-        return None;
+impl Queue {
+    /// So many are read at once, and so many wait or are read.
+    const fn new(reads: usize, places: usize) -> Self {
+        Self {
+            reads: Semaphore::const_new(reads),
+            line: Semaphore::const_new(places),
+            for_others: places / 2,
+            lanes: Mutex::new(BTreeMap::new()),
+        }
     }
-    let waits = Arc::clone(&lane.line).try_acquire_owned().ok()?;
-    let all = LINE.try_acquire().ok()?;
-    let turn = async {
-        let own = Arc::clone(&lane.reads).acquire_owned().await?;
-        Ok::<_, AcquireError>((own, READS.acquire().await?))
-    };
-    let (own, read) = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
-    Some(Place {
-        _own: [waits, own],
-        _all: [all, read],
-        _lane: lane,
-    })
+
+    /// The lane of a workspace, which it shares with no other: whether it has
+    /// something under way is said of it alone.
+    fn lane(&self, workspace: &str) -> Arc<Lane> {
+        let mut lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        lanes.retain(|_, lane| lane.strong_count() > 0);
+        let known = lanes.get(workspace).and_then(Weak::upgrade);
+        known.unwrap_or_else(|| {
+            let lane = Arc::new(Lane {
+                line: Arc::new(Semaphore::new(IN_LINE)),
+                reads: Arc::new(Semaphore::new(1)),
+            });
+            lanes.insert(workspace.to_owned(), Arc::downgrade(&lane));
+            lane
+        })
+    }
+
+    /// A place in the lane of a workspace, and then one among the answers that are
+    /// read; none where its line or that of all is full, or nobody made way in time.
+    pub(crate) async fn place_for(&'static self, workspace: &str) -> Option<Place> {
+        let lane = self.lane(workspace);
+        let is_first = lane.line.available_permits() == IN_LINE;
+        if !is_first && self.line.available_permits() <= self.for_others {
+            return None;
+        }
+        let waits = Arc::clone(&lane.line).try_acquire_owned().ok()?;
+        let all = self.line.try_acquire().ok()?;
+        let turn = async {
+            let own = Arc::clone(&lane.reads).acquire_owned().await?;
+            Ok::<_, AcquireError>((own, self.reads.acquire().await?))
+        };
+        let (own, read) = tokio::time::timeout(PATIENT, turn).await.ok()?.ok()?;
+        Some(Place {
+            _own: [waits, own],
+            _all: [all, read],
+            _lane: lane,
+        })
+    }
+}
+
+/// A place among the answers of what is true now.
+pub(crate) async fn place_for(workspace: &str) -> Option<Place> {
+    NOW.place_for(workspace).await
 }
 
 /// The repositories that could not be asked about: when last, and how often in a row.
 pub type Failed = HashMap<String, (Instant, u32)>;
 
-fn left_for(times: u32) -> Duration {
-    AGAIN.saturating_mul(2_u32.pow(times.saturating_sub(1).min(DOUBLED_AT_MOST)))
+/// Those that are left still, each for `again` after it first failed. How often
+/// one failed is forgotten some time after.
+pub(crate) fn aside(failed: &mut Failed, again: Duration) -> Vec<String> {
+    failed.retain(|_, (at, _)| at.elapsed() < FORGOTTEN);
+    let left_for =
+        |times: u32| again.saturating_mul(2_u32.pow(times.saturating_sub(1).min(DOUBLED_AT_MOST)));
+    let still = failed.iter();
+    let still = still.filter(|(_, (at, times))| at.elapsed() < left_for(*times));
+    still.map(|(asset, _)| asset.clone()).collect()
+}
+
+/// Counts that this one failed, now and once more.
+pub(crate) fn fails(failed: &mut Failed, asset: String) {
+    let (at, times) = failed.entry(asset).or_insert((Instant::now(), 0));
+    (*at, *times) = (Instant::now(), times.saturating_add(1));
 }
 
 /// Asks about what is due for as long as it is let run. Where the deployment
@@ -182,13 +222,7 @@ pub async fn attend(store: &AssetStore, pin: Option<&str>) {
 /// while, and holds up no other.
 pub async fn round(store: &AssetStore, failed: &mut Failed, most: Duration) -> bool {
     let begun = Instant::now();
-    failed.retain(|_, (at, _)| at.elapsed() < FORGOTTEN);
-    let aside = failed
-        .iter()
-        .filter(|(_, (at, times))| at.elapsed() < left_for(*times))
-        .map(|(asset, _)| asset.clone())
-        .collect();
-    let due = match store.to_review(aside, AT_ONCE).await {
+    let due = match store.to_review(aside(failed, AGAIN), AT_ONCE).await {
         Ok(due) => due,
         Err(error) => {
             tracing::warn!(
@@ -232,8 +266,7 @@ pub async fn round(store: &AssetStore, failed: &mut Failed, most: Duration) -> b
                     asset,
                     "a repository's claims could not be asked about"
                 );
-                let times = failed.get(&asset).map_or(0, |(_, times)| *times);
-                failed.insert(asset, (Instant::now(), times.saturating_add(1)));
+                fails(failed, asset);
             }
         }
     }
@@ -400,9 +433,10 @@ async fn take_signed(
         Ok(Err(refusal)) => return refused(refusal, correlation),
         Err(_) => return unavailable(correlation),
     };
-    let opened = match envelope.open(&trusted) {
-        Ok(opened) => opened,
-        Err(why) => return not_taken(why),
+    let opened = match envelope.open_aside(trusted).await {
+        Some(Ok(opened)) => opened,
+        Some(Err(why)) => return not_taken(why),
+        None => return unavailable(correlation),
     };
     let by = opened.signed.signatures.iter().map(|one| Vouching {
         signer: one.signer.clone(),
@@ -485,6 +519,24 @@ pub fn routes(assets: Assets) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever asks how it was takes no place of one who asks how it is.
+    #[tokio::test]
+    async fn the_figures_over_time_have_a_line_of_their_own() -> Result<(), &'static str> {
+        static NOW: Queue = Queue::new(2, 8);
+        static THEN: Queue = Queue::new(1, 4);
+        let reading = THEN.place_for("one").await.ok_or("a place")?;
+        let more = tokio::spawn(THEN.place_for("one"));
+        tokio::task::yield_now().await;
+        // Its own line is full for whoever has something under way, and no other is.
+        assert!(THEN.place_for("one").await.is_none());
+        let begun = Instant::now();
+        assert!(NOW.place_for("one").await.is_some());
+        assert!(begun.elapsed() < PATIENT / 2, "it did not wait");
+        drop(reading);
+        assert!(more.await.map_err(|_| "it ended")?.is_some());
+        Ok(())
+    }
 
     /// One workspace that asks many times at once has one read, a few that wait,
     /// and for the rest an answer at once; another has its own way meanwhile.

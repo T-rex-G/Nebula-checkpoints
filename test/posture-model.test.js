@@ -12,12 +12,13 @@
  *     result is not a day without a change; the changes add up to what stands;
  *   - what is not known is said as that: no feed, an old one, one nobody reads, one not compared yet; no repository
  *     followed, one that could not be asked about; repositories that left;
- *   - what to look at first comes in one order, bounded, each with its reason and its way to the records;
+ *   - what to look at first comes in one order, each with its reason, since when, and its way to the records;
  *   - the view is in the address, and nothing else is taken from there.
  */
 const assert = require('node:assert/strict');
 const model = require('../apps/web/src/features/overview/posture-model.ts');
 const { COVERAGE_PARTS, repositoryRows } = require('../apps/web/src/features/overview/workspace-overview.ts');
+const { coverageOf } = require('../apps/web/src/features/overview/overview-figures.ts');
 const findings = require('../apps/web/src/features/code-security/standing-model.ts');
 const { addressFilters } = require('../apps/web/src/features/code-security/findings-address.ts');
 const { readAssurance, tally } = require('../apps/web/src/features/code-security/assurance-model.ts');
@@ -74,8 +75,6 @@ for (const view of [{ days: 7, assetId: null }, { days: 30, assetId: payments.as
 assert.equal(model.viewSearch(model.NO_VIEW), '', 'the plain address is the plain view');
 for (const junk of ['?days=31', '?days=007', '?days=', '?repo=all', '?repo=../x', `?repo=${payments.assetId}/x`, '?repo=']) assert.deepEqual(model.viewOf(junk), model.NO_VIEW, junk);
 assert.equal(model.posturePath({ days: 7, assetId: payments.assetId }), `/api/code-security/v1/posture?days=7&assetId=${payments.assetId}`);
-assert.equal(model.isOf(posture, { days: 30, assetId: null }), true);
-assert.equal(model.isOf(posture, { days: 7, assetId: null }) || model.isOf(posture, { days: 30, assetId: payments.assetId }), false, 'an answer to another question is known as one');
 
 /* ---- The same figures as on the other pages --------------------------------------------------- */
 const standing = findings.readStanding(fixtures.STANDING);
@@ -106,9 +105,9 @@ for (const { overdue, relied, ...row } of rows) assert.deepEqual(row, theirs.get
 assert.deepEqual(rows.map(row => [row.fullName, row.open && row.openTotal, row.overdue]), [
   ['octo-owner/payments-api', 4, 1], ['octo-owner/website', 1, 0], ['octo-owner/infra', null, 0], ['octo-owner/mobile-app', null, 0]
 ]);
-const coverage = model.coverageFigures(posture, rows);
-assert.equal(COVERAGE_PARTS.reduce((sum, part) => sum + coverage[part], 0), coverage.selected, 'each repository is in one part');
-assert.deepEqual([coverage.selected, coverage.withResult, coverage.complete, coverage.unsuccessful, coverage.running, coverage.stale, coverage.notCounted], [4, 2, 1, 2, 1, 1, 0]);
+const coverage = coverageOf(posture, rows, { account: null });
+assert.equal(COVERAGE_PARTS.reduce((sum, part) => sum + coverage[part], 0), coverage.repositories, 'each repository is in one part');
+assert.deepEqual([coverage.repositories, coverage.files.of, coverage.complete, coverage.unsuccessful, coverage.running, coverage.notCurrent], [4, 2, 1, 2, 1, 1]);
 
 /* Earlier results as the Assurance page tallies them: of the repositories that are counted, and it is told of one that was given up. */
 const assured = readAssurance(fixtures.assuranceStore()('/api/code-security/v1/assurance').body);
@@ -119,6 +118,11 @@ assert.equal(relied.repositories, tallies.length);
 const sum = of => tallies.reduce((all, one) => all + one[of], 0);
 assert.deepEqual([relied.all, relied.holds, relied.stated, relied.signed, relied.failed, relied.again, relied.open],
   [sum('all'), sum('holds'), sum('stated'), sum('signed'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
+{
+  /* And what somebody signed apart from both. */
+  const signed = model.assuranceFigures({ ...posture, assurance: posture.assurance.map((one, n) => ({ ...one, holds: 4, stated: 1, signed: n ? 0 : 2 })) });
+  assert.deepEqual([signed.holds, signed.stated, signed.signed], [4 * posture.assurance.length, posture.assurance.length, 2]);
+}
 assert.ok(relied.stated > 0 && relied.stated === relied.holds, 'what a record states is counted apart from what was checked here');
 {
   /* And what somebody signed apart from both. */
@@ -147,21 +151,10 @@ for (const severity of ['critical', 'serious', 'warning']) {
   const starts = HISTORY.find(one => one.repo === 0 && one.how === 'first').starts[severity] ?? 0;
   assert.equal(moves.reduce((count, [how, , many]) => count + (how === 'gone' ? -many : many), starts), stands.filter(one => one.severity === severity).length, severity);
 }
-const bars = model.dayBars(posture);
-assert.deepEqual([bars.length, bars[0].day, bars.at(-1).day], [30, '2026-11-21', '2026-12-20'], 'every day, today the last');
-assert.deepEqual(bars.filter(one => one.day >= '2026-11-29' && one.day <= '2026-12-02').map(one => one.state), ['none', 'uncompared', 'none', 'compared'],
-  'no result, one with nothing to compare to, and one that was compared are three things');
-assert.equal(bars.reduce((all, one) => all + one.added, 0), changed.added);
-const mixed = model.dayBars({ ...posture, changes: { ...posture.changes, days: [{ day: '2026-12-01', results: 2, compared: 1, added: 0, gone: 0 }, { day: '2026-12-02', results: 2, compared: 2, added: 0, gone: 0 },
-  { day: '2026-12-03', results: 3, compared: 1, added: 2, gone: 0 }] } });
-assert.deepEqual(mixed.slice(10, 13).map(one => [one.state, one.mark]), [['part', 'uncompared'], ['compared', 'still'], ['part', null]],
-  'a day of which one result could not be compared is not a day without a change');
-assert.deepEqual(model.dayBars({ ...posture, days: 7, from: '2027-12-27' }).map(one => one.day).slice(-3), ['2027-12-31', '2028-01-01', '2028-01-02']);
-assert.equal(model.dayBars({ ...posture, days: 90, from: '2028-01-01' }).at(-1).day, '2028-03-30', 'over the end of a February of 29 days');
-assert.match(model.changeSentence(changed), /^12 of 15 results were compared with the one before; 1 was a first result, .*; 2 could not be compared, .*\. No longer found is not the same as repaired\.$/);
+assert.match(model.changeSentence(changed), /^12 of 15 results were compared with the one before; 1 was a first result, .*; 2 could not be compared, .*\. Verified resolved does not say that anybody repaired it\.$/);
 for (const why of [/read a part/, /ran other rules/, /asked other sources/, /got no whole answer from one/, /named credentials by another key/, /is from before changes were kept/]) assert.match(model.changeSentence(changed), why, 'every reason for which the plane compares nothing');
 assert.match(model.changeSentence({ ...changed, results: 0, leftOut: 2 }), /^No scan finished with a result in these days, so nothing is known .* 2 repositories with results in these days are no longer selected/);
-assert.match(model.changeSentence({ ...changed, results: 1, compared: 1, first: 0, notCompared: 0 }), /^1 of 1 result was compared with the one before\. No longer/);
+assert.match(model.changeSentence({ ...changed, results: 1, compared: 1, first: 0, notCompared: 0 }), /^1 of 1 result was compared with the one before\. Verified resolved/);
 
 /* Of one repository alone, and of fewer days. */
 const week = model.readPosture(answerOf(`?days=7&assetId=${website.assetId}`));
@@ -187,7 +180,7 @@ assert.equal(saidOf(feed), 'By the feed, as of 2026-12-20T00:00. 1 of 2 reposito
 /* What was left out is said, by the feed or by an inventory that is not whole, and where it does not say what it covers, that it is silent of what it does not hold. */
 assert.match(saidOf(feed, { ...advisories, partly: 1 }), / Not every package of 1 of 2 repositories was compared with it: of those nothing is said but what an earlier feed stated\.$/);
 /* What an earlier feed stated is counted for as long as it stands, also of a package that this one does not cover: the figure's own words say so. */
-for (const said of ['counts', 'outOf']) assert.match(model.METRICS.find(one => one.name === 'Known advisories')[said], /an earlier feed stated/, said);
+for (const said of ['counts', 'outOf']) assert.match(model.METRICS.find(one => one.name === 'Advisory matches')[said], /an earlier feed stated/, said);
 assert.match(saidOf({ ...feed, source: null }), / A feed says nothing of what it does not hold\.$/);
 for (const compared of [0, 1]) assert.match(saidOf(feed, { ...advisories, compared, current: 0 }), / A feed says nothing of what it does not hold\.$/, 'nothing was compared with this one, so nothing is said to be covered by it');
 assert.match(saidOf({ ...feed, old: true }), /more than a week old/);
@@ -235,26 +228,26 @@ const idle = { ...posture, looks: false, followed: { ...posture.followed, active
 assert.match(model.followedSentence(idle, model.followedFigures(idle, rows), at), /^This service makes no automatic scans at present, so what is pushed is not scanned until somebody asks\.$/);
 
 /* ---- What to look at first ----------------------------------------------------------------------------- */
-const looks = model.lookFirst(posture, model.NO_VIEW, rows, at);
+const looks = model.lookFirst(posture, model.NO_VIEW, rows);
 assert.deepEqual(looks.map(one => one.id), [
   `${payments.assetId}/f-sql-orders`, 'unsuccessful', 'advisories', `${website.assetId}/f-key-website`, `${payments.assetId}/f-install-script`, `${payments.assetId}/f-path-download`,
   `${payments.assetId}/f-open-route`
 ], 'what is critical and confirmed, then what keeps the rest from being known, then what is open, the gravest first');
-assert.equal(looks[4].why, 'Serious, needs validation, past due. First found 2026-12-18T09:06 in octo-owner/payments-api, .github/workflows/release.yml:31.');
+assert.deepEqual([looks[4].why, looks[4].since], ['Serious, needs validation, overdue · payments-api', '2026-12-18T09:06:02Z']);
 const opens = addressFilters(new URL(looks[0].to, 'http://fixture.test').search);
 assert.deepEqual([opens.finding, opens.filters.assetId], [looks[0].id, payments.assetId], 'each opens the record it names, among its own repository\'s, which are read whole');
 assert.deepEqual(looks.filter(one => !one.severity).map(one => one.to), ['/workspace/security/code/scans', `/workspace/security/code/dependencies?repo=${payments.assetId}`],
   'where it is of one repository alone, that one is opened');
-assert.equal(looks[2].title, '1 advisory rated critical or high names a package in use');
+assert.deepEqual([looks[2].title, looks[2].why], ['1 critical or high advisory matches', 'By version, not by whether it can be reached']);
 const everywhere = { ...posture, advisories: { ...posture.advisories, open: [{ severity: 'critical', affected: 1, possible: 0 }] } };
 const inBoth = rows.map(row => (row.result ? { ...row, known: { ...feed, ...rows[0].known, affected: 1 } } : row));
-const [spread] = model.lookFirst(everywhere, model.NO_VIEW, inBoth, at).filter(one => one.id === 'advisories');
-assert.deepEqual([spread.title, spread.to], ['1 advisory rated critical or high names a package in use, in 2 repositories', '/workspace/security/code/dependencies'],
+const [spread] = model.lookFirst(everywhere, model.NO_VIEW, inBoth).filter(one => one.id === 'advisories');
+assert.deepEqual([spread.title, spread.why, spread.to], ['1 critical or high advisory matches', 'By version, in 2 repositories', '/workspace/security/code/dependencies'],
   'one advisory is one, however many repositories it names');
 /* Each repository says how many name it and not how grave those are: in how many the grave ones are is said only where all are grave. */
 const mixedOnes = { ...everywhere, advisories: { ...everywhere.advisories, open: [...everywhere.advisories.open, { severity: 'low', affected: 1, possible: 0 }] } };
-const [partly] = model.lookFirst(mixedOnes, model.NO_VIEW, inBoth, at).filter(one => one.id === 'advisories');
-assert.deepEqual([partly.title, partly.to], ['1 advisory rated critical or high names a package in use', '/workspace/security/code/dependencies']);
+const [partly] = model.lookFirst(mixedOnes, model.NO_VIEW, inBoth).filter(one => one.id === 'advisories');
+assert.deepEqual([partly.why, partly.to], ['By version, not by whether it can be reached', '/workspace/security/code/dependencies']);
 
 /* Access that lapsed, automatic scans that ended, results that no longer stand and repositories never scanned each have their place. */
 const strained = postureOf({
@@ -268,35 +261,33 @@ const strained = postureOf({
   ] }]
 });
 const bad = model.readPosture(strained);
-const order = model.lookFirst(bad, { days: 30, assetId: payments.assetId }, model.postureRows(bad, now), at);
-assert.deepEqual(order.map(one => one.id), ['access', 'unsuccessful', 'followed', 'unanswered', 'assurance', `${payments.assetId}/f-open-route`, 'never']);
-assert.deepEqual(order.map(one => one.title.replace(/ .*/, '')), ['1', 'The', '1', '1', '2', 'Route', '1']);
+const order = model.lookFirst(bad, { days: 30, assetId: payments.assetId }, model.postureRows(bad, now));
+assert.deepEqual(order.map(one => one.id), ['access', 'unsuccessful', 'followed', 'unanswered', 'again', 'failed', `${payments.assetId}/f-open-route`, 'never']);
+assert.deepEqual(order.filter(one => !one.severity).map(one => one.title), ['Repository access lapsed', 'Last scan did not finish', 'Monitoring ended', 'Branch check failed', '1 result requires requalification', '1 assurance check failed', 'Never scanned']);
 const ofPayments = `/workspace/security/code?asset=${payments.assetId}`;
-assert.deepEqual(order.filter(one => !one.severity).map(one => one.to), ['/workspace/management/integrations', ofPayments, ofPayments, ofPayments, `/workspace/security/code/assurance?repo=${payments.assetId}`, ofPayments.replace(payments.assetId, infra.assetId)],
+assert.deepEqual(order.filter(one => !one.severity).map(one => one.to), ['/workspace/management/integrations', ofPayments, ofPayments, ofPayments, `/workspace/security/code/assurance?repo=${payments.assetId}&state=again`, `/workspace/security/code/assurance?repo=${payments.assetId}&state=failed`,
+  ofPayments.replace(payments.assetId, infra.assetId)],
   'the repository the page is of is kept, and one that it is about is named');
-const wide = model.lookFirst(bad, model.NO_VIEW, model.postureRows(bad, now), at);
+const wide = model.lookFirst(bad, model.NO_VIEW, model.postureRows(bad, now));
 assert.deepEqual(wide.filter(one => ['unsuccessful', 'followed', 'unanswered', 'never'].includes(one.id)).map(one => one.to),
   ['/workspace/security/code/scans', '/workspace/activity?stage=watch', '/workspace/security/code', `/workspace/security/code?asset=${infra.assetId}`], 'and where it is of none, the one that is meant, or where each is named');
 /* Where the service told of some repositories alone, what it did not tell is not said to be nothing. */
 const cut = { ...bad, assuranceTruncated: true };
 assert.equal(model.assuranceFigures(cut).atLeast, true);
-assert.equal(model.lookFirst(cut, model.NO_VIEW, model.postureRows(cut, now), at).find(one => one.id === 'assurance').title, 'At least 2 earlier results cannot be relied on');
+assert.equal(model.lookFirst(cut, model.NO_VIEW, model.postureRows(cut, now)).find(one => one.id === 'again').title, 'At least 1 result requires requalification');
 const told = { ...cut, assurance: [] };
-assert.match(model.lookFirst(told, model.NO_VIEW, model.postureRows(told, now), at).map(one => one.id).join(' '), /^(?!.*assurance)/);
-const many = model.readPosture({ ...body, first: Array.from({ length: 10 }, (_, n) => ({ ...body.first[0], findingId: `f-${n}` })) });
-assert.equal(model.lookFirst(many, model.NO_VIEW, rows, at).length, model.MOST_LOOKS, 'bounded');
+assert.match(model.lookFirst(told, model.NO_VIEW, model.postureRows(told, now)).map(one => one.id).join(' '), /^(?!.*(again|failed))/);
 /* Each is told for any one of its causes, and what is critical and not confirmed waits for what keeps the figures from being known. */
 const single = model.readPosture({ ...strained, followed: { ...strained.followed, ended: [], failing: 1 }, assurance: strained.assurance.map(one => ({ ...one, holds: 0, stated: 0, signed: 0, failed: 0, again: 1, unasked: 0, unknown: 0 })) });
-const alone = model.lookFirst(single, model.NO_VIEW, model.postureRows(single, now), at);
-assert.deepEqual(alone.filter(one => ['followed', 'unanswered', 'assurance'].includes(one.id)).map(one => one.title), ['1 repository could not be asked about the last time', '1 earlier result cannot be relied on'],
+const alone = model.lookFirst(single, model.NO_VIEW, model.postureRows(single, now));
+assert.deepEqual(alone.filter(one => ['followed', 'unanswered', 'again', 'failed'].includes(one.id)).map(one => one.title), ['Branch check failed', '1 result requires requalification'],
   'one that is followed and could not be asked about is not one that is followed no more');
 const unsure = model.readPosture({ ...body, first: [{ ...body.first[0], verdict: 'needs-validation' }] });
-assert.deepEqual(model.lookFirst(unsure, model.NO_VIEW, rows, at).map(one => one.severity), [null, null, 'critical']);
+assert.deepEqual(model.lookFirst(unsure, model.NO_VIEW, rows).map(one => one.severity), [null, null, 'critical']);
 
-/* Nothing connected: no figure, no bar with a height, nothing first, and no word that would pass for a clean result. */
+/* Nothing connected: no figure, nothing first, and no word that would pass for a clean result. */
 const empty = model.readPosture(fixtures.answer('/api/code-security/v1/posture?days=7', { empty: true }).body);
-assert.deepEqual([model.postureRows(empty, now), model.openFigures(empty).open, model.lookFirst(empty, model.NO_VIEW, [], at)], [[], 0, []]);
-assert.ok(model.dayBars(empty).every(one => one.state === 'none'));
+assert.deepEqual([model.postureRows(empty, now), model.openFigures(empty).open, model.lookFirst(empty, model.NO_VIEW, [])], [[], 0, []]);
 assert.match(model.changeSentence(model.changeFigures(empty)), /nothing is known/);
 
 /* ---- What each figure is --------------------------------------------------------------------------------- */

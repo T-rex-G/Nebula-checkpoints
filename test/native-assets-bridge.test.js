@@ -90,6 +90,7 @@ async function bridgeTo(target, deps = {}) {
 const ROUTES = [
   ['GET', '/api/assets/v1/overview'],
   ['GET', '/api/assets/v1/activity'],
+  ['GET', '/api/assets/v1/activity/days?zone=Europe%2FParis&q=ab'],
   ['POST', '/api/assets/v1/connections/github/start'],
   ['GET', '/api/assets/v1/connections/github/callback?state=abc_-1&code=xyz'],
   ['POST', `/api/assets/v1/connections/${ID}/verify`],
@@ -100,7 +101,9 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/scans/${ID}`],
   ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
   ['GET', `/api/code-security/v1/posture?days=7&assetId=${ID}`],
+  ['GET', `/api/code-security/v1/trends?from=2026-12-01&to=2026-12-20&zone=Europe%2FParis&assetId=${ID}`],
   ['GET', `/api/code-security/v1/investigation?advisory=CVE-2026-0000001&assetId=${ID}`],
+  ['GET', `/api/code-security/v1/investigation?assetId=${ID}&claimId=${ID}`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],

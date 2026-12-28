@@ -16,10 +16,15 @@
 //! none is lost, and a young one may be given again, by the same id.
 
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
-use sqlx::postgres::PgRow;
+use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::query::Query;
+use sqlx::{Postgres, Row};
 
 use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Scope};
+
+mod days;
+
+pub use days::{ActivityDays, Recorded};
 
 /// The most events one read returns.
 pub const MAX_EVENTS: i64 = 200;
@@ -146,7 +151,8 @@ pub struct Since {
     /// Whether more is recorded already.
     pub truncated: bool,
     /// Where to go on from: given back as `after`. An event younger than
-    /// [`SETTLED_SECONDS`] is after it still, and comes again.
+    /// [`SETTLED_SECONDS`], or than the second that these began in, is after it
+    /// still, and comes again.
     pub cursor: String,
 }
 
@@ -190,16 +196,78 @@ impl std::fmt::Display for Cursor {
 }
 
 /// What a page asks for: older than `before`, at most `limit` (1 to
-/// [`MAX_EVENTS`]), and only events of a stage, a decision, an asset or a
-/// scan. The control plane has checked each.
+/// [`MAX_EVENTS`]), from an instant until another, which is not of it, and only
+/// events of a stage, a decision, an asset, a scan or a source, or of what
+/// `text` is a part of. All of them narrow together. The control plane has
+/// checked each.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Page {
     pub before: Option<Cursor>,
     pub limit: Option<i64>,
+    /// In microseconds since the epoch, as a [`Cursor`] has them.
+    pub from: Option<i64>,
+    pub to: Option<i64>,
     pub stage: Option<String>,
     pub decision: Option<String>,
     pub asset_id: Option<String>,
     pub scan_id: Option<String>,
+    /// Who or what did it, as [`actor`] has them.
+    pub source: Option<String>,
+    /// In a repository's or a site's name, or where a commit, or the id of a
+    /// scan or of a finding, begins; in either case of letters.
+    pub text: Option<String>,
+}
+
+/// How many records one answer looks through for those that it is narrowed to,
+/// the latest first. A page says from where to go on.
+pub const MOST_LOOKED: i64 = 100_000;
+
+/// What the text `$8` is a part of: found once, and not beside each record.
+const MEANT: &str = "meant AS MATERIALIZED (
+            SELECT r.asset_id FROM nv_asset_repositories r WHERE r.workspace_id = $1::uuid AND $8::text IS NOT NULL AND strpos(lower(r.full_name), lower($8)) > 0
+             UNION ALL
+            SELECT s.asset_id FROM nv_asset_sites s WHERE s.workspace_id = $1::uuid AND $8::text IS NOT NULL AND strpos(s.target, lower($8)) > 0
+         ), of_commit AS MATERIALIZED (
+            SELECT n.scan_id FROM nv_code_scans n WHERE n.workspace_id = $1::uuid AND lower($8::text) ~ '^[0-9a-f]+$' AND starts_with(n.commit_sha, lower($8)))";
+
+/// Who an event of the audit row `a` is attributed to, for the reader `$2`.
+fn attributed() -> String {
+    format!(
+        "CASE WHEN a.actor_principal_id IS NULL THEN '{service}' WHEN a.actor_principal_id = $2::uuid THEN '{you}' ELSE '{member}' END",
+        service = actor::SERVICE,
+        you = actor::YOU,
+        member = actor::MEMBER,
+    )
+}
+
+/// Whether the audit row `a` is of what a [`Page`] is narrowed to, by the
+/// parameters that [`narrowed`] gives.
+fn asked_for() -> String {
+    format!(
+        "($3::text IS NULL OR a.stage = $3) AND ($4::text IS NULL OR a.decision = $4) AND ($5::uuid IS NULL OR a.asset_id = $5::uuid)
+                AND ($6::uuid IS NULL OR a.job_id = $6::uuid) AND ($7::text IS NULL OR {attributed} = $7)
+                AND ($8::text IS NULL OR a.asset_id IN (SELECT meant.asset_id FROM meant) OR a.job_id IN (SELECT of_commit.scan_id FROM of_commit)
+                     OR starts_with(a.job_id::text, lower($8)) OR starts_with(lower(a.finding_id), lower($8)))",
+        attributed = attributed(),
+    )
+}
+
+/// A statement asked with whose activity it is, who reads it, and what the page
+/// is narrowed to: the parameters from `$1` to `$8`.
+fn narrowed(
+    statement: String,
+    [workspace, principal]: [&str; 2],
+    page: Page,
+) -> Query<'static, Postgres, PgArguments> {
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .bind(workspace.to_owned())
+        .bind(principal.to_owned())
+        .bind(page.stage)
+        .bind(page.decision)
+        .bind(page.asset_id)
+        .bind(page.scan_id)
+        .bind(page.source)
+        .bind(page.text)
 }
 
 fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
@@ -235,38 +303,66 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
     })
 }
 
-/// An event's columns, for the reader `$2`, of the audit rows `a` of the
-/// workspace `$1`, with its instant to the microsecond.
-fn events() -> String {
+/// An event's columns and any `more`, for the reader `$2`, of the audit rows
+/// `a` of the workspace `$1`, with its instant to the microsecond.
+fn events(more: &str, rows: &str) -> String {
     format!(
-        "SELECT to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason,
-                CASE WHEN a.actor_principal_id IS NULL THEN '{service}'
-                     WHEN a.actor_principal_id = $2::uuid THEN '{you}'
-                     ELSE '{member}' END AS actor,
+        "SELECT {more}to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason, {attributed} AS actor,
                 a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
                 CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change, a.advisories_begun, a.advisories_ended,
                 a.claims_recalled, a.claims_restored, a.claims_changed,
                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
-           FROM nv_asset_audit a
+           FROM {rows} a
            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid
            LEFT JOIN nv_asset_sites s ON s.asset_id = a.asset_id AND s.workspace_id = $1::uuid
            LEFT JOIN nv_code_scans n ON n.scan_id = a.job_id AND n.workspace_id = $1::uuid
           WHERE a.workspace_id = $1::uuid",
-        service = actor::SERVICE,
-        you = actor::YOU,
-        member = actor::MEMBER,
+        attributed = attributed(),
     )
+}
+
+/// One page of what a [`Page`] is narrowed to, before the event of `$9` and
+/// `$10`, from `$11` until `$12`, and of `$13` rows at most. The `last` record
+/// that one answer looks at is a row whether it is asked for or not, where any
+/// older ones are left: from there the next page goes on.
+fn page_of_events() -> String {
+    let looked = format!(
+        "(SELECT o.*, row_number() OVER w = {MOST_LOOKED} AND lead(o.audit_id) OVER w IS NOT NULL AS last FROM nv_asset_audit o
+                  WHERE o.workspace_id = $1::uuid AND o.at >= COALESCE(timestamptz 'epoch' + $11::int8 * interval '1 microsecond', '-infinity')
+                    AND o.at < COALESCE(timestamptz 'epoch' + $12::int8 * interval '1 microsecond', 'infinity')
+                    AND o.at <= COALESCE(timestamptz 'epoch' + $9::int8 * interval '1 microsecond', 'infinity')
+                    AND ($9::int8 IS NULL OR (o.at, o.audit_id) < (timestamptz 'epoch' + $9::int8 * interval '1 microsecond', $10::uuid))
+                 WINDOW w AS (ORDER BY o.at DESC, o.audit_id DESC) ORDER BY o.at DESC, o.audit_id DESC LIMIT {MOST_LOOKED})"
+    );
+    let asked = asked_for();
+    format!(
+        "WITH {MEANT} {events} AND (a.last OR ({asked})) ORDER BY a.at DESC, a.audit_id DESC LIMIT $13",
+        events = events(
+            &format!("a.last, COALESCE({asked}, false) AS asked, "),
+            &looked
+        ),
+    )
+}
+
+/// Where an event is, as a page that goes on from it is asked for.
+fn place_of(row: &PgRow) -> Result<Cursor, sqlx::Error> {
+    Ok(Cursor {
+        micros: row.try_get("at_micros")?,
+        event_id: row.try_get("event_id")?,
+    })
 }
 
 /// The instant before which nothing more can be recorded, in microseconds:
 /// read by the transaction's own clock, which is no later than its snapshot,
 /// and no later than the oldest writer still at work began ([`AssetStore::writing`]).
+/// That one may write for another workspace, so the second before is said, and
+/// not the moment.
 async fn settled(c: &mut sqlx::PgConnection, writing: Option<i64>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT (extract(epoch FROM greatest(
+        "SELECT (extract(epoch FROM date_trunc('second', greatest(
                    least(now() - $1 * interval '1 second', timestamptz 'epoch' + $2::int8 * interval '1 microsecond'),
-                   now() - $3 * interval '1 second')) * 1000000)::int8",
+                   now() - $3 * interval '1 second'))) * 1000000)::int8",
     )
     .bind(SETTLED_SECONDS)
     .bind(writing)
@@ -288,7 +384,9 @@ impl AssetStore {
 
     /// One page of the workspace's events, newest first, for its active
     /// owner: keyset paged by (instant, id), so a page read later starts
-    /// where the one before ended whatever was added since.
+    /// where the one before ended whatever was added since. One that is
+    /// narrowed may have fewer events than it has room for, or none, and
+    /// still say where older ones are to be looked for ([`MOST_LOOKED`]).
     ///
     /// # Errors
     ///
@@ -297,7 +395,7 @@ impl AssetStore {
         &self,
         principal: &str,
         workspace: &str,
-        page: Page,
+        mut page: Page,
     ) -> Outcome<Activity> {
         let (w, p) = (workspace.to_owned(), principal.to_owned());
         let limit = page.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
@@ -314,6 +412,7 @@ impl AssetStore {
                 Box::pin(async move {
                     let (micros, before) = page
                         .before
+                        .take()
                         .map(|cursor| (cursor.micros, cursor.event_id))
                         .unzip();
                     let live_cursor = match micros {
@@ -327,46 +426,33 @@ impl AssetStore {
                         ),
                     };
                     sqlx::raw_sql(PLANNED_BY_VALUES).execute(&mut *c).await?;
-                    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "{}
-                            AND ($3::int8 IS NULL
-                                 OR (a.at, a.audit_id) < (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid))
-                            AND ($5::text IS NULL OR a.stage = $5)
-                            AND ($6::text IS NULL OR a.decision = $6)
-                            AND ($7::uuid IS NULL OR a.asset_id = $7::uuid)
-                            AND ($8::uuid IS NULL OR a.job_id = $8::uuid)
-                          ORDER BY a.at DESC, a.audit_id DESC
-                          LIMIT $9",
-                        events()
-                    )))
-                    .bind(&w)
-                    .bind(&p)
-                    .bind(micros)
-                    .bind(before)
-                    .bind(page.stage)
-                    .bind(page.decision)
-                    .bind(page.asset_id)
-                    .bind(page.scan_id)
-                    .bind(limit.saturating_add(1))
-                    .fetch_all(&mut *c)
-                    .await?;
+                    let (from, to) = (page.from, page.to);
+                    let mut rows = narrowed(page_of_events(), [&w, &p], page)
+                        .bind(micros)
+                        .bind(before)
+                        .bind(from)
+                        .bind(to)
+                        .bind(limit.saturating_add(1))
+                        .fetch_all(&mut *c)
+                        .await?;
                     let kept = usize::try_from(limit).unwrap_or(usize::MAX);
-                    let truncated = rows.len() > kept;
+                    let more = rows.len() > kept;
                     rows.truncate(kept);
                     let next_cursor = match rows.last() {
-                        Some(last) if truncated => Some(
-                            Cursor {
-                                micros: last.try_get("at_micros")?,
-                                event_id: last.try_get("event_id")?,
-                            }
-                            .to_string(),
-                        ),
+                        Some(last) if more || last.try_get("last")? => {
+                            Some(place_of(last)?.to_string())
+                        }
                         _ => None,
                     };
-                    let events = rows.iter().map(event_of).collect::<Result<Vec<_>, _>>()?;
+                    let mut events = Vec::new();
+                    for row in &rows {
+                        if row.try_get("asked")? {
+                            events.push(event_of(row)?);
+                        }
+                    }
                     Ok(Ok(Activity {
                         events,
-                        truncated,
+                        truncated: next_cursor.is_some(),
                         next_cursor,
                         live_cursor,
                     }))
@@ -414,7 +500,7 @@ impl AssetStore {
                             AND (a.at, a.audit_id) > (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid)
                           ORDER BY a.at, a.audit_id
                           LIMIT $5",
-                        events()
+                        events("", "nv_asset_audit")
                     )))
                     .bind(&w)
                     .bind(&p)
@@ -429,12 +515,9 @@ impl AssetStore {
                     // As far as nothing can be added any more, and never past an event left out.
                     let mut cursor = after;
                     for row in &rows {
-                        let micros: i64 = row.try_get("at_micros")?;
-                        if micros < settled {
-                            cursor = Cursor {
-                                micros,
-                                event_id: row.try_get("event_id")?,
-                            };
+                        let place = place_of(row)?;
+                        if place.micros < settled {
+                            cursor = place;
                         }
                     }
                     if !truncated && cursor.micros < settled {

@@ -14,8 +14,10 @@
  *     stands, and one plate whatever the theme;
  *   - the two themes say the same things, so a rule that reads a name is
  *     dressed in either;
- *   - the identity is black and white: what is not a hue kept for meaning is
- *     a grey, measured, in both themes;
+ *   - the identity is graphite: what is not a hue kept for meaning is a grey,
+ *     measured, in both themes; and the hues kept stand on scales of their own,
+ *     how grave, how a thing works, what changed and which series, the steps
+ *     of each told apart by a person who sees fewer hues as well;
  *   - what is read is legible: text on every surface it is set on, ink under
  *     its lettering, the focus ring and a control's edge against their ground,
  *     each measured as a contrast ratio after its transparency is laid over
@@ -78,7 +80,7 @@ check('the light theme says everything the dark theme says of colour, and nothin
 
 check('the lens is the dark theme wherever it stands', () => {
   /* .lens shares the dark scope, so every dark value is declared on it again; its own rule only turns the page's surfaces to its plate. */
-  assert.deepEqual(Object.keys(LENS).sort(), ['--border-default', '--shadow-raised', '--surface-canvas', '--surface-raised', '--surface-sunken']);
+  assert.deepEqual(Object.keys(LENS).sort(), ['--border-default', '--surface-canvas', '--surface-raised', '--surface-sunken']);
   assert.deepEqual([LENS['--surface-canvas'], LENS['--surface-raised'], LENS['--surface-sunken'], LENS['--border-default']], ['var(--lens)', 'var(--lens-raised)', 'var(--lens)', 'var(--lens-edge)']);
   /* One plate in either theme: the light theme says nothing of the lens, so what stands on it is drawn once. */
   assert.deepEqual(Object.keys(LIGHT).filter(name => name.startsWith('--lens')), [], 'the light theme re-declares the lens');
@@ -125,26 +127,43 @@ check('the measure is right before anything is measured with it', () => {
 
 /* The names that are a single colour: everything a rule can put on a background, a border, text or a stroke. */
 const COLOURS = Object.keys(LIGHT).filter(name => parse(LIGHT[name]) && parse(DARK[name]));
-/* The hues the interface keeps, each for one meaning: where focus is, what state a thing is in, and what destroys. */
-const HUED = /^--(focus-|status-(?!info$|pending$)|danger)/;
+/*
+ * The scales a hue may stand on, each with its steps (ADR-131): how grave a thing would be, how it works, what changed
+ * of it, and which series of a chart is meant. A step that is a grey is one on purpose: nobody gave a severity, a state
+ * is not known, something came or went, the first series and the rest.
+ */
+const SCALES = Object.freeze({
+  severity: { hues: ['critical', 'high', 'medium', 'low'], greys: ['none'] },
+  state: { hues: ['failed', 'attention', 'good', 'info'], greys: ['unknown'] },
+  change: { hues: ['changed', 'resolved'], greys: ['appeared', 'ended'] },
+  series: { hues: ['2', '3', '4'], greys: ['1', 'other'] }
+});
+const steps = (scale, kind) => SCALES[scale][kind].map(step => `--${scale}-${step}`);
+/* Beside them, where focus is and what destroys. Nothing else has a hue. */
+const HUED = new Set(['--focus-ring', '--focus-halo', '--danger', '--danger-hover', ...Object.keys(SCALES).flatMap(scale => steps(scale, 'hues'))]);
 
-check('the identity is black and white: what is not a hue kept for meaning is a grey', () => {
+check('the identity is graphite: what is not a hue kept for meaning is a grey', () => {
   assert.ok(COLOURS.length >= 40, `only ${COLOURS.length} tokens were read as colours; the check has lost sight of the file`);
   for (const [themeName, theme] of Object.entries(THEMES)) {
     for (const name of COLOURS) {
       const colour = parse(theme[name]);
-      if (HUED.test(name)) continue;
+      if (HUED.has(name)) continue;
       assert.ok(isGrey(colour), `${themeName} ${name} is ${theme[name]}, which carries a hue`);
     }
   }
-  /* And the kept hues are hues: a status drawn in grey would say nothing. */
-  for (const name of ['--focus-ring', '--status-critical', '--status-serious', '--status-warning', '--status-good', '--status-critical-solid', '--status-serious-solid', '--status-good-solid', '--danger']) {
+  /* And the kept hues are hues: a severity drawn in grey would say nothing. */
+  for (const name of HUED) {
     for (const [themeName, theme] of Object.entries(THEMES)) assert.ok(!isGrey(parse(theme[name])), `${themeName} ${name} is a grey`);
+  }
+  /* A scale is these steps and no other, so that none is added without a word on what it means. */
+  for (const scale of Object.keys(SCALES)) {
+    const declared = Object.keys(DARK).filter(name => name.startsWith(`--${scale}-`) && parse(DARK[name]));
+    assert.deepEqual(declared.sort(), [...steps(scale, 'hues'), ...steps(scale, 'greys')].sort(), `the scale of ${scale} has a step that is not named here`);
   }
   /* No gradient or shadow of the tokens carries one either. */
   for (const [themeName, theme] of Object.entries(THEMES)) {
     for (const [name, value] of Object.entries(theme)) {
-      if (HUED.test(name) || !name.startsWith('--')) continue;
+      if (HUED.has(name) || !name.startsWith('--')) continue;
       for (const [, r, g, b] of String(value).matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) assert.ok(r === g && g === b, `${themeName} ${name} holds rgb(${r},${g},${b})`);
       for (const [hex] of String(value).matchAll(/#[0-9a-f]{6}\b/gi)) assert.ok(isGrey(parse(hex)), `${themeName} ${name} holds ${hex}`);
     }
@@ -171,7 +190,7 @@ check('text is read on every surface it is set on', () => {
   }
 });
 
-check('ink carries its lettering, and a state its word', () => {
+check('ink carries its lettering, a state can be lettering, and every mark is seen where it is drawn', () => {
   for (const [themeName, theme] of Object.entries(THEMES)) {
     for (const ground of ['--ink', '--ink-hover']) {
       const ratio = contrast(colourOf(theme, '--ink-contrast'), colourOf(theme, ground));
@@ -181,15 +200,52 @@ check('ink carries its lettering, and a state its word', () => {
       const ratio = contrast(colourOf(theme, '--danger-contrast'), colourOf(theme, ground));
       assert.ok(ratio >= 4.5, `${themeName}: lettering on ${ground} is ${ratio.toFixed(2)} to 1`);
     }
-    /* A state's tone is text; its solid is a mark, a dot or an edge. */
-    for (const surface of ['--surface-canvas', '--surface-raised', '--surface-overlay']) {
-      for (const tone of ['critical', 'serious', 'warning', 'good', 'info', 'pending']) {
-        const ratio = contrast(colourOf(theme, `--status-${tone}`), colourOf(theme, surface));
-        assert.ok(ratio >= 4.5, `${themeName}: the ${tone} tone on ${surface} is ${ratio.toFixed(2)} to 1`);
+    /* A state's tone is a number in a step as well; the others are shapes, bars and lines, whose words are in the text's colours. */
+    for (const scale of Object.keys(SCALES)) {
+      for (const name of [...steps(scale, 'hues'), ...steps(scale, 'greys')]) {
+        for (const surface of SURFACES) {
+          const floor = scale === 'state' && surface !== '--surface-sunken' ? 4.5 : 3;
+          const ratio = contrast(colourOf(theme, name), colourOf(theme, surface));
+          assert.ok(ratio >= floor, `${themeName}: ${name} on ${surface} is ${ratio.toFixed(2)} to 1, under ${floor}`);
+        }
       }
-      for (const solid of ['critical', 'serious', 'good']) {
-        const ratio = contrast(colourOf(theme, `--status-${solid}-solid`), colourOf(theme, surface));
-        assert.ok(ratio >= 3, `${themeName}: the ${solid} mark on ${surface} is ${ratio.toFixed(2)} to 1`);
+    }
+  }
+});
+
+/*
+ * What a colour is to somebody who has no long, no middle or no short cones, in linear light: Machado, Oliveira and
+ * Fernandes, "A Physiologically-based Model for Simulation of Color Vision Deficiency", IEEE TVCG 15 (6), 2009, table 1
+ * at full severity. And how far two colours stand apart, in hundredths of OKLab: about 2 is hardly seen side by side.
+ */
+const EYES = Object.freeze({
+  'all three kinds of cones': [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  'no long cones': [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  'no middle cones': [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+  'no short cones': [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]]
+});
+const times = (matrix, [x, y, z]) => matrix.map(([a, b, c]) => a * x + b * y + c * z);
+function oklab(colour, eye) {
+  const light = times(eye, colour.slice(0, 3).map(channel)).map(value => Math.min(1, Math.max(0, value)));
+  const cones = times([[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566], [0.0883024619, 0.2817188376, 0.6299787005]], light).map(Math.cbrt);
+  return times([[0.2104542553, 0.793617785, -0.0040720468], [1.9779984951, -2.428592205, 0.4505937099], [0.0259040371, 0.7827717662, -0.808675766]], cones);
+}
+const apart = (a, b, eye) => { const [one, other] = [oklab(a, eye), oklab(b, eye)]; return 100 * Math.hypot(...one.map((value, at) => value - other[at])); };
+const APART = 8;
+
+check('the steps of a scale are told apart, by whoever sees fewer hues too', () => {
+  /* The measure first: black and white are as far apart as it goes, and red and green come close where the middle cones are missing. */
+  assert.ok(Math.abs(apart(parse('#000'), parse('#fff'), EYES['no middle cones']) - 100) < 0.1);
+  const [red, green] = [parse('#c04000'), parse('#608000')];
+  assert.ok(apart(red, green, EYES['no middle cones']) < apart(red, green, EYES['all three kinds of cones']) / 2, 'the simulation simulates nothing');
+  for (const [themeName, theme] of Object.entries(THEMES)) {
+    for (const scale of Object.keys(SCALES)) {
+      const names = [...steps(scale, 'hues'), ...steps(scale, 'greys')];
+      for (const [eyes, matrix] of Object.entries(EYES)) {
+        names.forEach((name, at) => names.slice(at + 1).forEach(other => {
+          const distance = apart(colourOf(theme, name), colourOf(theme, other), matrix);
+          assert.ok(distance >= APART, `${themeName}: ${name} and ${other} are ${distance.toFixed(1)} apart with ${eyes}`);
+        }));
       }
     }
   }
@@ -266,7 +322,7 @@ check('no rule of the page re-declares a token, but for a part that turns one fo
   const names = new Set(Object.keys(DARK).filter(name => name.startsWith('--')));
   const again = PAGE_RULES.filter(declaration => names.has(declaration.prop)).map(declaration => `${squash(declaration.selector)} { ${declaration.prop} }`);
   /* What is neutral has no state to tint itself with: it turns the tint down for itself alone. */
-  assert.deepEqual(again.sort(), ['.ws[data-tone="neutral"] { --status-edge }', '.ws[data-tone="neutral"] { --status-wash }']);
+  assert.deepEqual(again.sort(), ['.ws[data-tone="neutral"] { --state-edge }', '.ws[data-tone="neutral"] { --state-wash }']);
 });
 
 check('every name a rule reads is declared, every token is read, and none is a name the product left behind', () => {
@@ -283,11 +339,11 @@ check('every name a rule reads is declared, every token is read, and none is a n
   const declared = new Set(declarations().map(declaration => declaration.prop));
   assert.deepEqual([...new Set(calls.filter(call => !call.fallback && !declared.has(call.name)).map(call => call.name))], [], 'a rule reads a name nothing declares');
   /* A scale is whole whether or not every step of it is in use; everything else that is declared is read. */
-  const scale = /^--(radius-|font-(size|weight)-|space-|duration-)/;
+  const scale = /^--(radius-|font-(size|weight)-|space-|duration-|severity-|change-|series-)/;
   const unread = Object.keys(DARK).filter(name => name.startsWith('--') && !scale.test(name) && !read.has(name));
   assert.deepEqual(unread, [], 'these tokens are declared and read by nothing');
-  /* The names from before the tokens, and those only the retired page had: its glass, its editor, its charts' steps, its bars. */
-  const RETIRED = /^--(wp-|accent|violet|brand|fg\d?$|bg\d?$|page$|bloom$|shell$|shellSolid$|glass|material-|stroke\d?$|muted$|surface-(card|veil)$|c-|ed-|fab-|topbar-h$|bnav-h$|vis-|rail-art$|art-)/;
+  /* The names from before the tokens, those only the retired page had (its glass, its editor, its charts' steps, its bars), and the one scale that severity and state once shared. */
+  const RETIRED = /^--(status-|chart-(?!track$)|wp-|accent|violet|brand|fg\d?$|bg\d?$|page$|bloom$|shell$|shellSolid$|glass|material-|stroke\d?$|muted$|surface-(card|veil)$|c-|ed-|fab-|topbar-h$|bnav-h$|vis-|rail-art$|art-)/;
   assert.deepEqual([...read, ...declared].filter(name => RETIRED.test(name)), [], 'a rule still has a name the product left behind');
   assert.deepEqual(PAGE_RULES.filter(({ prop }) => /backdrop-filter$/.test(prop)).map(({ selector }) => selector), [], 'glass is back');
   /* A comment that explains a rule by a name that no longer exists explains nothing. */

@@ -50,7 +50,11 @@ export interface Evidence {
   readonly standards: Standards | null;
   readonly subject: Readonly<Record<string, string | boolean>> | null;
   readonly secret: SecretMark | null;
+  readonly waived: WaivedBy | null;
 }
+/* Where the scanned repository itself waives a finding: in a note beside the code, or in its own policy file. */
+export const WAIVED_BY = Object.freeze(['source', 'policy'] as const);
+export type WaivedBy = (typeof WAIVED_BY)[number];
 /* Where a committed credential stands in its file, by the detector that knew it (ADR-120): never the value. `count` is every place, `lines` the first of them. */
 export interface SecretMark {
   readonly rule: string; readonly count: number; readonly lines: readonly number[]; readonly truncated: boolean; readonly encoding: string | null;
@@ -222,7 +226,8 @@ export function readEvidence(one: unknown): Evidence | null {
     : null;
   return {
     kind: one.kind, trace, traceTruncated: one.traceTruncated === true, reach, origin: textOrNull(one.origin),
-    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject, secret: readSecret(one.secret)
+    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject, secret: readSecret(one.secret),
+    waived: oneOf(WAIVED_BY, one.waived) ? one.waived : null
   };
 }
 
@@ -445,7 +450,7 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
 
 const STATUS_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
   not_scanned: 'Not scanned', queued: 'Scan queued', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
-  fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'No findings, read in full', findings: 'Findings'
+  fenced: 'Last scan stopped', partial: 'Partial', zero_findings: 'No findings, read in full', findings: 'Findings'
 });
 export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[status];
 /*
@@ -454,7 +459,7 @@ export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[st
  */
 const COVERAGE_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
   not_scanned: 'Not scanned', queued: 'Queued', in_progress: 'Scanning', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
-  fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'Read in full', findings: 'Read in full'
+  fenced: 'Last scan stopped', partial: 'Partial', zero_findings: 'Read in full', findings: 'Read in full'
 });
 export const assetCoverageWord = (status: AssetStatus): string => COVERAGE_WORDS[status];
 const ASSET_LOOKS: Readonly<Record<AssetStatus, Look>> = Object.freeze({
@@ -590,13 +595,13 @@ export function noResultText(assessment: Assessment): string {
 
 /* What each way of being gone does and does not say. */
 const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freeze({
-  no_longer_found: 'A scan since then read the repository in full, under the same rules, and did not find it.',
+  no_longer_found: 'A scan since then read the repository in full, under the same rules, and did not find it. That does not say why it went.',
   rules_changed: 'The latest scan read the repository in full under other rules, which do not report it: that does not say it was fixed.',
   not_seen: 'The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
 });
 export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
 const RESOLVED_LABELS: Readonly<Record<ResolvedState, string>> = Object.freeze({
-  no_longer_found: 'No longer found', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by the latest scan'
+  no_longer_found: 'Verified resolved', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by the latest scan'
 });
 export const resolvedLabel = (state: ResolvedState): string => RESOLVED_LABELS[state];
 /* The whole days a finding stood, from its first sighting to the scan that no longer found it; null when none has said so. */
@@ -648,7 +653,7 @@ export function statusOf(finding: Tracked): Status {
 const STATUS_LABELS: Readonly<Record<Status, string>> = Object.freeze({ open: 'Open', accepted_risk: 'Accepted risk', false_positive: 'False positive' });
 export const statusLabel = (status: Status): string => STATUS_LABELS[status];
 const TREND_LABELS: Readonly<Record<Trend, string>> = Object.freeze({
-  new: 'New', first_reported: 'First reported', returned: 'Back again', persisting: 'Persisting', first_scan: 'First scan'
+  new: 'New', first_reported: 'First reported', returned: 'Reappeared', persisting: 'Persisting', first_scan: 'First scan'
 });
 export const trendLabel = (trend: Trend): string => TREND_LABELS[trend];
 
@@ -660,6 +665,9 @@ const KIND_SENTENCES: Readonly<Record<EvidenceKind, string>> = Object.freeze({
   surface: 'An endpoint: the surface map found a route and how it is guarded.'
 });
 export const kindSentence = (kind: EvidenceKind): string => KIND_SENTENCES[kind];
+/* The scanned repository's own word that a finding is to be passed over. It could be written by whoever wrote the weakness. */
+const WAIVED_IN: Readonly<Record<WaivedBy, string>> = Object.freeze({ source: 'A note in the scanned code (nv-audit-ignore) waives this rule here.', policy: 'The repository\'s own policy file waives this.' });
+export const waivedSentence = (by: WaivedBy): string => `${WAIVED_IN[by]} That decides nothing here: the finding is open until you decide about it.`;
 /*
  * What stops a lead being confirmed, as the engine wrote it, with one wording made honest. The tracer counts any earlier
  * test that mentions the value as a guard, whichever branch it takes (an equality, includes, startsWith...), so the
@@ -732,9 +740,18 @@ export function cweUrl(cwe: string): string | null {
 export const VERDICTS = Object.freeze(['confirmed', 'needs-validation'] as const);
 export type Verdict = (typeof VERDICTS)[number];
 
+/* One severity, or two of the three: a figure may count both, and leads to a list of both. */
+export const SEVERITY_CHOICES = Object.freeze([...SEVERITIES, 'critical,serious', 'critical,warning', 'serious,warning'] as const);
+type SeverityChoice = (typeof SEVERITY_CHOICES)[number];
+export const severityChoice = (severities: readonly Severity[]): SeverityChoice | 'all' => SEVERITY_CHOICES.find(one => one === severities.join(',')) ?? 'all';
+export const severityChoiceLabel = (choice: SeverityChoice): string => {
+  const [first, second] = SEVERITIES.filter(one => choice.split(',').includes(one)).map(severityLabel);
+  return second ? `${first} and ${second.toLowerCase()}` : `${first}`;
+};
+
 export interface Filters {
   readonly query: string;
-  readonly severity: Severity | 'all';
+  readonly severity: SeverityChoice | 'all';
   readonly verdict: Verdict | 'all';
   readonly status: Status | 'all';
   readonly trend: Trend | 'all';
@@ -752,7 +769,8 @@ export function filterFindings(standing: Standing, filters: Filters, now: Date):
   /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return standing.tracked.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
+  const severities = filters.severity.split(',');
+  return standing.tracked.filter(one => (filters.severity === 'all' || severities.includes(one.severity))
     && (filters.verdict === 'all' || one.verdict === filters.verdict)
     && (filters.status === 'all' || statusOf(one) === filters.status)
     && (filters.trend === 'all' || one.trend === filters.trend)
@@ -870,7 +888,7 @@ export function clockOf(standing: Standing, assetId: string): Clock | null {
  */
 export const DUE_STATES = Object.freeze(['overdue', 'due_soon', 'on_track', 'none'] as const);
 export type DueState = (typeof DUE_STATES)[number];
-const DUE_LABELS: Readonly<Record<DueState, string>> = Object.freeze({ overdue: 'Past due', due_soon: 'Due soon', on_track: 'On track', none: 'No day known or needed' });
+const DUE_LABELS: Readonly<Record<DueState, string>> = Object.freeze({ overdue: 'Overdue', due_soon: 'Due soon', on_track: 'On track', none: 'No day known or needed' });
 export const dueLabel = (state: DueState): string => DUE_LABELS[state];
 const SOON_SHARE = 4;
 const SOON_MOST_DAYS = 7;

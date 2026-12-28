@@ -34,7 +34,7 @@
     "check:secrets": "node scripts/check-secrets.js",
     "audit:self": "node scripts/self-audit.js",
     "test:release": "node test/package-release.test.js",
-    "test:migrations": "node test/migrations-postgres.test.js && node test/migrations-upgrade-postgres.test.js && node test/migrations-baseline-postgres.test.js",
+    "test:migrations": "node test/migrations-postgres.test.js && node test/migrations-upgrade-postgres.test.js && node test/migrations-baseline-postgres.test.js && node test/earlier-tables-postgres.test.js && node test/retirement-candidate-postgres.test.js",
     "test:multi-instance": "node test/multi-instance-contract.test.js && node test/identity-directory-postgres.test.js && node test/runtime-role-postgres.test.js && node test/account-workspaces-postgres.test.js && node test/account-session-lifecycle-postgres.test.js && node test/account-session-server.test.js && node test/account-route-policy-server.test.js && node test/database-readiness-server.test.js && node test/connection-isolation-postgres.test.js && node test/transaction-safety-postgres.test.js && node test/transaction-outcome-postgres.test.js && node test/rate-admission-server.test.js && node test/rate-limit-store-postgres.test.js",
     "test:server-compiled": "node scripts/test-server-runtime.js compiled",
     "test:composition-postgres": "node test/composition.test.js && node test/server-smoke.test.js && node test/maintenance-mode.test.js && node test/request-log-server.test.js && node test/request-body-decompression-server.test.js && node test/proxy-trust.test.js",

@@ -77,7 +77,7 @@ for (const at of [off, bare]) {
   assert.notEqual(watchLook(one(), at).tone, 'good');
   assert.match(watchSentence(one(), at, time), /^Turned on, but this service makes no automatic scans at present\./);
   assert.match(lookText(one(), at, time), /nothing is looked at until/);
-  assert.equal(deliveryText(one(), at, time), 'GitHub has told of no push yet.');
+  assert.equal(deliveryText(one(), at, time), 'No push received yet.');
 }
 assert.match(lookText(one(), off, time), /operator has switched automatic scans off/);
 assert.match(lookText(one(), bare, time), /^No scanner is set up/);
@@ -114,8 +114,8 @@ assert.equal(lookText(one({ onPush: false, liveScanId: SCAN, nextLookAt: null })
 for (const state of ['paused', 'ended']) assert.equal(lookText(one({ state, endedReason: state === 'ended' ? 'owner' : null }), service, time), null);
 
 /* Whether pushes arrive: one told of is never said to be scanned. */
-assert.match(deliveryText(one(), service, time), /^GitHub has told of no push yet\. .*about once an hour\.$/);
-assert.equal(deliveryText(one({ lastDeliveryAt: '2026-12-20T10:00:00Z', pending: 2 }), service, time), 'GitHub last told of a push <2026-12-20T10:00:00Z>. 2 pushes wait for the next look.');
+assert.match(deliveryText(one(), service, time), /^No push received yet\. .*about once an hour\.$/);
+assert.equal(deliveryText(one({ lastDeliveryAt: '2026-12-20T10:00:00Z', pending: 2 }), service, time), 'Last push received <2026-12-20T10:00:00Z>. 2 pushes wait for the next check.');
 assert.equal(deliveryText(one({ onPush: false }), service, time), null);
 assert.equal(moveText(events()[0]), 'main went from aaaaaaa to bbbbbbb');
 assert.equal(moveText(events({ before: null })[0]), 'main went to bbbbbbb');
@@ -123,7 +123,7 @@ assert.notEqual(sourceText(events()[0]), sourceText(events({ source: 'look' })[0
 /* What a move led to is said of where the branch then was: a later push may have moved it on. */
 assert.equal(eventOutcome(events()[0]), 'A scan was queued, of the commit the branch was then at.');
 assert.match(eventOutcome(events({ outcome: 'no_new_commit' })[0]), /^The branch was then at/);
-assert.equal(eventOutcome(events({ state: 'pending', outcome: null, scanId: null })[0]), 'Waiting for the next look.');
+assert.equal(eventOutcome(events({ state: 'pending', outcome: null, scanId: null })[0]), 'Waiting for the next check.');
 assert.deepEqual([null, ...SCAN_TRIGGERS].map(triggerText), [null, null, 'after a push', 'on its schedule', 'after the branch had moved']);
 
 /* Every outcome and reason the store and the plane write for a look or an approval has words of its own here. */
@@ -149,7 +149,7 @@ for (const code of ['proof_stale', 'store_unavailable']) {
   assert.notEqual(reasonLabel(code), spelt(code), `${code} has words`);
 }
 for (const code of ['admitted_push', 'admitted_schedule', 'admitted_catch_up']) assert.notEqual(reasonLabel(code), spelt(code), `${code} has words`);
-assert.equal(stageLabel('watch'), 'Automatic scans');
+assert.equal(stageLabel('watch'), 'Continuous monitoring');
 const record = over => ({ at: '2026-12-20T10:00:00Z', stage: 'watch', decision: 'deny', reason: 'provider_unavailable', actor: 'service', assetId: ASSET, fullName: 'octo/alpha', scanId: null,
   eventId: SCAN, scanStage: null, findingId: null, ...over });
 assert.match(meaningOf(record()), /tried again/, 'a look that failed is not said to be a scan that never began');

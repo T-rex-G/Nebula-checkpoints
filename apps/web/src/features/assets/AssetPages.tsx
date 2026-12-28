@@ -27,8 +27,8 @@ export interface PageDeps {
   readonly reauthenticate: () => void;
 }
 
-/* A link to another page of the workspace, drawn by the shell; `name` when the text alone does not say all of it, starting with the text. */
-export type PageLinkOf = (to: string, text: string, name?: string) => ReactElement;
+/* A link to another page of the workspace, drawn by the shell; `name` when what it shows does not say all of it, starting with the text there is. `className` where it is no underlined word. */
+export type PageLinkOf = (to: string, text: ReactNode, name?: string, className?: string) => ReactElement;
 
 export type Send = (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<Answer | null>;
 
@@ -152,6 +152,11 @@ export function ownWayBack(): boolean {
   land?.();
   return land !== null;
 }
+/* Goes back over a step that a page made for itself: `land` is told once the address is the one of before. */
+export function goBackHere(land: () => void): void {
+  landing = land;
+  window.history.back();
+}
 export function useRecordAddress(search: string, record: string | null, recordIn: (search: string) => string | null, beside: () => boolean): void {
   const [landed, setLanded] = useState(0);
   useEffect(() => () => { landing = null; }, []);
@@ -210,11 +215,11 @@ export function Freshness({ held, again, what }: { readonly held: Pick<Held<unkn
   return (
     <>
       <div className="ws-fresh">
-        <p className="ws-row-meta" role="status">{held.busy ? 'Reading again…' : <>{held.failed ? 'Shown as read' : 'Read'} {held.at ? <When at={held.at} /> : null}</>}</p>
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Read ${what} again`} aria-disabled={held.busy || undefined}
-          onClick={() => { if (!held.busy) again(); }}>Read again</button>
+        <p className="ws-row-meta" role="status">{held.busy ? 'Refreshing…' : <>Last updated {held.at ? <When at={held.at} /> : null}</>}</p>
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Refresh ${what}`} aria-disabled={held.busy || undefined}
+          onClick={() => { if (!held.busy) again(); }}>Refresh</button>
       </div>
-      {held.failed ? <Callout tone="serious" alert><p className="ws-text">{held.failed} What is shown is from the read before, and may no longer be so.</p></Callout> : null}
+      {held.failed ? <Callout tone="serious" alert><p className="ws-text">Refresh failed. {held.failed} What is shown is as last updated.</p></Callout> : null}
     </>
   );
 }
@@ -318,12 +323,12 @@ export function ToneIcon({ glyph }: { readonly glyph: Glyph }): ReactElement {
 
 /* A state in a chip: its glyph, its word, an edge and a wash in its tone. `live` marks a state that is still changing. */
 export function StatusChip({ look, live = false, children }: { readonly look: Look; readonly live?: boolean; readonly children: ReactNode }): ReactElement {
-  return <span className="ws-chip" data-tone={look.tone} data-live={live ? 'true' : undefined}><ToneIcon glyph={look.glyph} />{children}</span>;
+  return <span className="ws-chip" data-tone={look.tone} data-severity={look.severity} data-live={live ? 'true' : undefined}><ToneIcon glyph={look.glyph} />{children}</span>;
 }
 
 /* A state inline, without a chip: its glyph in its tone, its word in ink. */
 export function StatusMark({ look, children }: { readonly look: Look; readonly children: ReactNode }): ReactElement {
-  return <span className="ws-sev" data-tone={look.tone}><ToneIcon glyph={look.glyph} />{children}</span>;
+  return <span className="ws-sev" data-tone={look.tone} data-severity={look.severity}><ToneIcon glyph={look.glyph} />{children}</span>;
 }
 
 /*

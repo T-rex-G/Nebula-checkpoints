@@ -147,7 +147,7 @@ impl World {
 
     /// Everything is judged and asked about again that waits for it.
     async fn settle(&self) -> Outcome {
-        for asset in self.store.to_judge(100).await.map_err(fail)? {
+        for asset in self.store.to_judge(Vec::new(), 100).await.map_err(fail)? {
             self.store.judge(&asset, CORRELATION).await.map_err(fail)?;
         }
         let due = self.store.to_review(Vec::new(), 100).await;
@@ -2252,6 +2252,179 @@ async fn what_is_not_known_yet_is_not_said() -> Outcome {
         (cut(&alone, "matches"), cut(&alone, "repositories")),
         (Some(true), Some(false)),
         "nobody asked about another"
+    );
+    world.end().await
+}
+
+/// A result is followed to what it was made from, to every answer about it with
+/// the advisory and the part that each gives as a reason, and to the one that
+/// took its place; and of what is not hers, or nobody's, she is told that it is
+/// unknown, before anything of it is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_is_followed_to_what_it_rests_on_and_what_became_of_it() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 2).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let [a, c] = [0, 1].map(|n| hers.get(n).cloned().unwrap_or_default());
+    let b = his.first().cloned().unwrap_or_default();
+    let plane = "00000000-0000-4000-8000-000000000001";
+    let rules = world
+        .store
+        .rules_in_force(plane, true, "3.0.0", Some(RULES));
+    rules.await.map_err(fail)?;
+    world.feed(1, &[]).await?;
+    let node: States<'_> = ("node", "26.15.0", "lock");
+    world.publish(&alice, &a, 1, 20, &[node], &[]).await?;
+    world.publish(&bob, &b, 1, 20, &[node], &[]).await?;
+    let observed = world.ago(72 * 60).await?;
+    for (who, asset) in [(&alice, &a), (&bob, &b)] {
+        world
+            .state(who, asset, &build(&observed, "26.15.0"))
+            .await?;
+    }
+    world.settle().await?;
+    world.feed(2, &[runtime(2, "26.15.1")]).await?;
+    world.settle().await?;
+
+    let server = "Synthetic: server.tests";
+    let of = |told: &Investigation, title: &str| -> Result<String, Failure> {
+        Ok(claim(told, title)?.id.replace("claim:", ""))
+    };
+    let named = world.followed(&alice, RUNTIME, None).await?;
+    let stated = of(&named, server)?;
+    let ask = |asset, claim| Start::Claim { asset, claim };
+    let told = world.asked(&alice, ask(&a, &stated)).await?.map_err(fail)?;
+    sound(&told);
+    assert_eq!(told.root, format!("claim:{stated}"));
+    assert_eq!(
+        kinds(&told),
+        BTreeMap::from([
+            ("advisory", 1),
+            ("claim", 1),
+            ("event", 1),
+            ("part", 1),
+            ("record", 1),
+            ("repository", 1),
+            ("standing", 2),
+        ]),
+        "and none of the other results of its record"
+    );
+    let root = claim(&told, server)?;
+    assert_eq!(
+        root,
+        claim(&named, server)
+            .map(|one| {
+                let mut one = one.clone();
+                one.facts.remove("touched");
+                one
+            })
+            .as_ref()
+            .map_err(ToString::to_string)?,
+        "what is said of it is what is said beside an advisory"
+    );
+    assert_eq!(became(&told, server), ["current", "stale"]);
+    assert!(
+        told.nodes
+            .iter()
+            .all(|node| flag(node, "namesIt").is_none()),
+        "no advisory is asked about"
+    );
+    assert_eq!(
+        joined(&told, "because"),
+        [format!("standing stale > advisory {RUNTIME}")]
+    );
+    assert_eq!(
+        joined(&told, "rests_on"),
+        [format!("claim {server} > part node@26.15.0")]
+    );
+    assert_eq!(
+        joined(&told, "made_from"),
+        [format!("claim {server} > record Release gate")]
+    );
+    assert_eq!(
+        gaps(&told),
+        BTreeSet::from([("advisory", "as_told_last"), ("deployed", "no_collector")])
+    );
+
+    // One that a scan made: its scan and commit, and the version that the advisory names.
+    let made = "No advisory of the feed names a version in its inventory";
+    let of_scan = of(&named, made)?;
+    let told = world
+        .asked(&alice, ask(&a, &of_scan))
+        .await?
+        .map_err(fail)?;
+    sound(&told);
+    let first = format!("{:040x}", 1);
+    assert_eq!(
+        joined(&told, "made_from"),
+        [format!("claim {made} > scan {first}")]
+    );
+    assert_eq!(
+        joined(&told, "rests_on"),
+        [format!("claim {made} > dependency node@26.15.0")]
+    );
+    assert_eq!(
+        joined(&told, "names"),
+        [format!("advisory {RUNTIME} > dependency node@26.15.0")]
+    );
+
+    // A newer record takes its place: each of the two leads to the other, and what became of the first stays.
+    let observed = world.ago(60).await?;
+    world
+        .state(&alice, &a, &build(&observed, "26.15.1"))
+        .await?;
+    world.settle().await?;
+    let told = world.asked(&alice, ask(&a, &stated)).await?.map_err(fail)?;
+    sound(&told);
+    let replaced = joined(&told, "replaced_by");
+    assert_eq!(replaced, [format!("claim {server} > claim {server}")]);
+    assert_eq!(became(&told, server), ["current", "stale", "replaced"]);
+    let edge = told
+        .edges
+        .iter()
+        .find(|edge| edge.relation == "replaced_by");
+    let newer = edge.ok_or("the newer one")?.target.replace("claim:", "");
+    let told = world.asked(&alice, ask(&a, &newer)).await?.map_err(fail)?;
+    sound(&told);
+    assert_eq!(joined(&told, "replaced_by"), replaced);
+    assert_eq!(became(&told, server), ["current"]);
+
+    // What is another's, what is nobody's, and what is of another repository of hers is the same to her: unknown.
+    let bobs = world.followed(&bob, RUNTIME, None).await?;
+    let bobs = of(&bobs, server)?;
+    let nobodys = "76543210-89ab-4cde-8f01-23456789abcd";
+    for (asset, id) in [
+        (&a, bobs.as_str()),
+        (&a, nobodys),
+        (&b, bobs.as_str()),
+        (&b, stated.as_str()),
+        (&c, stated.as_str()),
+    ] {
+        assert_eq!(
+            world.asked(&alice, ask(asset, id)).await?,
+            Err(Refused::Unknown)
+        );
+    }
+    // Of a repository that is not hers nothing is read, whichever result is asked for; and of one that is, a guess reads what a hit does.
+    world.count_reads().await?;
+    for id in [bobs.as_str(), nobodys] {
+        let (told, read) = world.counted(&alice, ask(&b, id)).await?;
+        assert_eq!(told, Err(Refused::Unknown));
+        assert_eq!((read.answers, read.parts), (0, 0));
+    }
+    let (_, guessed) = world.counted(&alice, ask(&a, bobs.as_str())).await?;
+    let (_, unheld) = world.counted(&alice, ask(&a, nobodys)).await?;
+    assert_eq!(
+        (guessed.answers, guessed.parts, guessed.grants),
+        (unheld.answers, unheld.parts, unheld.grants)
+    );
+    let mixed = Account {
+        principal: bob.principal.clone(),
+        workspace: alice.workspace.clone(),
+    };
+    assert_eq!(
+        world.asked(&mixed, ask(&a, &stated)).await?,
+        Err(Refused::NotOwner)
     );
     world.end().await
 }

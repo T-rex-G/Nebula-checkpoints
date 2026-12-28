@@ -172,7 +172,7 @@ for (const [name, address, retell] of [
 }
 
 test('what was refused comes by itself once the service answers, and the notice goes', async ({ page }) => {
-  const service = await open(page, '/workspace', { refuses: 6, least: 4 });
+  const service = await open(page, '/workspace', { refuses: 8, least: 6 });
   await expect(notice(page)).toContainText('It asks again by itself at');
   expect((await new AxeBuilder({ page }).include('.ws-main').analyze()).violations.filter(one => ['critical', 'serious'].includes(one.impact ?? ''))).toEqual([]);
   await expect(page.locator('.ws-main > [role=status]')).toContainText('so this page waits');
@@ -180,11 +180,12 @@ test('what was refused comes by itself once the service answers, and the notice 
   await expect(notice(page)).toHaveCount(0);
   await expect(page.locator('.ws-page')).not.toContainText('Rate limit');
   await expect(page.locator('.ws-page')).toContainText('octo-owner/payments-api');
-  /* Six refusals; then each that waited is answered, once and in its turn. What the page asks for after that is its own to know. */
+  /* Eight refusals; then each that waited is answered, once and before anything else: the one that asked for all of them first. In which order the others were refused is the network's to say. */
   const [refused, answered] = [reads(service).filter(one => one.status === 429), reads(service).filter(one => one.status !== 429)].map(all => all.map(one => one.where));
   const waited = [...new Set(refused)];
-  expect([refused.length, waited.length]).toEqual([6, 4]);
-  expect(answered.slice(0, waited.length)).toEqual(waited);
+  expect([refused.length, waited.length]).toEqual([8, 6]);
+  expect(answered.slice(0, waited.length).sort()).toEqual([...waited].sort());
+  expect(answered[0]).toBe(refused.at(-1));
 });
 
 test('the reader asks at once, and what they press is one question', async ({ page }) => {
@@ -247,7 +248,7 @@ test('a page that is left while its reads wait in turn asks for none of them, an
   /* A detail of one card is opened, and the page read again while that is out. */
   for (const fold of await page.locator('.ws-fold[aria-expanded="false"]').all()) await fold.click();
   await page.getByText('What it rests on', { exact: true }).first().click();
-  await page.getByRole('button', { name: 'Read which results still stand again' }).click();
+  await page.getByRole('button', { name: 'Refresh assurance' }).click();
   await settled(page);
   await expect(notice(page)).toContainText('so this page waits');
   const asked = reads(service).length;

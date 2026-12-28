@@ -257,7 +257,7 @@ export function PrivacyPage({ onForgetPreferences }: { readonly onForgetPreferen
           <p className="ws-section-text">What the workspace keeps in this browser for you.</p>
         </div>
         <div className="ws-section-body">
-          <p className="ws-text">Your theme, your motion choice and whether the sidebar is narrowed, under {PREFERENCE_KEYS.map((key, at) => <span key={key}>{at ? ', ' : ''}<code className="ws-mono">{key}</code></span>)}. When this browser last signed you in to the workspace, the tab that did it and that sign-in's Clerk session id (no token), under <code className="ws-mono">{MINT_CLOCK_KEY}</code>, so your other tabs can share that sign-in; it stays after you sign out. Nothing from your repositories or findings is kept in this browser.</p>
+          <p className="ws-text">Your theme, your motion choice, whether the sidebar is narrowed, and how you laid out Neural last (as a map, a list or a timeline, and how wide its details are), under {PREFERENCE_KEYS.map((key, at) => <span key={key}>{at ? ', ' : ''}<code className="ws-mono">{key}</code></span>)}. When this browser last signed you in to the workspace, the tab that did it and that sign-in's Clerk session id (no token), under <code className="ws-mono">{MINT_CLOCK_KEY}</code>, so your other tabs can share that sign-in; it stays after you sign out. Nothing from your repositories or findings is kept in this browser.</p>
           <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={() => { onForgetPreferences(); setSaid('Your preferences were reset: the theme and motion follow your device again.'); }}>Reset preferences</button></div>
         </div>
       </section>

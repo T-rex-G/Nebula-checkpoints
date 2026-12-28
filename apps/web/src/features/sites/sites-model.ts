@@ -302,7 +302,7 @@ export const classReads = (one: CheckClass): string => CLASS_WORDS[one].reads;
 
 const SEVERITY_LABELS: Readonly<Record<SiteSeverity, string>> = Object.freeze({ high: 'High', medium: 'Medium', low: 'Low' });
 const SEVERITY_LOOKS: Readonly<Record<SiteSeverity, Look>> = Object.freeze({
-  high: { tone: 'serious', glyph: 'alert' }, medium: { tone: 'warning', glyph: 'alert' }, low: { tone: 'info', glyph: 'dot' }
+  high: { tone: 'serious', glyph: 'alert', severity: 'high' }, medium: { tone: 'warning', glyph: 'alert', severity: 'medium' }, low: { tone: 'info', glyph: 'dot', severity: 'low' }
 });
 export const severityLabel = (severity: SiteSeverity): string => SEVERITY_LABELS[severity];
 export const severityLook = (severity: SiteSeverity): Look => SEVERITY_LOOKS[severity];

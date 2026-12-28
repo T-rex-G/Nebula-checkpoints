@@ -37,7 +37,7 @@ function totality(registered, table) {
 }
 const registered = routePolicy(root).sequence.filter(entry => entry.kind === 'route' && entry.path.startsWith('/api')).map(route => `${route.method} ${route.path}`);
 const table = ACCOUNT_ROUTE_TABLE.map(([method, route]) => `${method} ${route}`);
-assert.equal(registered.length, 52, 'the account\'s own routes, the native plane\'s and the build\'s identity');
+assert.equal(registered.length, 54, 'the account\'s own routes, the native plane\'s and the build\'s identity');
 assert.deepEqual(totality(registered, table), { missing: [], twice: [], stale: [] }, 'every /api route is named once');
 assert.deepEqual(totality(registered, table.filter(route => route !== 'GET /api/account')).missing, ['GET /api/account'], 'a route left out is caught');
 assert.deepEqual(totality(registered, [...table, 'GET /api/gone']).stale, ['GET /api/gone'], 'a row for a route that is gone is caught');

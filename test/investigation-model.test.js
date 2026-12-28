@@ -15,7 +15,9 @@ const model = require('../apps/web/src/features/neural/investigation-model.ts');
 const graph = require('../apps/web/src/features/neural/investigation-graph.ts');
 const address = require('../apps/web/src/features/neural/neural-address.ts');
 const { recordWords } = require('../apps/web/src/features/neural/relationships-model.ts');
-const { pathBetween, reveal, stemLine } = require('../apps/web/src/features/neural/workspace-graph.ts');
+const { pathBetween } = require('../apps/web/src/features/neural/workspace-graph.ts');
+const { CHANGE_LANES, USUAL_FOLDS, groupsOf } = require('../apps/web/src/features/neural/bench-model.ts');
+const { GRID, drawingOf, placesOf, reveal, stemLine } = require('../apps/web/src/features/neural/map-layout.ts');
 
 /* The documents as the plane wrote them: an advisory that names a version, the same once it was corrected, and a finding that was accepted as a risk and opened again. */
 const NAMED = require('./fixtures/neural/investigation-named.json');
@@ -123,7 +125,7 @@ assert.deepEqual(answers.map(one => one.state), ['current', 'stale', 'current'],
 assert.equal(at(null).get(dependency.id).status, 'Advisory corrected', 'with no moment a match that is over says why');
 assert.equal(at(dependency.at).get(dependency.id).status, 'Affected', 'while it was so it says what it said');
 assert.ok(!at(dependency.until).has(dependency.id), 'at the moment it ended it is there no more');
-assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Holds', 'To check again', 'Holds'], 'a result is what the answer of then says');
+assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Current', 'Requalification required', 'Current'], 'a result is what the answer of then says');
 const before = CORRECTED.nodes.filter(one => one.at).map(one => one.at).sort()[0];
 assert.ok(!at(before).has(claim.id), 'a result is not there before it was written down');
 /* The same answer with something else in it; and in it the records of a kind, or the one of an id. */
@@ -133,11 +135,11 @@ const statusOf = (told, id, moment) => graph.shownAt(told, moment).nodes.find(on
 /* While it is to be asked about again, what it is and since when are withheld: now that is said, and of before what was answered, or that it is not told. */
 const awaited = otherwise(CORRECTED, document => kindOf(document, 'claim').forEach(one => { one.state = 'unasked'; delete one.facts.since; }));
 const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === 'never');
-assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
-assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
+assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Pending reassessment', 'its last answer is not said of it now');
+assert.equal(statusOf(awaited, claim.id, answers[1].at), 'Requalification required', 'an answer of before stays what it was');
 assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
-for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Being asked about', 'nor does the last answer say by itself that the result holds');
-assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Holds', 'at its own moment it is what was answered');
+for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Pending reassessment', 'nor does the last answer say by itself that the result holds');
+assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Current', 'at its own moment it is what was answered');
 for (const { at: moment } of corrected.steps) {
   for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
 }
@@ -157,7 +159,7 @@ const signedAs = (signature, state, because) => otherwise(CORRECTED, document =>
 });
 const nowOf = (told, id) => graph.shownAt(told, null).nodes.find(one => one.id === id);
 const vouched = signedAs('trusted', 'current');
-assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Holds, signed by Release builder', { tone: 'info', glyph: 'key' }]);
+assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Current, signed by Release builder', { tone: 'info', glyph: 'key' }]);
 assert.match(nowOf(vouched, word.id).detail, /^Passed, as a record says that Release builder signed/);
 /* What nobody signed is as a record states, and not as checked by anybody; so are the parts of a build, each in the layer that it was seen in. */
 assert.match(nowOf(corrected, word.id).detail, /^Passed, as a record states/);
@@ -171,12 +173,12 @@ assert.equal(nowOf(vouched, first(CORRECTED, 'record').id).status, 'Signed by Re
 assert.equal(nowOf(corrected, first(CORRECTED, 'record').id).status, 'Its author\'s word', 'one that nobody signed is only that');
 const uncounted = signedAs('revoked', 'unknown', 'signature_uncounted');
 assert.match(nowOf(uncounted, word.id).detail, /^Passed, as a record says that was signed with a key of Release builder/, 'by whom is not said where that is not known');
-assert.equal(nowOf(uncounted, word.id).status, 'Not known', 'a pass by a signature that counts no more does not hold, and is not called stated');
+assert.equal(nowOf(uncounted, word.id).status, 'Unknown', 'a pass by a signature that counts no more does not hold, and is not called stated');
 assert.equal(nowOf(uncounted, first(CORRECTED, 'record').id).status, 'Its signature does not count now');
 assert.match(nowOf(uncounted, standsNow.id).detail, /^Because the signature it was taken by does not count now/);
-assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Holds, signed by Release builder', 'what was said then is not said otherwise');
+assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Current, signed by Release builder', 'what was said then is not said otherwise');
 const wordStarts = graph.compared(vouched, before, vouched.asOf).nodes.find(one => one.id === word.id);
-assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Began: holds, signed by Release builder'], 'a name stays as it is written, wherever it stands');
+assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Appeared: current, signed by Release builder'], 'a name stays as it is written, wherever it stands');
 /*
  * The advisory in the words that this workspace was told it in then, so far as they are kept, and never in those of now:
  * how it was rated, what it said, whether it was withdrawn. Which feed has it so is known of now alone.
@@ -221,7 +223,7 @@ const stale = answers[1];
 const doubted = graph.compared(corrected, before, stale.at);
 assert.equal(doubted.nodes.find(one => one.id === dependency.id).change, 'began');
 const changed = graph.compared(corrected, answers[0].at, stale.at).nodes.find(one => one.id === claim.id);
-assert.deepEqual([changed.change, changed.status], ['changed', 'Holds → To check again'], 'what changed says from what to what');
+assert.deepEqual([changed.change, changed.status], ['changed', 'Current → Requalification required'], 'what changed says from what to what');
 const over = graph.compared(corrected, stale.at, corrected.asOf);
 assert.equal(over.nodes.find(one => one.id === dependency.id).change, 'ended');
 assert.ok(over.nodes.every(one => one.what !== 'standing'), 'an answer is not compared for itself');
@@ -231,10 +233,10 @@ assert.match(graph.comparedText(round), /came and went in between/);
 const { changed: none, began, ended } = graph.compared(corrected, corrected.asOf, corrected.asOf).count;
 assert.deepEqual([none, began, ended], [0, 0, 0], 'a moment beside itself shows no change');
 const changeOf = (comparison, id) => { const { change, status } = comparison.nodes.find(one => one.id === id); return [change, status]; };
-assert.deepEqual(changeOf(round, claim.id), ['same', 'Holds'], 'a result that was answered anew and says the same is as it was');
+assert.deepEqual(changeOf(round, claim.id), ['same', 'Current'], 'a result that was answered anew and says the same is as it was');
 /* The list has a group for each record of a comparison, so what the map alone would hold is in it too. */
-for (const comparison of [doubted, over, round]) assert.ok(comparison.nodes.every(one => graph.CHANGE_COLUMNS.kinds.includes(one.change)), 'each is in a group of the list');
-assert.deepEqual(graph.CHANGE_COLUMNS.kinds.map(kind => graph.CHANGE_COLUMNS.label(kind)), ['Changed', 'Began since', 'Ended since', 'As it was', 'Not told here']);
+for (const comparison of [doubted, over, round]) assert.ok(comparison.nodes.every(one => CHANGE_LANES.kinds.includes(one.change)), 'each is in a group of the list');
+assert.deepEqual(CHANGE_LANES.kinds.map(kind => CHANGE_LANES.label(kind)), ['Changed', 'Appeared', 'Ended', 'Unchanged', 'Not known']);
 assert.ok(['changed', 'began', 'ended'].every(graph.isChange) && !['same', 'untold'].some(graph.isChange), 'what stands out is what changed');
 /* In doubt before and after, and for the advisory too since then. */
 const reasoned = otherwise(CORRECTED, document => {
@@ -242,7 +244,7 @@ const reasoned = otherwise(CORRECTED, document => {
   recordIn(document, answers[1].id).facts.because = 'advisory_affects revision_moved';
 });
 const reasons = graph.compared(reasoned, answers[0].at, answers[1].at);
-assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'To check again, for other reasons'], 'a further reason is a change, though the word is the same');
+assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'Requalification required, for other reasons'], 'a further reason is a change, though the word is the same');
 /* Told since when it is as it is now alone: of two moments before that nothing is known, and it is not said to be as it was. */
 const later = otherwise(CORRECTED, document => { recordIn(document, untouched.id).facts.since = CORRECTED.asOf; });
 const unknown = graph.compared(later, answers[0].at, answers[1].at);
@@ -257,7 +259,7 @@ assert.deepEqual(changeOf(graph.compared(corrected, earlier.until, corrected.asO
 assert.deepEqual(changeOf(graph.compared(corrected, before, before), advised.id), ['same', 'Not told yet']);
 assert.deepEqual(changeOf(graph.compared(notWhole, before, before), advised.id), ['untold', 'Not told here'], 'of two moments of which nothing is kept it is not said to be as it was');
 /* Beside now, a result is what may be said of it now. */
-assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Holds → Being asked about']);
+assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Current → Pending reassessment']);
 
 /* ---- What it comes to ---- */
 
@@ -304,8 +306,8 @@ const former = (states, newerIs = {}) => otherwise(CORRECTED, document => {
 });
 for (const [states, said] of [
   [['current', 'current'], '2 earlier results were in doubt because of it, and are no longer.'],
-  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and a newer check has taken its place: it failed.'],
-  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and newer checks have taken their place: 2 failed.'],
+  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and another check has taken its place: it failed.'],
+  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and other checks have taken their place: 2 failed.'],
   [['unasked', 'unasked'], '2 earlier results were in doubt because of it, and are being asked about.'],
   [['stale', 'unknown'], '2 earlier results had it among their reasons, and do not stand now for other reasons.']
 ]) {
@@ -323,11 +325,11 @@ for (const [state, one, two] of [
   ['current', 'it holds', '2 hold'], ['unknown', 'it is not known to hold', '2 are not known to hold'], ['stale', 'it is to be checked again', '2 are to be checked again'],
   ['requalifying', 'it is being checked again', '2 are being checked again'], ['unasked', 'it is being asked about', '2 are being asked about'], ['replaced', 'it was replaced as well', '2 were replaced as well']
 ]) {
-  assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and a newer check has taken its place: ${one}.`), state);
-  assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and newer checks have taken their place: ${two}.`), state);
+  assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and another check has taken its place: ${one}.`), state);
+  assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and other checks have taken their place: ${two}.`), state);
 }
 /* Two of them that stand differently are told each for itself. */
-assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and newer checks have taken their place: 1 holds, 1 is not known to hold.'));
+assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and other checks have taken their place: 1 holds, 1 is not known to hold.'));
 assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
 const byFeed = (document, change = () => {}) => {
   const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));
@@ -393,8 +395,8 @@ assert.deepEqual([answers[1].at, answers[2].at, CORRECTED.asOf].map(namedAt), [[
 const everything = new Set(corrected.records.map(one => one.id));
 const entries = graph.entriesOf(corrected, everything, null, null);
 assert.deepEqual(entries.map(one => one.at), entries.map(one => one.at).sort());
-assert.equal(entries.find(one => one.node.id === dependency.id && !one.isEnd).node.status, 'Affected', 'where it begins it says what it was then');
-assert.equal(entries.find(one => one.node.id === dependency.id && one.isEnd).node.status, 'Advisory corrected', 'where it ends it says why');
+assert.equal(entries.find(one => one.node.id === dependency.id && one.change === 'began').node.status, 'Affected', 'where it begins it says what it was then');
+assert.equal(entries.find(one => one.node.id === dependency.id && one.change === 'ended').node.status, 'Advisory corrected', 'where it ends it says why');
 assert.ok(graph.entriesOf(corrected, everything, stale.at, null).every(one => one.at > stale.at), 'between two moments the first is left out');
 
 /* ---- The way from one record to another ---- */
@@ -406,32 +408,35 @@ assert.deepEqual([way.nodeIds[0], way.nodeIds.at(-1)], [corrected.root.id, stale
 
 /* ---- Places ---- */
 
-const places = graph.placesOf(corrected);
+/* Every record by itself, so that each has a place of its own. */
+const alone = one => groupsOf(graph.shownAt(one, null).nodes, { ...graph.tellingOf(one), heapOf: new Map() });
+const placed = (one, before) => placesOf(graph.shownAt(one, null).nodes, graph.columnsOf(one), alone(one), graph.besideOf, before);
+const places = placed(corrected);
 const more = clone(CORRECTED);
 const added = { ...clone(claim), id: 'claim:0a1b2c3d-0000-4000-8000-00000000abcd', label: 'A result that came later', at: CORRECTED.asOf };
 more.nodes.splice(3, 0, added);
 more.nodes = more.nodes.filter(one => one.id !== dependency.id);
 more.edges = more.edges.filter(edge => edge.source !== dependency.id && edge.target !== dependency.id);
-const next = graph.placesOf(story(more), places);
-for (const [id, row] of places.rows) assert.equal(next.rows.get(id), row, `${id} keeps its row`);
-assert.ok(next.rows.has(added.id), 'what is new has a row of its own');
-const spots = graph.layoutPlaces(graph.shownAt(story(more), null).nodes, graph.columnsOf(story(more)), next).placed.map(one => `${one.x} ${one.y}`);
+const next = placed(story(more), places);
+for (const [id, spot] of places.spots) assert.deepEqual(next.spots.get(id), spot, `${id} keeps its place`);
+assert.ok(next.spots.has(added.id), 'what is new has a place of its own');
+const spots = drawingOf(graph.shownAt(story(more), null).nodes, graph.columnsOf(story(more)), alone(story(more)), USUAL_FOLDS, next).cards.map(one => `${one.x} ${one.y}`);
 assert.equal(new Set(spots).size, spots.length, 'no two records stand in one place');
 
 /* ---- The camera goes to a record that is out of sight, and stays where it is for one that is in it ---- */
 
-const stage = { width: 640, height: 480 }, map = { minX: 0, minY: 0, maxX: 1800, maxY: 1200 }, camera = { zoom: 1, panX: -296, panY: -184 };
+const stage = { width: 640, height: 480 }, camera = { zoom: 1, panX: -296, panY: -184 };
 const cardAt = (x, y) => ({ minX: x, minY: y, maxX: x + 168, maxY: y + 60 });
-assert.deepEqual(reveal(camera, stage, cardAt(0, 0), map), camera, 'in sight, it is not moved');
-const gone = reveal(camera, stage, cardAt(900, 0), map);
+assert.deepEqual(reveal(camera, stage, cardAt(0, 0)), camera, 'in sight, it is not moved');
+const gone = reveal(camera, stage, cardAt(900, 0));
 assert.equal(gone.panY, camera.panY, 'out of sight across, it moves across alone');
-assert.equal(stage.width / 2 + gone.panX + 900 + 84, stage.width / 2, 'and has the record in the middle');
-const last = reveal(camera, stage, cardAt(1632, 0), map);
-assert.equal(stage.width / 2 + last.panX + map.maxX, stage.width - 24, 'but goes no further than the map does');
+assert.equal(stage.width / 2 + gone.panX + 900 + 168, stage.width - 24, 'and no further than to have the record in sight');
+const wide = reveal(camera, stage, { minX: 900, minY: 0, maxX: 2000, maxY: 60 });
+assert.equal(stage.width / 2 + wide.panX + 900, 24, 'of what does not fit the beginning is shown');
 
 /* ---- A line passes behind no record that it does not join, and is level or upright all along ---- */
 
-const { width, height, columnGap, rowGap } = graph.STORY_GRID;
+const { width, height, columnGap, rowGap } = GRID;
 const spot = (column, row) => ({ x: column * (width + columnGap), y: row * (height + rowGap) });
 /* Where a line begins, turns and ends: M x y, the first pair of each Q x y x y, and the last L x y. */
 const cornersOf = line => {
@@ -441,7 +446,7 @@ const cornersOf = line => {
 const every = [0, 1, 2, 3, 4].flatMap(column => [0, 1, 2, 3, 4].map(row => spot(column, row)));
 for (const source of every) for (const target of every) {
   if (source === target) continue;
-  const line = stemLine(source, target, graph.STORY_GRID), corners = cornersOf(line);
+  const line = stemLine(source, target), corners = cornersOf(line);
   assert.deepEqual([corners[0].y, corners.at(-1).y], [source.y + height / 2, target.y + height / 2], 'from the middle of one side to the middle of another');
   corners.slice(1).forEach((to, at) => {
     const from = corners[at];
@@ -452,9 +457,9 @@ for (const source of every) for (const target of every) {
   });
 }
 /* Two records in rows beside each other leave on two stems, and two in one row pass a third on two levels: neither line reads as the other's. */
-const turnOf = (source, target) => cornersOf(stemLine(source, target, graph.STORY_GRID))[1].x;
+const turnOf = (source, target) => cornersOf(stemLine(source, target))[1].x;
 assert.notEqual(turnOf(spot(0, 0), spot(1, 2)), turnOf(spot(0, 1), spot(1, 2)));
-const levelOf = (source, target) => cornersOf(stemLine(source, target, graph.STORY_GRID))[2].y;
+const levelOf = (source, target) => cornersOf(stemLine(source, target))[2].y;
 assert.notEqual(levelOf(spot(0, 0), spot(4, 0)), levelOf(spot(1, 0), spot(4, 0)));
 
 /* ---- Repositories followed further ---- */
@@ -468,11 +473,15 @@ assert.equal(twice.records.length, story(NAMED).records.length, 'a record told b
 const A = '5a1b2c3d-0000-4000-8000-000000000001', B = '5a1b2c3d-0000-4000-8000-000000000002';
 const whole = {
   question: { of: 'advisory', id: 'GHSA-synt-hetc-node' }, repo: null, opened: [A, B], at: '2026-12-20T06:05:09Z', against: '2026-12-18T16:20:31Z', view: 'timeline', query: 'node 26',
-  filters: { hidden: new Set(['revision', 'event']), severity: 'critical', state: 'dependency:affected', inferred: false }, node: claim.id, near: '2', toward: dependency.id, byRule: true
+  filters: { hidden: new Set(['revision', 'event']), severity: 'critical', state: 'dependency:affected', inferred: false }, node: claim.id, near: '2', toward: dependency.id, byRule: true,
+  group: 'commit', folds: { from: 'all', turned: [`asset:${A}`, `replaced@asset:${A}`] }, isWide: true
 };
 assert.deepEqual(address.investigationAddress(address.investigationSearch(whole)), whole, 'what is looked at comes back from its address');
 assert.deepEqual(address.investigationAddress(new URL(address.investigateFinding(A, 'f-1'), 'http://x').search).question, { of: 'finding', assetId: A, findingId: 'f-1' });
 assert.equal(address.investigationAddress(new URL(address.investigateAdvisory('CVE-2026-1', A), 'http://x').search).repo, A, 'a link from a repository keeps it');
+assert.deepEqual(address.investigationAddress(new URL(address.investigateClaim(A, B), 'http://x').search).question, { of: 'claim', assetId: A, claimId: B });
+assert.equal(model.investigationPath({ of: 'claim', assetId: A, claimId: B }, null), `/api/code-security/v1/investigation?assetId=${A}&claimId=${B}`);
+for (const one of [`claim:${A}`, `claim:${A}/x`, `claim:x/${B}`, `claim:${A}/${B}/${B}`]) assert.equal(address.investigationAddress(`?investigate=${one}`), null, `no question in: ${one}`);
 const crafted = ['', '?investigate=advisory:GH', '?investigate=advisory:a/b', '?investigate=finding:x/y', `?investigate=finding:${A}/a/b`, `?investigate=finding:${A}/`, '?investigate=scan:1', '?investigate=GHSA-abcd'];
 for (const one of crafted) assert.equal(address.investigationAddress(one), null, `no question in: ${one}`);
 const plain = address.investigationAddress(`?investigate=advisory:CVE-1&repo=../x&open=a,${A},${A}&at=yesterday&with=2026-13-01T00:00:00Z&view=globe&severity=high&state=claim:x&hide=galaxy,scan&node=%3Cb&near=9&to=finding:x`);

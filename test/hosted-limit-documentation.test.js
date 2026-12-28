@@ -73,7 +73,7 @@ const local = env => loadServerSettings({ ...accountSettings(), ...env }, { host
 for (const { property, key, fallback, maximum } of bounds) {
   const entry = ENTRIES.find(one => one.name === key);
   assert(entry, `${key} is missing from the configuration registry`);
-  const stated = /^integer(?: days)?, (\d+) to (\d+); a hosted deployment refuses more and defaults to (\d+)$/.exec(entry.format);
+  const stated = /^integer, (\d+) to (\d+); a hosted deployment refuses more and defaults to (\d+)$/.exec(entry.format);
   assert(stated, `the registry gives ${key} its range and what a hosted deployment does: ${entry.format}`);
   const [least, most, hosted] = stated.slice(1).map(Number);
   assert.deepStrictEqual([most, hosted], [maximum, fallback], `the registry's ${key} is the hosted profile's`);

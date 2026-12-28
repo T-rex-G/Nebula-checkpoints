@@ -85,9 +85,7 @@ async function main() {
     await assert.rejects(restore(), /authentic|decrypt|Unsupported state/i);
     env.NV_BACKUP_KEY_BASE64 = key;
     await restore();
-    assert.deepEqual(Object.keys(restored).sort(), ['command', 'counts', 'migration']);
-    assert.deepEqual([restored.command, restored.migration], ['restore', latest]);
-    assert(Object.keys(restored.counts).length > 0 && Object.values(restored.counts).every(count => /^\d+$/.test(String(count))), JSON.stringify(restored.counts));
+    assert.deepEqual(restored, { command: 'restore', migration: latest });
     const target = new Client({ connectionString: urlFor(targetName) });
     await target.connect();
     try { assert.deepEqual((await target.query('SELECT * FROM restore_probe')).rows, [{ id: 7, value: 'Restored through encryption Ω' }]); }

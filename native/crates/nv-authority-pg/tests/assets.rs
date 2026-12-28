@@ -1078,6 +1078,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             standards: None,
             subject: None,
             secret: None,
+            waived: None,
         }),
         ..finding(path, Some(line))
     };
@@ -2396,8 +2397,8 @@ async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
         .bind(&alice.workspace)
         .execute(&mut own)
         .await?;
-    // Past the time after which nothing is expected any more.
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    // Past the time after which nothing is expected any more, and the rest of its second.
+    tokio::time::sleep(Duration::from_millis(6100)).await;
     let newest = store
         .activity(&alice.principal, &alice.workspace)
         .await
@@ -2407,6 +2408,11 @@ async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
     let live = newest.live_cursor.ok_or("where to follow from")?;
     let quiet = since(&live).await?;
     assert_eq!(quiet.events, []);
+    // The writer may be at work for somebody else: of when it began the second is told, and no more.
+    for cursor in [&live, &quiet.cursor] {
+        let whole = |micros: &str| micros.ends_with("000000");
+        assert!(cursor.split('_').next().is_some_and(whole), "{cursor}");
+    }
     sqlx::raw_sql("COMMIT").execute(&mut own).await?;
     assert_eq!(since(&live).await?.events.len(), 1);
     let given = since(&quiet.cursor).await?;

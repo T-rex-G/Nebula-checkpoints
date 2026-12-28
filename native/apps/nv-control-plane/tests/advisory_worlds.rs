@@ -29,6 +29,7 @@ const QUOTAS: Quotas = Quotas {
 struct Operator {
     folder: PathBuf,
     seen: Seen,
+    bounds: Bounds,
 }
 
 impl Drop for Operator {
@@ -45,6 +46,7 @@ impl Operator {
         Ok(Self {
             folder,
             seen: Seen::default(),
+            bounds: Bounds::DEFAULT,
         })
     }
 
@@ -96,7 +98,7 @@ impl Operator {
         let Asked::Import(asked) = asked(&words)? else {
             return Err("it is no import".into());
         };
-        import(&asked, &lines, &Bounds::DEFAULT).await?;
+        import(&asked, &lines, &self.bounds).await?;
         advisory_feed::look(store, &out, &mut self.seen).await;
         self.settle(lived).await
     }
@@ -536,6 +538,71 @@ async fn the_operators_word_is_heard_of_each_package_by_itself() -> Outcome {
         assert_eq!(now.get("uncovered"), Some(&json!([1])), "{day}");
     }
     lived.world.end().await
+}
+
+/// The records about one package may weigh more than all that is held at once.
+/// Then the feed says nothing of that package: not that it has some of them, and
+/// not by a record that is there for another workspace's package, which it names
+/// as well. Nor does an owner learn by such a record that their source went back.
+#[tokio::test]
+async fn a_package_that_weighs_too_much_tells_of_nobody() -> Outcome {
+    let id = "GHSA-weak-0001";
+    let ours = [("npm", "our-parser"), ("npm", "our-heavy")];
+    let [first, both] = [
+        record(id, 20, "Synthetic: told", "9.0.0", &ours[..1]),
+        record(
+            id,
+            2,
+            "Synthetic: earlier",
+            "9.0.0",
+            &[ours[1], ("npm", "their-tool")],
+        ),
+    ];
+    let heavy = (0..6).map(|n| {
+        let mut one = record(
+            &format!("GHSA-heav-000{n}"),
+            1,
+            "Synthetic",
+            "0.1.0",
+            &ours[1..],
+        );
+        if let Some(fields) = one.as_object_mut() {
+            fields.insert("note".to_owned(), json!("y".repeat(5_000)));
+        }
+        one
+    });
+    let heavy = [of_nobody(), heavy.collect()].concat();
+    let mut worlds = Vec::new();
+    for theirs in ["their-tool", "acme-tool"] {
+        let mut lived = Lived::new(&[theirs]).await?;
+        lived.built = lived.ago(90).await?;
+        lived
+            .scan(1, &ours.map(|(_, name)| (name, "1.0.0", "lock")))
+            .await?;
+        lived.build("our-parser").await?;
+        let mut operator = Operator::new()?;
+        operator.bounds.held = 20_000;
+        let mut told_since = Vec::new();
+        for (day, record) in [(22, &first), (25, &both)] {
+            let records = [heavy.clone(), vec![record.clone()]].concat();
+            operator.give("npm", &records, &[])?;
+            operator.feeds(&lived, &["npm"], day).await?;
+            told_since.push((told(&lived).await?, result(&lived).await?));
+        }
+        worlds.push(told_since);
+        lived.world.end().await?;
+    }
+    assert_eq!(worlds.first(), worlds.last(), "with others and without");
+    let uncovered = worlds.iter().flatten().map(|(one, _)| one.get("uncovered"));
+    assert!(uncovered.clone().count() > 0);
+    for one in uncovered {
+        assert_eq!(
+            one,
+            Some(&json!([1])),
+            "of what weighs too much nothing is known"
+        );
+    }
+    Ok(())
 }
 
 /// Of what was told before 060 only the id may be known. If a source lost that

@@ -12,16 +12,34 @@ use crate::activity::actor;
 use crate::assurance::ACCESS;
 use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
+use crate::provenance::heeded;
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
 
 /// How many advisories that go by one id are told of.
 const GOES_BY: usize = 10;
 /// Whether the reasons of the answer `t` name the advisory `$2`.
 const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advisory', $2::text))";
-/// Joins the package `p` to the repository `r` where a record of it states
-/// that part. It is looked up in one repository at a time: the index of the
-/// parts begins with that, and else those of every workspace are read.
-const STATED_THERE: &str = "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid LIMIT 1) there";
+/// Joins the package `p` to the repository `r` where a record of it that is
+/// anybody's word states that part. It is looked up in one repository at a
+/// time: the index of the parts begins with that, and else those of every
+/// workspace are read.
+fn stated_there() -> String {
+    let heeded = heeded("said");
+    format!(
+        "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o JOIN nv_assurance_records said USING (record_id)
+           WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid AND {heeded} LIMIT 1) there"
+    )
+}
+
+/// Whether the doubt `d` is about a result that is anybody's word: one of a
+/// scan, or one of a record that was not signed by a taken-back key alone.
+/// Which advisory is followed would else be a thief's to choose.
+fn is_of_a_word() -> String {
+    let heeded = heeded("said");
+    format!(
+        "NOT EXISTS (SELECT 1 FROM nv_assurance_claims o JOIN nv_assurance_records said USING (record_id) WHERE o.claim_id = d.claim_id AND NOT {heeded})"
+    )
+}
 
 /// Of the advisory `a`, each package of the workspace that it was told to be about.
 const ABOUT: &str = "CROSS JOIN LATERAL (SELECT split_part(one, '/', 1) AS ecosystem, substr(one, strpos(one, '/') + 1) AS name FROM unnest(a.about) AS one) p";
@@ -265,12 +283,13 @@ pub(super) async fn joined(
     asset: Option<&str>,
     ids: &[&str],
 ) -> Result<HashMap<String, Joined>, sqlx::Error> {
+    let (stated_there, is_of_a_word) = (stated_there(), is_of_a_word());
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH r AS MATERIALIZED (SELECT asset_id FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid))
          SELECT a.advisory_id, a.about,
                 EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid)) AS names,
-                EXISTS (SELECT 1 FROM r {ABOUT} {STATED_THERE}) AS is_of_a_part,
-                EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR d.asset_id = $2::uuid)) AS doubted
+                EXISTS (SELECT 1 FROM r {ABOUT} {stated_there}) AS is_of_a_part,
+                EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR d.asset_id = $2::uuid) AND {is_of_a_word}) AS doubted
            FROM nv_workspace_advisories a WHERE a.workspace_id = $1::uuid AND a.advisory_id = ANY($3::text[])"
     )))
     .bind(workspace)
@@ -438,15 +457,16 @@ pub(super) async fn told_of(
     [workspace, id]: [&str; 2],
     asset: Option<&str>,
 ) -> Result<Vec<String>, sqlx::Error> {
+    let (stated_there, is_of_a_word) = (stated_there(), is_of_a_word());
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH stated AS MATERIALIZED (
            SELECT r.asset_id, r.full_name, {ACCESS} AS access FROM nv_asset_repositories r
             WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-              AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id)
-                   OR EXISTS (SELECT 1 FROM nv_workspace_advisories a {ABOUT} {STATED_THERE} WHERE a.workspace_id = $1::uuid AND a.advisory_id = $2)))
+              AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id AND {is_of_a_word})
+                   OR EXISTS (SELECT 1 FROM nv_workspace_advisories a {ABOUT} {stated_there} WHERE a.workspace_id = $1::uuid AND a.advisory_id = $2)))
          SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
            SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_doubts d JOIN nv_assurance_standings t USING (claim_id)
-            WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = stated.asset_id AND {NAMES_IT}) doubted
+            WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = stated.asset_id AND {NAMES_IT} AND {is_of_a_word}) doubted
           ORDER BY stated.access DESC, doubted.place NULLS LAST, stated.full_name, stated.asset_id LIMIT $4"
     )))
     .bind(workspace)

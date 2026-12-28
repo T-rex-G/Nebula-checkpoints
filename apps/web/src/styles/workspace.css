@@ -177,7 +177,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-page-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px var(--space-4);min-height:32px}.ws-title{margin:0;font-family:var(--font-display);font-size:var(--font-size-2xl);line-height:1.75rem;font-weight:var(--font-weight-semibold);letter-spacing:-.015em;outline:none}
 .ws-title-end{display:flex;align-items:center;gap:var(--space-3)}
 .ws-title-end .ws-btn{border-color:var(--border-default)}
-.ws-viewbar-repository{flex:1 1 auto;width:13rem;min-width:0;max-width:22rem}
 .ws-lede{flex-basis:100%;margin:0;color:var(--text-secondary);font-size:var(--font-size-sm)}
 
 /* A card: a fill and a hairline. What parts two of them is the room between, and never a light or a shadow. */
@@ -310,13 +309,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws time{display:inline-block;text-wrap-style:balance}
 /* What a fact is out of, or since when, under it. */
 .ws-stat .ws-stat-detail{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary)}
-/* The ways from a figure to the list it counts, on lines of their own under it, each at least 24px tall to press. */
-.ws-stat-see{display:flex;flex-wrap:wrap;gap:0 var(--space-3)}
-.ws-stat-see>*{display:inline-flex;align-items:center;min-height:24px;font-size:inherit}
-/* Facts as tiles: the figure large and in ink, never tinted, what it is out of under it; two columns in a phone's card at 320px. */
-.ws-tiles{--ws-stat-min:7.5rem}
-.ws-tiles .ws-stat>dd:first-of-type{font-family:var(--font-display);font-size:var(--font-size-3xl);font-weight:var(--font-weight-semibold);line-height:1.1;letter-spacing:-.02em}
-@media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
 /* A bar in parts (charts.css) and the legend that says its figures. */
 .ws-split-block{display:grid;gap:var(--space-2);min-width:0}
 .ws-split-legend,.ws-cover-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
@@ -615,7 +607,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (max-width:1199.98px){.ws-findings[data-open="true"]>:not(.ws-investigate),.ws-findings[data-open="true"] .ws-investigate-list{display:none}}
 @media (min-width:1200px){.ws-detail-back{display:none}}
 .ws-detail-marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
-.ws-confidence{max-width:52rem}
 .ws-trace-place{font-size:var(--font-size-xs)}
 .ws-trace-note{flex-basis:100%;color:var(--text-secondary);font-size:var(--font-size-xs)}
 .ws-copy-chip{appearance:none;min-height:28px;padding:0 var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-sm);background:transparent;
@@ -628,8 +619,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-fold{display:inline-flex;align-items:center;gap:var(--space-2);max-width:100%;padding:0;border:0;background:none;font:inherit;font-size:var(--font-size-sm);color:var(--text-secondary);text-align:start;cursor:pointer}
 .ws-fold::before{content:"";flex:none;width:6px;height:6px;margin:0 2px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
 .ws-fold[aria-expanded="true"]::before{transform:translateY(-1.5px) rotate(45deg)}
-/* An earlier result: its name and what may be said of it now stand on one line, and what is said beneath is never wider than its card. */
-.ws-claims .ws-row-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
 :is(.ws-card,.ws-block)>.ws-ids{min-width:0}
 .ws-owner-says>:not(summary)+*{margin-top:var(--space-3)}
 .ws-id-full{font-size:var(--font-size-xs);overflow-wrap:anywhere}
@@ -637,8 +626,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-cover-legend{font-size:var(--font-size-xs);font-variant-numeric:tabular-nums}
 .ws-cover-legend li[data-zero] .ws-sev{color:var(--text-tertiary)}
 .ws-cover-legend li[data-zero] .ws-tone-icon{stroke:var(--text-tertiary)}
-.ws-stale{color:var(--text-secondary)}
-.ws-coverage .ws-table td,.ws-coverage .ws-table th{vertical-align:top}
 /* Scan history: each repository a card of its scans, each scan a line that opens on its stages and times. */
 .ws-history-bar{align-items:end}
 .ws-card-action{margin-left:auto}

@@ -33,10 +33,10 @@ const BUILDER = 'Slice builder';
 /* The results on a page left open at one repository. One that still stands is folded away: the fold is opened for it, and stays open while the page does. */
 function resultsOn(page, fullName, eventually) {
   const card = page.getByRole('region', { name: fullName });
-  const result = title => card.locator('.ws-claims > .ws-mini').filter({ hasText: title });
+  const result = title => card.locator('.ws-claims > .ws-result').filter({ hasText: title });
   const chip = (title, says) => eventually(`${title}: ${says}`, async () => {
-    const fold = card.locator('.ws-fold[aria-expanded="false"]');
-    if (await fold.count()) await fold.click();
+    const fold = card.locator('.ws-claims .ws-fold[aria-expanded="false"]');
+    while (await fold.count()) await fold.first().click();
     return result(title).locator('.ws-chip', { hasText: says }).isVisible();
   });
   return { result, chip };
@@ -116,7 +116,7 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
   assert.deepEqual([all.length, then.state, then.replacedBy, then.outcome], [2, 'replaced', now.claimId, 'pass']);
   assert.deepEqual(then.changes.map(one => one.state), ['replaced', 'stale', 'current', 'unknown'], 'from the claim to the change, and to the newer evidence');
   assert.deepEqual([then.because[0].advisory, then.evidence.record.recordId === first.body.recordId], [ADVISORY, true]);
-  await page.getByText('What became of each result', { exact: true }).click();
+  await page.getByText('Result history', { exact: true }).click();
   await page.getByText('took its place, record', { exact: false }).first().waitFor();
   await shoot(page, 'assurance-history');
 

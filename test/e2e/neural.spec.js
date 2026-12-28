@@ -759,15 +759,20 @@ test('an earlier result is followed: what it came to, how it stands and why, and
 
 test('an advisory, a finding and a result are followed from where they are told, and so is a record of the activity that names a finding', async ({ page }) => {
   await openNeural(page, `/workspace/security/code/dependencies?repo=${payments.assetId}`);
-  const known = page.getByRole('list', { name: `Known advisories in ${payments.fullName}` });
+  const known = page.getByRole('region', { name: 'Advisory matches' });
+  await known.getByRole('table').getByRole('button').first().click();
   await expect(known.getByRole('link', { name: /^Investigate / }).first()).toHaveAttribute('href', /\/workspace\/neural\?investigate=advisory%3A[A-Za-z0-9-]+&repo=/);
   await page.goto(`/workspace/findings?status=all&finding=${payments.assetId}%2Ff-sql-orders`);
   await page.getByRole('link', { name: 'Investigate: SQL query built from request input' }).click();
   await expect(answer(page)).toContainText('2 of the latest 3 scans have it. It was reopened');
   await page.goto(`/workspace/security/code/assurance?repo=${payments.assetId}`);
   const result = page.getByRole('link', { name: /^Investigate this result: / });
+  const openRows = async () => { const rows = page.locator('.ws-claims .ws-row-fold[aria-expanded="false"]'); while (await rows.count()) await rows.first().click(); };
+  await expect(page.locator('.ws-claims .ws-row-fold').first()).toBeVisible();
+  await openRows();
   await expect(result.first()).toHaveAttribute('href', new RegExp(`investigate=claim%3A${payments.assetId}%2F[0-9a-f-]{36}$`));
-  await page.locator('.ws-claims .ws-fold').click();
+  await page.locator('.ws-claims-fold .ws-fold').click();
+  await openRows();
   await expect(result, 'every result that is told leads here').toHaveCount(await page.locator('.ws-claims > li:not(.ws-claims-fold)').count());
   expect(await result.count()).toBeGreaterThan(1);
   await page.goto('/workspace/activity?show=all');
@@ -784,6 +789,7 @@ test('an advisory, a finding and a result are followed from where they are told,
   store.review();
   await page.route(url => url.pathname.includes('/assurance'), (route, request) => { const told = store(request.url(), request.method()); return told ? route.fulfill({ status: told.status, contentType: 'application/json', body: JSON.stringify(told.body) }) : route.fallback(); });
   await page.goto(`/workspace/security/code/assurance?repo=${payments.assetId}`);
+  await page.locator('.ws-claims .ws-result').filter({ hasText: ADVISORY }).first().locator('.ws-row-fold').click();
   await expect(page.getByRole('link', { name: `Investigate ${ADVISORY} in ${payments.fullName}` })).toHaveAttribute('href', following(`&repo=${payments.assetId}`));
 });
 

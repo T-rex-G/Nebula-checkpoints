@@ -21,7 +21,7 @@ use crate::assurance::{
     OF_THESE, Part, RecordView, SignatureView, facts, newest_claims,
 };
 use crate::findings::size;
-use crate::provenance::{COUNTS, signature_of, unsaid};
+use crate::provenance::{COUNTS, heeded, signature_of, unsaid};
 use crate::told::advisories_in;
 
 /// The most repositories that one read tells of.
@@ -282,20 +282,25 @@ async fn changes(
 }
 
 /// The newest version seen of each part of a repository, whichever record saw
-/// it, and the parts that nobody ever saw.
+/// it, and the parts that nobody ever saw. What a key saw that is taken back is
+/// nobody's word, and takes no room of what is.
 async fn parts(
     c: &mut sqlx::PgConnection,
     [workspace, asset]: [&str; 2],
 ) -> Result<Vec<Part>, sqlx::Error> {
     // The first parts by name are found one after the other in their index, each at its next: what its records hold is
-    // never read whole, however many of them there are.
+    // never read whole, however many of them there are. So each is asked by itself whether its record is heeded (`OFFSET 0`).
+    let heeded = heeded("p");
+    let is_heeded = format!(
+        "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_records p WHERE p.record_id = o.record_id AND {heeded} OFFSET 0) heeded"
+    );
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE part AS (
-           (SELECT o.layer, o.kind, o.part, 1 AS place FROM nv_assurance_components o
+           (SELECT o.layer, o.kind, o.part, 1 AS place FROM nv_assurance_components o {is_heeded}
              WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid ORDER BY o.kind, o.part, o.layer LIMIT 1)
            UNION ALL
            SELECT next.*, part.place + 1 FROM part CROSS JOIN LATERAL (
-             SELECT o.layer, o.kind, o.part FROM nv_assurance_components o
+             SELECT o.layer, o.kind, o.part FROM nv_assurance_components o {is_heeded}
               WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid AND (o.kind, o.part, o.layer) > (part.kind, part.part, part.layer)
               ORDER BY o.kind, o.part, o.layer LIMIT 1) next
             WHERE part.place < $3)
@@ -303,7 +308,7 @@ async fn parts(
            FROM part CROSS JOIN LATERAL (
              SELECT o.name, o.version, o.found_in, p.observed_at, {COUNTS} AND NOT {} AS signed
                FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
-              WHERE o.asset_id = $2::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part
+              WHERE o.asset_id = $2::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part AND {heeded}
               ORDER BY o.version IS NULL, p.observed_at DESC, p.digest LIMIT 1) seen
           ORDER BY part.place",
         unsaid()

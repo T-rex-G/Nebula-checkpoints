@@ -109,18 +109,18 @@ const ECOSYSTEM = { ts: 'npm', py: 'pypi', go: 'golang', tf: 'golang' };
 const MANIFEST = { ts: 'package-lock.json', py: 'requirements.txt', go: 'go.sum', tf: 'go.sum' };
 /* Advisories: whose package, how grave its own database calls it, since how many days it names one in use, and what became of that. */
 const ADVISORIES = [
-  { n: 1, package: 0, severity: 'critical', summary: 'Requests with two lengths are read as two requests', in: ['payments-api', 'storefront-web'], since: 11, fixed: '4.2.9' },
-  { n: 2, package: 3, severity: 'high', summary: 'A session outlives its sign-out', in: ['storefront-web'], since: 24, fixed: '2.8.1' },
-  { n: 3, package: 1, severity: 'high', summary: 'Nested aliases use memory without a bound', in: ['data-pipeline', 'infra'], since: 41, fixed: '1.9.4' },
-  { n: 4, package: 11, severity: 'high', summary: 'A token without a signature is accepted', in: ['identity-service'], since: 5, fixed: '3.1.2', direct: true },
+  { n: 1, package: 0, severity: 'critical', summary: 'Requests with two lengths are read as two requests', in: ['payments-api', 'storefront-web'], since: 11, fixed: '1.0.11' },
+  { n: 2, package: 3, severity: 'high', summary: 'A session outlives its sign-out', in: ['storefront-web'], since: 24, fixed: '4.10.0' },
+  { n: 3, package: 1, severity: 'high', summary: 'Nested aliases use memory without a bound', in: ['data-pipeline', 'infra'], since: 41, fixed: '2.4.1' },
+  { n: 4, package: 11, severity: 'high', summary: 'A token without a signature is accepted', in: ['identity-service'], since: 5, fixed: '6.0.9', direct: true },
   { n: 5, package: 5, severity: 'moderate', summary: 'A quoted field can end the file early', in: ['data-pipeline', 'mobile-app'], since: 63, fixed: null },
-  { n: 6, package: 8, severity: 'moderate', summary: 'Control characters are written to the log', in: ['payments-api', 'edge-gateway', 'search-index'], since: 19, fixed: '0.14.0' },
-  { n: 7, package: 9, severity: 'low', summary: 'The version is told in a header', in: ['design-system'], since: 52, fixed: '5.0.3', dev: true },
+  { n: 6, package: 8, severity: 'moderate', summary: 'Control characters are written to the log', in: ['payments-api', 'edge-gateway', 'search-index'], since: 19, fixed: '3.3.0' },
+  { n: 7, package: 9, severity: 'low', summary: 'The version is told in a header', in: ['design-system'], since: 52, fixed: '4.6.0', dev: true },
   { n: 8, package: 6, severity: null, summary: 'Reading a truncated frame may not end', in: ['mobile-app'], since: 30, fixed: null, isPossible: true },
   { n: 9, package: 2, severity: 'high', summary: 'A long number takes quadratic time', in: ['payments-api'], since: 58, fixed: '7.0.2', ended: 9, why: 'not_declared' },
   { n: 10, package: 7, severity: 'moderate', summary: 'An error answer holds the query', in: ['ledger', 'identity-service'], since: 77, fixed: '6.6.0', ended: 27, why: 'not_declared' },
   { n: 11, package: 4, severity: 'low', summary: 'A pool can be emptied by one caller', in: ['search-index'], since: 36, fixed: null, ended: 15, why: 'withdrawn' },
-  { n: 12, package: 10, severity: 'moderate', summary: 'A time zone name is used as a path', in: ['data-pipeline'], since: 14, fixed: '2.0.7' }
+  { n: 12, package: 10, severity: 'moderate', summary: 'A time zone name is used as a path', in: ['data-pipeline'], since: 14, fixed: '5.9.0' }
 ];
 const FIRST_FEED = now - 81 * DAY;
 

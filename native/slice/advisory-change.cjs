@@ -108,7 +108,9 @@ async function followAdvisories({ file, program, ask, cookie, stranger, asset, p
   const lodash = record('GHSA-made-0001', ago(300), 'lodash', '0', '4.17.21', { aliases: ['CVE-2026-90001'] });
   const { list, named } = listed(program);
   assert(['npm/left-pad', 'npm/lodash', 'npm/minimist'].every(one => named.includes(one)) && !named.includes('npm/chalk'), 'what is to be covered is asked of the deployment');
-  const first = await changed('the first advisory', feed(ago(240), [lodash], { list, packages: ['lodash'] }), now => now.found.length === 1, 'lodash 4.17.20, resolved by a lockfile');
+  const first = await changed('the first advisory', feed(ago(240), [lodash], { list, packages: ['lodash'] }), now => now.found.length === 1, 'GHSA-made-0001');
+  await page.locator('.ws-matches .ws-row-fold').first().click();
+  await page.locator('.ws-proofs').getByText('resolved by a lockfile', { exact: true }).first().waitFor();
   assert.deepEqual(told(first.found), [['GHSA-made-0001', 'lodash', '4.17.20', 'lock', 'affected', null, 'inventory']]);
   assert.deepEqual([first.judged.current, first.judged.whole, first.judged.components], [true, true, 3], JSON.stringify(first.judged));
   /* It was asked about one of the three alone, and the other two are not said to be named by none. */
@@ -119,7 +121,9 @@ async function followAdvisories({ file, program, ask, cookie, stranger, asset, p
   /* Published since: one that a range alone reaches, one of a version nobody has, and one of a package nobody declares. */
   const [padding, minimist, stray] = [record('GHSA-made-0002', ago(200), 'left-pad', '1.3.0', '1.3.1'), record('GHSA-made-0003', ago(200), 'minimist', '0', '1.2.6'), record('GHSA-made-0004', ago(200), 'chalk', '0', '9.0.0')];
   const made = imported(program, ago(180), [{ ...lodash, details: DETAILS }, padding, minimist, stray]);
-  const second = await changed('what was published since', made.text, now => now.found.length === 2, 'May be affected: only a range is declared');
+  const second = await changed('what was published since', made.text, now => now.found.length === 2, 'GHSA-made-0002');
+  await page.locator('.ws-matches tbody').filter({ hasText: 'GHSA-made-0002' }).locator('.ws-row-fold').click();
+  await page.locator('.ws-proofs').getByText('May be affected: only a range is declared', { exact: false }).first().waitFor();
   assert.deepEqual(told(second.found)[1], ['GHSA-made-0002', 'left-pad', '1.0.0', 'range', 'possible', 'declared', 'advisory'], JSON.stringify(second.found));
   assert.deepEqual([second.judged.uncovered, madeFrom(second)], [[], [['osv', 'npm', true]]], `every package is covered: ${JSON.stringify(second.judged)}, ${made.said}`);
   assert(!made.text.includes(DETAILS) && !made.text.includes('GHSA-made-0004'), 'and nothing else is in the file');
@@ -128,7 +132,7 @@ async function followAdvisories({ file, program, ask, cookie, stranger, asset, p
 
   /* One corrected and one withdrawn: each ends, and says why. */
   const third = await changed('the correction and the withdrawal',
-    feed(ago(120), [record('GHSA-made-0001', ago(130), 'lodash', '0', '4.17.20'), { ...padding, modified: ago(130), withdrawn: ago(130) }]), now => now.ended.length === 2, 'No longer said of this repository: 2');
+    feed(ago(120), [record('GHSA-made-0001', ago(130), 'lodash', '0', '4.17.20'), { ...padding, modified: ago(130), withdrawn: ago(130) }]), now => now.ended.length === 2, 'Ended matches: 2');
   assert.deepEqual([third.found.length, told(third.ended).map(one => [one[0], one.at(-1)]).sort()], [0, [['GHSA-made-0001', 'corrected'], ['GHSA-made-0002', 'withdrawn']]]);
 
   /* A file cut short, one of before, and none: each is said, and changes nothing. */

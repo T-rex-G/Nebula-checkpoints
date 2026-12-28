@@ -122,7 +122,7 @@ const heading = page => page.getByRole('heading', { level: 1 });
 
 /* Each page, with how many reads it begins with at the least. */
 for (const [name, address, least] of [
-  ['Overview', '/workspace', 4], ['Code review', '/workspace/security/code', 1], ['Scan history', '/workspace/security/code/scans', 1], ['Assurance', '/workspace/security/code/assurance', 2],
+  ['Overview', '/workspace', 3], ['Code review', '/workspace/security/code', 1], ['Scan history', '/workspace/security/code/scans', 1], ['Assurance', '/workspace/security/code/assurance', 2],
   ['Dependencies', '/workspace/security/code/dependencies', 2], ['Findings', '/workspace/findings', 1], ['Activity', '/workspace/activity', 1], ['Domains & sites', '/workspace/assets/sites', 1],
   ['Neural', '/workspace/neural', 1]
 ]) {
@@ -172,7 +172,7 @@ for (const [name, address, retell] of [
 }
 
 test('what was refused comes by itself once the service answers, and the notice goes', async ({ page }) => {
-  const service = await open(page, '/workspace', { refuses: 8, least: 6 });
+  const service = await open(page, '/workspace', { refuses: 5, least: 3 });
   await expect(notice(page)).toContainText('It asks again by itself at');
   expect((await new AxeBuilder({ page }).include('.ws-main').analyze()).violations.filter(one => ['critical', 'serious'].includes(one.impact ?? ''))).toEqual([]);
   await expect(page.locator('.ws-main > [role=status]')).toContainText('so this page waits');
@@ -180,12 +180,14 @@ test('what was refused comes by itself once the service answers, and the notice 
   await expect(notice(page)).toHaveCount(0);
   await expect(page.locator('.ws-page')).not.toContainText('Rate limit');
   await expect(page.locator('.ws-page')).toContainText('octo-owner/payments-api');
-  /* Eight refusals; then each that waited is answered, once and before anything else: the one that asked for all of them first. In which order the others were refused is the network's to say. */
+  /* Five refusals; then each that was refused is answered, once and before anything else: the one that asked for all of them first. In which order the others were refused is the network's to say. */
   const [refused, answered] = [reads(service).filter(one => one.status === 429), reads(service).filter(one => one.status !== 429)].map(all => all.map(one => one.where));
   const waited = [...new Set(refused)];
-  expect([refused.length, waited.length]).toEqual([8, 6]);
+  expect([refused.length, waited.length]).toEqual([5, 3]);
   expect(answered.slice(0, waited.length).sort()).toEqual([...waited].sort());
   expect(answered[0]).toBe(refused.at(-1));
+  /* What the page asks for once its figures are there or refused waited with them, and was never refused. */
+  for (const later of ['/api/code-security/v1/trends', '/api/code-security/v1/watches', '/api/assets/v1/sites']) expect(answered.some(one => one.split('?')[0] === later), later).toBe(true);
 });
 
 test('the reader asks at once, and what they press is one question', async ({ page }) => {
@@ -222,7 +224,7 @@ test('once it has stopped, one press is one question', async ({ page }) => {
 });
 
 test('nothing is asked for a page that is not looked at, was left, or whose session has ended', async ({ page }) => {
-  const service = await open(page, '/workspace', { refuses: 100, least: 4 });
+  const service = await open(page, '/workspace', { refuses: 100, least: 3 });
   const first = reads(service).length;
   await look(page, 'hidden');
   await pass(page, 10 * MINUTE);
@@ -246,8 +248,10 @@ test('a page that is left while its reads wait in turn asks for none of them, an
   const service = await open(page, '/workspace/security/code/assurance', { least: 2 });
   service.refuses = Infinity;
   /* A detail of one card is opened, and the page read again while that is out. */
-  for (const fold of await page.locator('.ws-fold[aria-expanded="false"]').all()) await fold.click();
-  await page.getByText('What it rests on', { exact: true }).first().click();
+  const folds = page.locator('.ws-fold[aria-expanded="false"]');
+  await expect(folds.first()).toBeVisible();
+  while (await folds.count()) await folds.first().click();
+  await page.getByText('Components it rests on', { exact: true }).first().click();
   await page.getByRole('button', { name: 'Refresh assurance' }).click();
   await settled(page);
   await expect(notice(page)).toContainText('so this page waits');

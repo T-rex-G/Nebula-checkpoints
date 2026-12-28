@@ -122,9 +122,9 @@ fn worse(at: &str, outcome: &str) -> String {
 /// `newest` with its repository and key: the first with a signature that counts,
 /// or the first that is only [`STATED`] of those that are [`worse`]; and where
 /// there is no signature that counts, the first of all. But a pass whose
-/// signature does not count takes the place of no failure, and neither does an
-/// unknown by a key that is taken back: a thief, who chooses the word, would
-/// else hide one for good. It is found in the index,
+/// signature does not count takes the place of no failure, and nothing by a key
+/// that is taken back does, a failure neither: a thief, who chooses the word,
+/// would else hide one for good. It is found in the index,
 /// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
@@ -137,6 +137,9 @@ pub(crate) fn newest_claims(assets: &str) -> String {
     let heard = format!(
         " AND (o.outcome = 'fail' OR NOT o.signed OR (o.outcome = 'unknown' AND {STATED}))"
     );
+    // A failure that is somebody's word comes before one by a key that is taken back: that one may be a thief's, and would
+    // else hide it behind a part that has another version since, or behind a term of a day.
+    let ours = id(&format!("{heard} AND {STATED}"), " WHERE one.good = 0");
     let failed = id(&heard, " WHERE one.good = 0");
     let (vouched, worse, any) = (vouched(check), id(&stated, ""), id("", ""));
     format!(
@@ -146,7 +149,7 @@ pub(crate) fn newest_claims(assets: &str) -> String {
            UNION ALL
            SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
              SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
-         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {failed}, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
+         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {ours}, {failed}, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
     )
 }
 
@@ -1074,9 +1077,10 @@ async fn rested(
     let ids: Vec<&str> = claims.iter().map(|one| one.id.as_str()).collect();
     let counting = claims.iter().filter(|one| one.counts());
     let counting: HashMap<&str, Came> = counting.map(|one| (one.id.as_str(), one.came)).collect();
-    // The versions of a part where it was seen last: by any record, and by one whose signature counts. A pass that a
-    // signature claims is in doubt where either is another: what nobody signed can put it in doubt, and not take that back.
-    // What failed, or could not be said, is by what somebody signed alone: a doubt would else hide it.
+    // The versions of a part where it was seen last: by any record that is anybody's word, and by one whose signature
+    // counts. A pass that a signature claims is in doubt where either is another: what nobody signed can put it in doubt,
+    // and cannot take back what a signature put in doubt. What failed, or could not be said, is by what somebody signed
+    // alone: a doubt would else hide it. And what a key that is taken back says that it saw is heard in none of this.
     //
     // All parts are looked up at once. A lookup for each was done again for each claim that rests on it, since a planner
     // joins those two first. It takes three columns that are joined for next to no rows, and then goes through all records
@@ -1088,11 +1092,12 @@ async fn rested(
             .join(", ")
     };
     let (part, sought) = (by_bytes("o"), by_bytes("n"));
+    let heeded = provenance::heeded("o");
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH n AS MATERIALIZED (
            SELECT n.claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in FROM unnest($2::uuid[]) AS one(claim_id)
              JOIN nv_assurance_needs n USING (claim_id) JOIN nv_assurance_components o USING (record_id, layer, kind, name)),
-         kept AS MATERIALIZED (SELECT o.record_id, o.observed_at, $3 AND {COUNTS} AS counts FROM nv_assurance_records o WHERE o.asset_id = $1::uuid),
+         kept AS MATERIALIZED (SELECT o.record_id, o.observed_at, $3 AND {COUNTS} AS counts FROM nv_assurance_records o WHERE o.asset_id = $1::uuid AND {heeded}),
          seen(part, kind, layer, last, signed) AS MATERIALIZED (
            SELECT o.part, o.kind, o.layer, array_agg(DISTINCT o.version ORDER BY o.version) FILTER (WHERE o.observed_at = o.newest),
                   array_agg(DISTINCT o.version ORDER BY o.version) FILTER (WHERE o.counts AND o.observed_at = o.vouched)

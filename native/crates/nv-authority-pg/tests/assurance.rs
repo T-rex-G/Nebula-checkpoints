@@ -2022,7 +2022,7 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     sqlx::query(
         "INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
          SELECT gen_random_uuid(), workspace_id, asset_id, lpad(to_hex(n), 64, '0'), name, revision, policy_id, policy_version, observed_at, submitted_by, '{}'
-           FROM nv_assurance_records, generate_series(1, 499) n",
+           FROM nv_assurance_records, generate_series(1, 249) n",
     )
     .execute(&mut world.owner)
     .await?;
@@ -2035,7 +2035,8 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     assert!(again.again, "what is kept is still answered");
 
     // As many different checks as its records may claim, each resting on what one may rest on at the most: all are
-    // asked about again within the time a transaction has. One more is refused, and one that is there is not.
+    // asked about again within the time a transaction has. One more is refused, and one that is there is not. Half of
+    // them are of records that came signed, which have a room of their own.
     let many: Vec<Value> = (0..50)
         .map(|n| part("installed", "npm", &format!("p{n}"), Some("1.0.0")))
         .collect();
@@ -2052,7 +2053,17 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
         let of = build(&world.ago(40).await?, "26.15.1", &five);
         full.push(with(of, "/components", many.clone().into()));
     }
-    for document in &full {
+    let (signed, stated) = full.split_at(20);
+    for document in signed {
+        world.submit(&alice, b, document).await?.map_err(fail)?;
+    }
+    for came_signed in [
+        "UPDATE nv_assurance_records SET envelope = '{}' WHERE asset_id = $1::uuid",
+        "UPDATE nv_assurance_claims SET signed = true WHERE asset_id = $1::uuid",
+    ] {
+        world.run(came_signed, b).await?;
+    }
+    for document in stated {
         world.submit(&alice, b, document).await?.map_err(fail)?;
     }
     let of = build(&world.ago(39).await?, "26.15.1", &claims);
@@ -2071,7 +2082,7 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     assert_eq!(world.review(b).await?, reviewed(200, 0));
     let read = world.of(&alice, b).await?;
     assert_eq!((read.claims.len(), read.truncated), (200, false));
-    let last = full.first().ok_or("one")?;
+    let last = stated.first().ok_or("one")?;
     let newer = with(last.clone(), "/observedAt", world.ago(1).await?.into());
     world.submit(&alice, b, &newer).await?.map_err(fail)?;
 

@@ -400,9 +400,10 @@ async fn take_signed(
         Ok(Err(refusal)) => return refused(refusal, correlation),
         Err(_) => return unavailable(correlation),
     };
-    let opened = match envelope.open(&trusted) {
-        Ok(opened) => opened,
-        Err(why) => return not_taken(why),
+    let opened = match envelope.open_aside(trusted).await {
+        Some(Ok(opened)) => opened,
+        Some(Err(why)) => return not_taken(why),
+        None => return unavailable(correlation),
     };
     let by = opened.signed.signatures.iter().map(|one| Vouching {
         signer: one.signer.clone(),

@@ -12,7 +12,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use nv_authority::site::Class;
 use nv_authority_pg::Limits;
+use nv_authority_pg::activity::{Cursor, Page};
 use nv_authority_pg::advisories::MOST_NAMED;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::Quotas;
@@ -22,8 +24,8 @@ use serde::Serialize;
 mod common;
 
 use common::lived::{Lived, PRIVATE, WEAK, advisory, and_of_others, apart, plain};
-use common::scanned::{States, fail};
-use common::{ASSET_WRITES, Failure, Outcome, PATIENT, role_name};
+use common::scanned::{CORRELATION, States, fail};
+use common::{ASSET_WRITES, Account, Failure, Outcome, PATIENT, role_name};
 
 const QUOTAS: Quotas = Quotas {
     osv_query: 1,
@@ -72,7 +74,105 @@ impl Lived {
         all.insert("relationships".to_owned(), shown(read)?);
         let read = store.tree_changes(p, w, asset, None).await.map_err(fail)?;
         all.insert("changes".to_owned(), shown(read)?);
+        self.told_of_one(&mut all).await?;
         Ok(all)
+    }
+
+    /// The same of what is asked about one scan, one repository or one site, and
+    /// of the activity as it is asked for word by word and followed.
+    async fn told_of_one(&self, all: &mut BTreeMap<String, String>) -> Outcome {
+        let (p, w, asset) = (&self.who.principal, &self.who.workspace, &self.asset);
+        let store = &self.world.store;
+        let scans = store
+            .scans(p, w, asset)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let scan = scans.first().map_or(asset, |one| &one.scan_id);
+        let read = store.scan(p, w, scan).await.map_err(fail)?;
+        all.insert("one scan".to_owned(), shown(read)?);
+        let read = store.findings(p, w, Some(asset)).await.map_err(fail)?;
+        all.insert("findings of one".to_owned(), shown(read)?);
+        let read = store
+            .decisions(p, w, asset, &"f".repeat(64))
+            .await
+            .map_err(fail)?;
+        all.insert("what was decided".to_owned(), shown(read)?);
+        let read = store.recent_head(p, w, asset).await.map_err(fail)?;
+        all.insert("where the branch is".to_owned(), shown(read)?);
+        let read = store.watches(p, w).await.map_err(fail)?;
+        all.insert("watches".to_owned(), shown(read)?);
+        let read = store.watch_events(p, w, asset).await.map_err(fail)?;
+        all.insert("what a watch learned".to_owned(), shown(read)?);
+        let read = store.sites(p, w).await.map_err(fail)?;
+        all.insert("sites".to_owned(), shown(read)?);
+        let history = store.site_history(p, w, asset, Class::TlsCertificate, None, None);
+        all.insert(
+            "a site's history".to_owned(),
+            shown(history.await.map_err(fail)?)?,
+        );
+        let of_one = Page {
+            limit: Some(3),
+            stage: Some("assurance".to_owned()),
+            asset_id: Some(asset.clone()),
+            ..Page::default()
+        };
+        let read = store.activity_page(p, w, of_one).await.map_err(fail)?;
+        all.insert("activity by a word".to_owned(), shown(read)?);
+        let from = Cursor {
+            micros: 0,
+            event_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+        };
+        let read = store.activity_since(p, w, from).await.map_err(fail)?;
+        all.insert("activity from the first on".to_owned(), shown(read)?);
+        Ok(())
+    }
+
+    /// What is answered to who hands in a record that is not taken, since it is of
+    /// tomorrow: by itself, and in the envelope that the builder of this
+    /// repository signed. Everything else is looked at before that is said.
+    async fn told_of_a_record(&mut self) -> Result<BTreeMap<String, String>, Failure> {
+        let (who, asset) = (self.who.clone(), self.asset.clone());
+        let built = std::mem::take(&mut self.built);
+        let tomorrow = "SELECT to_char(now() + interval '1 day', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
+        let tomorrow = sqlx::query_scalar(tomorrow);
+        self.built = tomorrow.fetch_one(&mut self.world.owner).await?;
+        let signed = self.sign((&who, &asset), "our-parser").await?;
+        let stated = self.build("our-parser").await;
+        self.built = built;
+        Ok(BTreeMap::from([
+            ("a signed record".to_owned(), format!("{signed:?}")),
+            ("a stated record".to_owned(), format!("{stated:?}")),
+        ]))
+    }
+
+    /// Each signed record of the other workspaces is there so many times more,
+    /// with its parts, its claims, and what those rest on.
+    async fn of_others_more(&mut self, times: i32) -> Outcome {
+        let more = "CROSS JOIN generate_series(1, $2::int) k WHERE r.workspace_id <> $1::uuid AND r.envelope IS NOT NULL";
+        let id = |of: &str| format!("md5({of}::text || ' ' || k)::uuid");
+        let (record, claim) = (id("r.record_id"), id("o.claim_id"));
+        for one in [
+            format!("INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document, envelope)
+                     SELECT {record}, r.workspace_id, r.asset_id, encode(sha256(convert_to(r.digest || ' ' || k, 'UTF8')), 'hex'), r.name, r.revision, r.policy_id, r.policy_version,
+                            r.observed_at - k * interval '1 minute', r.submitted_by, r.document, r.envelope FROM nv_assurance_records r {more} ON CONFLICT DO NOTHING"),
+            format!("INSERT INTO nv_assurance_components(record_id, workspace_id, asset_id, layer, kind, name, version, found_in)
+                     SELECT {record}, o.workspace_id, o.asset_id, o.layer, o.kind, o.name, o.version, o.found_in FROM nv_assurance_components o JOIN nv_assurance_records r USING (record_id) {more}"),
+            format!("INSERT INTO nv_assurance_claims(claim_id, workspace_id, asset_id, key, title, scope, outcome, record_id, revision, engine, observed_at, fresh_until, signed)
+                     SELECT {claim}, o.workspace_id, o.asset_id, o.key, o.title, o.scope, o.outcome, {record}, o.revision, o.engine, o.observed_at - k * interval '1 minute', o.fresh_until, true
+                       FROM nv_assurance_claims o JOIN nv_assurance_records r USING (record_id) {more}"),
+            format!("INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
+                     SELECT {claim}, o.workspace_id, {record}, o.layer, o.kind, o.name FROM nv_assurance_needs o JOIN nv_assurance_records r USING (record_id) {more}"),
+            format!("INSERT INTO nv_assurance_signatures(record_id, key_id, workspace_id, asset_id, signer, sig, received_at)
+                     SELECT {record}, o.key_id, o.workspace_id, o.asset_id, o.signer, o.sig, o.received_at FROM nv_assurance_signatures o JOIN nv_assurance_records r USING (record_id) {more}"),
+            format!("INSERT INTO nv_assurance_signature_standings(record_id, key_id, workspace_id, standing, since)
+                     SELECT {record}, o.key_id, o.workspace_id, o.standing, o.since FROM nv_assurance_signature_standings o JOIN nv_assurance_records r USING (record_id) {more}"),
+        ] {
+            let one = sqlx::query(sqlx::AssertSqlSafe(one));
+            let one = one.bind(&self.who.workspace).bind(times);
+            one.execute(&mut self.world.owner).await?;
+        }
+        Ok(())
     }
 
     /// Reads by a store of its own from here on, which has one connection.
@@ -119,26 +219,40 @@ impl Lived {
     }
 }
 
-/// What the pages of an owner read of each table, where another workspace uses
-/// so many packages with an advisory of each, and so many more have two
-/// repositories each.
+/// What the pages of an owner read of each table, and then what is read where a
+/// record is handed in: where another workspace uses so many packages with an
+/// advisory of each, and so many more have two repositories each, and ten builds
+/// of each that somebody signed. The one that asks has such a build as well.
 async fn read_for_the_pages(
     packages: usize,
     workspaces: u64,
-) -> Result<BTreeMap<String, [i64; 2]>, Failure> {
+) -> Result<[BTreeMap<String, [i64; 2]>; 2], Failure> {
     let theirs: Vec<String> = (0..packages)
         .map(|n| format!("acme-private-{n:04}"))
         .collect();
     let names: Vec<&str> = theirs.iter().map(String::as_str).collect();
     let mut lived = Lived::new(&names).await?;
     lived.built = lived.ago(90).await?;
+    let mut others: Vec<(Account, String)> = Vec::new();
     for nth in 0..workspaces {
         let (who, assets) = lived.world.owner_of(nth.saturating_add(3), 2).await?;
-        for asset in &assets {
+        for asset in assets {
             let states: [States<'_>; 1] = [("lodash", "4.17.20", "lock")];
-            lived.world.scan(&who, asset, 1, true, &states).await?;
+            lived.world.scan(&who, &asset, 1, true, &states).await?;
+            others.push((who.clone(), asset));
         }
     }
+    let (who, asset) = (lived.who.clone(), lived.asset.clone());
+    others.push((who, asset));
+    let every: Vec<&str> = others.iter().map(|one| one.1.as_str()).collect();
+    lived.trust(&every).await?;
+    for (who, asset) in &others {
+        lived
+            .sign((who, asset), "our-parser")
+            .await?
+            .map_err(fail)?;
+    }
+    lived.of_others_more(9).await?;
     let of = |id: &str, name: &str| {
         advisory(id, 1, "Synthetic: of a package", "HIGH", &[(name, "2.0.0")])
     };
@@ -156,15 +270,30 @@ async fn read_for_the_pages(
     let before = lived.read_so_far().await?;
     let pages = lived.told().await?;
     assert!(pages.values().any(|one| one.contains(WEAK)));
+    let signed = |one: &String| one.contains("\"signer\": \"Builder ");
+    assert!(pages.values().any(signed), "whose word it is is told");
     lived.read_alone().await?;
-    let mut read = lived.read_so_far().await?;
-    for (table, [rows, found]) in &mut read {
-        let [rows_then, found_then] = before.get(table).copied().unwrap_or_default();
-        *rows = rows.saturating_sub(rows_then);
-        *found = found.saturating_sub(found_then);
-    }
+    let between = lived.read_so_far().await?;
+    let answered = lived.told_of_a_record().await?;
+    assert!(
+        answered.values().all(|one| one.contains("RecordAhead")),
+        "{answered:?}"
+    );
+    lived.read_alone().await?;
+    let after = lived.read_so_far().await?;
     lived.world.end().await?;
-    Ok(read)
+    let since = |now: &BTreeMap<String, [i64; 2]>, then: &BTreeMap<String, [i64; 2]>| {
+        let read = now.iter().map(|(table, [rows, found])| {
+            let [rows_then, found_then] = then.get(table).copied().unwrap_or_default();
+            let read = [
+                rows.saturating_sub(rows_then),
+                found.saturating_sub(found_then),
+            ];
+            (table.clone(), read)
+        });
+        read.collect()
+    };
+    Ok([since(&between, &before), since(&after, &between)])
 }
 
 /// Both worlds, and what may be told in each: the same.
@@ -187,6 +316,14 @@ impl Both {
         for one in [once_more, own, of_npm] {
             sqlx::query(one).execute(&mut with.world.owner).await?;
         }
+        // And a build of its own that its builder signed, whom the operator names there alone.
+        let (other, theirs) = with.other.clone();
+        let ours = with.asset.clone();
+        with.trust(&[&ours, &theirs]).await?;
+        with.sign((&other, &theirs), PRIVATE).await?.map_err(fail)?;
+        let [_, without] = &mut both.0;
+        let ours = without.asset.clone();
+        without.trust(&[&ours]).await?;
         Ok(both)
     }
 
@@ -207,6 +344,17 @@ impl Both {
             told.extend(apart(one, other).map(|line| format!("{page} {line}")));
         }
         assert_eq!(told, Vec::<String>::new(), "{when}");
+        Ok(())
+    }
+
+    /// And what is answered to who hands in a record, in each.
+    async fn answer(&mut self, when: &str) -> Outcome {
+        let [with, without] = &mut self.0;
+        let (with, without) = (
+            with.told_of_a_record().await?,
+            without.told_of_a_record().await?,
+        );
+        assert_eq!(with, without, "{when}");
         Ok(())
     }
 
@@ -268,6 +416,50 @@ async fn a_guessed_package_is_as_unknown_as_any_other() -> Outcome {
         assert!(assured.contains(WEAK), "{assured}");
     }
     both.agree("asked for by its own workspace").await?;
+    both.end().await
+}
+
+/// Whom the operator trusts to speak for another workspace, what was signed for
+/// that, and that its key is taken back, are felt nowhere here: a result that was
+/// signed for this workspace goes on standing, and nobody asks about it again.
+#[tokio::test]
+async fn a_builder_of_another_s_is_felt_nowhere_here() -> Outcome {
+    let mut both = Both::new().await?;
+    for lived in &mut both.0 {
+        lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+        let (who, asset) = (lived.who.clone(), lived.asset.clone());
+        lived
+            .sign((&who, &asset), "our-parser")
+            .await?
+            .map_err(fail)?;
+        lived.import(&[]).await?;
+    }
+    both.agree("each with a signed build of its own").await?;
+    both.answer("each with a signed build of its own").await?;
+    let [with, _] = &mut both.0;
+    let before = with.told().await?;
+    assert!(
+        before
+            .get("assurance of true")
+            .is_some_and(|one| one.contains("\"signature\": {"))
+    );
+    // The operator names the other builder no more, and names it once more. Nobody has asked about anything since.
+    let (ours, theirs) = (with.asset.clone(), with.other.1.clone());
+    for named in [&[&*ours][..], &[&*ours, &*theirs][..]] {
+        with.trust(named).await?;
+        assert_eq!(with.told().await?, before);
+        let due = with
+            .world
+            .store
+            .to_review(Vec::new(), 100)
+            .await
+            .map_err(fail)?;
+        assert!(!due.contains(&ours), "{due:?}");
+        let review = with.world.store.review(&theirs, CORRELATION).await;
+        review.map_err(fail)?;
+    }
+    both.agree("after the operator's file changed for the other")
+        .await?;
     both.end().await
 }
 
@@ -425,17 +617,30 @@ async fn that_a_package_had_room_is_not_told_for_another_s_sake() -> Outcome {
 /// tables even once would read that many rows more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_s_pages_go_through_no_rows_of_others() -> Outcome {
-    let (few, many) = (
+    let ([few, few_in], [many, many_in]) = (
         read_for_the_pages(1, 40).await?,
         read_for_the_pages(2_000, 80).await?,
     );
     let all = |read: &[i64; 2]| read.iter().sum::<i64>();
-    let grown: Vec<_> = many
-        .iter()
-        .map(|(table, read)| (table, few.get(table).map_or(0, all), all(read)))
-        .filter(|(_, few, many)| many.saturating_sub(*few) >= 80)
-        .collect();
-    assert_eq!(grown, [], "by table, with the fewer others and the more");
+    // Handing in a record in an envelope goes through every signer of the operator's file (ADR-127, second addendum, Limits).
+    // And who is a member of what is all in one page of the disk here: to read that takes less than to look it up.
+    let known = |table: &str, handed_in: bool| {
+        handed_in && ["nv_provenance_signers", "nv_account_workspace_members"].contains(&table)
+    };
+    for (few, many, handed_in) in [(&few, &many, false), (&few_in, &many_in, true)] {
+        let grown: Vec<_> = many
+            .iter()
+            .map(|(table, read)| (table, few.get(table).map_or(0, all), all(read)))
+            .filter(|(table, few, many)| {
+                many.saturating_sub(*few) >= 80 && !known(table, handed_in)
+            })
+            .collect();
+        assert_eq!(
+            grown,
+            [],
+            "by table, with the fewer others and the more; a record handed in: {handed_in}"
+        );
+    }
     // Of what is there for each repository, all pages together read less than one pass goes through.
     let of_each = ["nv_asset_advisory_judgements", "nv_assurance_reviews"];
     for table in of_each {

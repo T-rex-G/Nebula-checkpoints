@@ -27,9 +27,9 @@ use crate::told::advisories_in;
 /// The most repositories that one read tells of.
 const MOST_ASSETS: i64 = 50;
 /// The most claims of each: more than can stand, which are the checks its
-/// records may claim and the three of its scans, so what is left out is only
-/// ever what another took the place of.
-const MOST_CLAIMS: i64 = CHECKS_PER_ASSET + 50;
+/// records may claim, those that somebody signed and the others, and the three
+/// of its scans. So what is left out is only ever what another took the place of.
+const MOST_CLAIMS: i64 = 2 * CHECKS_PER_ASSET + 50;
 /// How many repositories' claims are read at once, and after how many bytes of
 /// them no more are: about what one answer may hold.
 const READ_AT_ONCE: usize = 10;
@@ -148,7 +148,7 @@ async fn claims(
                 to_char(signature.revoked_since AT TIME ZONE 'UTC', {TIME}) AS revoked_since, signature.revoked_why FROM (
            SELECT o.asset_id::text AS asset_id, o.claim_id::text AS claim_id, o.key, o.title, o.scope, o.outcome, o.revision, o.engine, o.engine_version, o.engine_digest,
                   to_char(o.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at, to_char(o.fresh_until AT TIME ZONE 'UTC', {TIME}) AS fresh_until,
-                  o.scan_id::text AS scan_id, o.record_id::text AS record_id, o.signed, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
+                  o.scan_id::text AS scan_id, o.record_id::text AS record_id, o.record_id AS record, o.signed, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
                   to_char(p.submitted_at AT TIME ZONE 'UTC', {TIME}) AS submitted_at, p.submitted_by = $2::uuid AS by_you,
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
                   row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
@@ -161,7 +161,8 @@ async fn claims(
           CROSS JOIN LATERAL (SELECT file.unsaid AND signature.standing = 'trusted' AS silent) gone
           WHERE place <= $4 ORDER BY asset_id, place",
         unsaid(),
-        signature_of("told.record_id::uuid")
+        // By the id itself: under row security a text that is made one again is looked for in the rows of everybody.
+        signature_of("told.record")
     )))
     .bind(workspace)
     .bind(principal)

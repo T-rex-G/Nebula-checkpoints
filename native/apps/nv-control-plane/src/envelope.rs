@@ -24,6 +24,7 @@ use ring::signature::{ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, ED25519, U
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::assurance::unread;
 
@@ -257,12 +258,27 @@ impl Envelope {
         })
     }
 
+    /// The same as [`Self::open`], on a thread that answers nobody meanwhile,
+    /// and one at a time: five signatures by nobody, each tried with twenty keys
+    /// of P-384, take 80 ms of a processor in an optimised build, and more than
+    /// ten times that in one that is not. None where it came to no end.
+    pub(crate) async fn open_aside(self, trusted: Trusted) -> Option<Result<Opened, Why>> {
+        static ONE: Semaphore = Semaphore::const_new(1);
+        let turn = ONE.acquire().await.ok()?;
+        let opening = tokio::task::spawn_blocking(move || {
+            // Kept until this has ended, also where nobody waits for it any more.
+            let _turn = turn;
+            self.open(&trusted)
+        });
+        opening.await.ok()
+    }
+
     /// The record in it, by whoever of these signers signed it.
     ///
     /// # Errors
     ///
     /// Why it is not taken.
-    pub(crate) fn open(self, trusted: &Trusted) -> Result<Opened, Why> {
+    fn open(self, trusted: &Trusted) -> Result<Opened, Why> {
         let message = message(TYPE, &self.payload);
         let (mut by, mut others): (Vec<(&Signer, &One)>, Vec<Why>) = (Vec::new(), Vec::new());
         for one in &self.signatures {
@@ -669,6 +685,31 @@ mod tests {
         // Where nobody is trusted, nobody signed it.
         let envelope = envelope(&payload, &[(Some(&our_id), &our)]);
         assert_eq!(refused(&envelope, &by(vec![])), Some(Why::Unknown));
+        Ok(())
+    }
+
+    /// The costliest there may be: five signatures by nobody, and twenty keys of
+    /// P-384 to try each with. There is one thread for all here, and somebody
+    /// else is answered on it before the envelope is.
+    #[tokio::test(flavor = "current_thread")]
+    async fn nobody_waits_for_the_envelope_of_another() -> Tested {
+        let mut signers = Vec::new();
+        for _ in 0..20 {
+            signers.push(Key::p384()?.trusted("Another"));
+        }
+        let (trusted, payload) = (by(signers), statement().to_string().into_bytes());
+        let sig = Key::p384()?.sign(&message(TYPE, &payload))?;
+        let costly = envelope(&payload, &[(None, sig.as_str()); 5]).to_string();
+        let costly = Envelope::read(costly.as_bytes()).map_err(|_| "an envelope")?;
+        let mut opening = std::pin::pin!(costly.open_aside(trusted));
+        let first = tokio::select! {
+            biased;
+            _ = &mut opening => "the envelope",
+            () = std::future::ready(()) => "somebody else",
+        };
+        assert_eq!(first, "somebody else");
+        let why = opening.await.ok_or("an end")?.err();
+        assert_eq!(why, Some(Why::Unknown));
         Ok(())
     }
 

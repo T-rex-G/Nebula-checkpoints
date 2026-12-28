@@ -256,7 +256,7 @@ const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.f
   stale: { label: 'To check again', look: look('serious', 'alert') },
   requalifying: { label: 'Being checked again', look: look('pending', 'ring') },
   unknown: { label: 'Not known', look: NOT_KNOWN },
-  replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
+  replaced: { label: 'Another check took its place', look: look('neutral', 'dash') }
 });
 export const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
 
@@ -522,7 +522,7 @@ const rankOf = (claim: Claim): number => {
 export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
   claims.filter(one => one.state !== 'replaced').sort((a, b) => rankOf(a) - rankOf(b) || a.title.localeCompare(b.title));
 
-/* What may be said of a result now, as the page is narrowed by it; one that a newer check took the place of is of none of them. */
+/* What may be said of a result now, as the page is narrowed by it; one that another check took the place of is of none of them. */
 export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'signed', 'holds'] as const);
 export type Standing = (typeof STANDINGS)[number];
 export function standingAs(state: State | null, outcome: Outcome, word: Word): Standing | null {

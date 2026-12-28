@@ -23,11 +23,13 @@
 //! arrives late takes the place of none that is newer. Of two observed at one
 //! moment the one that failed is asked about.
 //!
-//! A record may be signed (NX-9, `provenance`). What a signature that counts
-//! claims goes before what nobody signed, whichever was observed later or came
-//! first: whoever may hand in a record could else hide a signed failure under a
-//! pass that is only stated. It goes by the signatures that count now. So where
-//! a key is taken back, what another one signed before has its place again.
+//! A record may be signed (NX-9, `provenance`). What nobody signed can only make
+//! worse what a signature that counts claims: it takes its place where it was
+//! observed later and says worse, and in no other case, whichever came first.
+//! Whoever may hand in a record could else hide a signed failure under a pass
+//! that is only stated, and an old signed pass would hide a failure that its
+//! owner saw since. It goes by the signatures that count now. So where a key is
+//! taken back, what another one signed before has its place again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,11 +58,14 @@ use crate::told::{self, Known as Heard};
 const FRESH_DAYS: i64 = 30;
 /// A day in microseconds.
 const DAY: i64 = 86_400_000_000;
-/// The most records one repository ever keeps: none is taken away for another.
-pub const RECORDS_PER_ASSET: i64 = 500;
-/// The most different checks that its records may claim, so that asking about
-/// all of them again fits the time one transaction has.
-pub const CHECKS_PER_ASSET: i64 = 200;
+/// The most records of one kind that a repository ever keeps, those that came
+/// signed and those that did not: none is taken away for another, and what
+/// nobody signed uses up no room of what somebody did.
+pub const RECORDS_PER_ASSET: i64 = 250;
+/// The most different checks that its records of one kind may claim. Asking
+/// about all of both again fits the time one transaction has, and with twice as
+/// many it does not: nor does it with twice as many records.
+pub const CHECKS_PER_ASSET: i64 = 100;
 /// The most claims that one review reads: the newest of each check, and as many
 /// of those that it took the place of as fit. The rest are for the next one.
 const MOST_ASKED: i64 = 1000;
@@ -81,24 +86,52 @@ pub(crate) const MOST_REASONS: usize = 40;
 const MOST_MATCHES: i64 = 50;
 /// The engine whose rules this deployment pins.
 const OWN_ENGINE: &str = "uranus";
-/// The order of the claims `o` of one key, each with the record `p` it is from:
-/// the newest observed first, and of one moment the one that says the worst,
-/// whichever came first.
-const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, COALESCE(p.digest, o.scan_id::text)";
+
+/// How good this outcome is, the worst first.
+fn good(outcome: &str) -> String {
+    format!("CASE {outcome} WHEN 'fail' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END")
+}
+
+/// The first of the claims `o` of this check that such a one is of: the newest
+/// observed, and of one moment the one that says the worst, whichever came first.
+fn first([asset, key]: [&str; 2], such: &str) -> String {
+    let good = good("o.outcome");
+    format!(
+        "SELECT o.claim_id, o.observed_at, {good} AS good FROM nv_assurance_claims o LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
+          WHERE o.asset_id = {asset} AND o.key = {key}{such} ORDER BY o.observed_at DESC, good, COALESCE(p.digest, o.scan_id::text) LIMIT 1"
+    )
+}
+
+/// The first of them with a signature that counts, as `vouched`.
+fn vouched(check: [&str; 2]) -> String {
+    let such = format!(" AND o.signed AND {COUNTS}");
+    format!("LATERAL ({}) vouched", first(check, &such))
+}
+
+/// Whether what nobody signed, observed `at` such a moment and with this
+/// `outcome`, takes the place of the `vouched` claim of its check: where it is
+/// later and says worse. All that is said of the two goes by this.
+fn worse(at: &str, outcome: &str) -> String {
+    format!(
+        "({at} > vouched.observed_at AND {} < vouched.good)",
+        good(outcome)
+    )
+}
 
 /// The claim of each check of these repositories that is asked about, as
-/// `newest` with its repository and key: the first by [`NEWEST`] of those with a
-/// signature that counts, and where there is none, of all. It is found in the
-/// index, check after check, so that however many it took the place of are never
+/// `newest` with its repository and key: the first with a signature that counts,
+/// or the first that nobody signed of those that are [`worse`]; and where there
+/// is no signature that counts, the first of all. It is found in the index,
+/// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
-    let first = |of: &str| {
-        format!(
-            "(SELECT o.claim_id FROM nv_assurance_claims o LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
-               WHERE o.asset_id = each.asset_id AND o.key = each.key{of} ORDER BY {NEWEST} LIMIT 1)"
-        )
-    };
-    let (signed, any) = (first(&format!(" AND o.signed AND {COUNTS}")), first(""));
+    let check = ["each.asset_id", "each.key"];
+    let stated = format!(
+        " AND NOT o.signed AND {}",
+        worse("o.observed_at", "o.outcome")
+    );
+    let id = |such: &str| format!("(SELECT one.claim_id FROM ({}) one)", first(check, such));
+    let (vouched, worse, any) = (vouched(check), id(&stated), id(""));
     format!(
         "WITH RECURSIVE each AS (
            SELECT one.asset_id, first.key FROM {assets} AS one(asset_id) CROSS JOIN LATERAL (
@@ -106,7 +139,7 @@ pub(crate) fn newest_claims(assets: &str) -> String {
            UNION ALL
            SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
              SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
-         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({signed}, {any}) AS claim_id FROM each) "
+         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
     )
 }
 
@@ -370,9 +403,10 @@ pub(crate) fn facts(of: &str) -> String {
           CROSS JOIN LATERAL (SELECT COALESCE(judged.waits_since < now() - {LOOKED_MINUTES} * interval '1 minute', false) AS behind) late
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) records
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_revocations x WHERE x.workspace_id = r.workspace_id) revoked
-          -- What a signature is worth goes by the operator's file of signers, and is asked again with each state of that. A repository
-          -- without any hears nothing of it.
-          CROSS JOIN LATERAL (SELECT (SELECT q.seq FROM nv_provenance_trust q) AS seq, {} AS unsaid) signers
+          -- What a signature is worth goes by the operator's file of signers. A file in which the signers of a repository are others has it
+          -- asked again (`provenance::take`), and here it is told whether anybody reads that file. A repository without any signature
+          -- hears nothing of it.
+          CROSS JOIN LATERAL (SELECT {} AS unsaid) signers
           CROSS JOIN LATERAL (SELECT count(*) AS n FROM nv_assurance_signatures g WHERE g.asset_id = r.asset_id) signatures
           -- Where the branch is: as GitHub last said, whoever asked and whatever became of the scan, as of when it was asked.
           -- A push that was received since and names another commit leaves that open, however many came, in whatever order, and
@@ -388,7 +422,7 @@ pub(crate) fn facts(of: &str) -> String {
                                                'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, aged.old, f.unread, 'covers', f.says,
                                                'judged', mark.judged, late.behind, 'uncovered', cardinality(j.uncovered),
                                                'records', records.n, 'revoked', revoked.n,
-                                               CASE WHEN signatures.n > 0 THEN concat_ws(' ', 'signed', signatures.n, signers.seq, signers.unsaid) END) AS facts) said
+                                               CASE WHEN signatures.n > 0 THEN concat_ws(' ', 'signed', signatures.n, signers.unsaid) END) AS facts) said
           WHERE latest.scan_id IS NOT NULL OR records.n > 0",
         provenance::unsaid()
     )
@@ -755,13 +789,17 @@ async fn take(
     hold(c, asset).await?;
     let room = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT (SELECT record_id::text FROM nv_assurance_records WHERE asset_id = r.asset_id AND digest = $3) AS before,
-                (SELECT count(*) FROM nv_assurance_records WHERE asset_id = r.asset_id) >= $4 AS full,
-                (SELECT count(*) FROM (SELECT key FROM nv_assurance_claims WHERE asset_id = r.asset_id AND record_id IS NOT NULL
+                -- What nobody signed uses up no room of what somebody did: each kind has its own.
+                (SELECT count(*) FROM nv_assurance_records WHERE asset_id = r.asset_id AND (envelope IS NOT NULL) = its.signed) >= $4 AS full,
+                (SELECT count(*) FROM (SELECT key FROM nv_assurance_claims WHERE asset_id = r.asset_id AND record_id IS NOT NULL AND signed = its.signed
                                         UNION SELECT unnest($7::text[])) claimed) > $8 AS checks,
-                timestamptz 'epoch' + $5::int8 * interval '1 microsecond' > clock_timestamp() + $6 * interval '1 minute' AS ahead,
-                EXISTS (SELECT 1 FROM nv_assurance_claims o WHERE o.asset_id = r.asset_id AND o.signed AND o.key = ANY($7::text[]) AND {COUNTS}) AS signed,
+                its.at > clock_timestamp() + $6 * interval '1 minute' AS ahead,
+                EXISTS (SELECT 1 FROM unnest($7::text[], $10::text[]) AS n(key, outcome) CROSS JOIN {} WHERE NOT {}) AS signed,
                 COALESCE((SELECT q.seq <> $9 FROM nv_provenance_trust q), false) AS changed
-           FROM nv_asset_repositories r WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid"
+           FROM nv_asset_repositories r CROSS JOIN (SELECT timestamptz 'epoch' + $5::int8 * interval '1 microsecond' AS at, $9::int8 IS NOT NULL AS signed) its
+          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid",
+        vouched(["r.asset_id", "n.key"]),
+        worse("its.at", "n.outcome")
     )))
     .bind(workspace)
     .bind(asset)
@@ -772,6 +810,7 @@ async fn take(
     .bind(record.claims.iter().map(|one| one.key.clone()).collect::<Vec<_>>())
     .bind(CHECKS_PER_ASSET)
     .bind(signed.map(|one| one.seq))
+    .bind(record.claims.iter().map(|one| one.outcome.clone()).collect::<Vec<_>>())
     .fetch_optional(&mut *c)
     .await?;
     let Some(room) = room else {
@@ -1027,27 +1066,36 @@ async fn rested(
 ) -> Result<Vec<(String, Rests)>, sqlx::Error> {
     let ids: Vec<&str> = claims.iter().map(|one| one.id.as_str()).collect();
     let counting = claims.iter().filter(|one| one.counts());
-    let counting: HashSet<&str> = counting.map(|one| one.id.as_str()).collect();
-    // The versions of a part where it was seen last: by any record, and by one whose signature counts. What a signature
-    // claims is in doubt where either is another. What nobody signed can so put it in doubt, and not take that back.
-    let last = |of: &str| {
-        format!(
-            "SELECT array_agg(DISTINCT v.version ORDER BY v.version) AS last
-                             FROM (SELECT o.version, rank() OVER (ORDER BY p.observed_at DESC) AS place FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id)
-                                    WHERE o.asset_id = $1::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part AND o.version IS NOT NULL{of}) v
-                            WHERE v.place = 1"
-        )
+    let counting: HashMap<&str, Came> = counting.map(|one| (one.id.as_str(), one.came)).collect();
+    // The versions of a part where it was seen last: by any record, and by one whose signature counts. A pass that a
+    // signature claims is in doubt where either is another: what nobody signed can put it in doubt, and not take that back.
+    // What failed, or could not be said, is by what somebody signed alone: a doubt would else hide it.
+    //
+    // All parts are looked up at once. A lookup for each was done again for each claim that rests on it, since a planner
+    // joins those two first. It takes three columns that are joined for next to no rows, and then goes through all records
+    // for each row: so which parts are asked about is a condition, and a component is found by its record alone. And parts
+    // are sorted by their bytes, which takes half as long as by a language.
+    let by_bytes = |of: &str| {
+        ["part", "kind", "layer"]
+            .map(|one| format!("{of}.{one} COLLATE \"C\""))
+            .join(", ")
     };
-    let (any, signed) = (last(""), last(&format!(" AND $3 AND {COUNTS}")));
-    // Each part is looked up once, however many claims rest on it.
+    let (part, sought) = (by_bytes("o"), by_bytes("n"));
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH n AS MATERIALIZED (
            SELECT n.claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in FROM unnest($2::uuid[]) AS one(claim_id)
-             JOIN nv_assurance_needs n USING (claim_id) JOIN nv_assurance_components o USING (record_id, layer, kind, name))
+             JOIN nv_assurance_needs n USING (claim_id) JOIN nv_assurance_components o USING (record_id, layer, kind, name)),
+         kept AS MATERIALIZED (SELECT o.record_id, o.observed_at, $3 AND {COUNTS} AS counts FROM nv_assurance_records o WHERE o.asset_id = $1::uuid),
+         seen(part, kind, layer, last, signed) AS MATERIALIZED (
+           SELECT o.part, o.kind, o.layer, array_agg(DISTINCT o.version ORDER BY o.version) FILTER (WHERE o.observed_at = o.newest),
+                  array_agg(DISTINCT o.version ORDER BY o.version) FILTER (WHERE o.counts AND o.observed_at = o.vouched)
+             FROM (SELECT {part}, o.version, p.observed_at, p.counts, max(p.observed_at) OVER one, max(p.observed_at) FILTER (WHERE p.counts) OVER one
+                     FROM nv_assurance_components o JOIN kept p USING (record_id)
+                    WHERE o.version IS NOT NULL AND (o.layer, o.kind, o.part) IN (SELECT n.layer, n.kind, n.part FROM n)
+                   WINDOW one AS (PARTITION BY {part})) o(part, kind, layer, version, observed_at, counts, newest, vouched)
+            WHERE o.observed_at = o.newest OR o.counts AND o.observed_at = o.vouched GROUP BY o.part, o.kind, o.layer)
          SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, n.version, n.found_in, COALESCE(seen.last, '{{}}') AS last, COALESCE(seen.signed, '{{}}') AS signed
-           FROM n JOIN (SELECT part.*, newest.last, vouched.last AS signed FROM (SELECT DISTINCT layer, kind, part FROM n) part
-                         CROSS JOIN LATERAL ({any}) newest CROSS JOIN LATERAL ({signed}) vouched) seen USING (layer, kind, part)
-          ORDER BY n.claim_id, n.layer, n.kind, n.name"
+           FROM n LEFT JOIN seen ON (seen.part, seen.kind, seen.layer) = ({sought}) ORDER BY n.claim_id, n.layer, n.kind, n.name"
     )))
     .bind(asset)
     .bind(ids)
@@ -1058,9 +1106,11 @@ async fn rested(
     .map(|row| {
         let (id, kind): (String, String) = (row.try_get("claim_id")?, row.try_get("kind")?);
         let version: Option<String> = row.try_get("version")?;
-        let mut last: Vec<String> = row.try_get("last")?;
-        if counting.contains(id.as_str()) {
-            last.extend(row.try_get::<Vec<String>, _>("signed")?);
+        let [mut last, signed]: [Vec<String>; 2] = [row.try_get("last")?, row.try_get("signed")?];
+        match counting.get(id.as_str()) {
+            None => {}
+            Some(Came::Pass) => last.extend(signed),
+            Some(_) => last = signed,
         }
         Ok((
             id,
@@ -1442,6 +1492,10 @@ async fn review_one(
     // One feed for the whole of it, as a judgement has it: else a text that was read of the one before would be told
     // after a judgement by the one that came since, as the word of that.
     sqlx::query("SELECT 1 FROM nv_advisory_feed FOR SHARE")
+        .execute(&mut *c)
+        .await?;
+    // And one file of signers: another that is taken meanwhile waits, and has this repository asked again after it.
+    sqlx::query("SELECT 1 FROM nv_provenance_trust FOR SHARE")
         .execute(&mut *c)
         .await?;
     hold(c, asset).await?;

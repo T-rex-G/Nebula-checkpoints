@@ -930,6 +930,110 @@ async fn a_part_that_somebody_signed_for_is_not_put_back_by_who_did_not() -> Out
     world.end().await
 }
 
+/// A thief signs, last of all, which version of a part they saw, and claims no
+/// check. Once the key is taken back that is nobody's word: a pass that was in
+/// doubt is in doubt, what failed has failed, and which parts there are, and
+/// at which version, is told as if the thief had never been there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_key_saw_that_is_taken_back_is_nobodys_word() -> Outcome {
+    let (mut world, alice, assets) = begun(8).await?;
+    let mut numbers = Vec::new();
+    for asset in &assets {
+        numbers.push(world.number(asset).await?);
+    }
+    let mut builders = world.named(one(&assets)?, &[1, 2, 3]).await?;
+    for one in &mut builders {
+        one.repositories.clone_from(&numbers);
+    }
+    world.trust(&builders).await?;
+    let (first, then, last) = (
+        world.ago(9).await?,
+        world.ago(8).await?,
+        world.ago(7).await?,
+    );
+    let (old, new) = ("26.15.1", "26.15.2");
+    let moved = "server.tests pass stale component_changed(26.15.1, 26.15.2) by";
+    // Who signed the check, or nobody, and what it came to; who saw another version since; which one the thief saw; and
+    // what is told once their key is taken back and the second builder is named no more.
+    let stories = [
+        (
+            Some(1),
+            "pass",
+            Some(None),
+            old,
+            format!("{moved} Builder 1 trusted"),
+            (new, false),
+        ),
+        (
+            None,
+            "pass",
+            Some(Some(1)),
+            old,
+            format!("{moved} nobody"),
+            (new, true),
+        ),
+        (
+            Some(2),
+            "fail",
+            None,
+            new,
+            "server.tests fail current by Builder 2 unlisted".to_owned(),
+            (old, false),
+        ),
+        (
+            None,
+            "fail",
+            None,
+            new,
+            "server.tests fail current by nobody".to_owned(),
+            (old, false),
+        ),
+    ];
+    let both = assets.as_chunks::<2>().0;
+    for ((who, came, doubt, saw, ..), pair) in stories.iter().zip(both) {
+        for (asset, is_robbed) in pair.iter().zip([false, true]) {
+            let mut records = vec![(*who, build(&first, old, &[("server.tests", came)]))];
+            records.extend(doubt.map(|who| (who, build(&then, new, &[]))));
+            if is_robbed {
+                let mut record = build(&last, saw, &[]);
+                let parts = record.get_mut("components").and_then(Value::as_array_mut);
+                parts.ok_or("parts")?.push(json!({
+                    "layer": "installed", "kind": "npm", "name": "a-made-part", "version": "1.0.0", "foundIn": "a stolen build",
+                }));
+                records.push((Some(3), record));
+            }
+            for (who, record) in records {
+                let taken = match who {
+                    Some(n) => world.signed(&alice, asset, &record, &[n]).await?,
+                    None => world.stated(&alice, asset, &record).await?,
+                };
+                taken.map_err(fail)?;
+            }
+            world.review(asset).await?;
+        }
+    }
+    take_back(&mut builders, 2, true)?;
+    builders.remove(1);
+    world.trust(&builders).await?;
+    for ((.., told, (version, signed)), pair) in stories.iter().zip(both) {
+        for (asset, is_robbed) in pair.iter().zip([false, true]) {
+            let what = format!("{told}, robbed: {is_robbed}");
+            let said = world.stands(&alice, asset).await?;
+            assert_eq!(said, std::slice::from_ref(told), "{what}");
+            let read = world
+                .store
+                .assurance(&alice.principal, &alice.workspace, Some(asset));
+            let read = read.await.map_err(fail)?.map_err(fail)?;
+            let parts = read.assets.iter().flat_map(|one| &one.parts);
+            let parts: Vec<_> = parts
+                .map(|one| (&*one.name, one.version.as_deref(), one.signed))
+                .collect();
+            assert_eq!(parts, [("node", Some(*version), *signed)], "{what}");
+        }
+    }
+    world.end().await
+}
+
 /// Whom an operator trusts, and for which repositories, is of other workspaces
 /// as well. The plane's own role reads it for the service's own work alone, an
 /// owner is judged by the keys of the one repository, and what was received is

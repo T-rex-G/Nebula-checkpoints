@@ -1792,7 +1792,8 @@ async fn one_package_does_not_keep_a_feed_from_everybody() -> Outcome {
             .map(|(name, _)| name.to_owned())
             .collect::<Vec<String>>()
     });
-    assert_eq!(of, [vec!["npm/light", "npm/lodash"], vec!["npm/heavy"]]);
+    // Of the one that weighs too much the feed does not say that it has a part: a record is there by what else it names.
+    assert_eq!(of, [vec!["npm/light", "npm/lodash"], vec![]]);
     // What is about another package too is there for that one.
     assert_eq!(ids(&feed), ["GHSA-fine-0001", "GHSA-many-0000"]);
     let says = "npm/heavy is not covered: with the records about it, all of them are more than 1048576 bytes";

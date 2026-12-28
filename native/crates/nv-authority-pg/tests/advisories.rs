@@ -1806,6 +1806,56 @@ async fn a_repository_is_judged_in_time_beside_one_that_names_much() -> Outcome 
     world.end().await
 }
 
+/// Nor does it on how much the owner names in other repositories. A long list of
+/// names is left out of a table's statistics. So beside a workspace that has one
+/// a planner took 30,000 for a few, and each package of this repository was
+/// compared with each of them. The feed came after the statistics here, as it
+/// does every day: its table has one row, and nobody counts that again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_of_an_owner_who_names_much_is_judged_in_time() -> Outcome {
+    let mut world = World::new().await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let b = his.first().cloned().unwrap_or_default();
+    let states = [("one-package", "1.0.0", "lock")];
+    world.scan(&bob, &b, 1, true, &states).await?;
+    let (alice, assets) = world.owner_of(7, 6).await?;
+    for (n, asset) in assets.iter().enumerate() {
+        let names = (0..5_000).map(|at| format!("package-{n}-{at}"));
+        let names: Vec<String> = names.collect();
+        let states = names.iter().map(|name| (name.as_str(), "1.0.0", "lock"));
+        let states: Vec<States<'_>> = states.collect();
+        world.scan(&alice, asset, 1, true, &states).await?;
+    }
+    let a = assets.first().cloned().unwrap_or_default();
+    let given = world.store.packages(50_000).await.map_err(fail)?;
+    let packages = given.packages.iter();
+    let covers: Vec<(&str, &str)> = packages
+        .filter_map(|(_, one)| one.split_once('/'))
+        .collect();
+    assert_eq!(covers.len(), 30_001);
+    let provenance = of_these(&day(2), &covers).map(|one| Provenance {
+        list: Some(given.list.clone()),
+        ..one
+    });
+    let known = [advisory("GHSA-n4med", 1, "package-0-7", "0", "9.0.0")];
+    let taken = Feed {
+        provenance,
+        ..feed(2, &known)?
+    };
+    sqlx::raw_sql("ANALYZE").execute(&mut world.owner).await?;
+    assert_eq!(world.take(taken).await?, new(1, 0));
+    let address = world.scratch.role(&ASSET_WRITES).await?;
+    let plane = AssetStore::connect_lazy_in(&address, "public", Limits::DEFAULT);
+    let plane = plane.map_err(fail)?;
+    assert_eq!(
+        plane.judge(&a, CORRELATION).await.map_err(fail)?,
+        judged(1, 0)
+    );
+    let judged = world.known(&alice, &a).await?.judged.ok_or("judged")?;
+    assert_eq!((judged.uncovered, judged.found), (Some(vec![]), 1));
+    world.end().await
+}
+
 /// What names a repository's packages is read by its ids, a part at a time. So
 /// what is gone through for it grows with how much that is: read anew for each
 /// part, one repository that much is known of was never judged in time.

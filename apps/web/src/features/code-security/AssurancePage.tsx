@@ -8,7 +8,8 @@
  * that is read of one repository when it is opened, and again whenever the page is told anything else of its results.
  *
  * A result comes from a scan of this service or from a qualification record that the owner adds here. A record is its
- * author's word, and the page says so of each result, and of the repository that has any.
+ * author's word, and the page says so of each result, and of the repository that has any: signed, and then by whom, or
+ * only stated.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
@@ -25,8 +26,9 @@ import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPa
 import { investigateAdvisory } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds, inOrder, isCut,
-  isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, tallyVerdict, verdictOf
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, WHAT_SIGNED_SAYS, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds,
+  inOrder, isCut, isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, takenText,
+  tallyVerdict, verdictOf, whoseText, withinText
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part, Standing } from './assurance-model.ts';
 import { feedProblem } from './known-model.ts';
@@ -99,7 +101,7 @@ function EvidenceText({ claim, assetId, link }: { readonly claim: Claim; readonl
   return (
     <>
       From the record “{record.name}” <span className="ws-mono">{shortSha(record.digest)}</span>, added {record.byYou ? 'by you' : 'by a member'} on <When at={record.submittedAt} />, under policy{' '}
-      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word: this service did not check it.{' '}
+      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. {whoseText(record, formatInstant)}{' '}
       {commitText(record)}
     </>
   );
@@ -162,14 +164,15 @@ function RestsOn({ parts }: { readonly parts: readonly Part[] }): ReactElement {
   return <ul className="ws-list">{parts.map(part => <PartLine key={`${part.layer} ${part.kind} ${part.name}`} part={part} />)}</ul>;
 }
 
-const VersionText = ({ part }: { readonly part: Part | null }): ReactElement => <span className={part?.version ? 'ws-mono' : 'ws-muted'}>{partText(part)}</span>;
+const VersionText = ({ part }: { readonly part: Part | null }): ReactElement =>
+  <><span className={part?.version ? 'ws-mono' : 'ws-muted'}>{partText(part)}</span>{part?.version && part.signed ? <span className="ws-muted"> signed</span> : null}</>;
 
 /* What the build is made of: what is declared, what that was resolved to, what is installed, and what was seen deployed, never one for another. */
 function BuildParts({ repository }: { readonly repository: AssuredRepository }): ReactElement {
   const rows = partRows(repository.parts);
   return (
     <>
-      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here. What nobody looked at is said to be not observed.{repository.partsTruncated ? ' It has more parts than are listed here.' : ''}</p>
+      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here, and whether a builder that is trusted signed the one that says so. What nobody looked at is said to be not observed.{repository.partsTruncated ? ' It has more parts than are listed here.' : ''}</p>
       <table className="ws-table ws-only-wide" aria-label={`What the build of ${repository.fullName} is made of`}>
         <thead><tr><th scope="col">Part</th>{LAYERS.map(layer => <th key={layer} scope="col">{LAYER_LABELS[layer]}</th>)}</tr></thead>
         <tbody>
@@ -213,13 +216,13 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
             return (
               <li key={claim.claimId} className="ws-row">
                 <div className="ws-row-main">
-                  <p className="ws-row-title">{claim.title}: {verdictOf(claim).label.toLowerCase()}</p>
+                  <p className="ws-row-title">{claim.title}: {withinText(verdictOf(claim).label)}</p>
                   <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
                   <ul className="ws-list">
                     {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
-                        <When at={change.at} />: {verdictOf({ ...claim, state: change.state }).label.toLowerCase()}. {changeText(claim, change, newer)}
+                        <When at={change.at} />: {withinText(verdictOf({ ...claim, state: change.state }).label)}. {changeText(claim, change, newer)}
                       </li>
                     ))}
                   </ul>
@@ -256,7 +259,7 @@ function OwnersSay({ repository, send, onDone, onGone }: {
     if ('problem' in read) { setProblem(read.problem); return; }
     const kept = answer && succeeded(answer) ? readTaken(answer.body) : null;
     if (!kept) { setProblem(answer ? failureText(answer) : NO_ANSWER); return; }
-    onDone(kept.again ? `${repository.fullName}: this record had been added before, and changes nothing.` : `${repository.fullName}: the record was added. What it says is asked about now.`);
+    onDone(`${repository.fullName}: ${takenText(kept)}`);
   };
   const revoke = async (): Promise<void> => {
     if (!revoking) return;
@@ -275,11 +278,11 @@ function OwnersSay({ repository, send, onDone, onGone }: {
     <details className="ws-ids ws-owner-says">
       <summary>Add a record, or take a policy back</summary>
       <form ref={picker} className="ws-field" onSubmit={event => event.preventDefault()}>
-        <label className="ws-field-label" htmlFor={field}>Add a qualification record (a JSON file of 32 KiB at most)</label>
+        <label className="ws-field-label" htmlFor={field}>Add a qualification record, by itself or as its builder signed it (a JSON file of 32 KiB at most, or of 64 KiB where it is signed)</label>
         <input id={field} className="ws-input" type="file" accept="application/json,.json" aria-disabled={busy || undefined}
           onChange={event => { void add(event.currentTarget.files?.[0]); }} />
       </form>
-      <p className="ws-text ws-muted">It says what one build was made of and what was checked of it. It is kept as it is, and is your word: this service does not make those checks.</p>
+      <p className="ws-text ws-muted">It says what one build was made of and what was checked of it. It is kept as it is: this service does not make those checks. By itself it is your word. In the envelope that a builder signed it is that builder's, where whoever runs this deployment trusts its key.</p>
       {policies.length ? (
         <div className="ws-actions">
           {policies.map(policy => (
@@ -495,6 +498,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
           {value.feed?.asOf
             ? <>The feed of advisories is {value.feed.name}, as of <When at={value.feed.asOf} />. What an earlier feed stated counts until it is taken back.</>
             : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
+        {told.some(({ claims }) => claims.some(one => one.record?.signature)) ? <p className="ws-text ws-muted">{WHAT_SIGNED_SAYS}</p> : null}
         <Freshness held={held} again={whole} what="which results still stand" />
       </section>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}

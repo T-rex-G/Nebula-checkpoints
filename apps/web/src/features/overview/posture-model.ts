@@ -61,7 +61,7 @@ export interface Scans {
 }
 export interface Relied {
   readonly assetId: string; readonly fullName: string; readonly access: boolean; readonly asked: boolean; readonly reviewedAt: string | null; readonly uncompared: boolean; readonly truncated: boolean;
-  readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number;
+  readonly holds: number; readonly stated: number; readonly signed: number; readonly failed: number; readonly again: number; readonly unasked: number; readonly unknown: number;
 }
 export interface FirstFinding {
   readonly findingId: string; readonly ruleId: string; readonly severity: Severity; readonly verdict: string; readonly title: string;
@@ -111,7 +111,7 @@ const readMoved = (one: unknown): Moved | null => row(one, all => oneOf(SEVERITI
 const readSaid = (one: unknown): Said | null => row(one, all => isText(all.what) && isCount(all.count));
 const readCount = (one: unknown): AdvisoryCount | null => row(one, all => (all.severity === null || isText(all.severity)) && areCounts(all, 'affected', 'possible'));
 const readRelied = (one: unknown): Relied | null => row(one, all => isText(all.assetId) && isText(all.fullName) && areBools(all, 'access', 'asked', 'uncompared', 'truncated')
-  && instantOrNull(all.reviewedAt) && areCounts(all, 'holds', 'stated', 'failed', 'again', 'unasked', 'unknown') && isWithin(all.stated, all.holds));
+  && instantOrNull(all.reviewedAt) && areCounts(all, 'holds', 'stated', 'signed', 'failed', 'again', 'unasked', 'unknown') && isWithin(Number(all.stated) + Number(all.signed), all.holds));
 const readFollowed = (one: unknown): Followed | null => row(one, all => areCounts(all, 'active', 'paused', 'failing', 'pending') && every(all.ended, readSaid) !== null
   && instantOrNull(all.lookedAt));
 const readScans = (one: unknown): Scans | null => row(one, all => areCounts(all, 'queued', 'running', 'succeeded', 'failed', 'stopped')
@@ -313,16 +313,17 @@ export function isAwaiting({ advisories: { feed }, assurance }: Posture, rows: r
 }
 
 export interface AssuranceFigures {
-  readonly all: number; readonly holds: number; readonly stated: number; readonly failed: number; readonly again: number;
+  /* Of those that hold, how many a record only states, and how many somebody signed whose signature counts. */
+  readonly all: number; readonly holds: number; readonly stated: number; readonly signed: number; readonly failed: number; readonly again: number;
   /* Those not known to stand or not, and of these the ones that are being asked about. */
   readonly open: number; readonly unasked: number;
   /* How many repositories are told of, and whether there are more: each figure is then at least what it says. */
   readonly repositories: number; readonly atLeast: boolean;
 }
 export function assuranceFigures({ assurance, assuranceTruncated }: Posture): AssuranceFigures {
-  const sum = (of: keyof Pick<Relied, 'holds' | 'stated' | 'failed' | 'again' | 'unasked' | 'unknown'>): number => total(assurance.map(one => one[of]));
+  const sum = (of: keyof Pick<Relied, 'holds' | 'stated' | 'signed' | 'failed' | 'again' | 'unasked' | 'unknown'>): number => total(assurance.map(one => one[of]));
   const [holds, failed, again, open] = [sum('holds'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')];
-  return { all: holds + failed + again + open, holds, stated: sum('stated'), failed, again, unasked: sum('unasked'), open, repositories: assurance.length, atLeast: assuranceTruncated };
+  return { all: holds + failed + again + open, holds, stated: sum('stated'), signed: sum('signed'), failed, again, unasked: sum('unasked'), open, repositories: assurance.length, atLeast: assuranceTruncated };
 }
 
 /* ---- What to look at first ---------------------------------------------------------------- */
@@ -412,5 +413,5 @@ export const METRICS: readonly Metric[] = Object.freeze([
   { name: 'Followed automatically', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As of the moment above; when each was last asked about is said beside it.', not: 'That a branch has not moved since it was last asked about.' },
   { name: 'Scan time', counts: 'How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.', outOf: 'Scans that finished with a result in the days chosen, with how many there were.', when: 'In the days chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
   { name: 'Known advisories', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names. What an earlier feed stated counts until it is taken back.', outOf: 'Packages listed by each repository\'s latest scan that the feed covers, and those of which an earlier feed stated an advisory.', when: 'By the feed\'s own date and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },
-  { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as not known.', not: 'That a result stated in a record was checked here.' }
+  { name: 'Results that stand', counts: 'The newest result of each check that passed, with nothing it rests on known to have changed.', outOf: 'The newest result of every check.', when: 'As it was last decided. What was not asked about since something changed is counted as not known.', not: 'That a result of a record was checked here, whether somebody signed it or it is only stated.' }
 ]);

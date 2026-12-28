@@ -1338,7 +1338,7 @@ test('results are narrowed by whether they stand, in the address, and a record\'
   await expect(given).toContainText('It is no longer selected, or its installation no longer lists it. What was checked of it is kept, and is in no figure.');
   await expect(page.locator('main section.ws-card').last()).toHaveAccessibleName(docs.fullName);
   const kinds = summary.getByRole('group', { name: 'Results by whether they stand' });
-  await expect(kinds.getByRole('button')).toHaveText(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 2', 'Hold 0']);
+  await expect(kinds.getByRole('button')).toHaveText(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 2', 'Hold as signed 0', 'Hold 0']);
   await kinds.getByRole('button', { name: /^Hold as stated/ }).click();
   await expect(page).toHaveURL(/\/assurance\?state=stated$/);
   await expect(page.getByRole('region', { name: payments.fullName }).locator('.ws-claims > li')).toHaveCount(2);
@@ -2438,7 +2438,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server.locator('.ws-chip')).toHaveAttribute('data-tone', 'neutral');
   await expect(server).toContainText('The record says that it passed on');
   await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
-  await expect(server).toContainText('It is its author\'s word: this service did not check it. This service has scanned the commit that the record names: it is one of this repository.');
+  await expect(server).toContainText('It is its author\'s word: nobody signed it, and this service did not check it. This service has scanned the commit that the record names: it is one of this repository.');
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
   await expect(deployed).toContainText('node, deployed, was not observed when this was checked. The record says: nobody looked at what is deployed');
   await expect(deployed).toContainText('What to do: Look at node, deployed, check again, and add the new record here.');
@@ -2495,7 +2495,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
 
   /* A file that is no record is not sent, and one the service refuses is answered in its words. */
   await card.getByText('Add a record, or take a policy back').click();
-  const choose = document => card.getByLabel('Add a qualification record (a JSON file of 32 KiB at most)')
+  const choose = document => card.getByLabel(/^Add a qualification record, by itself or as its builder signed it/)
     .setInputFiles({ name: 'record.json', mimeType: 'application/json', buffer: Buffer.from(typeof document === 'string' ? document : JSON.stringify(document)) });
   await choose('{');
   await expect(card.getByRole('alert')).toHaveText('The file is not JSON.');
@@ -2560,6 +2560,100 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' })).toHaveCount(2);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: failed' })).toHaveCount(1);
   expect(sent.map(([, path]) => path.split('/').slice(-1)[0])).toEqual(['records', 'records', 'revoke', 'records']);
+});
+
+test('what was checked here, what a builder signed and what a record only states are told apart by word and by mark, and a key taken back ends the second alone', async ({ page }, info) => {
+  test.slow();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const store = fixtures.assuranceStore();
+  /* The longest name that a builder may have here, in one word. */
+  store.signer = 'Release-Builder-'.padEnd(80, 'x');
+  const [payments, website] = fixtures.REPOSITORIES;
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname.includes('/assurance'), (route, request) => {
+    const answer = store(request.url(), request.method(), request.postDataJSON());
+    if (!answer) return route.fallback();
+    for (const claim of answer.body.assets?.find(one => one.assetId === website.assetId)?.claims ?? []) claim.outcome = 'pass';
+    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await page.goto('/workspace/security/code/assurance');
+  const card = page.getByRole('region', { name: payments.fullName, exact: true });
+  const summary = page.getByRole('region', { name: 'What can be relied on now' });
+  const result = ({ fullName }, title) => page.getByRole('region', { name: fullName, exact: true }).locator('.ws-claims > li').filter({ hasText: title });
+  const [checked, signed, stated] = [result(website, 'No critical or serious finding in the code'), result(payments, 'The native core\'s tests pass'), result(payments, 'The server\'s tests pass')];
+  /* What still stands is folded away in each card. */
+  const folds = page.locator('.ws-fold[aria-expanded="false"]');
+  const unfold = async () => { while (await folds.count()) await folds.first().click(); };
+  const boundary = page.getByText('A signature says who wrote a record, and that nobody changed it since. It does not say that it is so, nor how the build was made, nor what is deployed.');
+  await expect(card).toBeVisible();
+  await expect(boundary, 'nothing here is signed, and nothing is said of signatures').toHaveCount(0);
+
+  /* The record of a newer build in the envelope of its signature, which claims the one check. */
+  const newer = fixtures.qualification('2026-12-20T09:30:00Z', '26.15.1', 2);
+  const statement = { predicate: { record: { ...newer, claims: newer.claims.filter(one => one.key === 'native.tests') } } };
+  const envelope = { payloadType: 'application/vnd.in-toto+json', payload: Buffer.from(JSON.stringify(statement)).toString('base64'), signatures: [{ keyid: '', sig: 'AA==' }] };
+  await card.getByText('Add a record, or take a policy back').click();
+  await card.getByLabel(/^Add a qualification record, by itself or as its builder signed it/).setInputFiles({ name: 'record.dsse.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(envelope)) });
+  await expect(page.locator('.ws-notice').first()).toContainText(`the record was added, signed by ${store.signer}. What it says is asked about now.`);
+  const kinds = summary.getByRole('group', { name: 'Results by whether they stand' });
+  const comesTo = counts => expect(async () => {
+    await page.clock.fastForward(3000);
+    await expect(kinds.getByRole('button')).toHaveText(counts, { timeout: 1000 });
+  }).toPass();
+  await comesTo(['All 4', 'To check again 0', 'Failed 0', 'Not known 1', 'Hold as stated 1', 'Hold as signed 1', 'Hold 1']);
+  await expect(summary).toContainText('3 of 4 earlier results still stand, 1 of them as a trusted builder signed and 1 of them by a record\'s word alone.');
+  await unfold();
+
+  const levels = [[checked, 'Holds', 'good'], [signed, `Holds, signed by ${store.signer}`, 'info'], [stated, 'Holds as stated', 'neutral']];
+  const marks = [];
+  for (const [one, label, tone] of levels) {
+    const chip = one.locator('.ws-chip');
+    await expect(chip).toHaveText(label);
+    await expect(chip).toHaveAttribute('data-tone', tone);
+    marks.push(await chip.locator('svg path').first().getAttribute('d'));
+  }
+  expect(new Set(marks).size, 'the mark differs, and not the colour alone').toBe(3);
+  await expect(signed).toContainText(`${store.signer} signed it with the key 5e5e5e5, and it was received on `);
+  await expect(signed).toContainText('This service did not check what it says.');
+  await expect(stated).toContainText('nobody signed it, and this service did not check it.');
+  await expect(checked).not.toContainText('signed');
+  await expect(boundary, 'what a signature proves is said once').toHaveCount(1);
+  await page.setViewportSize({ width: isPhone(info) ? 390 : 1440, height: 900 });
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await noSidewaysScroll(page);
+    await noGraveViolation(page);
+    await shoot(page, info, `assurance-signed-${colorScheme}`);
+  }
+
+  /* By keyboard: the kinds are three buttons after each other, and what was signed is shown by itself. */
+  await kinds.getByRole('button', { name: /^Hold as stated/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(kinds.getByRole('button', { name: /^Hold as signed/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/assurance\?state=signed$/);
+  await expect(page.locator('.ws-claims > li')).toHaveCount(1);
+  await expect(signed).toBeVisible();
+  await kinds.getByRole('button', { name: /^All/ }).click();
+
+  /* The key is taken back as of before the record came: what passed by it is not known, and neither of the others changes. */
+  store.takeBack('2026-12-19T00:00:00Z', 'The machine that held it was taken over.');
+  await page.getByRole('button', { name: 'Read which results still stand again' }).click();
+  await comesTo(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 1', 'Hold as signed 0', 'Hold 1']);
+  await unfold();
+  await expect(signed.locator('.ws-chip')).toHaveText('Not known');
+  await expect(signed).toContainText(`${store.signer} signed it with a key that was taken back as of before it was received here, so whose word it is is not known.`);
+  await expect(signed).toContainText('That signature does not count now: that key was taken back as of ');
+  await expect(signed).toContainText('What to do: Make the check again, have it signed by a key that is trusted for this repository, and add that here.');
+  await expect(checked.locator('.ws-chip')).toHaveText('Holds');
+  await expect(stated.locator('.ws-chip')).toHaveText('Holds as stated');
+  /* What was said of it then is kept, by the name as the operator wrote it. */
+  await card.getByText('What became of each result', { exact: true }).click();
+  const became = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` }).locator(':scope > li').first().getByRole('listitem');
+  await expect(became.last()).toContainText(`: not known. ${store.signer} signed it with a key that was taken back`);
+  await expect(became.first()).toContainText(`: holds, signed by ${store.signer}.`);
+  await noSidewaysScroll(page);
 });
 
 test('a repository that one answer leaves out is not said to be unchecked, and a workspace that cannot be read is not said to be empty', async ({ page }) => {
@@ -3033,9 +3127,9 @@ test('neural says what a read left out, and asks again for a read that failed', 
 
 /* ---- Domains & sites, and Neural's Security Assessments (NX-6 continuation, ADR-119) ------------------------------- */
 
+/* By the width that the page was given: a phone's browser widens its own window to whatever runs off it, so that would hold of any page. */
 const noSidewaysScroll = async page => {
-  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-  expect(widths.scroll).toBeLessThanOrEqual(widths.view);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
 };
 
 test('domains & sites: a name is registered, proven, monitored, observed and removed, and every refusal says what to do', async ({ page }, info) => {

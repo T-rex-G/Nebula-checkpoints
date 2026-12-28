@@ -204,9 +204,11 @@ pub struct Relied {
     /// When they were last asked about; none if they never were.
     pub reviewed_at: Option<String>,
     pub uncompared: bool,
-    /// Passes that stand, and those of them that a record states and nobody here checked.
+    /// Passes that stand, and those of them that nobody here checked: a record states them, and nobody signed that, or
+    /// somebody whose signature counts did.
     pub holds: i64,
     pub stated: i64,
+    pub signed: i64,
     pub failed: i64,
     /// To be checked again, or being so.
     pub again: i64,
@@ -274,8 +276,14 @@ fn relied(one: &Assured) -> Relied {
     for claim in &one.claims {
         let current = claim.state.as_deref() == Some(State::Current.code());
         let holds = current && claim.outcome == Came::Pass.code();
-        if holds && claim.evidence.record.is_some() {
-            told.stated = told.stated.saturating_add(1);
+        // Of a signature that does not count, no pass stands.
+        if let Some(record) = claim.evidence.record.as_ref().filter(|_| holds) {
+            let of = if record.signature.is_some() {
+                &mut told.signed
+            } else {
+                &mut told.stated
+            };
+            *of = of.saturating_add(1);
         }
         let counted = match claim.state.as_deref() {
             None => &mut told.unasked,

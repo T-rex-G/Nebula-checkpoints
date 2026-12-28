@@ -59,6 +59,8 @@ for (const [what, broken] of Object.entries({
   'a day with more compared than there were': { ...body, changes: { ...body.changes, days: [{ ...someDay, compared: someDay.results + 1 }] } },
   'a result on no day': { ...body, changes: { ...body.changes, days: [{ ...someDay, day: 'Monday' }] } },
   'more stated than stand': { ...body, assurance: [{ ...someClaims, stated: someClaims.holds + 1 }] },
+  'more stated and signed than stand': { ...body, assurance: [{ ...someClaims, signed: 1 }] },
+  'nothing said of what is signed': { ...body, assurance: [{ ...someClaims, signed: undefined }] },
   'a finding first seen some time': { ...body, first: [{ ...body.first[0], firstSeen: '2026-12-20' }] },
   'last asked about once': { ...body, followed: { ...body.followed, lookedAt: 'yesterday' } }
 })) assert.equal(model.readPosture(broken), null, what);
@@ -115,9 +117,14 @@ assert.deepEqual(assured.assets.filter(one => !one.counted).map(one => [one.full
 const tallies = assured.assets.filter(one => one.counted).map(one => tally(one.claims));
 assert.equal(relied.repositories, tallies.length);
 const sum = of => tallies.reduce((all, one) => all + one[of], 0);
-assert.deepEqual([relied.all, relied.holds, relied.stated, relied.failed, relied.again, relied.open],
-  [sum('all'), sum('holds'), sum('stated'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
+assert.deepEqual([relied.all, relied.holds, relied.stated, relied.signed, relied.failed, relied.again, relied.open],
+  [sum('all'), sum('holds'), sum('stated'), sum('signed'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
 assert.ok(relied.stated > 0 && relied.stated === relied.holds, 'what a record states is counted apart from what was checked here');
+{
+  /* And what somebody signed apart from both. */
+  const signed = model.assuranceFigures({ ...posture, assurance: posture.assurance.map((one, n) => ({ ...one, holds: 4, stated: 1, signed: n ? 0 : 2 })) });
+  assert.deepEqual([signed.holds, signed.stated, signed.signed], [4 * posture.assurance.length, posture.assurance.length, 2]);
+}
 {
   const asking = model.assuranceFigures({ ...posture, assurance: posture.assurance.slice(0, 1).map(one => ({ ...one, holds: 0, stated: 0, failed: 0, again: 0, unasked: 3, unknown: 1 })) });
   assert.deepEqual([asking.all, asking.open, asking.unasked], [4, 4, 3], 'and what is being asked about, from what is not known for another reason');
@@ -277,7 +284,7 @@ assert.match(model.lookFirst(told, model.NO_VIEW, model.postureRows(told, now), 
 const many = model.readPosture({ ...body, first: Array.from({ length: 10 }, (_, n) => ({ ...body.first[0], findingId: `f-${n}` })) });
 assert.equal(model.lookFirst(many, model.NO_VIEW, rows, at).length, model.MOST_LOOKS, 'bounded');
 /* Each is told for any one of its causes, and what is critical and not confirmed waits for what keeps the figures from being known. */
-const single = model.readPosture({ ...strained, followed: { ...strained.followed, ended: [], failing: 1 }, assurance: strained.assurance.map(one => ({ ...one, holds: 0, stated: 0, failed: 0, again: 1, unasked: 0, unknown: 0 })) });
+const single = model.readPosture({ ...strained, followed: { ...strained.followed, ended: [], failing: 1 }, assurance: strained.assurance.map(one => ({ ...one, holds: 0, stated: 0, signed: 0, failed: 0, again: 1, unasked: 0, unknown: 0 })) });
 const alone = model.lookFirst(single, model.NO_VIEW, model.postureRows(single, now), at);
 assert.deepEqual(alone.filter(one => ['followed', 'unanswered', 'assurance'].includes(one.id)).map(one => one.title), ['1 repository could not be asked about the last time', '1 earlier result cannot be relied on'],
   'one that is followed and could not be asked about is not one that is followed no more');

@@ -171,7 +171,7 @@ export const stateLabel = (kind: Kind, state: string): string => STATE_WORDS[kin
 export const REASONS: Readonly<Record<string, string>> = Object.freeze({
   access_ended: 'the workspace may not read the repository', advisory_affects: 'an advisory names a version it rests on', component_changed: 'a part it rests on is at another version in another record',
   revision_moved: 'the branch has moved on', engine_changed: 'other rules are in force than it was checked by', policy_revoked: 'the policy it was made under was taken back',
-  advisory_gone: 'no advisory names these versions any more', aged: 'it was to be relied on only until then', push_told: 'a push says that the branch has moved on',
+  signature_uncounted: 'the signature it was taken by does not count now', advisory_gone: 'no advisory names these versions any more', aged: 'it was to be relied on only until then', push_told: 'a push says that the branch has moved on',
   branch_changed: 'the default branch is another', advisory_may_affect: 'an advisory may name a version it rests on', not_observed: 'a part it rests on was not observed',
   rules_unsaid: 'nobody said by which rules the service checks', source_missing: 'there was no feed of advisories', source_unread: 'nobody had compared it with the feed of advisories',
   source_old: 'the feed of advisories was more than a week old', not_covered: 'the feed of advisories does not cover what it rests on'
@@ -218,6 +218,10 @@ export const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
   reason: text('Reason'), expiresAt: time('Until'), stage: text('Stage', stageLabel), actor: text('By', known<Actor>(['you', 'member', 'service'], actorLabel)),
   begun: count('Versions named since'), ended: count('Versions no longer so'), recalled: count('Results to check again'), restored: count('Results that hold again'), changed: count('Results answered otherwise'),
   policy: code('Policy'), artifact: code('Build'), byYou: flag('By you'),
+  signer: text('Signed by'), signature: text('That signature', from({
+    trusted: 'It counts', revoked: 'It does not count: its key was taken back', unlisted: 'It does not count: its key is not named for this repository, or not for its time',
+    unsaid: 'Whether it counts is not known: nobody has read which builders are trusted'
+  })),
   key: code('Check'), engine: text('Checked by'), engineVersion: text('Its version'), stated: flag('A record\'s word, not checked here'), observedAt: time('Checked'), since: time('As it is now since'),
   freshUntil: time('To be relied on until'), seq: count('Which answer', value => `Number ${value}`),
   modified: time('Last changed'), withdrawnAt: time('Withdrawn'), toldSince: time('Told so here since'), feedName: text('Feed'), feedAsOf: time('Its source read as of'),

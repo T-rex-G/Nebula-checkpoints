@@ -4,13 +4,15 @@
 //! `GET .../assurance` and `GET .../assets/{asset}/assurance`: what a workspace
 //! may rely on, for its owner, with every reason and, of one repository, all
 //! that became of each claim. `POST .../assets/{asset}/assurance/records`: a
-//! qualification record its owner hands in, read whole or not at all.
+//! qualification record its owner hands in, read whole or not at all: by
+//! itself, or in an envelope that its builder signed ([`crate::envelope`]).
 //! `POST .../assurance/policies/revoke`: the owner takes a policy back.
 //!
 //! The loop asks the database every few seconds which repositories' facts are
 //! other than when their claims were last asked about, and asks again of those
 //! alone. It reads nothing else and asks nobody: an advisory comes by the
-//! operator's file (ADR-125), a commit by a scan, a build by its record. What
+//! operator's file (ADR-125), a commit by a scan, a build by its record, and
+//! whose signature on that counts by another file of the operator's. What
 //! could not be asked again is not said to stand meanwhile: the store sees to
 //! that when it is read, whether this loop runs or not.
 
@@ -19,6 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -26,14 +29,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::StoreError;
-use nv_authority_pg::assets::{AssetStore, Refused};
-use nv_authority_pg::assurance::{LONGEST, Record};
-use serde::Deserialize;
+use nv_authority_pg::assets::{AssetStore, Outcome, Refused};
+use nv_authority_pg::assurance::{Record, Taken};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use crate::advisory_feed::EVERY;
-use crate::assets::{Assets, caller, finish, refuse, refused, unavailable};
+use crate::assets::{Assets, Caller, caller, finish, refuse, refused, unavailable};
+use crate::envelope::{Envelope, Why};
 use crate::mint_correlation_id;
 use crate::scans::{ENGINE_VERSION, PREFIX, STANDING_BYTES};
 
@@ -51,10 +55,13 @@ const AT_ONCE: i64 = 100;
 const ROUND: Duration = Duration::from_secs(5);
 /// How often a plane that runs says again which rules are in force.
 const SAID_EVERY: Duration = Duration::from_secs(60);
-/// The longest that the first round waits for the first look at the feed.
+/// The longest that the first round waits for the first look at each file.
 const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// The longest reason a policy is taken back for.
 const LONGEST_REASON: usize = 500;
+/// The most that is handed in, which is what the account's server passes on: an
+/// envelope says more than the record in it, and has all of it in base64.
+const MOST_HANDED_IN: usize = 64 << 10;
 /// How many answers are read at once, which is fewer than the store has
 /// connections, and how long a caller waits for a place among them. Of these
 /// one workspace has one at the most: whoever asks often waits for themself.
@@ -134,12 +141,12 @@ fn left_for(times: u32) -> Duration {
 }
 
 /// Asks about what is due for as long as it is let run. Where the deployment
-/// has a feed, `looked` tells of the first look at it: before that it has not
-/// been read for as long as the plane was down, and every claim that listens to
-/// it would be recalled for nothing.
-pub async fn run(assets: Assets, looked: Option<Arc<Notify>>) {
-    if let Some(looked) = looked {
-        let _ = tokio::time::timeout(FIRST_LOOK, looked.notified()).await;
+/// has a feed, or a file of trusted builders, `looked` tells of the first look
+/// at each: before that it has not been read for as long as the plane was down,
+/// and every claim that goes by it would be recalled for nothing.
+pub async fn run(assets: Assets, looked: Vec<Arc<Notify>>) {
+    for one in looked {
+        let _ = tokio::time::timeout(FIRST_LOOK, one.notified()).await;
     }
     attend(&assets.store, assets.ruleset_pin.as_deref()).await;
 }
@@ -272,7 +279,7 @@ async fn one(
 }
 
 /// Why a record is not taken, in words for whoever wrote it.
-fn unread(reason: &str) -> &'static str {
+pub(crate) fn unread(reason: &str) -> &'static str {
     match reason {
         "record_too_large" => "The record is longer than 32 KiB.",
         "record_repeats" => {
@@ -285,11 +292,53 @@ fn unread(reason: &str) -> &'static str {
     }
 }
 
+/// By whose signatures a record was taken, and what each other one on it is
+/// worth nothing for, as the code of that.
+#[derive(Serialize)]
+struct Vouched {
+    by: Vec<Vouching>,
+    others: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Vouching {
+    signer: String,
+    key_id: String,
+}
+
+/// What became of a record that was handed in.
+#[derive(Serialize)]
+struct Answer {
+    #[serde(flatten)]
+    taken: Taken,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signed: Option<Vouched>,
+}
+
+fn answered(taken: Outcome<Taken>, signed: Option<Vouched>, correlation: &str) -> Response {
+    match taken {
+        Ok(Ok(taken)) => {
+            let status = if taken.again {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            finish(
+                (status, Json(Answer { taken, signed })).into_response(),
+                correlation,
+            )
+        }
+        Ok(Err(refusal)) => refused(refusal, correlation),
+        Err(_) => unavailable(correlation),
+    }
+}
+
 async fn take(
     State(assets): State<Assets>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let correlation = mint_correlation_id();
     let who = match caller(&assets, &headers, &correlation).await {
@@ -299,10 +348,19 @@ async fn take(
     if !is_lower_uuid(&asset_id) {
         return refused(Refused::Unknown, &correlation);
     }
-    let read = serde_json::from_slice::<Value>(&body)
-        .map_err(|_| "record_unreadable")
-        .and_then(|document| Record::read(&document));
-    let record = match read {
+    let Ok(body) = body else {
+        return refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "ASSURANCE_RECORD_TOO_LARGE",
+            "What is handed in is longer than 64 KiB.",
+            &correlation,
+        );
+    };
+    let document = serde_json::from_slice::<Value>(&body).map_err(|_| "record_unreadable");
+    if document.as_ref().is_ok_and(Envelope::is_meant) {
+        return take_signed(&assets, &who, &asset_id, &body, &correlation).await;
+    }
+    let record = match document.and_then(|document| Record::read(&document)) {
         Ok(record) => record,
         Err(reason) => {
             let (status, code) = (StatusCode::BAD_REQUEST, "ASSURANCE_RECORD_INVALID");
@@ -314,18 +372,59 @@ async fn take(
         .store
         .take_record(p, w, &asset_id, record, &correlation)
         .await;
-    match taken {
-        Ok(Ok(taken)) => {
-            let status = if taken.again {
-                StatusCode::OK
-            } else {
-                StatusCode::CREATED
-            };
-            finish((status, Json(taken)).into_response(), &correlation)
-        }
-        Ok(Err(refusal)) => refused(refusal, &correlation),
-        Err(_) => unavailable(&correlation),
-    }
+    answered(taken, None, &correlation)
+}
+
+/// Takes a record in the envelope that its builder signed, by those of its
+/// signatures that count for this repository now. One that has none is refused,
+/// and not kept as something less.
+async fn take_signed(
+    assets: &Assets,
+    who: &Caller,
+    asset_id: &str,
+    envelope: &[u8],
+    correlation: &str,
+) -> Response {
+    let not_taken = |why: Why| {
+        let (status, code, message) = why.answer();
+        refuse(status, code, message, correlation)
+    };
+    let envelope = match Envelope::read(envelope) {
+        Ok(envelope) => envelope,
+        Err(why) => return not_taken(why),
+    };
+    let (p, w) = (&who.principal, &who.workspace);
+    let trusted = match assets.store.trusted(p, w, asset_id).await {
+        Ok(Ok(Some(trusted))) => trusted,
+        Ok(Ok(None)) => return not_taken(Why::NoTrust),
+        Ok(Err(refusal)) => return refused(refusal, correlation),
+        Err(_) => return unavailable(correlation),
+    };
+    let opened = match envelope.open(&trusted) {
+        Ok(opened) => opened,
+        Err(why) => return not_taken(why),
+    };
+    let by = opened.signed.signatures.iter().map(|one| Vouching {
+        signer: one.signer.clone(),
+        key_id: one.key_id.clone(),
+    });
+    let others = opened.others.into_iter().map(|why| why.answer().1);
+    let vouched = Vouched {
+        by: by.collect(),
+        others: others.collect(),
+    };
+    let taken = assets
+        .store
+        .take_signed(p, w, asset_id, opened.record, opened.signed, correlation)
+        .await;
+    answered(taken, Some(vouched), correlation)
+}
+
+/// Words to be shown: something, no longer than it may be, on one line.
+pub(crate) fn said(text: &str, longest: usize) -> bool {
+    text.trim() == text
+        && (1..=longest).contains(&text.chars().count())
+        && !text.chars().any(char::is_control)
 }
 
 /// A policy in one version, and why it is taken back.
@@ -343,12 +442,8 @@ async fn revoke(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) -
         Ok(who) => who,
         Err(response) => return response,
     };
-    let asked = serde_json::from_slice::<Revoked>(&body).ok().filter(|one| {
-        one.reason.trim() == one.reason
-            && (1..=LONGEST_REASON).contains(&one.reason.chars().count())
-            && !one.reason.chars().any(char::is_control)
-    });
-    let Some(asked) = asked else {
+    let asked = serde_json::from_slice::<Revoked>(&body).ok();
+    let Some(asked) = asked.filter(|one| said(&one.reason, LONGEST_REASON)) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "ASSURANCE_POLICY_INVALID",
@@ -378,7 +473,7 @@ pub fn routes(assets: Assets) -> Router {
         .route(&format!("{PREFIX}/assets/{{asset_id}}/assurance"), get(one))
         .route(
             &format!("{PREFIX}/assets/{{asset_id}}/assurance/records"),
-            post(take).layer(DefaultBodyLimit::max(LONGEST)),
+            post(take).layer(DefaultBodyLimit::max(MOST_HANDED_IN)),
         )
         .route(
             &format!("{PREFIX}/assurance/policies/revoke"),

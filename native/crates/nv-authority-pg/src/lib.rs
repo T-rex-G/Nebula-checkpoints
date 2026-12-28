@@ -56,6 +56,7 @@ pub mod investigation;
 mod lists;
 pub mod lookups;
 pub mod posture;
+pub mod provenance;
 pub mod relationships;
 pub mod role;
 pub mod scans;

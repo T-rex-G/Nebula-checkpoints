@@ -17,10 +17,11 @@ use sqlx::postgres::PgRow;
 use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
-    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, DEPENDENCIES, Evidence,
-    NEWEST, Named, Part, RecordView, facts,
+    ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, DEPENDENCIES, Evidence, Named,
+    Part, RecordView, SignatureView, facts, newest_claims,
 };
 use crate::findings::size;
+use crate::provenance::{COUNTS, signature_of, unsaid};
 use crate::told::advisories_in;
 
 /// The most repositories that one read tells of.
@@ -53,6 +54,7 @@ fn part_of(row: &PgRow) -> Result<Part, sqlx::Error> {
         version: row.try_get("version")?,
         found_in: row.try_get("found_in")?,
         observed_at: row.try_get("observed_at")?,
+        signed: row.try_get("signed")?,
     })
 }
 
@@ -61,6 +63,21 @@ fn because_of(row: &PgRow) -> Result<Value, sqlx::Error> {
     Ok(text
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!([])))
+}
+
+fn signature(row: &PgRow) -> Result<Option<SignatureView>, sqlx::Error> {
+    let Some(signer) = row.try_get("signer")? else {
+        return Ok(None);
+    };
+    Ok(Some(SignatureView {
+        signer,
+        key_id: row.try_get("key_id")?,
+        received_at: row.try_get("received_at")?,
+        standing: row.try_get("standing")?,
+        since: row.try_get("standing_since")?,
+        revoked_since: row.try_get("revoked_since")?,
+        revoked_why: row.try_get("revoked_why")?,
+    }))
 }
 
 fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
@@ -76,6 +93,7 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
             submitted_at: row.try_get("submitted_at")?,
             by_you: row.try_get("by_you")?,
             revision_scanned: false,
+            signature: signature(row)?,
         }),
     };
     Ok(ClaimView {
@@ -103,48 +121,30 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
     })
 }
 
-/// Every claim of the repositories `$3`, and the newest claim of each of their
-/// checks: that one is found in the index, check after check, so that however
-/// many it took the place of are never visited.
-const EVERY: [&str; 2] = [
-    "",
-    "unnest($3::uuid[]) AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)",
-];
-fn newest_each() -> [String; 2] {
-    let found = format!(
-        "WITH RECURSIVE each AS (
-           SELECT one.asset_id, first.key FROM unnest($3::uuid[]) AS one(asset_id) CROSS JOIN LATERAL (
-             SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = one.asset_id ORDER BY o.key LIMIT 1) first
-           UNION ALL
-           SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
-             SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
-         newest AS (
-           SELECT found.claim_id FROM each CROSS JOIN LATERAL (
-             SELECT o.claim_id FROM nv_assurance_claims o LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
-              WHERE o.asset_id = each.asset_id AND o.key = each.key ORDER BY {NEWEST} LIMIT 1) found) "
-    );
-    let from = "newest JOIN nv_assurance_claims o USING (claim_id)";
-    [found, from.to_owned()]
-}
-
-/// The claims of these repositories, by repository: the newest of each check,
-/// or every one.
+/// The claims of these repositories, by repository: the one of each check that
+/// is asked about, or every one.
 async fn claims(
     c: &mut sqlx::PgConnection,
     [workspace, principal]: [&str; 2],
     assets: &[String],
     all: bool,
 ) -> Result<HashMap<String, Vec<ClaimView>>, sqlx::Error> {
+    let of = "unnest($3::uuid[])";
     let [found, from] = if all {
-        EVERY.map(str::to_owned)
+        let every = "AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)";
+        [String::new(), format!("{of} {every}")]
     } else {
-        newest_each()
+        let first = "newest JOIN nv_assurance_claims o USING (claim_id)";
+        [newest_claims(of), first.to_owned()]
     };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{found}SELECT * FROM (
+        "{found}SELECT told.*, signature.signer, signature.key_id, to_char(signature.received_at AT TIME ZONE 'UTC', {TIME}) AS received_at,
+                CASE WHEN gone.silent THEN 'unsaid' ELSE signature.standing END AS standing,
+                to_char((CASE WHEN gone.silent THEN file.read_at ELSE signature.since END) AT TIME ZONE 'UTC', {TIME}) AS standing_since,
+                to_char(signature.revoked_since AT TIME ZONE 'UTC', {TIME}) AS revoked_since, signature.revoked_why FROM (
            SELECT o.asset_id::text AS asset_id, o.claim_id::text AS claim_id, o.key, o.title, o.scope, o.outcome, o.revision, o.engine, o.engine_version, o.engine_digest,
                   to_char(o.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at, to_char(o.fresh_until AT TIME ZONE 'UTC', {TIME}) AS fresh_until,
-                  o.scan_id::text AS scan_id, o.record_id::text AS record_id, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
+                  o.scan_id::text AS scan_id, o.record_id::text AS record_id, o.signed, p.name AS record_name, p.digest, p.artifact, p.policy_id, p.policy_version,
                   to_char(p.submitted_at AT TIME ZONE 'UTC', {TIME}) AS submitted_at, p.submitted_by = $2::uuid AS by_you,
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
                   row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
@@ -152,7 +152,12 @@ async fn claims(
              LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
              LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
             WHERE o.workspace_id = $1::uuid) told
-          WHERE place <= $4 ORDER BY asset_id, place"
+          CROSS JOIN (SELECT {} AS unsaid, (SELECT q.read_at FROM nv_provenance_trust q) AS read_at) file
+           LEFT JOIN LATERAL ({}) signature ON told.signed
+          CROSS JOIN LATERAL (SELECT file.unsaid AND signature.standing = 'trusted' AS silent) gone
+          WHERE place <= $4 ORDER BY asset_id, place",
+        unsaid(),
+        signature_of("told.record_id::uuid")
     )))
     .bind(workspace)
     .bind(principal)
@@ -217,10 +222,12 @@ async fn rests(
     claims: &[&str],
 ) -> Result<HashMap<String, Vec<Part>>, sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in, to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
+        "SELECT n.claim_id::text AS claim_id, n.layer, n.kind, n.name, o.part, o.version, o.found_in, to_char(p.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at,
+                {COUNTS} AND NOT {} AS signed
            FROM unnest($1::uuid[]) AS one(claim_id) JOIN nv_assurance_needs n USING (claim_id)
            JOIN nv_assurance_components o USING (record_id, layer, kind, name) JOIN nv_assurance_records p USING (record_id)
-          ORDER BY n.claim_id, n.layer, n.kind, n.name"
+          ORDER BY n.claim_id, n.layer, n.kind, n.name",
+        unsaid()
     )))
     .bind(claims)
     .fetch_all(&mut *c)
@@ -287,12 +294,14 @@ async fn parts(
               WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid AND (o.kind, o.part, o.layer) > (part.kind, part.part, part.layer)
               ORDER BY o.kind, o.part, o.layer LIMIT 1) next
             WHERE part.place < $3)
-         SELECT part.layer, part.kind, part.part, seen.name, seen.version, seen.found_in, to_char(seen.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at
+         SELECT part.layer, part.kind, part.part, seen.name, seen.version, seen.found_in, to_char(seen.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at, seen.signed
            FROM part CROSS JOIN LATERAL (
-             SELECT o.name, o.version, o.found_in, p.observed_at FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
+             SELECT o.name, o.version, o.found_in, p.observed_at, {COUNTS} AND NOT {} AS signed
+               FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
               WHERE o.asset_id = $2::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part
               ORDER BY o.version IS NULL, p.observed_at DESC, p.digest LIMIT 1) seen
-          ORDER BY part.place"
+          ORDER BY part.place",
+        unsaid()
     )))
     .bind(workspace)
     .bind(asset)
@@ -363,6 +372,16 @@ fn unasked(mut claim: ClaimView) -> ClaimView {
     claim
 }
 
+/// The claim of a check that is asked about, of which it is still written that
+/// another took its place: whose signatures count changed since, and nobody
+/// has asked about it yet.
+fn anew(claim: &mut ClaimView) {
+    if claim.state.as_deref() == Some("replaced") {
+        (claim.state, claim.since, claim.replaced_by) = (None, None, None);
+        claim.because = json!([]);
+    }
+}
+
 /// The same of every claim of the dependencies while the newest is withheld:
 /// whatever was written of them, and why, is of before.
 fn withheld(mut claim: ClaimView) -> ClaimView {
@@ -413,7 +432,8 @@ async fn newest(
         if told >= MOST_TOLD {
             break;
         }
-        let read = claims(c, who, some, false).await?;
+        let mut read = claims(c, who, some, false).await?;
+        read.values_mut().flatten().for_each(anew);
         told = read.values().map(size).fold(told, usize::saturating_add);
         of = of.saturating_add(some.len());
         claimed.extend(read);

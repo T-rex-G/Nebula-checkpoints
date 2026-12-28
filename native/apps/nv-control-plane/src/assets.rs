@@ -320,6 +320,7 @@ pub(crate) fn unavailable(correlation: &str) -> Response {
     )
 }
 
+#[allow(clippy::too_many_lines)] // an answer for each refusal
 pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
     let (status, code, message) = match refusal {
         Refused::NotOwner => (
@@ -401,6 +402,16 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             StatusCode::BAD_REQUEST,
             "ASSURANCE_RECORD_AHEAD",
             "The record says that it was observed in the future.",
+        ),
+        Refused::ClaimedSigned => (
+            StatusCode::CONFLICT,
+            "ASSURANCE_RECORD_UNSIGNED",
+            "A signed record claims one of these checks for this repository, and one that nobody signed does not take its place. Hand in a signed one, or leave that check out.",
+        ),
+        Refused::TrustChanged => (
+            StatusCode::CONFLICT,
+            "PROVENANCE_TRUST_CHANGED",
+            "Which builders are trusted changed while this was checked. Hand it in again.",
         ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,

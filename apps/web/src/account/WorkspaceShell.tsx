@@ -25,8 +25,12 @@
  * reported rather than asked again. A contract of another version says the
  * page is out of date. Until a contract is read, no capability is shown as
  * available or not.
+ *
+ * Where the service was asked too often, all that is read here waits and is
+ * asked for again (features/assets/asked-too-often.ts), and the shell says so
+ * above the page.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -37,7 +41,9 @@ import {
   GROUP_LABELS, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, documentTitle, explanation, navigationView, pagesOf, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
-import { AssetsPage, Callout, IntegrationsPage, StatusChip, ownWayBack } from '../features/assets/AssetPages.tsx';
+import { AssetsPage, Callout, IntegrationsPage, LeavesFocus, StatusChip, formatInstant, ownWayBack } from '../features/assets/AssetPages.tsx';
+import { createGate, waitingText } from '../features/assets/asked-too-often.ts';
+import type { Gate, Waiting } from '../features/assets/asked-too-often.ts';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
@@ -243,9 +249,53 @@ function useSpotlight(host: RefObject<HTMLElement | null>): void {
   }, [host]);
 }
 
-function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: WorkspaceShellDeps }): ReactElement {
+/*
+ * The one gate that all reads of the workspace go through. What waited for a page is let go when it is left, and all of it
+ * when the workspace is closed; the contract is no page's.
+ */
+function useGate(given: WorkspaceShellDeps, page: string): { readonly deps: WorkspaceShellDeps; readonly gate: Gate; readonly waiting: Waiting | null } {
+  const [gate] = useState(() => createGate({ api: given.api }));
+  const deps = useMemo(() => ({ ...given, api: gate.api }), [given, gate]);
+  const waiting = useSyncExternalStore(gate.subscribe, gate.waiting);
+  useEffect(() => () => gate.leave(path => path === CONTRACT_PATH), [gate, page]);
+  useEffect(() => {
+    const closed = new AbortController(), { signal } = closed;
+    const seen = (): void => gate.seen(document.visibilityState === 'visible');
+    seen();
+    document.addEventListener('visibilitychange', seen, { signal });
+    /* A button, a link, or a choice in a list: known here before whatever it asks for. */
+    ['click', 'change'].forEach(name => document.addEventListener(name, gate.pressed, { signal, capture: true }));
+    return () => { closed.abort(); gate.leave(); };
+  }, [gate]);
+  return { deps, gate, waiting };
+}
+
+/* That the page waits, until when, and the way not to; or that it has stopped. Said once to a screen reader, and kept in view for as long as it is so. */
+function AskedTooOften({ waiting, onNow, onAnew, toTitle }: {
+  readonly waiting: Waiting | null; readonly onNow: () => void; readonly onAnew: () => void; readonly toTitle: () => void;
+}): ReactElement {
+  const said = waitingText(waiting, at => formatInstant(at, true)), isStopped = waiting?.kind === 'stopped';
+  return (
+    <>
+      <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
+      {said ? (
+        <LeavesFocus to={toTitle}>
+          <Callout tone="warning">
+            <p className="ws-text">{said}</p>
+            <div className="ws-actions">
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={isStopped ? onAnew : onNow}>{isStopped ? 'Read this page again' : 'Ask now'}</button>
+            </div>
+          </Callout>
+        </LeavesFocus>
+      ) : null}
+    </>
+  );
+}
+
+function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps: WorkspaceShellDeps }): ReactElement {
   const [path, setPath] = useState(() => window.location.pathname);
   const [visit, setVisit] = useState(0);
+  const { deps, gate, waiting } = useGate(given, `${path}#${visit}`);
   const [standing, setStanding] = useState<Standing>({ kind: 'loading' });
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -361,6 +411,11 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
     setPath(url.pathname);
     setVisit(n => n + 1);
   }, []);
+  /* The page read once more, and before it the contract where that was not read. */
+  const anew = (): void => {
+    if (standing.kind === 'failed') setAttempt(n => n + 1);
+    setVisit(n => n + 1);
+  };
   const toContent = (event: ReactMouseEvent<HTMLAnchorElement>): void => { event.preventDefault(); heading.current?.focus(); };
   const contract = standing.kind === 'ready' ? standing.contract : null;
   const view = useMemo(() => navigationView(contract), [contract]);
@@ -414,6 +469,7 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
           {target && !personal && standing.kind === 'ready' ? <p className="ws-lede">{target.purpose}</p> : null}
         </header>
         {personal && target ? <AccountTabs current={target.path} onGo={go} /> : null}
+        <AskedTooOften waiting={waiting} onNow={gate.askNow} onAnew={anew} toTitle={() => heading.current?.focus()} />
         <div className="ws-page" key={`${path}#${visit}`}>
           <PageBody target={target} standing={standing} state={state} deps={deps} onGo={go} retry={() => setAttempt(n => n + 1)}
             preferences={preferences} change={change} forget={forget} />

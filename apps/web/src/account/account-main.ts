@@ -68,7 +68,7 @@ async function api(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unkno
   });
   let parsed: unknown = null;
   try { parsed = await response.json(); } catch { parsed = null; }
-  return { status: response.status, body: parsed };
+  return { status: response.status, body: parsed, retryAfter: response.headers.get('retry-after') };
 }
 
 /*

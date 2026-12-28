@@ -49,10 +49,11 @@ export interface Overview {
   readonly repositories: readonly Repository[];
 }
 
-/* One answer from the server: its status and its parsed body (account-flow.ts's ApiAnswer). */
+/* One answer from the server: its status, its parsed body, and what it says of when to ask again (account-flow.ts's ApiAnswer). */
 export interface Answer {
   readonly status: number;
   readonly body: unknown;
+  readonly retryAfter?: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

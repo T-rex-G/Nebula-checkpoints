@@ -80,6 +80,8 @@ export type AccountState =
 export interface ApiAnswer {
   readonly status: number;
   readonly body: unknown;
+  /* Its Retry-After header, where it has one. */
+  readonly retryAfter?: string | null;
 }
 
 /* Where the page keeps, for this tab, that a sign-out was started and has not finished. */

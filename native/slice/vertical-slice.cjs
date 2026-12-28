@@ -397,6 +397,8 @@ async function main() {
     }
 
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    /* A browser that the kernel ends for want of memory otherwise reads as a page that went elsewhere. */
+    browser.on('disconnected', () => { logs += '[browser] gone\n'; });
     const open = async who => {
       const context = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' });
       context.on('request', request => { if (request.url().startsWith(`${ORIGIN}/api/`)) requests.push(Date.now()); });
@@ -407,6 +409,7 @@ async function main() {
       pages.push(page);
       page.on('console', message => { logs += `[page] ${message.type()}: ${message.text()}\n`; });
       page.on('pageerror', error => { logs += `[page] error: ${error.message}\n`; });
+      page.on('crash', () => { logs += '[page] its process ended\n'; });
       await openShell(page, shell, who.state);
       const arrivals = [];
       page.on('request', request => {

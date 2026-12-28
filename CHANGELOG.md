@@ -23,6 +23,9 @@
   what each wrong order looks like.
 - **The server no longer deletes the earlier product's rows by their age.**
   `NV_EVENT_RETENTION_DAYS` and `NV_SESSION_RETENTION_DAYS` are gone.
+- **A note in the scanned code hides no finding.** What `nv-audit-ignore` or
+  the repository's licence policy waives used to be left out without a word. It
+  is published, open, and says who waives it.
 - **For the owner's decision:** `scripts/alpha-db.js retired` exports what is
   evidence, sealed, and says whether its signatures hold. The migration that
   would drop the tables waits in `db/candidates/`, and nothing applies it.

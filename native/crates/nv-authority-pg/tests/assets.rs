@@ -2396,8 +2396,8 @@ async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
         .bind(&alice.workspace)
         .execute(&mut own)
         .await?;
-    // Past the time after which nothing is expected any more.
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    // Past the time after which nothing is expected any more, and the rest of its second.
+    tokio::time::sleep(Duration::from_millis(6100)).await;
     let newest = store
         .activity(&alice.principal, &alice.workspace)
         .await

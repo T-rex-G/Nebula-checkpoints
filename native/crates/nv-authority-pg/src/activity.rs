@@ -146,7 +146,8 @@ pub struct Since {
     /// Whether more is recorded already.
     pub truncated: bool,
     /// Where to go on from: given back as `after`. An event younger than
-    /// [`SETTLED_SECONDS`] is after it still, and comes again.
+    /// [`SETTLED_SECONDS`], or than the second that these began in, is after it
+    /// still, and comes again.
     pub cursor: String,
 }
 

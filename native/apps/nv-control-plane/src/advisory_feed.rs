@@ -590,7 +590,7 @@ mod tests {
     use nv_authority_pg::advisories::Feed;
     use serde_json::{Value, json};
 
-    use super::{configured, file, parse};
+    use super::{MOST_LACKED, configured, file, parse};
 
     #[test]
     fn a_feed_is_named_by_an_absolute_path_or_not_at_all() {
@@ -744,11 +744,19 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // a row for each way to be wrong
     fn a_feed_that_says_what_it_covers_says_all_of_it_or_is_refused() {
-        let lost = |many: usize| -> Value {
-            let each = (0..many).map(|n| (format!("GHSA-made-made-{n:04}"), DAY.into()));
+        let lacking = |many: usize| -> Value {
+            let each = (0..many).map(|n| (format!("GHSA-made-made-{n:05}"), Value::Null));
             Value::Object(each.collect())
         };
-        assert!(read(&with("/sources/0/lost", lost(178))).is_ok());
+        assert!(read(&with("/sources/0/lacks", lacking(MOST_LACKED))).is_ok());
+        let earlier = json!({ "GHSA-made-0001": DAY, "GHSA-made-0002": null });
+        let says = read(&with("/sources/0/lacks", earlier)).map(|feed| feed.provenance);
+        let first = says
+            .ok()
+            .flatten()
+            .and_then(|one| one.sources.into_iter().next());
+        let of_when = first.map(|one| one.lacks.into_values().collect::<Vec<_>>());
+        assert_eq!(of_when, Some(vec![Some(DAY.to_owned()), None]));
         let one = json!([{ "id": "GHSA-made-0001", "modified": DAY, "affected": [] }]);
         let mut in_both = with("/sources/0/advisories", one.clone());
         in_both
@@ -807,14 +815,25 @@ mod tests {
                 with("/sources/0/without", json!(["affected"])),
             ),
             (
-                "lost, and changed at no instant",
-                with("/sources/0/lost", json!({ "GHSA-made-0001": "before" })),
+                "lacked, and there as of no instant",
+                with("/sources/0/lacks", json!({ "GHSA-made-0001": "before" })),
             ),
             (
-                "lost, and not said when it was changed",
-                with("/sources/0/lost", json!(["GHSA-made-0001"])),
+                "lacked, and not said whether anything is there",
+                with("/sources/0/lacks", json!(["GHSA-made-0001"])),
             ),
-            ("more lost than is kept", with("/sources/0/lost", lost(179))),
+            (
+                "lacked by an id that is none",
+                with("/sources/0/lacks", json!({ "made 1": null })),
+            ),
+            (
+                "more lacked than is kept",
+                with("/sources/0/lacks", lacking(MOST_LACKED + 1)),
+            ),
+            (
+                "what the last feed had",
+                with("/sources/0/lost", json!({ "GHSA-made-0001": DAY })),
+            ),
             (
                 "one ecosystem twice",
                 with("/sources/0/snapshots/1/ecosystem", "npm".into()),

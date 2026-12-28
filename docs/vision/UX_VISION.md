@@ -43,8 +43,9 @@ never folds two of them into one word, one number or one colour.
   empty list.
 - What others say stays in their words. How grave an advisory's own database
   calls it is not turned into the three words above.
-- What an owner's record states and nobody here checked does not wear the mark
-  of what was checked.
+- What a record states and nobody here checked does not wear the mark of what
+  was checked. One that a trusted builder signed has a third, and that builder's
+  name.
 
 In the code the first three and the last are named in
 `apps/web/src/features/code-security/standing-model.ts` and `scan-model.ts`

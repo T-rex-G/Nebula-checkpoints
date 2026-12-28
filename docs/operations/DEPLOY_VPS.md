@@ -492,6 +492,97 @@ the list `<Ecosystem>/modified_id.csv` beside them, without which nothing is cov
 own date proves nothing, so `--as-of` then says when they were made. The digests that the
 program prints are of what arrived. They do not prove who made it: the export is not signed.
 
+### Name the builders whose signature counts
+
+This matters only where owners add records of their builds. Without it every record is told as
+its author's word, and one in the envelope of a signature is refused. No committed file turns
+it on. It was shown on local processes with keys made for a test, and never on a deployment
+(ADR-127, second addendum).
+
+Whoever may write this file decides whose word is told as a trusted builder's, for every
+workspace. So root alone writes it. The owner who adds a record does not.
+
+1. **Get the builder's public key.** The private one is made and stays where the build runs,
+   or in whatever keeps keys there. Making one for production is the owner's decision. Nothing
+   in this repository makes one or asks for it. Three kinds are read: Ed25519, and ECDSA on
+   P-256 and on P-384. The public half and the id by which the service tells it:
+
+   ```bash
+   openssl pkey -in <private key> -pubout -out builder.pub.pem
+   openssl pkey -pubin -in builder.pub.pem -outform DER | sha256sum
+   ```
+
+   Compare the id with whoever has the key, by another way than the one the file came by.
+2. **Write the file.** Keep it on the host, outside of the checkout:
+
+   ```json
+   {
+     "schema": "nebulavisory.provenance-trust/1",
+     "signers": [
+       {
+         "name": "Release builder",
+         "key": "-----BEGIN PUBLIC KEY-----\n<base64>\n-----END PUBLIC KEY-----\n",
+         "repositories": [123456789],
+         "from": "2027-01-01T00:00:00Z",
+         "until": "2028-01-01T00:00:00Z"
+       }
+     ]
+   }
+   ```
+
+   `name` is what people read beside a result, 80 characters at the most. `repositories` are
+   GitHub's numbers, `id` in its answer to `GET /repos/<owner>/<name>`: a name can be another
+   repository's tomorrow. Name only those that the key is for. Whoever has the key can speak
+   for all of them.
+
+   ```bash
+   install -d -o root -g 10001 -m 0750 /etc/nebulavisory/provenance
+   install -o root -g 10001 -m 0640 trust.json /etc/nebulavisory/provenance/trust.new
+   mv /etc/nebulavisory/provenance/trust.new /etc/nebulavisory/provenance/trust.json
+   ```
+
+   The plane (10001) reads it. A file that its group or everybody may write is not taken. The
+   folder is not looked at: whoever may write there can put another file in its place.
+3. **Give it to the plane.** Write `compose.provenance.yaml` beside `compose.yaml`, keep it out
+   of Git, add it to `COMPOSE_FILE` in `.env`, and run `docker compose up -d app`. Mount the
+   folder and never the file alone, for the reason that a feed has:
+
+   ```yaml
+   services:
+     app:
+       environment:
+         NV_PROVENANCE_TRUST_FILE: /etc/nv-provenance/trust.json
+       volumes:
+         - /etc/nebulavisory/provenance:/etc/nv-provenance:ro
+   ```
+4. **Read the plane's log.** It says that the file of trusted builders was taken, or was not,
+   and then why: `trust_missing`, `trust_writable`, `trust_private_key`, `trust_unreadable` (with
+   the line, or the signer's place in the list) or `trust_too_large`. It is read whole or not at
+   all. Until a right one is there, the signers of the last one stay for five minutes, and then no
+   signature counts: every pass by one is told as not known. Alert on that line.
+
+**To take a key back,** give its signer when that is so from and why, and put the file in place
+as in step 2:
+
+```json
+"revoked": { "since": "2027-03-04T09:00:00Z", "why": "The machine that held it was taken over." }
+```
+
+`since` is the moment from which you do not trust it: when the key was lost, and not when you
+heard of it. Owners read `why`. The file is read again within fifteen seconds, and a few seconds
+later whatever was received since that moment is told as not known, with the reason. What was
+received before stays. Leave the signer in the file: one that is only removed has all of its
+signatures count no more, also those from before.
+
+**To give a builder another key,** add a second signer and let the old one's `until` pass. What
+was received in its time goes on counting.
+
+A build is signed with `node scripts/qualification-record.js --archive <zip> --out <record>
+--repository <GitHub's number>:<owner>/<name> --sign <private key>`, which writes the envelope
+beside the record. An owner adds that on the Assurance page. A signature says who wrote it, and
+that nobody changed it since. It does not say that it is so, how the archive was built, or what
+is deployed.
+
 ## 7. Upgrades and their limits
 
 There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy

@@ -74,10 +74,15 @@ const READ: [&str; 7] = [
 /// A path that is not absolute: where it leads would depend on where the plane
 /// was started.
 pub fn configured(setting: Option<&str>) -> Result<Option<PathBuf>, String> {
+    absolute("NV_ADVISORY_FEED_FILE", setting)
+}
+
+/// The file that the operator's setting `name` names, or none where it is unset.
+pub(crate) fn absolute(name: &str, setting: Option<&str>) -> Result<Option<PathBuf>, String> {
     match setting {
         None | Some("") => Ok(None),
         Some(path) if Path::new(path).is_absolute() => Ok(Some(PathBuf::from(path))),
-        Some(_) => Err("NV_ADVISORY_FEED_FILE must be an absolute path when set".to_owned()),
+        Some(_) => Err(format!("{name} must be an absolute path when set")),
     }
 }
 

@@ -143,6 +143,32 @@ for (const { at: moment } of corrected.steps) {
 }
 assert.deepEqual([...corrected.steps].map(one => one.at), [...corrected.steps].map(one => one.at).sort(), 'the instants are in order');
 /*
+ * Whose word a result is: by a record that somebody signed it says who, with a mark that is neither the one of what was
+ * checked here nor the one of what a record only states. Where that signature counts no more it says so, and what it said
+ * while it did stays what it was.
+ */
+const word = kindOf(CORRECTED, 'claim').find(one => one.facts.stated === true && one.facts.outcome === 'pass');
+const wordSteps = kindOf(CORRECTED, 'standing').filter(one => one.id.startsWith(`standing:${word.id.slice('claim:'.length)}/`)).sort((a, b) => a.facts.seq - b.facts.seq);
+const [stoodThen, standsNow] = [wordSteps.find(one => one.state === 'current'), wordSteps.at(-1)];
+const signedAs = (signature, state, because) => otherwise(CORRECTED, document => {
+  for (const one of [recordIn(document, word.id), first(document, 'record')]) Object.assign(one.facts, { signer: 'Release builder', signature });
+  for (const one of [recordIn(document, word.id), recordIn(document, standsNow.id)]) Object.assign(one, { state });
+  if (because) recordIn(document, standsNow.id).facts.because = because;
+});
+const nowOf = (told, id) => graph.shownAt(told, null).nodes.find(one => one.id === id);
+const vouched = signedAs('trusted', 'current');
+assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Holds, signed by Release builder', { tone: 'info', glyph: 'key' }]);
+assert.match(nowOf(vouched, word.id).detail, /^Passed, as a record says that Release builder signed/);
+assert.equal(nowOf(vouched, first(CORRECTED, 'record').id).status, 'Signed by Release builder');
+assert.equal(nowOf(corrected, first(CORRECTED, 'record').id).status, 'Its author\'s word', 'one that nobody signed is only that');
+const uncounted = signedAs('revoked', 'unknown', 'signature_uncounted');
+assert.equal(nowOf(uncounted, word.id).status, 'Not known', 'a pass by a signature that counts no more does not hold, and is not called stated');
+assert.equal(nowOf(uncounted, first(CORRECTED, 'record').id).status, 'Its signature does not count now');
+assert.match(nowOf(uncounted, standsNow.id).detail, /^Because the signature it was taken by does not count now/);
+assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Holds, signed by Release builder', 'what was said then is not said otherwise');
+const wordStarts = graph.compared(vouched, before, vouched.asOf).nodes.find(one => one.id === word.id);
+assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Began: holds, signed by Release builder'], 'a name stays as it is written, wherever it stands');
+/*
  * The advisory in the words that this workspace was told it in then, so far as they are kept, and never in those of now:
  * how it was rated, what it said, whether it was withdrawn. Which feed has it so is known of now alone.
  */

@@ -272,6 +272,12 @@ async function main() {
         ['a path nothing serves', await post('/nothing-here', large)]
       ]) assert.equal(answer.status, 413, `${what} of 40,000 bytes is refused as too large`);
       assert.equal((await post('/api/account/session', JSON.stringify({ token: 'x'.repeat(20000) }))).status, 401, 'one within the limit is read, and refused for what it is');
+      /* The one route that takes a record in the envelope of its signature reads 64 KiB, and what is beside it does not. */
+      const [records, revoke] = [`/api/code-security/v1/assets/${crypto.randomUUID()}/assurance/records`, '/api/code-security/v1/assurance/policies/revoke'];
+      const sized = length => JSON.stringify({ payload: 'x'.repeat(length) });
+      assert.notEqual((await post(records, sized(60000), { cookie: A })).status, 413, 'a signed record of 60,000 bytes is read');
+      assert.equal((await post(records, sized(70000), { cookie: A })).status, 413, 'and one of 70,000 is too large');
+      assert.equal((await post(revoke, sized(40000), { cookie: A })).status, 413, 'the limit is raised for that route alone');
     }
 
     /* 5. The workspace is the session's own: no other spelling, id or hint chooses another. */

@@ -23,7 +23,7 @@ decision gives for it. Rust tests without a folder are in `native/crates/nv-auth
 | Nothing is said to be absent that was not looked for | What was cut short, skipped, old or never asked is said, and the answer is then "not known" | ADR-120 (5), ADR-125, ADR-127 (9); `advisories.rs`, `scan-exposure.test.js` |
 | Evidence is added to, not changed | A result names the commit, the rules and the records it rests on. What becomes of it later is written beside it | ADR-127 (1 and 7); `assurance.rs` |
 | The same facts give the same answer | A decision reads facts. It asks no model, and it does not depend on the order in which things arrived | ADR-127 (6); `native/crates/nv-authority/src/assurance/tests.rs` |
-| A signature says who, not whether it is true | It names the maker. It does not make the thing right or harmless. Nor does a rank, a star or another program's confidence | [NX-7 handoff](../architecture/mission/NX7_HANDOFF.md), "What these cases have in common"; no test |
+| A signature says who, not whether it is true | It names the maker. It does not make the thing right or harmless. Nor does a rank, a star or another program's confidence | [NX-7 handoff](../architecture/mission/NX7_HANDOFF.md), "What these cases have in common"; ADR-127, second addendum; `assurance-model.test.js`, for a signature alone |
 | There is always a stop | An operator can stop what the service does by itself. A stop takes no approval back and deletes nothing | ADR-122 (6), ADR-123 (10); `sites.rs` |
 
 A new principle needs a decision, and a test that fails when the rule is taken out.

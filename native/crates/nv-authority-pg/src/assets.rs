@@ -209,6 +209,30 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT_UPDATE,
             row_security: false,
         },
+        // Whose signature a record came with, which is never rewritten; whether
+        // that still counts; and whom the operator's file trusts, which is read
+        // by the service's own work alone (061, provenance.rs).
+        TableGrant {
+            table: "nv_assurance_signatures",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_signature_standings",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_provenance_trust",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_provenance_signers",
+            // DELETE: whom the file as it is now does not name.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
         // The operator's feed of advisories, which is nobody's in particular,
         // and what it says of each repository (057, advisories.rs). It is made
         // of what every workspace names, so all of it but its state as a whole
@@ -417,6 +441,10 @@ pub enum Refused {
     ChecksFull,
     /// A qualification record says that it was observed in the future.
     RecordAhead,
+    /// A record that nobody signed claims what a signed one claims here.
+    ClaimedSigned,
+    /// Which signers are trusted changed while a signed record was judged by those before.
+    TrustChanged,
     /// A site operation the site's own rules refuse (`nv_authority::site`).
     Site(site::Refusal),
 }
@@ -443,6 +471,8 @@ impl Refused {
             Self::RecordsFull => "records_full",
             Self::ChecksFull => "checks_full",
             Self::RecordAhead => "record_ahead",
+            Self::ClaimedSigned => "claimed_signed",
+            Self::TrustChanged => "trust_changed",
             Self::Site(refusal) => refusal.reason(),
         }
     }

@@ -268,19 +268,20 @@ export function AssuranceCard({ posture, view, link }: Omit<Part, 'rows'>): Reac
   const { unasked } = figures;
   const isAsking = unasked === figures.all;
   const doubts = listed([[figures.failed, 'failed'], [figures.again, 'to check again']]);
+  const words = listed([[figures.signed, 'as signed'], [figures.stated, 'by a record alone']]);
   return (
     <Card id="wsReliedTitle" title="Earlier results" to={link(assuranceLink(view), 'Assurance')}>
       {figures.all ? (
         <>
           <dl className="ws-stats">
-            <Stat label="Still stand" detail={`of ${figures.all}${figures.stated ? `; ${figures.stated} by a record alone` : ''}${unasked ? `; ${unasked} being asked about` : ''}`}>{isAsking ? 'Not known yet' : <>{least}{figures.holds}</>}</Stat>
+            <Stat label="Still stand" detail={`of ${figures.all}${words ? `; ${words}` : ''}${unasked ? `; ${unasked} being asked about` : ''}`}>{isAsking ? 'Not known yet' : <>{least}{figures.holds}</>}</Stat>
             <Stat label="In doubt" detail={doubts || (unasked ? `${unasked} being asked about` : 'None failed or changed')}>{isAsking ? 'Not known yet' : <>{least}{figures.failed + figures.again}</>}</Stat>
             <Stat label="Not known" detail="Not seen, or not asked yet">{least}{figures.open}</Stat>
           </dl>
           <p className="ws-text ws-muted">
             {figures.atLeast ? `Of ${things(figures.repositories, 'repository', 'repositories')} alone: this answer has no room for the others. ` : ''}
             {asked ? <>Last asked about at <When at={asked} /> or later{never ? `; what was checked of ${things(never, 'repository', 'repositories')} was not asked about yet` : ''}.</> : 'They have not been asked about yet.'}{' '}
-            What a record states was not checked here.
+            What a record states was not checked here, signed or not.
           </p>
         </>
       ) : <p className="ws-text ws-muted">{isWritten ? 'No check has a result yet, so nothing can be relied on or not.' : 'Something was checked, and what that came to is being written down.'}</p>}
@@ -320,7 +321,8 @@ const reliedText = ({ relied }: PostureRow, isCut: boolean): string => {
   if (!all) return relied.asked ? 'Nothing checked' : 'Being written down';
   const asking = relied.unasked ? `${relied.unasked} ${UNASKED.label.toLowerCase()}` : '';
   if (relied.unasked === all) return asking;
-  return `${bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${relied.stated ? `, ${relied.stated} as stated` : ''}`}${asking ? `, ${asking}` : ''}`;
+  const words = `${relied.signed ? `, ${relied.signed} as signed` : ''}${relied.stated ? `, ${relied.stated} as stated` : ''}`;
+  return `${bad ? `${bad} of ${all} cannot be relied on` : `${relied.holds} of ${all} stand${words}`}${asking ? `, ${asking}` : ''}`;
 };
 const advisoryText = ({ known }: PostureRow): string => {
   const named = known ? listed([[known.affected, 'named'], [known.possible, 'possible']]) : '';

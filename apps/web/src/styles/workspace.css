@@ -270,7 +270,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
 .ws-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .ws-notice{margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--border-default);border-left:2px solid var(--ink);
-  border-radius:var(--radius-sm);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem}
+  border-radius:var(--radius-sm);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem;overflow-wrap:anywhere}
 
 /* Settings-style sections: what a section is for beside what it holds, a hairline between sections, no card. */
 .ws-sections{display:grid}
@@ -392,7 +392,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* Selected or current: the selected ground, which alone is too faint to see, ringed in the control edge, which holds 3:1. After the hovers, so it stays under the pointer. */
 .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"]{background:var(--surface-selected);
   box-shadow:inset 0 0 0 1px var(--border-control)}
-.ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem}
+.ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem;overflow-wrap:anywhere}
 .ws-field{display:grid;gap:var(--space-1);max-width:28rem}
 .ws-select{appearance:auto;min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}

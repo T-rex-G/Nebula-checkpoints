@@ -9,8 +9,8 @@
 import { NO_FACETS, decisionLook, reasonLabel, stageLabel, viewAddress } from '../activity/activity-model.ts';
 import type { Decision } from '../activity/activity-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { isNoneNamed, standingAs, standings, verdictAs } from '../code-security/assurance-model.ts';
-import type { Outcome, State } from '../code-security/assurance-model.ts';
+import { SIGNED, isNoneNamed, standingAs, standings, verdictAs, withinText } from '../code-security/assurance-model.ts';
+import type { Outcome, State, Word } from '../code-security/assurance-model.ts';
 import { dependenciesOf, kindLabel as dependencyLabel } from '../code-security/dependencies-model.ts';
 import { ENDED, SEVERITIES as ADVISORY_SEVERITIES, advisorySeverity } from '../code-security/known-model.ts';
 import { SEVERITIES, oneOf, severityLabel, shortCommit, verdictLabel } from '../code-security/scan-model.ts';
@@ -77,8 +77,8 @@ export interface Story {
   /* The repositories by their ids, and the answers about each result, the first first. */
   readonly names: ReadonlyMap<string, string>;
   readonly answers: ReadonlyMap<string, readonly InvestigationRecord[]>;
-  /* The results that are a record's word, and not checked here. */
-  readonly stated: ReadonlySet<string>;
+  /* Whose word each result is, by its id: null of one that was checked here. */
+  readonly words: ReadonlyMap<string, Word>;
   /* When the first scan that read each commit was finished: a commit gives no time of its own. */
   readonly readAt: ReadonlyMap<string, string>;
 }
@@ -87,6 +87,11 @@ export interface Story {
 const claimOf = (answerId: string): string => `claim:${answerId.slice(answerId.indexOf(':') + 1, answerId.lastIndexOf('/'))}`;
 /* A record's own key, after its kind. */
 const keyOf = (id: string): string => id.slice(id.indexOf(':') + 1);
+/* Whose word a result is: this service's own, a record's, or of one that somebody signed, whose signature counts or does not. */
+function wordOf({ stated, signer, signature }: InvestigationRecord['facts']): Word {
+  if (stated !== true) return null;
+  return { signature: typeof signer === 'string' ? { signer, standing: signature === 'trusted' ? 'trusted' : 'unlisted' } : null };
+}
 
 function grouped<T>(list: readonly T[], by: (one: T) => string): ReadonlyMap<string, readonly T[]> {
   const groups = new Map<string, T[]>();
@@ -121,7 +126,7 @@ export function storyOf(main: Investigation, further: readonly Investigation[] =
     edges: [...edges.values()].map(one => ({ ...one, words: relationWords(one.relation, kindOf(one.source)) })), limits,
     /* The advisory is told by the first answer, and what is not known of it by that alone: whose word it is depends on which repositories were looked at. */
     unknown: [...new Map([...main.unknown, ...further.flatMap(answer => answer.unknown.filter(one => one.part !== 'advisory'))].map(one => [`${one.part}:${one.reason}:${one.assetId ?? ''}`, one])).values()],
-    steps: stepsOf(records, [...edges.values()]), answers, readAt, stated: new Set(records.filter(one => one.kind === 'claim' && one.facts.stated === true).map(one => one.id)),
+    steps: stepsOf(records, [...edges.values()]), answers, readAt, words: new Map(records.filter(one => one.kind === 'claim').map(one => [one.id, wordOf(one.facts)])),
     names: new Map(records.flatMap(one => (one.kind === 'repository' && one.assetId ? [[one.assetId, one.label] as const] : [])))
   };
 }
@@ -287,16 +292,23 @@ const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Passed', 
 function cameText(one: InvestigationRecord): string {
   if (isNoneNamed(one.facts)) return 'None was named when it was made';
   const came = CAME[one.facts.outcome as Outcome], engine = [textOf(one, 'engine'), textOf(one, 'engineVersion')].filter(Boolean).join(' ');
+  const signer = textOf(one, 'signer');
+  if (signer) return `${came}, as a record says that ${signer} signed`;
   return one.facts.stated === true ? `${came}, as a record states` : `${came} when checked by ${engine}`;
 }
 /* What may be said of a result in a state, by what it came to and whose word that is. */
-function verdictOf(facts: InvestigationRecord['facts'], state: string | null, isStated: boolean): Verdict {
+function verdictOf(facts: InvestigationRecord['facts'], state: string | null, word: Word): Verdict {
   const then = state === null ? undefined : THEN[state];
-  return then ?? verdictAs(state === 'unasked' || state === null ? null : state as State, facts.outcome as Outcome, isStated);
+  return then ?? verdictAs(state === 'unasked' || state === null ? null : state as State, facts.outcome as Outcome, word);
 }
 /* How Assurance narrows to a result that stands so; null where it does not. */
 const narrowedTo = (one: InvestigationRecord, state: string | null): string | null =>
-  (state === null || Object.hasOwn(THEN, state) ? null : standingAs(state === 'unasked' ? null : state as State, one.facts.outcome as Outcome, one.facts.stated === true));
+  (state === null || Object.hasOwn(THEN, state) ? null : standingAs(state === 'unasked' ? null : state as State, one.facts.outcome as Outcome, wordOf(one.facts)));
+/* Whose word a record is. */
+function saidBy({ signer, signature }: InvestigationRecord['facts']): Pick<Said, 'status' | 'look'> {
+  if (typeof signer !== 'string') return { status: 'Its author\'s word', look: DOT };
+  return signature === 'trusted' ? { status: `Signed by ${signer}`, look: SIGNED } : { status: 'Its signature does not count now', look: DASH };
+}
 
 const EVENT_COUNTS: readonly (readonly [string, Counted])[] = Object.freeze([
   ['begun', ['version named', 'versions named']], ['ended', ['version no longer so', 'versions no longer so']], ['recalled', ['result to check again', 'results to check again']],
@@ -359,18 +371,18 @@ const SAY = Object.freeze<Record<Kind, Say>>({
     to: findingPage(one.assetId ?? '', tailOf(story.root.id)), ids: [['Decision', keyOf(one.id)]]
   }),
   record: one => ({
-    label: one.label, status: 'Its author\'s word', look: DOT, detail: [`Policy ${textOf(one, 'policy') ?? ''}`, one.facts.byYou === true ? 'added by you' : 'added by a member'], to: assurancePage(one.assetId),
+    label: one.label, ...saidBy(one.facts), detail: [`Policy ${textOf(one, 'policy') ?? ''}`, one.facts.byYou === true ? 'added by you' : 'added by a member'], to: assurancePage(one.assetId),
     ids: [['Record', keyOf(one.id)], ['Digest', textOf(one, 'digest') ?? '']]
   }),
   claim: (one, state) => {
-    const { label, look } = verdictOf(one.facts, state, one.facts.stated === true);
+    const { label, look } = verdictOf(one.facts, state, wordOf(one.facts));
     return {
       label: one.label, status: label, look, detail: [cameText(one), one.facts.touched === 'unsaid' && 'about all packages at once'],
       to: assurancePage(one.assetId, narrowedTo(one, one.state)), ids: [['Result', keyOf(one.id)]]
     };
   },
   standing: (one, state, story) => {
-    const because = textOf(one, 'because'), { label, look } = verdictOf(one.facts, state, story.stated.has(claimOf(one.id)));
+    const because = textOf(one, 'because'), { label, look } = verdictOf(one.facts, state, story.words.get(claimOf(one.id)) ?? null);
     const why = because ? `Because ${reasonsText(because)}` : 'Nothing it rests on was known to have changed';
     return { label: textOf(one, 'claim') ?? '', status: label, look, detail: [state === 'unasked' ? 'Something it rests on has changed since' : why], to: assurancePage(one.assetId) };
   },
@@ -455,10 +467,10 @@ export function compared(story: Story, first: string, second: string): Compariso
     const [before, after] = [first, second].map(moment => (isThere(one, story, moment) ? tell(one, story, moment) : null));
     if (before && after) {
       if (before.status === after.status) return [asItWas(after, one, story, [first, second])];
-      return [{ ...after, change: 'changed', status: `${before.status} → ${after.status}`, mark: `Changed: ${after.status.toLowerCase()}` }];
+      return [{ ...after, change: 'changed', status: `${before.status} → ${after.status}`, mark: `Changed: ${withinText(after.status)}` }];
     }
     /* What it was is said with it only of a kind that has states. */
-    const then = (said: string, status: string): string => (STATES[one.kind].length && status ? `${said}: ${status.toLowerCase()}` : said);
+    const then = (said: string, status: string): string => (STATES[one.kind].length && status ? `${said}: ${withinText(status)}` : said);
     if (after) return [{ ...after, change: 'began', status: then('Began', after.status) }];
     return before ? [{ ...before, change: 'ended', status: then('Ended, was', before.status) }] : [];
   });

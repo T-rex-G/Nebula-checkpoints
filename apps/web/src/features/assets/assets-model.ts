@@ -190,7 +190,7 @@ export function proofText(connection: Connection): string | null {
  */
 export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
 export type Tone = (typeof TONES)[number];
-export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock'] as const);
+export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock', 'key'] as const);
 export type Glyph = (typeof GLYPH_NAMES)[number];
 export interface Look { readonly tone: Tone; readonly glyph: Glyph }
 

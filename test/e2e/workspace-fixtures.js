@@ -452,14 +452,16 @@ function watchStore() {
  * on a runtime, with its core, which rests on something else, and with what is deployed not looked at; a scan claimed
  * for itself. `affect` is an advisory that names the runtime. As the plane does, it asks about the results a while after
  * a change and not at once: until `review`, or two reads later, what stood is told as not asked about. A record handed in
- * takes the place of the older result of the same check; a policy taken back recalls what was made under it. What each
+ * takes the place of the older result of the same check; a policy taken back recalls what was made under it. A record may
+ * come in the envelope of its builder's signature, which is taken here as one that counts: the service itself verifies it.
+ * `takeBack` is that builder's key taken back, and what passed by that signature is not known any more. What each
  * result rests on, what became of it and what the build is made of are told of one repository alone. Null for an address
  * that is not one of these.
  */
 function assuranceStore() {
   const [payments, website, , , docs] = REPOSITORIES;
   const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
-  const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
+  const part = (layer, kind, name, version, foundIn, observedAt, signed = false) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt, signed });
   const records = [];
   let claims = [];
   let advisories = [];
@@ -471,11 +473,14 @@ function assuranceStore() {
     const next = { seq: claim.changes.length + 1, at: at(minute), state, because, replacedBy };
     Object.assign(claim, { state, because, replacedBy, since: next.at, changes: [next, ...claim.changes] });
   };
+  const counts = signature => signature?.standing === 'trusted';
   const runtime = claim => claim.restsOn.find(one => one.kind === 'npm' && one.name === 'node' && one.layer === 'installed');
   const reasons = claim => [
     ...(runtime(claim)?.version === '26.15.0' && advisories.length
       ? [{ why: 'advisory_affects', layer: 'installed', kind: 'npm', name: 'node', then: '26.15.0', advisory: 'GHSA-synt-hetc-node', fixed: '26.15.1' }] : []),
     ...(claim.revoked ? [{ why: 'policy_revoked', then: `release-gate ${claim.evidence.record.policyVersion}` }] : []),
+    ...(claim.outcome === 'pass' && claim.evidence.record.signature && !counts(claim.evidence.record.signature)
+      ? [{ why: 'signature_uncounted', then: claim.evidence.record.signature.signer, now: claim.evidence.record.signature.standing }] : []),
     ...claim.restsOn.filter(one => one.version === null).map(({ layer, kind, name, foundIn }) => ({ why: 'not_observed', layer, kind, name, foundIn }))
   ];
   /* Asks about every result again, as the plane does within seconds of a change. */
@@ -484,16 +489,17 @@ function assuranceStore() {
     for (const claim of claims.filter(one => one.state !== 'replaced')) {
       const newer = claims.find(one => one !== claim && one.key === claim.key && one.observedAt > claim.observedAt);
       const because = reasons(claim);
-      const changed = because.some(one => one.why !== 'not_observed') ? 'stale' : because.length ? 'unknown' : 'current';
+      const changed = because.some(one => !['not_observed', 'signature_uncounted'].includes(one.why)) ? 'stale' : because.length ? 'unknown' : 'current';
       if (newer) change(claim, 'replaced', claim.because, newer.claimId);
       else if (claim.state !== changed || JSON.stringify(claim.because) !== JSON.stringify(because)) change(claim, changed, because);
     }
   };
-  const take = document => {
+  const take = (document, signer = null) => {
     const digest = String(records.length + 1).repeat(64);
     const record = {
       recordId: `4e1b2c3d-0000-4000-8000-00000000000${records.length + 1}`, name: document.name, digest, artifact: document.artifact ?? null, policyId: document.policy.id,
-      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments
+      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments,
+      signature: signer && { signer, keyId: '5e'.repeat(32), receivedAt: at(minute), standing: 'trusted', since: at(minute), revokedSince: null, revokedWhy: null }
     };
     records.push({ record, document });
     const named = ({ layer, kind, name }) => document.components.find(one => one.layer === layer && one.kind === kind && one.name === name);
@@ -501,14 +507,14 @@ function assuranceStore() {
       claimId: `3d1b2c3d-0000-4000-8000-0000000000${records.length}${n}`, key: one.key, title: one.title, scope: one.scope, outcome: one.outcome, revision: document.revision,
       engine: one.engine.name, engineVersion: one.engine.version, engineDigest: one.engine.digest, observedAt: document.observedAt, freshUntil: '2027-01-19T10:00:00Z',
       evidence: { scanId: null, record },
-      restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt)),
+      restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt, signer !== null)),
       state: null, since: null, because: [], replacedBy: null, changes: []
     })), ...claims];
     due = 2;
-    return { status: 201, body: { recordId: record.recordId, again: false } };
+    return { status: 201, body: { recordId: record.recordId, again: false, ...(signer ? { signed: { by: [{ signer, keyId: record.signature.keyId }], others: [] } } : {}) } };
   };
   const parts = () => {
-    const all = [...records].reverse().flatMap(({ document }) => document.components.map(one => part(one.layer, one.kind, one.name, one.version, one.foundIn, document.observedAt)));
+    const all = [...records].reverse().flatMap(({ record, document }) => document.components.map(one => part(one.layer, one.kind, one.name, one.version, one.foundIn, document.observedAt, counts(record.signature))));
     return [...new Map([...all].reverse().map(one => [`${one.layer} ${one.kind} ${one.name}`, one])).values()];
   };
   const told = (assetId, all) => {
@@ -546,6 +552,7 @@ function assuranceStore() {
     if (where === `/api/code-security/v1/assets/${website.assetId}/assurance`) return said([other]);
     if (where === `/api/code-security/v1/assets/${docs.assetId}/assurance`) return said([given]);
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance/records` && method === 'POST') {
+      if (body.payloadType) return take(JSON.parse(Buffer.from(body.payload, 'base64').toString()).predicate.record, store.signer);
       if (body.schema !== 'nebulavisory.qualification/1') {
         return { status: 400, body: { code: 'ASSURANCE_RECORD_INVALID', error: 'This is not a qualification record in the form that is read here.' } };
       }
@@ -564,6 +571,11 @@ function assuranceStore() {
     due = 9;
   };
   store.review = review;
+  store.signer = 'Release builder';
+  store.takeBack = (revokedSince, revokedWhy) => {
+    for (const { record } of records.filter(one => one.record.signature)) Object.assign(record.signature, { standing: 'revoked', since: at(minute), revokedSince, revokedWhy });
+    due = 2;
+  };
   take(qualification('2026-12-18T09:00:00Z', '26.15.0'));
   review();
   return store;

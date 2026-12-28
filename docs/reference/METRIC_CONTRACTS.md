@@ -155,11 +155,11 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 **On the page:** The newest result of each check that passed, with nothing it rests on known to have changed.
 **Out of:** The newest result of every check.
 **When:** As it was last decided. What was not asked about since something changed is counted as not known.
-**Does not say:** That a result stated in a record was checked here.
+**Does not say:** That a result of a record was checked here, whether somebody signed it or it is only stated.
 
 | | |
 | --- | --- |
-| Counts | The newest result of each check that passed and that nothing known has since put in doubt. How many of those rest on an owner's record, and were not checked here, is said beside it. |
+| Counts | The newest result of each check that passed and that nothing known has since put in doubt. How many of those rest on a record, and were not checked here, is said beside it: those that a trusted builder signed apart from those that are only stated. |
 | Source | `nv_assurance_claims` and what became of them (ADR-127), as the Assurance page tallies them. |
 | Out of | The newest result of every check. One that something took the place of is in no count, whether or not it was asked about since. |
 | Time | As it was last decided. |

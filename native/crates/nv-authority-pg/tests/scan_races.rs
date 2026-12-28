@@ -4915,6 +4915,10 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
          SELECT '{claimed}', workspace_id, '{claimed}', 'installed', 'npm', 'node' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_signatures(record_id, key_id, workspace_id, asset_id, signer, sig, received_at)
+         SELECT '{claimed}', repeat('a', 64), workspace_id, asset_id, 'Synthetic', 'c2ln', now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_signature_standings(record_id, key_id, workspace_id, standing, since)
+         SELECT '{claimed}', repeat('a', 64), workspace_id, 'trusted', now() FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_doubts(workspace_id, advisory_id, claim_id, asset_id)
          SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', '{claimed}', asset_id FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
@@ -4935,15 +4939,17 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .execute(&mut owner)
     .await?;
     let tables: Vec<String> = sqlx::query_scalar(
-        // The feed's own tables are of no workspace, and no owner reads them at all: assurance.rs has a test of its own for them.
+        // The feed's own tables, and whom the operator trusts, are of no workspace, and no owner reads them at all: assurance.rs and
+        // provenance.rs have tests of their own for them.
         "SELECT relname::text FROM pg_class
-          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname NOT LIKE 'nv\\_advisor%' ORDER BY relname",
+          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname NOT LIKE 'nv\\_advisor%'
+            AND relname NOT LIKE 'nv\\_provenance%' ORDER BY relname",
     )
     .fetch_all(&mut owner)
     .await?;
     owner.close().await?;
     assert!(
-        tables.len() >= 36,
+        tables.len() >= 38,
         "every table with row security: {tables:?}"
     );
 
@@ -5083,6 +5089,18 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
              VALUES ('{claimed}', '{hers}', '{claimed}', 'installed', 'npm', 'node')"
         ),
         format!(
+            "INSERT INTO nv_assurance_signatures(record_id, key_id, workspace_id, asset_id, signer, sig, received_at)
+             VALUES ('{claimed}', repeat('f', 64), '{hers}', '{asset}', 'Forged', 'c2ln', now())"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_signature_standings(record_id, key_id, workspace_id, standing, since)
+             VALUES ('{claimed}', repeat('f', 64), '{hers}', 'trusted', now())"
+        ),
+        // Whom the operator trusts is no owner's to say, whatever the workspace.
+        "INSERT INTO nv_provenance_signers(key_id, name, key, repositories, valid_from, valid_until)
+         SELECT encode(sha256(k), 'hex'), 'Forged', k, ARRAY[1], now(), now() + interval '1 day' FROM decode(repeat('00', 44), 'hex') AS k"
+            .to_owned(),
+        format!(
             "INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
              VALUES ('{claimed}', '{hers}', '{asset}', 'current', '[]', 9, now())"
         ),
@@ -5119,6 +5137,10 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         format!(
             "UPDATE nv_asset_watches SET ended_at = now(), ended_reason = 'owner' WHERE workspace_id = '{hers}'"
         ),
+        format!(
+            "UPDATE nv_assurance_signature_standings SET since = now() WHERE workspace_id = '{hers}'"
+        ),
+        "DELETE FROM nv_provenance_signers".to_owned(),
         format!("UPDATE nv_assurance_standings SET state = 'stale' WHERE workspace_id = '{hers}'"),
         format!("UPDATE nv_assurance_reviews SET facts = 'x' WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_asset_events WHERE workspace_id = '{hers}'"),

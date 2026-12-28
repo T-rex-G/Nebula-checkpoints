@@ -100,7 +100,7 @@ function FollowedFurther({ send, root, assetId, name, told, onHeard, onLeave }: 
 
 /* The records whose coming changes what an answer holds, and the two that may bring a repository into it beside what an advisory comes to name. */
 const CHANGING: ReadonlySet<string> = new Set(['advisory', 'assurance', 'triage', 'scan', 'watch']);
-const BRINGING: ReadonlySet<string> = new Set(['record_taken', 'published']);
+const BRINGING: ReadonlySet<string> = new Set(['record_taken', 'record_signed', 'published']);
 
 /* ---- A moment, and another to compare it with ---- */
 

@@ -241,6 +241,24 @@ test('nothing is asked for a page that is not looked at, was left, or whose sess
   expect(reads(service).length, 'signed out').toBe(first + 2);
 });
 
+test('a page that is left while its reads wait in turn asks for none of them, and the next page does not say that it waits', async ({ page }) => {
+  const service = await open(page, '/workspace/security/code/assurance', { least: 2 });
+  service.refuses = Infinity;
+  /* A detail of one card is opened, and the page read again while that is out. */
+  for (const fold of await page.locator('.ws-fold[aria-expanded="false"]').all()) await fold.click();
+  await page.getByText('What it rests on', { exact: true }).first().click();
+  await page.getByRole('button', { name: 'Read which results still stand again' }).click();
+  await settled(page);
+  await expect(notice(page)).toContainText('so this page waits');
+  const asked = reads(service).length;
+  /* Appearance reads nothing itself. */
+  await page.evaluate(() => { window.history.pushState(null, '', '/workspace/account/appearance'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await expect(heading(page)).toHaveText('Appearance');
+  await pass(page, 10 * MINUTE);
+  expect(reads(service).length).toBe(asked);
+  await expect(notice(page)).toHaveCount(0);
+});
+
 test('refused before it knows what the workspace has, the page waits all the same, and opens once it is answered', async ({ page }) => {
   const service = await open(page, '/workspace/activity', { refuses: 100, isShut: true });
   await expect(notice(page)).toContainText('so this page waits');

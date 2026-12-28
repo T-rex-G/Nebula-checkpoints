@@ -116,7 +116,9 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const received = 'Release builder signed it with the key ccccccc, and it was received on 2026-12-21.';
   assert.equal(whose(null), 'It is its author\'s word: nobody signed it, and this service did not check it.');
   assert.equal(whose({}), `${received} This service did not check what it says.`);
-  assert.equal(whose(REVOKED), `${received} That signature does not count now: that key was taken back as of 2026-12-20 (The runner was taken over).`);
+  /* A signature that does not count is told by its key, and not as the deed of whoever the key was given to. */
+  const keyed = 'It was signed with the key ccccccc of Release builder, and it was received on 2026-12-21.';
+  assert.equal(whose(REVOKED), `${keyed} That signature does not count now: that key was taken back as of 2026-12-20 (The runner was taken over).`);
   assert.match(whose(UNLISTED), /does not count now: that key is not named here for this repository, or not for the time that the record is of\./);
   assert.match(whose(UNSAID), /does not count now: nobody has read which builders are trusted since 2026-12-23\./);
   /* What a signature is worth is said, and with it what it is not. */
@@ -197,8 +199,8 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   /* A pass by a signature that does not count is not known to hold. It is never told as if it were only stated, and says whose it was, and what has to happen. */
   const doubted = (now, more) => read(claim({ ...by(more), state: 'unknown', because: [reason('signature_uncounted', { then: 'Release builder', now })] }))[0];
   for (const [now, more, says, step] of [
-    ['revoked', REVOKED, 'Release builder signed it with a key that was taken back as of before it was received here, so whose word it is is not known.', /^Make the check again, have it signed by a key that is trusted for this repository, and add that here\.$/],
-    ['unlisted', UNLISTED, 'Release builder signed it with a key that whoever runs this deployment does not name for this repository, or not for the time that it is of.', /^Make the check again, have it signed/],
+    ['revoked', REVOKED, 'It was signed with a key of Release builder that was taken back as of before it was received here, so whose word it is is not known.', /^Make the check again, have it signed by a key that is trusted for this repository, and add that here\.$/],
+    ['unlisted', UNLISTED, 'It was signed with a key of Release builder that whoever runs this deployment does not name for this repository, or not for the time that it is of.', /^Make the check again, have it signed/],
     ['unsaid', UNSAID, 'For minutes nobody could read which builders are trusted, so whether the signature of Release builder counts is not known.', /^Whoever runs this deployment finds out why the file of trusted builders is not read\.$/]
   ]) {
     const one = doubted(now, more);
@@ -329,6 +331,11 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const [row] = model.partRows([...asset.parts, { ...asset.parts[0], kind: 'toolchain', name: 'node' }]);
   assert.deepEqual(model.LAYERS.map(layer => model.partText(row.layers[layer])), ['Not stated', 'Not stated', '26.15.0', 'Not observed']);
   assert.equal(model.partRows([...asset.parts, { ...asset.parts[0], kind: 'toolchain', name: 'node' }]).length, 2, 'the same name of another kind is another part');
+  /* What is told of one layer alone fills no other: a version that a lockfile resolved was not seen installed, and one that was installed was not seen deployed. */
+  for (const [at, layer] of model.LAYERS.entries()) {
+    const [only] = model.partRows([part(layer, '1.2.3')]);
+    assert.deepEqual(model.LAYERS.map(one => model.partText(only.layers[one])), model.LAYERS.map((_, place) => (place === at ? '1.2.3' : 'Not stated')), layer);
+  }
   /* One part, however each layer spells it. */
   const spelt = [part('declared', '6.0.1', { kind: 'pypi', name: 'Py.YAML', part: 'py-yaml' }), part('installed', '6.0.2', { kind: 'pypi', name: 'py-yaml', part: 'py-yaml' })];
   const [yaml, ...more] = model.partRows(spelt);

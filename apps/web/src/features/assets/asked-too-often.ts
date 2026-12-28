@@ -21,9 +21,10 @@ const LONGEST_MS = 120_000;
 const SPREAD_MS = 5_000;
 const SECOND_MS = 1_000;
 
-/* A number of seconds: matches "30"; refuses "", "-1", "1.5".
-   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C9%7D%24&testString=30%0A-1%0A1.5 */
-const SECONDS = /^\d{1,9}$/;
+/* A number of seconds: matches "30"; refuses "", "-1", "1.5". A larger one than the most is read as that, which is still a moment that can be written.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%2B%24&testString=30%0A-1%0A1.5 */
+const SECONDS = /^\d+$/;
+const MOST_SECONDS = 999_999_999;
 /* A moment, which begins with its day: matches "Wed, 21 Oct 2026 07:28:00 GMT"; refuses "2026-10-21".
    https://regex101.com/?flavor=javascript&regex=%5E%5BA-Z%5D%5Ba-z%5D%7B2%7D%2C%20&testString=Wed%2C%2021%20Oct%202026%2007%3A28%3A00%20GMT%0A2026-10-21 */
 const MOMENT = /^[A-Z][a-z]{2}, /;
@@ -33,7 +34,7 @@ const MOMENT = /^[A-Z][a-z]{2}, /;
  */
 export function askedToWait(header: string | null | undefined, now: number): number | null {
   const said = header?.trim() ?? '';
-  if (SECONDS.test(said)) return Number(said) * SECOND_MS;
+  if (SECONDS.test(said)) return Math.min(Number(said), MOST_SECONDS) * SECOND_MS;
   const at = MOMENT.test(said) ? Date.parse(said) : Number.NaN;
   return Number.isNaN(at) ? null : Math.max(at - now, 0);
 }
@@ -101,12 +102,12 @@ export function createGate({
     told = next;
     listeners.forEach(heard => heard());
   };
-  /* One timer for all that waits, and none while nobody does or nobody looks. */
+  /* One timer for all that waits, and none while nobody does or nobody looks. Never longer than the longest wait: the clock may have been put back since. */
   const arm = (): void => {
     if (timer !== null) clearTimer(timer);
     timer = null;
     if (hasStopped || isAsking || !isInView || !held.size) return;
-    timer = setTimer(() => { timer = null; void askForAll(); }, Math.max((until ?? 0) - now(), 0));
+    timer = setTimer(() => { timer = null; void askForAll(); }, Math.min(Math.max((until ?? 0) - now(), 0), LONGEST_MS + SPREAD_MS));
   };
   const letGo = (isKept: (path: string) => boolean): void => {
     [...held].filter(([path]) => !isKept(path)).forEach(([path, waiters]) => {

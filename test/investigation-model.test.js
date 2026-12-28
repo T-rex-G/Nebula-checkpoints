@@ -159,9 +159,18 @@ const nowOf = (told, id) => graph.shownAt(told, null).nodes.find(one => one.id =
 const vouched = signedAs('trusted', 'current');
 assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Holds, signed by Release builder', { tone: 'info', glyph: 'key' }]);
 assert.match(nowOf(vouched, word.id).detail, /^Passed, as a record says that Release builder signed/);
+/* What nobody signed is as a record states, and not as checked by anybody; so are the parts of a build, each in the layer that it was seen in. */
+assert.match(nowOf(corrected, word.id).detail, /^Passed, as a record states/);
+for (const layer of ['declared', 'resolved', 'installed', 'deployed']) {
+  const seen = otherwise(CORRECTED, document => { first(document, 'part').facts.layer = layer; });
+  const { status, look, detail } = nowOf(seen, first(CORRECTED, 'part').id);
+  assert.deepEqual([status, look.glyph, detail.startsWith(`${layer} in the build`)], ['As a record states', 'dot', true], layer);
+}
+assert.deepEqual(['declared', 'resolved', 'installed', 'deployed'].map(model.FACTS.layer.say), ['Declared', 'Resolved', 'Installed', 'Deployed']);
 assert.equal(nowOf(vouched, first(CORRECTED, 'record').id).status, 'Signed by Release builder');
 assert.equal(nowOf(corrected, first(CORRECTED, 'record').id).status, 'Its author\'s word', 'one that nobody signed is only that');
 const uncounted = signedAs('revoked', 'unknown', 'signature_uncounted');
+assert.match(nowOf(uncounted, word.id).detail, /^Passed, as a record says that was signed with a key of Release builder/, 'by whom is not said where that is not known');
 assert.equal(nowOf(uncounted, word.id).status, 'Not known', 'a pass by a signature that counts no more does not hold, and is not called stated');
 assert.equal(nowOf(uncounted, first(CORRECTED, 'record').id).status, 'Its signature does not count now');
 assert.match(nowOf(uncounted, standsNow.id).detail, /^Because the signature it was taken by does not count now/);

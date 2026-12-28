@@ -16,7 +16,7 @@ const HOUR = 3_600_000;
 
 for (const [header, said] of [
   ['30', 30_000], [' 7 ', 7_000], ['0', 0], ['Mon, 28 Dec 2026 12:01:30 GMT', 90_000], ['Mon, 28 Dec 2026 11:00:00 GMT', 0],
-  ['-1', null], ['1.5', null], ['1e3', null], ['soon', null], ['', null], ['2026-12-28', null], ['Mon, soon', null], ['99999999999', null], [null, null], [undefined, null]
+  ['-1', null], ['1.5', null], ['1e3', null], ['soon', null], ['', null], ['2026-12-28', null], ['Mon, soon', null], ['9'.repeat(400), 999_999_999_000], [null, null], [undefined, null]
 ]) assert.equal(askedToWait(header, NOON), said, `Retry-After: ${header}`);
 
 /* ---- How long to wait ---- */
@@ -49,12 +49,14 @@ assert.equal(waitingText({ kind: 'stopped', until: NOON + HOUR }, at), `${stoppe
 /* A service that refuses the first `refuses` questions, or all of them, with this header; and a page's gate to it, by a clock that a test moves. */
 function world({ refuses = Infinity, retryAfter = '30', random = () => 0.5 } = {}) {
   let now = NOON;
+  /* How far the clock that the page reads was put back: its timers do not go by that. */
+  let behind = 0;
   let turn = 0;
   const [asked, timers, said] = [[], new Map(), []];
   const service = { refuses, retryAfter };
   const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
   const gate = createGate({
-    now: () => now, random,
+    now: () => now - behind, random,
     api: async (method, path) => {
       asked.push({ method, path, at: now });
       await Promise.resolve();
@@ -80,7 +82,7 @@ function world({ refuses = Infinity, retryAfter = '30', random = () => 0.5 } = {
     }
     now = end;
   };
-  return { gate, service, asked, timers, said, pass, settle, now: () => now, reads: () => asked.filter(one => one.method === 'GET').length };
+  return { gate, service, asked, timers, said, pass, settle, putBack: ms => { behind += ms; }, now: () => now, reads: () => asked.filter(one => one.method === 'GET').length };
 }
 const statusOf = async promise => (await promise).status;
 
@@ -334,6 +336,18 @@ async function main() {
     const answer = gate.api('GET', '/a');
     await pass(48 * HOUR);
     assert.deepEqual([await statusOf(answer), reads(), timers.size, gate.waiting()], [429, 1, 0, { kind: 'stopped', until: NOON + 24 * HOUR }]);
+  }
+
+  /* A clock that is put back while the page waits makes no wait longer than the longest there is, whatever else is asked for meanwhile. */
+  {
+    const { gate, asked, pass, putBack } = world({ refuses: 1 });
+    void gate.api('GET', '/a');
+    await pass(5_000);
+    putBack(HOUR);
+    void gate.api('GET', '/b');
+    await pass(HOUR);
+    assert.deepEqual(asked.map(one => one.path), ['/a', '/a', '/b']);
+    assert.ok(asked[1].at - asked[0].at <= 5_000 + longest, `asked again after ${asked[1].at - asked[0].at} ms`);
   }
 
   /* Twenty tabs that were refused in one moment come back at twenty moments. */

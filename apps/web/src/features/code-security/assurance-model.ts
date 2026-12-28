@@ -306,14 +306,14 @@ export const commitText = ({ revisionScanned }: Pick<QualificationRecord, 'revis
 export function whoseText({ signature }: Pick<QualificationRecord, 'signature'>, when: (at: string) => string): string {
   if (!signature) return 'It is its author\'s word: nobody signed it, and this service did not check it.';
   const { signer, keyId, receivedAt, standing, since, revokedSince, revokedWhy } = signature;
-  const by = `${signer} signed it with the key ${shortSha(keyId)}, and it was received on ${when(receivedAt)}`;
-  if (standing === TRUSTED) return `${by}. This service did not check what it says.`;
+  const received = `and it was received on ${when(receivedAt)}`;
+  if (standing === TRUSTED) return `${signer} signed it with the key ${shortSha(keyId)}, ${received}. This service did not check what it says.`;
   const why = {
     revoked: `that key was taken back as of ${when(revokedSince ?? '')} (${revokedWhy ?? 'nobody said why'})`,
     unlisted: 'that key is not named here for this repository, or not for the time that the record is of',
     unsaid: `nobody has read which builders are trusted since ${when(since)}`
   }[standing];
-  return `${by}. That signature does not count now: ${why}.`;
+  return `It was signed with the key ${shortSha(keyId)} of ${signer}, ${received}. That signature does not count now: ${why}.`;
 }
 /* What a signature is worth, said once where there is one. */
 export const WHAT_SIGNED_SAYS = 'A signature says who wrote a record, and that nobody changed it since. It does not say that it is so, nor how the build was made, nor what is deployed.';
@@ -344,10 +344,10 @@ function uncoveredText({ name, covered, of }: Reason): string {
   return `The feed of advisories covers ${covered || 'none'} of its ${all}, so nobody would say if an advisory named ${covered ? 'one of the others' : 'one of them'}.`;
 }
 
-/* Why a pass does not stand by the signature that it was taken by. */
+/* Why a pass does not stand by the signature that it was taken by. It is told by the key and whose that was, since somebody else may have had it. */
 const UNCOUNTED_WORDS: Readonly<Record<string, (signer: string) => string>> = Object.freeze({
-  revoked: signer => `${signer} signed it with a key that was taken back as of before it was received here, so whose word it is is not known.`,
-  unlisted: signer => `${signer} signed it with a key that whoever runs this deployment does not name for this repository, or not for the time that it is of.`,
+  revoked: signer => `It was signed with a key of ${signer} that was taken back as of before it was received here, so whose word it is is not known.`,
+  unlisted: signer => `It was signed with a key of ${signer} that whoever runs this deployment does not name for this repository, or not for the time that it is of.`,
   unsaid: signer => `For minutes nobody could read which builders are trusted, so whether the signature of ${signer} counts is not known.`
 });
 

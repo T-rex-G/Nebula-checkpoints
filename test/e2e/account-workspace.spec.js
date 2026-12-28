@@ -2522,13 +2522,13 @@ test('an advisory recalls the result that rests on it and no other, and the patc
 
   /* From the claim to the change, and from the old evidence to the new: nothing of it is lost. */
   await expect(history.locator(':scope > li')).toHaveCount(4);
-  const old = history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' });
+  const old = history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: another check took its place' });
   await expect(old).toContainText('The record says that it passed on');
   const steps = old.getByRole('listitem');
   await expect(steps).toHaveCount(3);
   await expect(steps.nth(0)).toContainText(': holds as stated.');
   await expect(steps.nth(1)).toContainText(': to check again. GHSA-synt-hetc-node names node 26.15.0');
-  await expect(steps.nth(2)).toContainText(/: replaced by a newer check\. The check of .+ took its place, record 2222222\./);
+  await expect(steps.nth(2)).toContainText(/: another check took its place\. The check of .+ took its place, record 2222222\./);
   await noGraveViolation(page);
   await shoot(page, info, 'assurance-history');
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
@@ -2558,7 +2558,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(card.locator('.ws-card-head .ws-chip'), 'by the record\'s word alone').toHaveText('1 failed as stated');
   await expect(server).toContainText('The record says that it failed on');
   await expect(server.getByText('What to do')).toHaveCount(0);
-  await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' })).toHaveCount(2);
+  await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: another check took its place' })).toHaveCount(2);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: failed' })).toHaveCount(1);
   expect(sent.map(([, path]) => path.split('/').slice(-1)[0])).toEqual(['records', 'records', 'revoke', 'records']);
 });

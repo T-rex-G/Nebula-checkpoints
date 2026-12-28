@@ -551,8 +551,15 @@ workspace. So root alone writes it. The owner who adds a record does not.
    mv /etc/nebulavisory/provenance/trust.new /etc/nebulavisory/provenance/trust.json
    ```
 
-   The plane (10001) reads it. A file that its group or everybody may write is not taken. The
-   folder is not looked at: whoever may write there can put another file in its place.
+   The plane (10001) reads it. A file that its group or everybody may write is not taken. Two
+   things are not looked at, and nobody will tell you of them: who owns the file, and who may
+   write to the folders above it. The owner can write it, and whoever may write to one of those
+   folders can put another file in its place. So see to it that all of them belong to root and
+   that nobody else may write there:
+
+   ```bash
+   namei -l /etc/nebulavisory/provenance/trust.json
+   ```
 3. **Give it to the plane.** Write `compose.provenance.yaml` beside `compose.yaml`, keep it out
    of Git, add it to `COMPOSE_FILE` in `.env`, and run `docker compose up -d app`. Mount the
    folder and never the file alone, for the reason that a feed has:
@@ -571,6 +578,10 @@ workspace. So root alone writes it. The owner who adds a record does not.
    all. Until a right one is there, the signers of the last one stay for five minutes, and then no
    signature counts: every pass by one is told as not known. Alert on that line.
 
+   Alert as well on "another file of trusted builders was in force". Once, after a database was
+   restored or put back, it is what you expect. At every look it means that another plane on
+   this database has another file: give both the same one.
+
 **To take a key back,** give its signer when that is so from and why, and put the file in place
 as in step 2:
 
@@ -584,8 +595,26 @@ later whatever was received since that moment is told as not known, with the rea
 received before stays. Leave the signer in the file: one that is only removed has all of its
 signatures count no more, also those from before.
 
+A key that was taken back stays taken back. A later file that does not say so, or names a later
+moment, is taken but for that, and the log says "a key that was taken back stays so" with the
+key's id. An earlier moment is taken. **If you took a key back by mistake,** have the builder make
+a new one and add it as below. What the old key signed since that moment is signed again by the
+new one.
+
 **To give a builder another key,** add a second signer and let the old one's `until` pass. What
 was received in its time goes on counting.
+
+**To stop using signatures,** do not only take the setting away: the checks that were signed
+could then neither be signed nor stated again as passed. First put a file in place that names
+nobody:
+
+```json
+{ "schema": "nebulavisory.provenance-trust/1", "signers": [] }
+```
+
+Wait until the plane's log says that the file of trusted builders was taken. Then take the
+setting and the mount out, and run `docker compose up -d app`. What was signed is told as not
+known, and an owner may state those checks again.
 
 A build is signed with `node scripts/qualification-record.js --archive <zip> --out <record>
 --repository <GitHub's number>:<owner>/<name> --sign <private key>`, which writes the envelope

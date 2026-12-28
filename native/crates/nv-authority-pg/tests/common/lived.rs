@@ -5,8 +5,11 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use nv_authority::provenance::Term;
 use nv_authority_pg::advisories::{Covers, Feed, MOST_NAMED, Provenance, Snapshot, Source, Taken};
-use nv_authority_pg::assurance::Record;
+use nv_authority_pg::assets::Refused;
+use nv_authority_pg::assurance::{Record, Taken as Kept};
+use nv_authority_pg::provenance::{Signature, Signed, Signer, Trust};
 use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
 
@@ -141,6 +144,8 @@ pub(crate) struct Lived {
     pub(crate) world: World,
     pub(crate) who: Account,
     pub(crate) asset: String,
+    /// The other workspace, and a repository of it.
+    pub(crate) other: (Account, String),
     pub(crate) feeds: u32,
     /// When the build was that a record of this workspace tells of.
     pub(crate) built: String,
@@ -165,10 +170,12 @@ impl Lived {
             world.scan(&other, asset, 1, true, &states).await?;
         }
         let asset = assets.pop().ok_or("a repository")?;
+        let theirs = theirs.into_iter().next().ok_or("a repository of theirs")?;
         Ok(Self {
             world,
             who,
             asset,
+            other: (other, theirs),
             feeds: 0,
             built: String::new(),
             beside: |_| {},
@@ -274,21 +281,97 @@ impl Lived {
 
     /// A record of a build that has this part, and a check that rests on it.
     pub(crate) async fn build(&self, part: &str) -> Outcome {
-        let of = json!({ "layer": "installed", "kind": "npm", "name": part, "version": "1.0.0", "foundIn": "a synthetic build" });
-        let rests = json!([{ "layer": "installed", "kind": "npm", "name": part }]);
-        let record = Record::read(&json!({
-            "schema": "nebulavisory.qualification/1", "name": "Release gate", "revision": "a".repeat(40), "artifact": format!("sha256:{}", "b".repeat(64)),
-            "observedAt": self.built, "policy": { "id": "release-gate", "version": 1 }, "components": [of],
-            "claims": [{
-                "key": "server.tests", "title": "Synthetic: server.tests", "scope": "All of it.", "outcome": "pass",
-                "engine": { "name": "node", "version": "26.15.0", "digest": null }, "freshDays": 300, "restsOn": rests,
-            }],
-        }))?;
+        let record = Record::read(&self.record("server.tests", part))?;
         let (p, w) = (&self.who.principal, &self.who.workspace);
         let store = &self.world.store;
         let taken = store.take_record(p, w, &self.asset, record, CORRELATION);
         taken.await.map_err(fail)?.map_err(fail)?;
         Ok(())
+    }
+
+    /// GitHub's number of a repository, and the builder that signs for it here: its public key, and the id of that.
+    async fn builder_of(&mut self, asset: &str) -> Result<(i64, Vec<u8>, String), Failure> {
+        let number =
+            "SELECT provider_repository_id FROM nv_asset_repositories WHERE asset_id = $1::uuid";
+        let number = sqlx::query_scalar(number).bind(asset);
+        let number: i64 = number.fetch_one(&mut self.world.owner).await?;
+        let ed25519 = [
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
+        let key = [&ed25519[..], &[7; 24], &number.to_be_bytes()].concat();
+        let id = sqlx::query_scalar("SELECT encode(sha256($1), 'hex')").bind(&key);
+        let id = id.fetch_one(&mut self.world.owner).await?;
+        Ok((number, key, id))
+    }
+
+    /// The operator's file names a builder for each of these repositories, and for it alone.
+    pub(crate) async fn trust(&mut self, assets: &[&str]) -> Outcome {
+        let mut signers = Vec::new();
+        for asset in assets {
+            let (number, key, key_id) = self.builder_of(asset).await?;
+            let term = Term {
+                from: 0,
+                until: 4_102_444_800_000_000,
+                revoked_since: None,
+            };
+            let signer = Signer {
+                key_id,
+                name: format!("Builder {number}"),
+                key,
+                term,
+                revoked_why: None,
+            };
+            signers.push((signer, vec![number]));
+        }
+        let digest = sqlx::query_scalar("SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')");
+        let digest = digest.bind(assets.join(" "));
+        let digest = digest.fetch_one(&mut self.world.owner).await?;
+        let taken = self.world.store.take_trust(Trust { digest, signers });
+        taken.await.map_err(fail)?;
+        Ok(())
+    }
+
+    /// The same record in the envelope that the builder of its repository signed, of another check, handed in by whoever has that.
+    pub(crate) async fn sign(
+        &self,
+        (who, asset): (&Account, &str),
+        part: &str,
+    ) -> Result<Result<Kept, Refused>, Failure> {
+        let document = self.record("native.tests", part);
+        let mut record = Record::read(&document)?;
+        // Of what was signed, and so another than that of the record by itself.
+        record.digest = record.digest.chars().rev().collect();
+        let (p, w, store) = (&who.principal, &who.workspace, &self.world.store);
+        let trusted = store.trusted(p, w, asset).await.map_err(fail)?;
+        let trusted = trusted.map_err(fail)?.ok_or("somebody is trusted")?;
+        let by = trusted.signers.first().ok_or("a builder of its own")?;
+        let signature = Signature {
+            key_id: by.key_id.clone(),
+            signer: by.name.clone(),
+            sig: "c2lnbmVk".to_owned(),
+        };
+        let signed = Signed {
+            envelope: json!({ "holds": document }).to_string(),
+            seq: trusted.seq,
+            received_at: trusted.at,
+            signatures: vec![signature],
+        };
+        let taken = store.take_signed(p, w, asset, record, signed, CORRELATION);
+        taken.await.map_err(fail)
+    }
+
+    /// What a record says of a build that has this part, and of one check that rests on it.
+    fn record(&self, check: &str, part: &str) -> Value {
+        let of = json!({ "layer": "installed", "kind": "npm", "name": part, "version": "1.0.0", "foundIn": "a synthetic build" });
+        let rests = json!([{ "layer": "installed", "kind": "npm", "name": part }]);
+        json!({
+            "schema": "nebulavisory.qualification/1", "name": "Release gate", "revision": "a".repeat(40), "artifact": format!("sha256:{}", "b".repeat(64)),
+            "observedAt": self.built, "policy": { "id": "release-gate", "version": 1 }, "components": [of],
+            "claims": [{
+                "key": check, "title": format!("Synthetic: {check}"), "scope": "All of it.", "outcome": "pass",
+                "engine": { "name": "node", "version": "26.15.0", "digest": null }, "freshDays": 300, "restsOn": rests,
+            }],
+        })
     }
 
     /// The access to the repository ends.

@@ -27,7 +27,7 @@ import { investigateAdvisory } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
   ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, WHAT_SIGNED_SAYS, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds,
-  inOrder, isCut, isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, takenText,
+  inOrder, isCut, isFollowed, isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, takenText,
   tallyVerdict, verdictOf, whoseText, withinText
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part, Standing } from './assurance-model.ts';
@@ -133,7 +133,7 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
           <ul className="ws-list" aria-label={`Why: ${claim.title}`}>
             {claim.because.map(one => (
               <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>
-                {reasonText(one, claim, formatInstant)}{one.advisory ? (
+                {reasonText(one, claim, formatInstant)}{one.advisory && isFollowed(claim) ? (
                   <LeavesFocus to={onGone}> {link(investigateAdvisory(one.advisory, repository.assetId), 'Investigate', `Investigate ${one.advisory} in ${repository.fullName}`)}</LeavesFocus>
                 ) : null}
               </li>

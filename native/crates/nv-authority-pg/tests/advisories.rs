@@ -1154,6 +1154,45 @@ async fn what_one_source_lacks_is_no_word_about_another() -> Outcome {
     Ok(())
 }
 
+/// A text is heard of a package only where its own source has something of that
+/// package for her. That another source has is no leave: her package may be left
+/// out of the first, and its text there for what else it names, which is
+/// somebody else's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_is_heard_only_of_what_its_own_source_has() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world
+        .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+        .await?;
+    let of_both = |name: &str| {
+        let mut one = advisory("GHSA-b0th", 1, name, "0", "9.0.0");
+        let theirs = advisory("GHSA-b0th", 1, "left-pad", "0", "9.0.0");
+        let theirs = theirs.pointer("/affected/0").cloned();
+        if let Some(Value::Array(affected)) = one.get_mut("affected") {
+            affected.extend(theirs);
+        }
+        one
+    };
+    for (n, others, stands) in [(2, "left-pad", vec![]), (3, "lodash", vec!["GHSA-b0th"])] {
+        // The first has it where that is what it covers, and the second has her package each time.
+        let mut both = of_these(&day(n), &[("npm", others)]).ok_or("a source")?;
+        let second = of_these(&day(n), &[("npm", "lodash")]).ok_or("another")?;
+        both.sources.extend(by("another", second).sources);
+        let taken = Feed {
+            provenance: Some(both),
+            ..feed(n, &[of_both("lodash")])?
+        };
+        world.take(taken).await?;
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        let found: Vec<_> = known.found.iter().map(|one| &*one.advisory_id).collect();
+        assert_eq!(found, stands, "the first covers {others}");
+    }
+    world.end().await
+}
+
 /// What a source lost is no word of it. What else is said of the advisory is one
 /// as far as it is the later: the operator's own file by a text that is no
 /// earlier than the one she was told, and what the source's copies have where

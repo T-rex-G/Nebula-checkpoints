@@ -379,7 +379,7 @@ else if (args[0] === 'run' && has('--rm', '--name', '--network', 'none', '--read
 
   /* ---- The command itself, in the checkout it is of ---- */
   const actions = { GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_REPOSITORY_ID: '42', GITHUB_REPOSITORY: 'acme/shop' };
-  const runIn = (env, args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [PROGRAM, ...args], { cwd: root, env: { ...process.env, GITHUB_REPOSITORY_ID: '', GITHUB_REPOSITORY: '', ...env }, encoding: 'utf8' }); return [status, `${stdout}${stderr}`]; };
+  const runIn = (env, args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [PROGRAM, ...args], { cwd: root, env: { ...process.env, ...Object.fromEntries(Object.keys(actions).map(name => [name, ''])), ...env }, encoding: 'utf8' }); return [status, `${stdout}${stderr}`]; };
   const run = (...args) => runIn(actions, args);
   const files = ['--archive', archive, '--report', `server.tests=${matrix}`, '--report', `web.pages=${pages}`, '--sbom', given.sbom];
   const out = at('record.json');

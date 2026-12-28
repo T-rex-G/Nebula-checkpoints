@@ -40,8 +40,11 @@ const isGrey = colour => colour[0] === colour[1] && colour[1] === colour[2];
 const said = one => `${tidy(one.selector)} { ${one.prop}: ${one.value} }`;
 
 const WORKSPACE = sheet('workspace.css');
-const every = declarations(WORKSPACE);
-const topRules = rules(WORKSPACE).filter(rule => !rule.within.length);
+/* Neural's workbench has a sheet of its own, by the same rules. */
+const SHEETS = [WORKSPACE, sheet('neural.css')];
+const every = SHEETS.flatMap(one => declarations(one));
+const ruled = SHEETS.flatMap(one => rules(one));
+const topRules = ruled.filter(rule => !rule.within.length);
 
 /* A declaration that moves something, by shorthand or longhand. Example: transition, animation-name, transition-duration. */
 const MOVES = /^(transition|animation)(-|$)/i;
@@ -95,10 +98,12 @@ check('the readers are right before anything is read with them', () => {
 check('everything that moves waits for a reader who has not asked for less motion', () => {
   assert.ok(moving.length > 0, 'the workspace moves nothing at all, so this check holds nothing');
   assert.deepEqual(moving.filter(one => !optedIn(one)).map(said), [], 'a transition or an animation plays for a reader who asked for reduced motion');
-  const blocks = WORKSPACE.nodes.filter(node => node.type === 'atrule' && squash(`${node.name}${node.params}`).toLowerCase() === NO_PREFERENCE);
-  assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
-  /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
-  assert.ok(WORKSPACE.nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+  SHEETS.forEach(({ nodes }) => {
+    const blocks = nodes.filter(node => node.type === 'atrule' && squash(`${node.name}${node.params}`).toLowerCase() === NO_PREFERENCE);
+    assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
+    /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
+    assert.ok(nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+  });
 });
 
 /* A rule that waits for the product's motion switch not to be off. Example: ':root:not([data-motion="off"]) .ws-btn'; not '.ws-btn'. */
@@ -107,7 +112,7 @@ const inKeyframes = rule => rule.within.some(at => /^keyframes\s/i.test(at));
 check('nothing moves once the product\'s own motion switch is off', () => {
   const unswitched = moving.flatMap(one => one.decl.parent.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)).map(selector => `${selector} { ${one.prop}: ${one.value} }`));
   assert.deepEqual(unswitched, [], 'a transition or an animation plays when the product\'s own motion switch is off');
-  const block = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE) && !inKeyframes(rule));
+  const block = ruled.filter(rule => rule.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE) && !inKeyframes(rule));
   assert.ok(block.length > 0, 'the no-preference block holds no rule, so this check holds nothing');
   const loose = block.flatMap(rule => rule.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)));
   assert.deepEqual(loose, [], 'a rule in the no-preference block applies whatever the product\'s motion switch says');
@@ -195,7 +200,7 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
 });
 
 check('a finger reaches every control that stands alone: 44px each way', () => {
-  const coarse = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at) === 'media(pointer:coarse)') && /^44px$/.test(rule.decl['min-height'] || ''));
+  const coarse = ruled.filter(rule => rule.within.some(at => squash(at) === 'media(pointer:coarse)') && /^44px$/.test(rule.decl['min-height'] || ''));
   const held = coarse.flatMap(rule => rule.selectors.map(tidy));
   ['.ws-copy-chip', '.ws-copy-button', '.ws-ids summary', ':is(.ws-neural-relations,.ws-neural-path) .ws-link-button'].forEach(selector => {
     assert.ok(held.includes(selector), `${selector} is smaller than a finger on a touch screen`);

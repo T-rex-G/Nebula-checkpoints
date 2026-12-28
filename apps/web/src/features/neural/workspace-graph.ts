@@ -24,8 +24,11 @@ import {
   verdictLabel
 } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
-import { FIT_MAX, ZOOM, clamp, shortestPath } from './map-geometry.ts';
-import type { CameraTarget, GraphPath } from './map-geometry.ts';
+import { heaped, passedOn } from './bench-model.ts';
+import type { BenchNode, Column, GroupBy, Icon, Lanes, Telling } from './bench-model.ts';
+import { shortestPath } from './map-geometry.ts';
+import type { GraphPath } from './map-geometry.ts';
+import { nameFor } from './record-text.ts';
 import type { Basis, Bound, Evidence, RelationNode, RelationWords, Relationships, UnknownPart } from './relationships-model.ts';
 
 export type { Basis } from './relationships-model.ts';
@@ -41,29 +44,27 @@ const KIND_WORDS: Readonly<Record<NodeKind, { readonly one: string; readonly man
 });
 export const kindLabel = (kind: NodeKind, count = 1): string => (count === 1 ? KIND_WORDS[kind].one : KIND_WORDS[kind].many);
 
-export interface WorkspaceNode {
-  readonly id: string;
+/* A record of the hub. Its label is a name, a title or what happened, and never an id: those are among its identifiers, to be copied. */
+export interface WorkspaceNode extends BenchNode {
   readonly kind: NodeKind;
-  /* What the map and the list print: a name, a title or what happened, never an id. */
-  readonly label: string;
-  /* One line under it. */
-  readonly detail: string;
-  readonly look: Look;
   readonly severity: Severity | null;
   /* The state a filter narrows by, as kind:state ("scan:failed", "finding:open"); null for a kind no filter narrows. */
   readonly state: string | null;
-  readonly assetId: string | null;
-  /* When it happened, for order and for the reader. */
-  readonly at: string | null;
-  /* Its identifiers, for the detail's copy affordance only. */
-  readonly ids: readonly (readonly [string, string])[];
   /* A finding's category ("secrets"), as the engine names it; null for any other kind. */
   readonly category: string | null;
-  /* What else its record says, in words, for the detail. */
-  readonly facts: readonly NodeFact[];
-  /* Where in the workspace it is open, if anywhere. */
-  readonly to: string | null;
 }
+const ICON_OF: Readonly<Record<NodeKind, Icon>> = Object.freeze({
+  connection: 'connection', repository: 'repository', revision: 'commit', scan: 'scan', finding: 'finding', decision: 'decision', file: 'file', package: 'version', advisory: 'advisory', event: 'event'
+});
+/*
+ * What the time of a record is the time of. This read dates a scan by when it was asked for and a finding by the scan
+ * that saw it last, where an investigation dates them by the end of the scan and by the first that saw it: each says so.
+ */
+const DATED: Readonly<Record<NodeKind, string>> = Object.freeze({
+  connection: 'Verified', repository: 'Last updated', revision: '', scan: 'Requested', finding: 'Last observed', decision: 'Decided', file: '', package: '', advisory: '', event: 'Recorded'
+});
+/* What every record of the hub has alike: this read holds no past, so nothing in it is over. */
+const plainOf = (kind: NodeKind) => ({ word: KIND_WORDS[kind].one, icon: ICON_OF[kind], dated: [DATED[kind], ''], until: null, isConclusion: false, isOver: false } as const);
 /* One thing a record says: its label and its value in words; an instant is drawn as the reader's own time, a path or a rule as code. */
 export type FactForm = 'time' | 'code';
 export type NodeFact = readonly [label: string, value: string, as?: FactForm];
@@ -111,9 +112,12 @@ const enc = encodeURIComponent;
 const NEUTRAL: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
 const GOOD: Look = Object.freeze({ tone: 'good', glyph: 'check' });
 const ADVISED: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
-const SEVERITY_LOOKS: Readonly<Record<Severity, Look>> = Object.freeze({
-  critical: { tone: 'critical', glyph: 'cross', severity: 'critical' }, serious: { tone: 'serious', glyph: 'alert', severity: 'serious' }, warning: { tone: 'warning', glyph: 'alert', severity: 'warning' }
-});
+const ENDED: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
+const DOT: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
+const HELD: Look = Object.freeze({ tone: 'neutral', glyph: 'check' });
+/* A repository that nobody opened yet: nothing of it was read, which is no state of its own. */
+const SHUT: Look = Object.freeze({ tone: 'pending', glyph: 'ring' });
+export const NOT_OPENED = 'Not opened';
 const repositoryId = (assetId: string): string => `repository:${assetId}`;
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
 export const findingPage = (assetId: string, findingId: string): string => `/workspace/findings?status=all&finding=${enc(assetId)}%2F${enc(findingId)}`;
@@ -176,10 +180,11 @@ const factWords = (one: RelationNode): readonly NodeFact[] => Object.entries(one
   return [as ? [label, said, as] : [label, said]];
 });
 
-interface Context { readonly assetId: string; readonly name: string; readonly decided: ReadonlyMap<string, string> }
+/* `matched` are the packages that an advisory names. */
+interface Context { readonly assetId: string; readonly name: string; readonly decided: ReadonlyMap<string, string>; readonly matched: ReadonlySet<string> }
 
-/* What differs from kind to kind: a record's name, the line under it, how it looks, its identifiers and where it is open. */
-type Said = Pick<WorkspaceNode, 'label' | 'detail'> & Partial<Pick<WorkspaceNode, 'look' | 'ids' | 'to'>>;
+/* What differs from kind to kind: a record's name, what may be said of it now, the line under it, how it looks, its identifiers and where it is open. */
+type Said = Pick<WorkspaceNode, 'label' | 'detail'> & Partial<Pick<WorkspaceNode, 'status' | 'look' | 'ids' | 'to'>>;
 const textOf = (one: RelationNode, name: string): string | null => (typeof one.facts[name] === 'string' ? one.facts[name] as string : null);
 /* A record's state without its kind: "scan:failed" is failed. */
 const bareState = (one: RelationNode): string => (one.state ?? '').slice(one.kind.length + 1);
@@ -187,55 +192,54 @@ const DEPENDENCIES_PAGE = '/workspace/security/code/dependencies';
 const SAY: Readonly<Record<RelationNode['kind'], (one: RelationNode, at: Context) => Said>> = Object.freeze({
   repository: (one: RelationNode, at: Context) => {
     const verified = textOf(one, 'authority') === 'verified';
-    return { label: one.label, detail: `${verified ? 'Verified access' : 'No verified access'}${textOf(one, 'presence') === 'removed' ? ' · No longer listed by GitHub' : ''}`,
-      look: verified ? GOOD : NEUTRAL, ids: [['Repository', at.assetId]] as const, to: `/workspace/security/code?asset=${enc(at.assetId)}` };
+    return { label: one.label, status: verified ? 'Verified access' : 'No verified access', detail: textOf(one, 'presence') === 'removed' ? 'No longer listed by GitHub' : 'Opened: its records are shown',
+      look: verified ? GOOD : ENDED, ids: [['Repository', at.assetId]] as const, to: `/workspace/security/code?asset=${enc(at.assetId)}` };
   },
   connection: (one: RelationNode) => {
     const state = bareState(one);
-    return { label: `GitHub: ${one.label}`, detail: oneOf(CONNECTION_STATES, state) ? connectionStateLabel(state) : state, ids: [['Connection', keyOf(one.id)]] as const,
+    return { label: `GitHub: ${one.label}`, status: oneOf(CONNECTION_STATES, state) ? connectionStateLabel(state) : state, detail: 'A GitHub account that this workspace is connected to', ids: [['Connection', keyOf(one.id)]] as const,
       to: '/workspace/management/integrations' };
   },
   revision: (one: RelationNode, at: Context) => ({ label: `Commit ${shortCommit(one.label)}`, detail: `A commit of ${at.name} its scans read`, ids: [['Commit', one.label]] as const }),
   scan: (one: RelationNode, at: Context) => {
     const state = bareState(one);
     const known: ScanState | null = oneOf(SCAN_STATES, state) ? state : null;
-    const count = typeof one.facts.findingCount === 'number' ? `, ${one.facts.findingCount} ${one.facts.findingCount === 1 ? 'finding' : 'findings'}` : '';
-    const said = known ? scanStateLabel(known) : state;
-    return { label: `${said} scan of ${at.name}`, detail: `${said}${count}${textOf(one, 'coverage') === 'incomplete' ? ', read in part' : ''}`,
+    const count = typeof one.facts.findingCount === 'number' ? `${one.facts.findingCount} ${one.facts.findingCount === 1 ? 'finding' : 'findings'}` : 'No count of findings';
+    return { label: `Scan of ${shortCommit(one.label)}`, status: known ? scanStateLabel(known) : state, detail: `${count}${textOf(one, 'coverage') === 'incomplete' ? ', read in part' : ''} · ${at.name}`,
       look: known ? scanLook(known) : NEUTRAL, ids: [['Scan', keyOf(one.id)], ['Commit', one.label]] as const,
       to: `/workspace/security/code?asset=${enc(at.assetId)}&scan=${enc(keyOf(one.id))}` };
   },
   finding: (one: RelationNode, at: Context) => {
-    const path = textOf(one, 'path');
+    const path = textOf(one, 'path'), verdict = textOf(one, 'verdict'), state = bareState(one);
     const line = typeof one.facts.line === 'number' ? `:${one.facts.line}` : '';
-    return { label: one.label, detail: `${one.severity ? severityLabel(one.severity) : 'No severity'} · ${path ? `${path}${line}` : 'no file named'}`,
-      look: one.severity ? SEVERITY_LOOKS[one.severity] : NEUTRAL, ids: [['Finding', keyOf(one.id)], ['Rule', textOf(one, 'ruleId') ?? '']] as const,
-      to: findingPage(at.assetId, keyOf(one.id)) };
+    const grave = one.severity ? severityLabel(one.severity) : 'No severity';
+    return { label: one.label, status: oneOf(DISPOSITIONS, state) ? statusLabel(state) : state, detail: `${verdict ? `${grave}, ${verdictLabel(verdict).toLowerCase()}` : grave} · ${path ? `${path}${line}` : 'no file named'}`,
+      look: DOT, ids: [['Finding', keyOf(one.id)], ['Rule', textOf(one, 'ruleId') ?? '']] as const, to: findingPage(at.assetId, keyOf(one.id)) };
   },
   decision: (one: RelationNode, at: Context) => {
     const disposition = textOf(one, 'disposition');
-    const finding = at.decided.get(one.id);
-    return { label: `${oneOf(DISPOSITIONS, disposition) ? statusLabel(disposition) : one.label}${one.facts.lapsed === true ? ', lapsed' : ''}`,
+    const finding = at.decided.get(one.id), isLapsed = one.facts.lapsed === true;
+    return { label: oneOf(DISPOSITIONS, disposition) ? statusLabel(disposition) : one.label, status: isLapsed ? 'Lapsed' : 'In force', look: isLapsed ? NEUTRAL : HELD,
       detail: textOf(one, 'reason') ?? 'No reason given', to: finding ? findingPage(at.assetId, keyOf(finding)) : null };
   },
   file: (one: RelationNode, at: Context) => ({ label: one.label, detail: `A file of ${at.name} a finding names` }),
-  package: (one: RelationNode) => {
+  package: (one: RelationNode, at: Context) => {
     const purl = textOf(one, 'purl');
-    return { label: one.label, detail: `${textOf(one, 'ecosystem') ?? 'Package'} · ${one.facts.direct === true ? 'direct' : 'indirect'}${one.facts.dev === true ? ', development only' : ''}`,
+    return { label: one.label, ...(at.matched.has(one.id) ? { status: 'Named by an advisory', look: ADVISED } : {}), detail: `${textOf(one, 'ecosystem') ?? 'Package'} · ${one.facts.direct === true ? 'direct' : 'indirect'}${one.facts.dev === true ? ', development only' : ''}`,
       ids: purl ? [['Package URL', purl]] as const : [], to: DEPENDENCIES_PAGE };
   },
-  advisory: (one: RelationNode) => ({ label: one.label, detail: 'An advisory recorded for its latest succeeded scan', look: ADVISED, ids: [['Advisory', one.label]] as const,
+  advisory: (one: RelationNode) => ({ label: one.label, detail: 'An advisory recorded for its latest succeeded scan', look: DOT, ids: [['Advisory', one.label]] as const,
     to: DEPENDENCIES_PAGE }),
   event: (one: RelationNode, at: Context) => {
-    const decision = textOf(one, 'decision');
-    return { label: `${activityStageLabel(textOf(one, 'stage') ?? '')}: ${reasonLabel(textOf(one, 'reason') ?? '')}`, detail: at.name,
-      look: oneOf<Decision>(['allow', 'deny', 'record'], decision) ? decisionLook(decision) : NEUTRAL, ids: [['Record', keyOf(one.id)]] as const, to: '/workspace/activity' };
+    const decision = textOf(one, 'decision'), isKnown = oneOf<Decision>(['allow', 'deny', 'record'], decision);
+    return { label: `${activityStageLabel(textOf(one, 'stage') ?? '')}: ${reasonLabel(textOf(one, 'reason') ?? '')}`, status: isKnown ? decisionLabel(decision) : '', detail: at.name,
+      look: isKnown ? decisionLook(decision) : NEUTRAL, ids: [['Record', keyOf(one.id)]] as const, to: '/workspace/activity' };
   }
 });
 /* A record of a repository's read as the map and the list say it. */
 const nodeOf = (one: RelationNode, at: Context): WorkspaceNode => ({
-  id: one.id, kind: one.kind, severity: one.severity, state: one.state, category: one.kind === 'finding' ? textOf(one, 'category') : null, assetId: at.assetId, at: one.at,
-  facts: factWords(one), ids: [], to: null, look: NEUTRAL, ...SAY[one.kind](one, at)
+  ...plainOf(one.kind), id: one.id, kind: one.kind, severity: one.severity, state: one.state, category: one.kind === 'finding' ? textOf(one, 'category') : null, assetId: at.assetId, at: one.at,
+  facts: factWords(one), ids: [], to: null, look: NEUTRAL, status: '', ...SAY[one.kind](one, at)
 });
 
 /* The graph the reads hold. A read that failed (null, or absent) adds nothing, and takes nothing from the others. */
@@ -247,14 +251,14 @@ export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
   const names = new Map<string, string>();
 
   reads.overview?.connections.forEach(connection => nodes.set(`connection:${connection.connectionId}`, {
-    id: `connection:${connection.connectionId}`, kind: 'connection', label: `GitHub: ${connection.accountLogin}`,
-    detail: connectionStateLabel(connection.state), look: connectionLook(connection), severity: null, state: null, category: null, assetId: null, at: connection.verifiedAt,
+    ...plainOf('connection'), id: `connection:${connection.connectionId}`, kind: 'connection', label: `GitHub: ${nameFor(connection.accountLogin)}`, status: connectionStateLabel(connection.state),
+    detail: 'A GitHub account that this workspace is connected to', look: connectionLook(connection), severity: null, state: null, category: null, assetId: null, at: connection.verifiedAt,
     ids: [['Connection', connection.connectionId], ['Installation', String(connection.installationId)]], facts: [], to: '/workspace/management/integrations'
   }));
   reads.overview?.repositories.forEach(one => {
-    names.set(one.assetId, one.fullName);
+    names.set(one.assetId, nameFor(one.fullName));
     nodes.set(repositoryId(one.assetId), {
-      id: repositoryId(one.assetId), kind: 'repository', label: one.fullName, detail: one.selected ? 'Selected' : 'Not selected', look: NEUTRAL,
+      ...plainOf('repository'), id: repositoryId(one.assetId), kind: 'repository', label: nameFor(one.fullName), status: NOT_OPENED, detail: `${one.selected ? 'Selected' : 'Not selected'} for scans · choose it to read how its records relate`, look: SHUT,
       severity: null, state: null, category: null, assetId: one.assetId, at: null, ids: [['Repository', one.assetId]], facts: [], to: `/workspace/security/code?asset=${enc(one.assetId)}`
     });
     join({ id: `lists:connection:${one.connectionId}>${repositoryId(one.assetId)}`, source: `connection:${one.connectionId}`, target: repositoryId(one.assetId),
@@ -265,10 +269,11 @@ export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
   reads.documents.forEach(document => {
     const name = names.get(document.assetId) ?? document.nodes.find(one => one.kind === 'repository')?.label ?? 'a repository';
     const decided = new Map(document.edges.filter(edge => edge.relation === 'decided').map(edge => [edge.target, edge.source]));
+    const matched = new Set(document.edges.filter(edge => edge.relation === 'matches').map(edge => edge.source));
     document.nodes.forEach(one => {
       /* The overview's connection says whether its proof is fresh; the read's says only its state. */
       if (one.kind === 'connection' && nodes.has(one.id)) return;
-      nodes.set(one.id, nodeOf(one, { assetId: document.assetId, name, decided }));
+      nodes.set(one.id, nodeOf(one, { assetId: document.assetId, name, decided, matched }));
     });
     document.edges.forEach(join);
     notes.push({ assetId: document.assetId, name, asOf: document.asOf, cut: document.limits.filter(one => one.truncated), unknown: document.unknown });
@@ -448,170 +453,67 @@ export function timelineOf<N extends { readonly at: string | null; readonly labe
   return { days: byDay(dated, dayOf), undated: nodes.filter(node => node.at === null) };
 }
 
-/* ---- Where each is drawn -------------------------------------------------------------------------------------- */
+/* ---- What a record is worth ----------------------------------------------------------------------------------------- */
 
-export const COLUMN_W = 280;
-export const ROW_H = 60;
-export const NODE_W = 232;
-export const NODE_H = 44;
-/* The most rows a column draws; the list holds every one. */
-export const MAP_ROWS = 40;
+/* How each kind is known: whose word it is, and what nobody has seen or checked. */
+const KNOWN_BY: Readonly<Record<NodeKind, string>> = Object.freeze({
+  connection: 'GitHub said so when the connection was verified last.', repository: 'GitHub lists it for a connection of this workspace.', revision: 'A scan read this commit. The code itself is not kept.',
+  scan: 'The service ran it and wrote down how it went.', finding: 'The engine found it in the code of the scan that is named below. Whether it was ever used against you is not known here.',
+  decision: 'A member decided this. It says what is to be done about the finding, and not whether the finding is right.', file: 'A finding names it. The code itself is not kept.',
+  package: 'The latest succeeded scan listed it. Nobody has seen it deployed.', advisory: 'It was recorded with the latest succeeded scan. It names a package by its version, and does not say that the fault can be reached.',
+  event: 'The activity of this workspace has it, written when it happened.'
+});
+export const knownBy = ({ kind, status }: Pick<WorkspaceNode, 'kind' | 'status'>): string => (kind === 'repository' && status === NOT_OPENED ? `${KNOWN_BY[kind]} How its records relate was not read yet.` : KNOWN_BY[kind]);
 
-/* What the columns read of a node, whichever experience it is from (this one's, or assessment-graph.ts's). */
-export interface Columned {
-  readonly id: string; readonly kind: string; readonly label: string; readonly assetId: string | null; readonly at: string | null; readonly severity: string | null;
-}
-/* One experience's columns: its kinds left to right and their words, the kind whose name groups the others, and its severities, most severe first. */
-export interface Columns<K extends string> {
-  readonly kinds: readonly K[]; readonly label: (kind: K, count?: number) => string; readonly hub: K; readonly severities: readonly string[];
-  /* What each holds, in a sentence, where its name does not say. */
-  readonly about?: (kind: K) => string;
-}
-export const CODE_COLUMNS: Columns<NodeKind> = Object.freeze({ kinds: NODE_KINDS, label: kindLabel, hub: 'repository', severities: SEVERITIES });
+/* ---- Lanes, columns and groups ----------------------------------------------------------------------------------- */
 
-export interface Placed<N = WorkspaceNode> { readonly node: N; readonly x: number; readonly y: number }
-export interface Layout<N = WorkspaceNode> {
-  readonly placed: readonly Placed<N>[];
-  /* Per kind, how many were not drawn because the column was full. */
-  readonly hidden: Readonly<Partial<Record<string, number>>>;
-  readonly box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
-  /* Where a line across parts what is of one from what is of the next, if anything does. */
-  readonly rules?: readonly number[];
-}
+export const CODE_LANES: Lanes = Object.freeze({ kinds: NODE_KINDS, label: (kind: string, count?: number) => kindLabel(kind as NodeKind, count) });
+/* What hangs from a scan stands after it, and what hangs from that after that: a finding with its decision and its file, a package with the advisories that name it. */
+export const CODE_COLUMNS: readonly Column[] = Object.freeze([
+  { label: 'Connection', kinds: ['connection'] }, { label: 'Repositories', kinds: ['repository'] }, { label: 'Scans and commits', kinds: ['scan', 'revision'] },
+  { label: 'Findings and packages', kinds: ['finding', 'package'] }, { label: 'Decisions, files, advisories', kinds: ['decision', 'advisory', 'file'] }, { label: 'Activity', kinds: ['event'] }
+]);
 
 /*
- * Columns, left to right as a reader follows a finding back: connection, repository, scan, finding, decision, then the
- * recorded events. Within a column, by repository name so a repository's things sit level with it, then the most
- * severe or newest first. Kinds with nothing to show take no column. Another experience names its own columns. What a
- * search matched (`first`) stands before the rest, so no match is among the rows a full column leaves out.
+ * The records in the order each lane tells them: those of one repository together, by its name, the most severe first
+ * and then the newest. A severity is ranked by the scale of whoever gave it.
  */
-const NONE_FIRST: ReadonlySet<string> = new Set();
-export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label' | 'about'> = CODE_COLUMNS, first: ReadonlySet<string> = NONE_FIRST): Layout<N> {
-  const names = new Map(nodes.filter(node => node.kind === columns.hub).map(node => [node.assetId, node.label]));
-  const repoOf = (node: N): string => names.get(node.assetId) ?? '';
-  /* Most severe first; a node with no severity after every one that has. */
-  const severityRank = (severity: string | null): number => (severity ? columns.severities.indexOf(severity) : columns.severities.length);
-  const order = (a: N, b: N): number => Number(first.has(b.id)) - Number(first.has(a.id)) || repoOf(a).localeCompare(repoOf(b))
-    || severityRank(a.severity) - severityRank(b.severity)
-    || (b.at ?? '').localeCompare(a.at ?? '') || a.label.localeCompare(b.label);
-  const placed: Placed<N>[] = [];
-  const hidden: Partial<Record<string, number>> = {};
-  let column = 0;
-  let rows = 0;
-  columns.kinds.forEach(kind => {
-    const members = nodes.filter(node => node.kind === kind).sort(order);
-    if (!members.length) return;
-    members.slice(0, MAP_ROWS).forEach((node, row) => placed.push({ node, x: column * COLUMN_W, y: row * ROW_H }));
-    if (members.length > MAP_ROWS) hidden[kind] = members.length - MAP_ROWS;
-    rows = Math.max(rows, Math.min(members.length, MAP_ROWS));
-    column += 1;
-  });
-  return { placed, hidden, box: { minX: 0, minY: 0, maxX: Math.max(column - 1, 0) * COLUMN_W + NODE_W, maxY: Math.max(rows - 1, 0) * ROW_H + NODE_H } };
+export function inOrder<N extends BenchNode>(nodes: readonly N[], hub: string, severities: readonly string[]): readonly N[] {
+  const names = new Map(nodes.filter(node => node.kind === hub).map(node => [node.assetId, node.label]));
+  const nameOf = (node: N): string => names.get(node.assetId) ?? '', rankOf = ({ severity }: N): number => (severity ? severities.indexOf(severity) : severities.length);
+  return [...nodes].sort((a, b) => nameOf(a).localeCompare(nameOf(b)) || rankOf(a) - rankOf(b) || (b.at ?? '').localeCompare(a.at ?? '') || a.label.localeCompare(b.label));
 }
 
-const HALF = 0.5;
-const half = (length: number): number => length * HALF;
-interface Corner { readonly x: number; readonly y: number }
-/* The room between two columns, and between two rows. */
-const COLUMN_GAP = COLUMN_W - NODE_W;
-const ROW_GAP = ROW_H - NODE_H;
-/* A bend between two points a column's gap apart, level at both ends. */
-const bend = (x1: number, y1: number, x2: number, y2: number): string => `C${half(x1 + x2)} ${y1} ${half(x1 + x2)} ${y2} ${x2} ${y2}`;
-/*
- * The line from one node to another, each given by its top left corner: from its right to the other's left, or back when
- * the other stands to its left. One that spans a column goes along the gap beside its own row, never behind a node it
- * does not join, which would read as joined to it; two of one column are joined by a loop at their right.
- */
-export function edgeLine(source: Corner, target: Corner): string {
-  const y1 = source.y + half(NODE_H), y2 = target.y + half(NODE_H);
-  const right = source.x + NODE_W;
-  if (source.x === target.x) return `M${right} ${y1} C${right + COLUMN_GAP} ${y1} ${right + COLUMN_GAP} ${y2} ${right} ${y2}`;
-  const forward = target.x > source.x;
-  const x1 = forward ? right : source.x, x2 = forward ? target.x : target.x + NODE_W;
-  if (Math.abs(x2 - x1) <= COLUMN_GAP) return `M${x1} ${y1} ${bend(x1, y1, x2, y2)}`;
-  const lane = target.y < source.y ? source.y - half(ROW_GAP) : source.y + NODE_H + half(ROW_GAP);
-  const step = forward ? COLUMN_GAP : -COLUMN_GAP;
-  return `M${x1} ${y1} ${bend(x1, y1, x1 + step, lane)} L${x2 - step} ${lane} ${bend(x2 - step, lane, x2, y2)}`;
-}
-
-/* How large a node is drawn, and the room between two columns and between two rows, on a map that has others than the hub's. */
-export interface Grid { readonly width: number; readonly height: number; readonly columnGap: number; readonly rowGap: number }
-export const GRID: Grid = Object.freeze({ width: NODE_W, height: NODE_H, columnGap: COLUMN_GAP, rowGap: ROW_GAP });
-
-/* A line from point to point, level and upright in turn, each corner rounded as far as the stretches beside it leave room. */
-const ROUND = 7;
-const far = (a: Corner, b: Corner): number => Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
-const along = (a: Corner, b: Corner, length: number): string => { const part = length / Math.max(far(a, b), 1); return `${a.x + (b.x - a.x) * part} ${a.y + (b.y - a.y) * part}`; };
-const cornered = (points: readonly Corner[]): string => points.map((point, at) => {
-  const [before, after] = [points[at - 1], points[at + 1]];
-  if (!before || !after) return `${before ? 'L' : 'M'}${point.x} ${point.y}`;
-  const round = Math.min(ROUND, half(far(before, point)), half(far(point, after)));
-  return `L${along(point, before, round)}Q${point.x} ${point.y} ${along(point, after, round)}`;
-}).join('');
-/* One of a few places across a gap, between two shares of it, by a node's row or its column. */
-const PLACES = 4;
-const placeIn = (gap: number, at: number, from: number, to: number): number => Math.round(gap * (from + (to - from) * ((at % PLACES) + 1) / PLACES));
-/* How far across a gap a line turns last, and how low in the gap between two rows it passes last. */
-const LAST_TURN = 0.9;
-const LAST_LEVEL = 0.8;
-/*
- * The line from one node to another on a map where a node has many relations: only level and upright, so that all lines
- * of one node leave on one stem and forty of them are a comb and not a fan. The stems of nodes in rows beside each other,
- * and the levels of columns beside each other, stand apart: the line of one never runs on in that of another. As above,
- * none passes behind a node, and two of one column are joined at their right.
- */
-export function stemLine(source: Corner, target: Corner, { width, height, columnGap, rowGap }: Grid): string {
-  const [row, column] = [Math.round(source.y / (height + rowGap)), Math.round(source.x / (width + columnGap))];
-  const [y1, y2] = [source.y + half(height), target.y + half(height)];
-  const forward = target.x >= source.x, way = forward ? 1 : -1;
-  const x1 = forward ? source.x + width : source.x, x2 = target.x + (target.x > source.x ? 0 : width);
-  const stem = x1 + way * placeIn(columnGap, row, 0, HALF);
-  if (Math.abs(x2 - x1) <= columnGap) return y1 === y2 && x1 !== x2 ? cornered([{ x: x1, y: y1 }, { x: x2, y: y2 }]) : cornered([{ x: x1, y: y1 }, { x: stem, y: y1 }, { x: stem, y: y2 }, { x: x2, y: y2 }]);
-  const level = (target.y < source.y ? source.y - rowGap : source.y + height) + placeIn(rowGap, column, 0, LAST_LEVEL), turn = x2 - way * (columnGap - placeIn(columnGap, column, HALF, LAST_TURN));
-  return cornered([{ x: x1, y: y1 }, { x: stem, y: y1 }, { x: stem, y: level }, { x: turn, y: level }, { x: turn, y: y2 }, { x: x2, y: y2 }]);
-}
-
-export interface Size { readonly width: number; readonly height: number }
-/* What the map's tools cover at the stage's edges, in pixels. */
-const EDGE_ROOM = 24;
-const TOOLS_ROOM = 56;
-export const STAGE_INSETS = Object.freeze({ left: EDGE_ROOM, right: EDGE_ROOM, top: TOOLS_ROOM, bottom: EDGE_ROOM });
-/* The least a node is drawn at unasked: its name stands at 11 pixels or more. */
-const READABLE = 0.92;
-export interface Box { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number }
-
-/*
- * Where the camera goes to show a box of the map in the stage, clear of its tools. Whole: all of it, however small that
- * makes it. Otherwise no smaller than a node's words can be read, and what does not fit starts at the top left, where a
- * reader starts: the connection, then its repositories; or, given a world x to centre (a node chosen), across from it,
- * never past either edge of the box. What fits is centred.
- */
-export function frameMap(size: Size, box: Box, whole: boolean, centre: number | null = null): CameraTarget {
-  const roomW = Math.max(1, size.width - STAGE_INSETS.left - STAGE_INSETS.right);
-  const roomH = Math.max(1, size.height - STAGE_INSETS.top - STAGE_INSETS.bottom);
-  const fit = Math.min(roomW / Math.max(1, box.maxX - box.minX), roomH / Math.max(1, box.maxY - box.minY));
-  /* All of it is asked for by name, so no least zoom holds it back: a full column of a small screen is drawn as small as it takes. */
-  const zoom = whole ? Math.min(fit, FIT_MAX) : clamp(Math.max(fit, READABLE), ZOOM.min, FIT_MAX);
-  const spanW = (box.maxX - box.minX) * zoom, spanH = (box.maxY - box.minY) * zoom;
-  const across = centre === null ? STAGE_INSETS.left : clamp(STAGE_INSETS.left + half(roomW) - (centre - box.minX) * zoom, STAGE_INSETS.left + roomW - spanW, STAGE_INSETS.left);
-  const left = spanW <= roomW ? STAGE_INSETS.left + half(roomW - spanW) : across;
-  const top = STAGE_INSETS.top + Math.max(0, half(roomH - spanH));
-  return { zoom, panX: left - half(size.width) - box.minX * zoom, panY: top - half(size.height) - box.minY * zoom };
-}
-/* How high a stage has to be for a box of the map to be read in it whole. */
-export const frameHeight = ({ minY, maxY }: Box): number => (maxY - minY) * READABLE + STAGE_INSETS.top + STAGE_INSETS.bottom;
-/* The camera with a box of the map in sight: as it is where that is so, or else moved, across or down, to have it in the middle as far as the map goes on. */
-export function reveal(camera: CameraTarget, size: Size, box: Box, map: Box): CameraTarget {
-  const { zoom } = camera;
-  /* `at` is where the map's own nought stands on the stage, and `low` to `high` what its tools leave free. */
-  const shift = (at: number, [from, to]: readonly [number, number], [first, last]: readonly [number, number], low: number, high: number): number => {
-    if (at + from * zoom >= low && at + to * zoom <= high) return 0;
-    const middle = half(low + high) - at - half(from + to) * zoom, [least, most] = [high - at - last * zoom, low - at - first * zoom];
-    return least < most ? clamp(middle, least, most) : middle;
+/* What an opened repository has much of, and what a reader looks for only once they know what: packages that no advisory names, the files of its findings, the scans before the latest. */
+const HEAPS: Telling['heaps'] = Object.freeze({
+  commits: heaped('commit', 'commit read', 'commits read'), earlier: heaped('scan', 'earlier scan', 'earlier scans'), packages: heaped('version', 'package that no advisory names', 'packages that no advisory names'),
+  files: heaped('file', 'file that findings name', 'files that findings name'), events: heaped('event', 'recorded event', 'recorded events')
+});
+const HEAP_OF: Readonly<Partial<Record<NodeKind, string>>> = Object.freeze({ revision: 'commits', file: 'files', event: 'events' });
+function heapsOf({ nodes, edges }: WorkspaceGraph): ReadonlyMap<string, string> {
+  const matched = new Set(edges.filter(edge => edge.relation === 'matches').map(edge => edge.source)), telling = new Set(edges.filter(edge => edge.relation === 'found' || edge.relation === 'listed').map(edge => edge.source));
+  const latest = new Map<string | null, WorkspaceNode>();
+  nodes.filter(one => one.kind === 'scan').forEach(one => { if ((one.at ?? '') >= (latest.get(one.assetId)?.at ?? '')) latest.set(one.assetId, one); });
+  const heapOf = (one: WorkspaceNode): string | null => {
+    if (one.kind === 'package') return matched.has(one.id) ? null : 'packages';
+    /* The latest scan, and the one whose findings and packages are told, are what a reader asks about. */
+    if (one.kind === 'scan') return telling.has(one.id) || latest.get(one.assetId)?.id === one.id ? null : 'earlier';
+    return HEAP_OF[one.kind] ?? null;
   };
+  return new Map(nodes.flatMap(one => { const heap = heapOf(one); return heap === null ? [] : [[one.id, heap] as const]; }));
+}
+/*
+ * The hub in groups. By repository each that was opened is one, and open, for a reader has just asked for it. By commit
+ * it is what the scans of that commit have: which findings are of it is the word of the scan that found them.
+ */
+export function hubTelling(graph: WorkspaceGraph, by: GroupBy = 'asset'): Telling {
+  const isByCommit = by === 'commit', unknown = new Map(isByCommit ? [] : graph.notes.map(note => [`asset:${note.assetId}`, note.unknown.length + note.cut.length] as const));
+  const first = graph.nodes.filter(one => one.kind === (isByCommit ? 'revision' : 'repository')).sort((a, b) => a.label.localeCompare(b.label));
+  const keyOne = (one: WorkspaceNode): string => (isByCommit ? one.id.replace('revision:', 'commit:') : `asset:${one.assetId ?? ''}`);
+  const commits = new Map(first.map(one => [one.id, keyOne(one)] as const)), scans = new Map(passedOn(graph.edges, 'read', commits, true));
+  const groupOf = isByCommit ? new Map([...commits, ...scans, ...passedOn(graph.edges, 'found', scans), ...passedOn(graph.edges, 'listed', scans)])
+    : new Map(graph.nodes.flatMap(one => (one.assetId ? [[one.id, `asset:${one.assetId}`] as const] : [])));
   return {
-    zoom,
-    panX: camera.panX + shift(half(size.width) + camera.panX, [box.minX, box.maxX], [map.minX, map.maxX], STAGE_INSETS.left, size.width - STAGE_INSETS.right),
-    panY: camera.panY + shift(half(size.height) + camera.panY, [box.minY, box.maxY], [map.minY, map.maxY], STAGE_INSETS.top, size.height - STAGE_INSETS.bottom)
+    groups: new Map(first.map(one => [keyOne(one), { label: one.label, icon: ICON_OF[one.kind], kind: isByCommit ? 'scan' : 'repository' }] as const)), groupOf, heaps: HEAPS, heapOf: heapsOf(graph), isOpen: () => !isByCommit, unknown
   };
 }

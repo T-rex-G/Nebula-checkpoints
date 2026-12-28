@@ -1,7 +1,7 @@
 /*
- * One question about the workspace's records, followed from an advisory or from a finding, as the plane answers it
- * (GET /api/code-security/v1/investigation, nv_authority_pg::investigation): an `nv.investigation/1` document of
- * records, how they are joined, the bound each part was read to, and what is not known. No DOM here.
+ * One question about the workspace's records, followed from an advisory, a finding or an earlier result, as the plane
+ * answers it (GET /api/code-security/v1/investigation, nv_authority_pg::investigation): an `nv.investigation/1` document
+ * of records, how they are joined, the bound each part was read to, and what is not known. No DOM here.
  *
  * Read strictly: a kind, a relation, a state or a fact that the plane does not write makes the whole answer unreadable,
  * so nothing is concluded from half an answer. The words for all of it stand below the reader. A relation says how two
@@ -14,6 +14,7 @@ import type { Layer } from '../code-security/assurance-model.ts';
 import { ENDED, SEVERITIES as ADVISORY_SEVERITIES, UNSURE } from '../code-security/known-model.ts';
 import { SEVERITIES, categoryLabel, isRecord, isText, oneOf, verdictLabel } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, EVIDENCE_KINDS, RESOLVED_STATES, STEP_ROLES, TRENDS, blockerText, instantOrNull, isInstant, kindSentence, resolvedLabel, roleLabel, statusLabel, trendLabel } from '../code-security/standing-model.ts';
+import { nameFor, readable } from './record-text.ts';
 import { BASES, VIEW, all, readBound } from './relationships-model.ts';
 import type { Basis, Bound, Evidence, Fact, RelationWords } from './relationships-model.ts';
 
@@ -26,7 +27,8 @@ export type Kind = (typeof KINDS)[number];
 
 export type Question =
   | { readonly of: 'advisory'; readonly id: string }
-  | { readonly of: 'finding'; readonly assetId: string; readonly findingId: string };
+  | { readonly of: 'finding'; readonly assetId: string; readonly findingId: string }
+  | { readonly of: 'claim'; readonly assetId: string; readonly claimId: string };
 /* An advisory's id as its feed writes one, and as the route takes it: "GHSA-synt-hetc-node" and "CVE-2026-0000001" match; "GH", "1-a" and "a b" do not.
    https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z%5D%5BA-Za-z0-9._-%5D%7B2%2C63%7D%24&testString=GHSA-synt-hetc-node%0ACVE-2026-0000001%0AGH%0Aa%20b */
 const ADVISORY = /^[A-Za-z][A-Za-z0-9._-]{2,63}$/;
@@ -42,8 +44,8 @@ export function advisoryTyped(typed: string): string | null {
 const PATH = '/api/code-security/v1/investigation';
 /* The question's address; `repo` asks it of one repository alone. */
 export function investigationPath(question: Question, repo: string | null): string {
-  const asked: Record<string, string> = question.of === 'advisory' ? { advisory: question.id, ...(repo && { assetId: repo }) } : { assetId: question.assetId, findingId: question.findingId };
-  return `${PATH}?${new URLSearchParams(asked).toString()}`;
+  if (question.of === 'advisory') return `${PATH}?${new URLSearchParams({ advisory: question.id, ...(repo && { assetId: repo }) }).toString()}`;
+  return `${PATH}?${new URLSearchParams({ assetId: question.assetId, ...(question.of === 'finding' ? { findingId: question.findingId } : { claimId: question.claimId }) }).toString()}`;
 }
 
 /* ---- What the plane writes ---- */
@@ -110,7 +112,8 @@ function readNode(one: unknown): InvestigationRecord | null {
   if (!facts.every(isFact)) return null;
   /* What it came to and whose word that is are what is said of a result. */
   if (kind === 'claim' && !(isText(one.facts.outcome) && typeof one.facts.stated === 'boolean')) return null;
-  return { id, kind, label, state: state as string | null, severity, at, until, assetId: assetId as string | null, facts: Object.fromEntries(facts) as Record<string, Fact> };
+  const said = facts.map(([name, value]) => [name, typeof value === 'string' ? readable(value) : value]);
+  return { id, kind, label: nameFor(label), state: state as string | null, severity, at, until, assetId: assetId as string | null, facts: Object.fromEntries(said) as Record<string, Fact> };
 }
 
 /* An inferred relation states its rule; one that a record holds has none. */
@@ -127,7 +130,9 @@ function readEdge(one: unknown): InvestigationEdge | null {
 const readGap = (one: unknown): Gap | null => (isRecord(one) && isText(one.part) && isText(one.reason) && (one.assetId === null || isText(one.assetId))
   ? { part: one.part, reason: one.reason, assetId: one.assetId } : null);
 
-/* The document, or null when any part of it is not what the plane writes: another schema or view, a record or a relation twice, one end that is not here, or a start that is neither an advisory nor a finding. */
+/* What a question may start at. */
+const STARTS: readonly Kind[] = Object.freeze(['advisory', 'finding', 'claim']);
+/* The document, or null when any part of it is not what the plane writes: another schema or view, a record or a relation twice, one end that is not here, or a start that no question has. */
 export function readInvestigation(body: unknown): Investigation | null {
   if (!isRecord(body) || body.schema !== SCHEMA || body.view !== VIEW || !isText(body.root) || !isInstant(body.asOf)) return null;
   const { root, asOf } = body;
@@ -135,8 +140,7 @@ export function readInvestigation(body: unknown): Investigation | null {
   if (!nodes || !edges || !limits || !unknown) return null;
   const ids = new Set(nodes.map(one => one.id));
   if (ids.size !== nodes.length || new Set(edges.map(one => one.id)).size !== edges.length || !edges.every(one => ids.has(one.source) && ids.has(one.target))) return null;
-  const start = nodes.find(one => one.id === root);
-  return start?.kind === 'advisory' || start?.kind === 'finding' ? { root, asOf, nodes, edges, limits, unknown } : null;
+  return oneOf(STARTS, nodes.find(one => one.id === root)?.kind) ? { root, asOf, nodes, edges, limits, unknown } : null;
 }
 
 /* ---- What a record says, in words ---- */
@@ -216,7 +220,7 @@ export const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
   hasIt: flag('Has the finding'), findingCount: count('Findings'), coverage: text('Coverage', from({ complete: 'The whole commit was read', incomplete: 'Part of the commit was read' })),
   alike: flag('Can be compared with the scan before'), trigger: text('Why it was made', from({ person: 'A person asked', push: 'A push', schedule: 'Its schedule', catch_up: 'The branch had moved' })),
   reason: text('Reason'), expiresAt: time('Until'), stage: text('Stage', stageLabel), actor: text('By', known<Actor>(['you', 'member', 'service'], actorLabel)),
-  begun: count('Versions named since'), ended: count('Versions no longer so'), recalled: count('Results to check again'), restored: count('Results that hold again'), changed: count('Results answered otherwise'),
+  begun: count('Versions named since'), ended: count('Versions no longer so'), recalled: count('Results that require requalification'), restored: count('Results current again'), changed: count('Results answered otherwise'),
   policy: code('Policy'), artifact: code('Build'), byYou: flag('By you'),
   signer: text('Signed by'), signature: text('That signature', from({
     trusted: 'It counts', revoked: 'It does not count: its key was taken back', unlisted: 'It does not count: its key is not named for this repository, or not for its time',
@@ -310,6 +314,7 @@ export const BOUNDS: Readonly<Record<string, (bound: Bound) => string>> = Object
   followed: ({ read }: Bound) => `the scans, findings and results of ${read} of its repositories`,
   findings: ({ cap }: Bound) => `at most ${cap} findings of each repository, the gravest first`,
   claims: ({ cap }: Bound) => `at most ${cap} earlier results of each repository, those in doubt first`,
+  cited: ({ cap }: Bound) => `at most ${cap} of the advisories that its answers name, those of the latest first`,
   standings: ({ cap }: Bound) => `the latest ${cap} answers about each result`,
   results: ({ cap }: Bound) => `the latest ${cap} scans`,
   decisions: ({ cap }: Bound) => `the latest ${cap} decisions`

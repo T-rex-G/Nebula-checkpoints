@@ -23,7 +23,7 @@ import {
   useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
-import { investigateAdvisory } from '../neural/neural-address.ts';
+import { investigateAdvisory, investigateClaim } from '../neural/neural-address.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
   ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, WHAT_SIGNED_SAYS, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds,
@@ -148,6 +148,8 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
           </LeavesFocus>
         ) : null}
         <p className="ws-row-meta"><EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
+        {/* All that it rests on, was answered about it and took its place, as records that are joined. */}
+        <p className="ws-row-meta">{link(investigateClaim(repository.assetId, claim.claimId), 'Investigate this result', `Investigate this result: ${claim.title} of ${repository.fullName}`)}</p>
         {claim.record ? (
           <OnOpening summary="What it rests on" detail={detail}>
             {({ claims }) => <RestsOn parts={claims.find(one => one.claimId === claim.claimId)?.restsOn ?? []} />}
@@ -217,7 +219,8 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
               <li key={claim.claimId} className="ws-row">
                 <div className="ws-row-main">
                   <p className="ws-row-title">{claim.title}: {withinText(verdictOf(claim).label)}</p>
-                  <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
+                  <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} />{' '}
+                    {link(investigateClaim(repository.assetId, claim.claimId), 'Investigate this result', `Investigate what became of: ${claim.title}, checked ${formatInstant(claim.observedAt)}`)}</p>
                   <ul className="ws-list">
                     {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (

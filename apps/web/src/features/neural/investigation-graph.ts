@@ -1,10 +1,11 @@
 /*
- * An investigation as it is told (investigation-model.ts reads it): its records in lanes and in words, as they were at a
- * moment and beside another moment, what that comes to in a sentence, and the row each keeps on the map. No DOM here, and
- * nothing of how a map is drawn.
+ * An investigation as it is told (investigation-model.ts reads it): its records in lanes, in groups and in words, as they
+ * were at a moment and beside another moment, and what that comes to in a sentence. No DOM here, and nothing of how a map
+ * is drawn (map-layout.ts).
  *
  * Nothing is joined or dated here that the answer does not join or date. What a record was at a moment is worked out from
- * when it and what became of it began and ended; where the answer does not tell it, that is said.
+ * when it and what became of it began and ended; where the answer does not tell it, that is said. A group is of what the
+ * records themselves name, and never of what a rule joins.
  */
 import { NO_FACETS, decisionLook, reasonLabel, stageLabel, viewAddress } from '../activity/activity-model.ts';
 import type { Decision } from '../activity/activity-model.ts';
@@ -16,11 +17,13 @@ import { ENDED, SEVERITIES as ADVISORY_SEVERITIES, advisorySeverity } from '../c
 import { SEVERITIES, oneOf, severityLabel, shortCommit, verdictLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
 import { resolvedSentence } from '../code-security/standing-model.ts';
-import { FACTS, KINDS, NARROWED_BY, STATES, factsOf, kindLabel, reasonsText, relationWords, stateLabel } from './investigation-model.ts';
+import { CHANGE_WORDS, GROUPINGS, heaped, passedOn } from './bench-model.ts';
+import type { BenchNode, Change, Column, GroupBy, GroupWords, Happening, Icon, Keyed, Lanes, Step, Telling } from './bench-model.ts';
+import { FACTS, KINDS, NARROWED_BY, STATES, factsOf, gapText, kindLabel, reasonsText, relationWords, stateLabel } from './investigation-model.ts';
 import type { Gap, Investigation, InvestigationRecord, Kind, Question } from './investigation-model.ts';
 import type { Bound } from './relationships-model.ts';
-import { MAP_ROWS, edgesByEnd, findingPage } from './workspace-graph.ts';
-import type { Columns, Grid, Layout, NodeFact, WorkspaceEdge } from './workspace-graph.ts';
+import { edgesByEnd, findingPage } from './workspace-graph.ts';
+import type { NodeFact, WorkspaceEdge } from './workspace-graph.ts';
 
 /* ---- The lanes, left to right ---- */
 
@@ -47,6 +50,29 @@ const LANES: Readonly<Record<Question['of'], readonly LaneWords[]>> = Object.fre
     ['cited', 'Advisory it names', 'Advisories it names', 'The advisories that its scan kept for it.'],
     ['result', 'Result from those scans', 'Results from those scans', 'Earlier results that come from the scans listed here. They may be about more than this finding.'],
     ['recorded', 'What was recorded', 'What was recorded', 'What the activity says of each decision.']
+  ],
+  claim: [
+    ['repository', 'Repository', 'Repositories', 'Where the result is of.'],
+    ['scan', 'What it comes from', 'What it comes from', 'The scan that made it with the commit that was read, or the record that states it.'],
+    ['result', 'The result', 'Results of this check', 'Where the question starts, and those of the same check that it replaced or that replaced it.'],
+    ['standing', 'What became of it', 'What became of it', 'Every answer to whether it stands, the first one first.'],
+    ['cited', 'Advisory behind it', 'Advisories behind it', 'The advisories that an answer about it gives as a reason.'],
+    ['version', 'Part it rests on', 'Parts it rests on', 'The parts of a build, or the versions a scan listed, that a reason is about. None of them was seen deployed.'],
+    ['recorded', 'What was recorded', 'What was recorded', 'What the activity says of each answer.']
+  ]
+});
+/* The columns of the map: lanes that belong together stand in one, so that a whole answer fits a screen. */
+const COLUMNS: Readonly<Record<Question['of'], readonly (Column & { readonly kinds: readonly Lane[] })[]>> = Object.freeze({
+  advisory: [
+    { label: 'Advisory', kinds: ['advisory'] }, { label: 'Repositories and versions', kinds: ['repository', 'version'] }, { label: 'Scans and findings', kinds: ['scan', 'finding'] },
+    { label: 'Earlier results', kinds: ['touched', 'untouched'] }, { label: 'What became of them', kinds: ['standing', 'recorded'] }
+  ],
+  finding: [
+    { label: 'Repository and scans', kinds: ['repository', 'scan'] }, { label: 'Finding', kinds: ['finding'] }, { label: 'Places and decisions', kinds: ['place', 'decision', 'cited', 'recorded'] },
+    { label: 'Earlier results', kinds: ['result'] }
+  ],
+  claim: [
+    { label: 'Where it comes from', kinds: ['repository', 'scan'] }, { label: 'Result', kinds: ['result'] }, { label: 'What became of it', kinds: ['standing'] }, { label: 'Reasons', kinds: ['cited', 'version', 'recorded'] }
   ]
 });
 /* Whether an advisory was ever a reason why a result was in doubt. */
@@ -54,14 +80,24 @@ const isTouched = ({ facts }: InvestigationRecord): boolean => facts.touched ===
 const advisoryLane = (_: InvestigationRecord, of: Question['of']): Lane => (of === 'advisory' ? 'advisory' : 'cited');
 const LANE_OF: Readonly<Record<Kind, (one: InvestigationRecord, of: Question['of']) => Lane>> = Object.freeze({
   advisory: advisoryLane, text: advisoryLane, dependency: () => 'version', part: () => 'version', repository: () => 'repository',
-  revision: () => 'scan', scan: () => 'scan', finding: () => 'finding', place: () => 'place', decision: () => 'decision', record: () => 'recorded',
-  claim: (one: InvestigationRecord, of: Question['of']) => { if (of === 'finding') return 'result'; return isTouched(one) ? 'touched' : 'untouched'; },
+  revision: () => 'scan', scan: () => 'scan', finding: () => 'finding', place: () => 'place', decision: () => 'decision',
+  record: (_: InvestigationRecord, of: Question['of']) => (of === 'claim' ? 'scan' : 'recorded'),
+  claim: (one: InvestigationRecord, of: Question['of']) => { if (of !== 'advisory') return 'result'; return isTouched(one) ? 'touched' : 'untouched'; },
   standing: () => 'standing', event: () => 'recorded'
 } as const);
+const ICON_OF: Readonly<Record<Kind, Icon>> = Object.freeze({
+  advisory: 'advisory', text: 'text', dependency: 'version', part: 'part', repository: 'repository', revision: 'commit', scan: 'scan', finding: 'finding', place: 'place', decision: 'decision',
+  record: 'record', claim: 'result', standing: 'answer', event: 'event'
+});
+/* What the two times of a record are the times of. The hub dates a scan by when it was asked for, and a finding by the scan that saw it last: each says so (workspace-graph.ts). */
+const DATED: Readonly<Record<Kind, readonly [from: string, until: string]>> = Object.freeze({
+  advisory: ['', ''], text: ['Told from', 'Told until'], dependency: ['Named since', 'Named until'], part: ['Stated', ''], repository: ['', ''], revision: ['', ''], scan: ['Finished', ''],
+  finding: ['First found', 'No longer found since'], place: ['Seen by the scan of', ''], decision: ['Decided', 'In force until'], record: ['Added', ''], claim: ['Written down', 'Replaced'], standing: ['Answered', 'In force until'],
+  event: ['Recorded', '']
+});
 
 /* ---- The answers as one story ---- */
 
-export interface Step { readonly at: string; readonly said: string }
 export interface Story {
   readonly of: Question['of'];
   readonly root: InvestigationRecord;
@@ -122,7 +158,7 @@ export function storyOf(main: Investigation, further: readonly Investigation[] =
   const limits = [...grouped(all.flatMap(answer => answer.limits), one => one.part).values()].flatMap(([first, ...rest]) => (first
     ? [{ ...first, read: rest.reduce((sum, one) => sum + one.read, first.read), truncated: first.truncated || rest.some(one => one.truncated) }] : []));
   return {
-    of: root.kind === 'finding' ? 'finding' : 'advisory', root, asOf: all.map(answer => answer.asOf).sort()[0] ?? main.asOf, records,
+    of: root.kind === 'finding' || root.kind === 'claim' ? root.kind : 'advisory', root, asOf: all.map(answer => answer.asOf).sort()[0] ?? main.asOf, records,
     edges: [...edges.values()].map(one => ({ ...one, words: relationWords(one.relation, kindOf(one.source)) })), limits,
     /* The advisory is told by the first answer, and what is not known of it by that alone: whose word it is depends on which repositories were looked at. */
     unknown: [...new Map([...main.unknown, ...further.flatMap(answer => answer.unknown.filter(one => one.part !== 'advisory'))].map(one => [`${one.part}:${one.reason}:${one.assetId ?? ''}`, one])).values()],
@@ -152,8 +188,8 @@ const OVER: Readonly<Partial<Record<Kind, Counted>>> = Object.freeze({
   decision: ['decision over', 'decisions over']
 });
 const ANSWERED: Readonly<Record<string, Counted>> = Object.freeze({
-  current: ['result stands', 'results stand'], stale: ['result to check again', 'results to check again'], requalifying: ['result being checked again', 'results being checked again'],
-  unknown: ['result not known', 'results not known'], replaced: ['result replaced', 'results replaced']
+  current: ['result current', 'results current'], stale: ['result requires requalification', 'results require requalification'],
+  requalifying: ['result under requalification', 'results under requalification'], unknown: ['result unknown', 'results unknown'], replaced: ['result replaced', 'results replaced']
 });
 const counted = (words: readonly (Counted | undefined)[]): string => {
   const groups = grouped(words.filter(one => one !== undefined), ([one]) => one);
@@ -163,7 +199,8 @@ function stepsOf(records: readonly InvestigationRecord[], edges: Investigation['
   const began = grouped(records.filter(one => one.at !== null), one => one.at ?? ''), ended = grouped(records.filter(one => one.until !== null), one => one.until ?? '');
   const instants = new Set([...records, ...edges].flatMap(({ at, until }) => [at, until]).filter(one => one !== null));
   return [...instants].sort().map(at => ({
-    at, said: counted([...(began.get(at) ?? []).map(one => (one.kind === 'standing' ? ANSWERED[one.state ?? ''] : BEGAN[one.kind])), ...(ended.get(at) ?? []).map(one => OVER[one.kind])])
+    at, said: counted([...(began.get(at) ?? []).map(one => (one.kind === 'standing' ? ANSWERED[one.state ?? ''] : BEGAN[one.kind])), ...(ended.get(at) ?? []).map(one => OVER[one.kind])]),
+    came: began.get(at)?.length ?? 0, went: (ended.get(at) ?? []).filter(one => isEndTold(one.kind)).length
   }));
 }
 
@@ -245,31 +282,14 @@ function stateAt(one: InvestigationRecord, story: Story, moment: string | null):
 /* ---- What a record says, in words ---- */
 
 /* A record as every view tells it. */
-export interface InvestigationNode {
-  readonly id: string;
-  /* The lane it stands in. */
+export interface InvestigationNode extends BenchNode {
   readonly kind: Lane;
   readonly what: Kind;
-  /* What it is: "Version", "Scan". */
-  readonly word: string;
-  readonly label: string;
-  /* What may be said of it, in a word or two; nothing where there is nothing to say. */
-  readonly status: string;
-  readonly detail: string;
-  readonly look: Look;
   /* A finding's own, drawn as its shape. */
   readonly severity: Severity | null;
   /* What the records are narrowed by, `kind:state` (NARROWED_BY); null for a kind that nothing narrows. */
   readonly state: string | null;
-  /* Whether it says what can be relied on, which is another thing than a record. */
-  readonly isConclusion: boolean;
-  readonly assetId: string | null;
-  readonly at: string | null;
-  readonly until: string | null;
   readonly facts: readonly NodeFact[];
-  readonly ids: readonly (readonly [string, string])[];
-  /* The page of its own, narrowed to it. */
-  readonly to: string | null;
 }
 
 type Part = string | null | undefined | false;
@@ -311,14 +331,19 @@ function saidBy({ signer, signature }: InvestigationRecord['facts']): Pick<Said,
 }
 
 const EVENT_COUNTS: readonly (readonly [string, Counted])[] = Object.freeze([
-  ['begun', ['version named', 'versions named']], ['ended', ['version no longer so', 'versions no longer so']], ['recalled', ['result to check again', 'results to check again']],
-  ['restored', ['result holds again', 'results hold again']]
+  ['begun', ['version named', 'versions named']], ['ended', ['version no longer so', 'versions no longer so']], ['recalled', ['result requires requalification', 'results require requalification']],
+  ['restored', ['result current again', 'results current again']]
 ]);
 const MATCH_LOOKS: Readonly<Record<string, Look>> = Object.freeze({ affected: ALERT, possible: RING });
 /* The last part of an id: a finding's own id after its repository's, a place's number after its finding's. */
 const tailOf = (id: string): string => id.slice(id.lastIndexOf('/') + 1);
 
-/* How an advisory is rated, where it stands: one that was withdrawn, or is not of the feed, says that instead. */
+/* What is not known of the advisory asked for, and changes what its card may say. */
+const UNSETTLED: readonly { readonly of: string; readonly gap: string; readonly said: Pick<Said, 'status' | 'look'> }[] = Object.freeze([
+  { of: 'not_in_feed', gap: 'advisory:id_only', said: { status: 'Only its id was kept', look: DASH } },
+  { of: 'told_before', gap: 'advisory:to_compare', said: { status: 'Told before, still to be compared', look: RING } }
+]);
+/* How an advisory is rated, where it stands:one that was withdrawn, or is not of the feed, says that instead. */
 function ratedAs(one: InvestigationRecord, state: string | null): Pick<Said, 'status' | 'look'> {
   const rated = advisorySeverity({ severity: oneOf(ADVISORY_SEVERITIES, one.severity) ? one.severity : null }), then = THEN[state ?? ''];
   if (then) return { status: then.label, look: then.look };
@@ -326,7 +351,7 @@ function ratedAs(one: InvestigationRecord, state: string | null): Pick<Said, 'st
 }
 type Say = (one: InvestigationRecord, state: string | null, story: Story) => Said;
 const SAY = Object.freeze<Record<Kind, Say>>({
-  advisory: (one, state) => ({ label: one.label, ...ratedAs(one, state), detail: [textOf(one, 'summary')], ids: [['Advisory', one.label]] }),
+  advisory: (one, state, story) => ({ label: one.label, ...((one.id === story.root.id && UNSETTLED.find(gap => gap.of === state && gapsOf(story).includes(gap.gap))?.said) || ratedAs(one, state)), detail: [textOf(one, 'summary')], ids: [['Advisory', one.label]] }),
   text: (one, state) => ({ label: textOf(one, 'summary') || one.label, ...ratedAs(one, state), detail: [one.label], ids: [['Advisory', one.label]] }),
   dependency: (one, state) => {
     const ended = textOf(one, 'endedReason'), fixed = textOf(one, 'fixed');
@@ -408,9 +433,9 @@ function tell(one: InvestigationRecord, story: Story, moment: string | null): In
   const { label, status, detail, look, to = null, ids = [] } = SAY[one.kind](moment === null ? one : { ...then, until: null }, state, story);
   const repository = story.names.size > 1 && one.kind !== 'repository' && one.assetId ? story.names.get(one.assetId) : null;
   return {
-    id: one.id, kind: LANE_OF[one.kind](one, story.of), what: one.kind, word: kindLabel(one.kind), label, status, detail: [...detail, repository].filter(Boolean).join(' · '), look,
-    severity: one.kind === 'finding' && oneOf(SEVERITIES, one.severity) ? one.severity : null, state: narrowKey(one, state), isConclusion: CONCLUSIONS.has(one.kind), assetId: one.assetId,
-    at: one.at, until: one.until, facts: factsOf(then), ids, to
+    id: one.id, kind: LANE_OF[one.kind](one, story.of), what: one.kind, word: kindLabel(one.kind), icon: ICON_OF[one.kind], label, status, detail: [...detail, repository].filter(Boolean).join(' · '), look,
+    severity: one.kind === 'finding' && oneOf(SEVERITIES, one.severity) ? one.severity : null, state: narrowKey(one, state), isConclusion: CONCLUSIONS.has(one.kind), isOver: moment === null && one.until !== null,
+    assetId: one.assetId, at: one.at, until: one.until, dated: DATED[one.kind], facts: factsOf(then), ids, to
   };
 }
 
@@ -427,22 +452,12 @@ export function shownAt(story: Story, moment: string | null): Shown {
   };
 }
 
-const CHANGES = Object.freeze(['changed', 'began', 'ended'] as const);
 /* What a record is beside another moment: one of these, as it was, or one of which it is not told how it stood. */
-export type Change = (typeof CHANGES)[number] | 'same' | 'untold';
-export interface ComparedNode extends InvestigationNode { readonly change: Change; readonly mark?: string }
+const CHANGES = Object.freeze(['changed', 'began', 'ended'] as const);
+export interface ComparedNode extends InvestigationNode { readonly change: Change }
 export const isChange = (change: Change): boolean => oneOf(CHANGES, change);
 /* `passed` counts what came and went between the two moments, which neither of them shows. */
 export interface Comparison extends Shown<ComparedNode> { readonly count: Readonly<Record<Change | 'passed', number>> }
-const CHANGE_WORDS: Readonly<Record<Change, readonly [string, string]>> = Object.freeze({
-  changed: ['Changed', 'Here at both moments, with something else to be said of it at the second.'], began: ['Began since', 'Not here at the first moment, and here at the second.'],
-  ended: ['Ended since', 'Here at the first moment, and no longer at the second.'], same: ['As it was', 'Here at both moments, with the same to be said of it.'],
-  untold: ['Not told here', 'Records of which this answer does not say how they stood at either moment.']
-});
-/* The groups of a comparison in the list: what changed, and then the rest, so that the list holds what the map does. */
-export const CHANGE_COLUMNS: Columns<Change> = Object.freeze({
-  kinds: [...CHANGES, 'same', 'untold'] as const, label: (change: Change) => CHANGE_WORDS[change][0], about: (change: Change) => CHANGE_WORDS[change][1], hub: 'changed' as const, severities: SEVERITIES
-});
 /*
  * A record of which the same may be said at both moments. An advisory may say it in other words by then, and a result may
  * have other reasons for it, which is a change; that a result was answered anew alone is none.
@@ -471,8 +486,8 @@ export function compared(story: Story, first: string, second: string): Compariso
     }
     /* What it was is said with it only of a kind that has states. */
     const then = (said: string, status: string): string => (STATES[one.kind].length && status ? `${said}: ${withinText(status)}` : said);
-    if (after) return [{ ...after, change: 'began', status: then('Began', after.status) }];
-    return before ? [{ ...before, change: 'ended', status: then('Ended, was', before.status) }] : [];
+    if (after) return [{ ...after, change: 'began', status: then('Appeared', after.status) }];
+    return before ? [{ ...before, change: 'ended', isOver: true, status: then('Ended, was', before.status) }] : [];
   });
   const ids = new Set(nodes.map(one => one.id));
   const count = (change: Change): number => nodes.filter(one => one.change === change).length;
@@ -483,12 +498,12 @@ export function compared(story: Story, first: string, second: string): Compariso
   };
 }
 /* A comparison in a sentence or two: only what there was of it is counted, and what was not is said once. */
-export function comparedText({ count }: Comparison): string {
-  const parts = CHANGES.map(change => [change, count[change]] as const), none = parts.filter(([, held]) => !held).map(([change]) => change);
-  const some = parts.filter(([, held]) => held).map(([change, held]) => `${held} ${change}`).join(', ');
+export function comparedText({ count }: Pick<Comparison, 'count'>): string {
+  const parts = CHANGES.map(change => [CHANGE_WORDS[change][0].toLowerCase(), count[change]] as const), none = parts.filter(([, held]) => !held).map(([word]) => word);
+  const some = parts.filter(([, held]) => held).map(([word, held]) => `${held} ${word}`).join(', ');
   return [
-    some && `${some}.`, none.length === CHANGES.length ? 'Nothing changed, began or ended.' : none.length > 0 && `Nothing ${none.join(' or ')}.`,
-    count.same > 0 && `${many(count.same, 'record is as it was', 'records are as they were')}.`,
+    some && `${some}.`, none.length === CHANGES.length ? 'Nothing changed, appeared or ended.' : none.length > 0 && `Nothing ${none.join(' or ')}.`,
+    count.same > 0 && `${many(count.same, 'record is unchanged', 'records are unchanged')}.`,
     count.untold > 0 && `How ${many(count.untold, 'record', 'records')} stood at these moments is not told here.`,
     count.passed > 0 && `${many(count.passed, 'thing', 'things')} came and went in between: the timeline has ${count.passed === 1 ? 'it' : 'them'}.`
   ].filter(Boolean).join(' ');
@@ -496,21 +511,21 @@ export function comparedText({ count }: Comparison): string {
 
 /* ---- What happened, in order ---- */
 
-export interface Entry { readonly at: string; readonly node: InvestigationNode; readonly isEnd: boolean }
 /*
  * What began and what ended after one moment and up to another, from the first on: each record as it was when it began,
- * and again, as it is kept, where its end is told as such. One that gives no time is not dated by another's.
+ * and again, as it is kept, where its end is told as such. An answer about a result is a change of that result. A record
+ * that gives no time is not dated by another's.
  */
-export function entriesOf(story: Story, ids: ReadonlySet<string>, after: string | null, upTo: string | null): readonly Entry[] {
-  return story.records.filter(one => ids.has(one.id)).flatMap((one): Entry[] => [
-    ...(one.at ? [{ at: one.at, node: tell(one, story, one.at), isEnd: false }] : []),
-    ...(one.until && isEndTold(one.kind) ? [{ at: one.until, node: tell(one, story, null), isEnd: true }] : [])
+export function entriesOf(story: Story, ids: ReadonlySet<string>, after: string | null, upTo: string | null): readonly Happening<InvestigationNode>[] {
+  return story.records.filter(one => ids.has(one.id)).flatMap((one): Happening<InvestigationNode>[] => [
+    ...(one.at ? [{ at: one.at, node: tell(one, story, one.at), change: one.kind === 'standing' ? 'changed' as const : 'began' as const }] : []),
+    ...(one.until && isEndTold(one.kind) ? [{ at: one.until, node: tell(one, story, null), change: 'ended' as const }] : [])
   ]).filter(({ at }) => (after === null || at > after) && (upTo === null || at <= upTo)).sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /* ---- Narrowing ---- */
 
-/* What a state that the records are narrowed by is called: "Versions: affected", "Earlier results: to check again". */
+/* What a state that the records are narrowed by is called: "Versions: affected", "Earlier results: requalification required". */
 export function narrowLabel(key: string): string {
   const [kind = '', state = ''] = key.split(':');
   const of = KINDS.find(one => one === kind) ?? 'finding';
@@ -530,15 +545,13 @@ export function narrowed<N extends InvestigationNode>(nodes: readonly N[], filte
   const passed = new Set(nodes.filter(passes).map(one => one.id)), all = new Set(nodes.map(one => one.id));
   return nodes.filter(one => !filters.hidden.has(one.what) && passed.has(one.id) && !(one.what === 'standing' && all.has(claimOf(one.id)) && !passed.has(claimOf(one.id))));
 }
-/* The columns of what the story holds at any moment, less the kinds that are hidden: the same whichever moment is looked at. */
-export function columnsOf(story: Story, hidden: ReadonlySet<Kind> = NO_STORY_FILTERS.hidden): Columns<Lane> {
+/* The lanes of what the story holds at any moment, less the kinds that are hidden: the same whichever moment is looked at. */
+export function lanesOf(story: Story, hidden: ReadonlySet<Kind> = NO_STORY_FILTERS.hidden): Lanes {
   const held = new Set(story.records.filter(one => !hidden.has(one.kind)).map(one => LANE_OF[one.kind](one, story.of)));
-  const words = new Map(LANES[story.of].map(([lane, ...said]) => [lane, said]));
-  return {
-    kinds: LANES[story.of].map(([lane]) => lane).filter(lane => held.has(lane)), label: (lane, count = 1) => words.get(lane)?.[count === 1 ? 0 : 1] ?? lane, about: lane => words.get(lane)?.[2] ?? '',
-    hub: 'repository', severities: SEVERITIES
-  };
+  const words = new Map<string, readonly [string, string, string]>(LANES[story.of].map(([lane, one, more, about]) => [lane, [one, more, about]]));
+  return { kinds: LANES[story.of].map(([lane]) => lane).filter(lane => held.has(lane)), label: (lane, count = 1) => words.get(lane)?.[count === 1 ? 0 : 1] ?? lane, about: lane => words.get(lane)?.[2] ?? '' };
 }
+export const columnsOf = ({ of }: Pick<Story, 'of'>): readonly Column[] => COLUMNS[of];
 
 /* A record and what is joined to it within so many relations. */
 export function around(edges: readonly WorkspaceEdge[], id: string, steps: number): ReadonlySet<string> {
@@ -547,64 +560,118 @@ export function around(edges: readonly WorkspaceEdge[], id: string, steps: numbe
   return Array.from({ length: steps }).reduce<ReadonlySet<string>>(further, new Set([id]));
 }
 
-/* ---- The row each record keeps ---- */
+/* ---- In groups ---- */
 
-/* Which row a record has, which places are given out, and which rows each repository owns. */
-export interface Places {
-  readonly rows: ReadonlyMap<string, number>; readonly taken: ReadonlySet<string>; readonly bands: ReadonlyMap<string, readonly number[]>; readonly height: number;
+/* An answer stands beside the result that it is about. */
+export const besideOf = (id: string): string | null => (id.startsWith('standing:') ? claimOf(id) : null);
+
+/* An answer is of what its result is of. */
+const withAnswers = (story: Story, pairs: Keyed): Keyed => {
+  const known = new Map(pairs);
+  return [...pairs, ...story.records.flatMap(one => { const key = one.kind === 'standing' ? known.get(claimOf(one.id)) : undefined; return key === undefined ? [] : [[one.id, key] as const]; })];
+};
+function byCommit(story: Story): Keyed {
+  const own = story.records.flatMap(one => {
+    const sha = one.kind === 'revision' || one.kind === 'scan' ? one.label : textOf(one, 'commit');
+    return sha ? [[one.id, `commit:${one.assetId ?? ''}/${sha}`] as const] : [];
+  });
+  const scans = new Map(own);
+  return withAnswers(story, [...own, ...passedOn(story.edges, 'made_from', scans, true), ...passedOn(story.edges, 'found', scans), ...passedOn(story.edges, 'listed', scans)]);
 }
-export const NO_PLACES: Places = Object.freeze({ rows: new Map(), taken: new Set<string>(), bands: new Map(), height: 0 });
+function byComponent(story: Story): Keyed {
+  const own = story.records.flatMap(one => (one.kind === 'dependency' || one.kind === 'part' ? [[one.id, `component:${textOf(one, 'ecosystem') ?? ''}/${textOf(one, 'name') ?? one.label}`] as const] : []));
+  return [...own, ...passedOn(story.edges, 'about', new Map(own), true)];
+}
+const KEYED_BY: Readonly<Record<GroupBy, (story: Story) => Keyed>> = Object.freeze({
+  asset: (story: Story) => story.records.flatMap(one => (one.assetId ? [[one.id, `asset:${one.assetId}`] as const] : [])), commit: byCommit, component: byComponent,
+  claim: (story: Story) => withAnswers(story, story.records.flatMap(one => (one.kind === 'claim' ? [[one.id, one.id] as const] : [])))
+});
+
+/* What is there to be asked for, and stands in the way of what a reader came for until then. */
+const HEAPS: Telling['heaps'] = Object.freeze({
+  texts: heaped('text', 'earlier text', 'earlier texts'), commits: heaped('commit', 'commit read', 'commits read'), between: heaped('scan', 'scan in between that says the same', 'scans in between that say the same'),
+  untouched: heaped('result', 'result that does not name it', 'results that do not name it'), replaced: heaped('result', 'result replaced by a newer check', 'results replaced by a newer check'),
+  answers: heaped('answer', 'earlier answer', 'earlier answers'), past: heaped('answer', 'answer about a replaced result', 'answers about replaced results'), events: heaped('event', 'recorded event', 'recorded events')
+});
+/* The scans of a finding that say what the scan before and the scan after them say. */
+function between(story: Story): ReadonlySet<string> {
+  const scans = story.records.filter(one => one.kind === 'scan').sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+  return new Set(scans.filter((one, at) => { const [before, after] = [scans[at - 1], scans[at + 1]]; return before && after && [before, after].every(({ facts }) => facts.hasIt === one.facts.hasIt); }).map(one => one.id));
+}
+function heapsOf(story: Story): ReadonlyMap<string, string> {
+  if (story.of === 'claim') return new Map(story.records.filter(one => one.kind === 'event').map(one => [one.id, 'events']));
+  const same = story.of === 'finding' ? between(story) : new Set<string>(), over = new Set(story.records.filter(one => one.kind === 'claim' && one.state === 'replaced').map(one => one.id));
+  const heapOf = (one: InvestigationRecord): string | null => {
+    if (one.kind === 'claim') { if (over.has(one.id)) return 'replaced'; return story.of === 'advisory' && !isTouched(one) ? 'untouched' : null; }
+    if (one.kind === 'standing') { const claim = claimOf(one.id); if (over.has(claim)) return 'past'; return story.answers.get(claim)?.at(-1)?.id === one.id ? null : `answers.${keyOf(claim)}`; }
+    if (one.kind === 'scan') return same.has(one.id) ? 'between' : null;
+    return ({ text: 'texts', revision: 'commits', event: 'events' } as Partial<Record<Kind, string>>)[one.kind] ?? null;
+  };
+  return new Map(story.records.flatMap(one => { const heap = heapOf(one); return heap === null ? [] : [[one.id, heap] as const]; }));
+}
+
 /*
- * The rows of a story, those given out before kept as they are. A repository owns a run of rows, and a record of it takes
- * the first free one in its lane; an answer from the row of its result on, and a result where there is room beside it for
- * its answers. Where none is free there is a new row at the foot. A row once taken is not given to another, so what ended
- * leaves its place empty. A lane has at most MAP_ROWS of them: what is past those is in the list.
+ * How a story is told in groups: by repository unless another way is asked for. Of repositories the first is open, the
+ * one whose results the advisory put in doubt if there is one; groups of another kind were asked for to be looked over.
  */
-export function placesOf(story: Story, before: Places = NO_PLACES): Places {
-  const rows = new Map(before.rows), taken = new Set(before.taken), bands = new Map([...before.bands].map(([band, own]) => [band, [...own]]));
-  let { height } = before;
-  const drawn = new Map<string, number>();
-  taken.forEach(place => { const [lane = ''] = place.split(' '); drawn.set(lane, (drawn.get(lane) ?? 0) + 1); });
-  const first = story.records.find(one => one.assetId)?.assetId ?? '';
-  story.records.forEach(one => {
-    const lane = LANE_OF[one.kind](one, story.of), claim = one.kind === 'standing' ? claimOf(one.id) : null;
-    if (rows.has(one.id) || (drawn.get(lane) ?? 0) >= MAP_ROWS || (claim && !rows.has(claim))) return;
-    const own = bands.get(one.assetId ?? first) ?? [];
-    bands.set(one.assetId ?? first, own);
-    const from = claim ? rows.get(claim) ?? 0 : 0, answers = one.kind === 'claim' ? story.answers.get(one.id)?.length ?? 0 : 0;
-    const isFree = (row: number, at: number): boolean => row >= from && !taken.has(`${lane} ${row}`) && own.slice(at, at + answers).every(next => !taken.has(`standing ${next}`));
-    let row = own.find(isFree);
-    if (row === undefined) {
-      row = height;
-      own.push(row);
-      height += 1;
-    }
-    rows.set(one.id, row);
-    taken.add(`${lane} ${row}`);
-    drawn.set(lane, (drawn.get(lane) ?? 0) + 1);
-  });
-  return { rows, taken, bands, height };
+export function tellingOf(story: Story, by: GroupBy = 'asset'): Telling {
+  const groupOf = new Map(KEYED_BY[by](story)), records = new Map(story.records.map(one => [one.id, one]));
+  const wordsOf = (key: string, first: InvestigationRecord): GroupWords => {
+    const rest = keyOf(key);
+    if (by === 'asset') return { label: story.names.get(rest) ?? 'A repository', icon: 'repository', kind: 'repository' };
+    if (by === 'commit') return { label: `Commit ${shortCommit(rest.slice(rest.indexOf('/') + 1))}`, icon: 'commit', kind: 'scan' };
+    return by === 'component' ? { label: rest.slice(rest.indexOf('/') + 1), icon: 'version', kind: 'version' } : { label: first.label, icon: 'result', kind: LANE_OF[first.kind](first, story.of) };
+  };
+  const groups = new Map<string, GroupWords>();
+  const firsts = [...(by === 'asset' ? story.records.filter(one => one.kind === 'repository') : []), ...[...groupOf.keys()].flatMap(id => records.get(id) ?? [])];
+  firsts.forEach(one => { const key = groupOf.get(one.id); if (key !== undefined && !groups.has(key)) groups.set(key, wordsOf(key, one)); });
+  const unknown = new Map<string, number>();
+  if (by === 'asset') story.unknown.forEach(({ assetId }) => { if (assetId) unknown.set(`asset:${assetId}`, (unknown.get(`asset:${assetId}`) ?? 0) + 1); });
+  return { groups, groupOf, heaps: HEAPS, heapOf: heapsOf(story), isOpen: (_key, nth) => by === 'asset' && nth === 0, unknown };
 }
 
-/* A card of an investigation is narrower than one of the hub and has room for two lines of its name: there are more lanes. */
-const CARD_W = 168;
-const CARD_H = 60;
-const LANE_GAP = 36;
-const ROW_GAP = 14;
-const HALF = 0.5;
-export const STORY_GRID: Grid = Object.freeze({ width: CARD_W, height: CARD_H, columnGap: LANE_GAP, rowGap: ROW_GAP });
-/* Where the records shown are drawn: a lane for each column whether it has any of them or not, each on its own row, and a rule between the rows of two repositories. */
-export function layoutPlaces<N extends InvestigationNode>(nodes: readonly N[], columns: Pick<Columns<Lane>, 'kinds'>, places: Places, grid: Grid = STORY_GRID): Layout<N> {
-  const [across, down] = [grid.width + grid.columnGap, grid.height + grid.rowGap];
-  const placed = nodes.flatMap(node => {
-    const row = places.rows.get(node.id), column = columns.kinds.indexOf(node.kind);
-    return row === undefined || column < 0 ? [] : [{ node, x: column * across, y: row * down }];
-  });
-  const hidden: Partial<Record<string, number>> = {};
-  nodes.forEach(node => { if (!places.rows.has(node.id)) hidden[node.kind] = (hidden[node.kind] ?? 0) + 1; });
-  const owners = new Map([...places.bands].flatMap(([band, own]) => own.map(row => [row, band] as const)));
-  const rules = [...owners.keys()].filter(row => row > 0 && owners.get(row) !== owners.get(row - 1)).map(row => row * down - grid.rowGap * HALF);
-  return { placed, hidden, rules, box: { minX: 0, minY: 0, maxX: Math.max(columns.kinds.length * across - grid.columnGap, 0), maxY: Math.max(places.height * down - grid.rowGap, 0) } };
+const GROUP_WORDS: Readonly<Record<GroupBy, string>> = Object.freeze({ asset: 'Repository', commit: 'Commit', component: 'Package', claim: 'Result' });
+/* The ways that this story can be told in groups: each that parts it in two at least. Of one repository the first way is none. */
+export const groupingsOf = (story: Story): readonly { readonly value: GroupBy; readonly label: string }[] =>
+  GROUPINGS.filter(by => by === 'asset' || distinct(KEYED_BY[by](story).map(([, key]) => key)) > 1).map(value => ({ value, label: value === 'asset' && story.names.size < MANY ? 'Nothing' : GROUP_WORDS[value] }));
+
+/* ---- What a record is worth ---- */
+
+/* How each kind is known: whose word it is, and what nobody has seen or checked. */
+const ADVISED: Readonly<Record<string, string>> = Object.freeze({
+  in_feed: 'The advisory feed says so now. It says which versions have the fault, and not whether the fault can be reached in what is built here.',
+  not_in_feed: 'Records of this workspace name it. What it says, and whose word that is, is not known here.'
+});
+/* Who signed it, and whether that signature counts, is known here; that what it states is so is not. */
+const COUNTS: Readonly<Record<string, string>> = Object.freeze({ trusted: 'and that signature counts', unsaid: 'and whether that signature counts is not known' });
+const signedText = ({ signer, signature }: InvestigationRecord['facts']): string | null =>
+  (typeof signer === 'string' ? `${signer} signed it, ${COUNTS[String(signature)] ?? 'and that signature does not count now'}. What it states was not checked here.` : null);
+const KNOWN_BY: Readonly<Record<Kind, (one: InvestigationRecord) => string>> = Object.freeze({
+  advisory: (one: InvestigationRecord) => ADVISED[one.state ?? ''] ?? 'This workspace was told so before. Whether the feed as it is now says the same is not told here.',
+  text: () => 'This workspace was told so then, and the text was kept.',
+  dependency: ({ facts }: InvestigationRecord) => (facts.match === 'possible' ? 'A scan listed this version. Whether the advisory\'s range names it could not be told. Nobody has seen it deployed.' : 'A scan listed this version, and the advisory\'s range names it. Nobody has seen it deployed.'),
+  part: () => 'A record states that the build has it. That is its author\'s word, and nothing of it was checked here.',
+  repository: ({ facts }: InvestigationRecord) => (facts.access === false ? 'It was recorded while this workspace could read it. It cannot now.' : 'GitHub lists it for this workspace.'),
+  revision: () => 'A scan read this commit. The code itself is not kept.',
+  scan: ({ facts }: InvestigationRecord) => (facts.coverage === 'complete' ? 'The scan finished, and read all that it set out to read.' : 'The scan finished, and read a part of the code. It says nothing of the rest.'),
+  finding: ({ facts }: InvestigationRecord) => `The engine found it in the code${typeof facts.verdict === 'string' ? ` and calls it ${verdictLabel(facts.verdict).toLowerCase()}` : ''}. Whether it was ever used against you is not known here.`,
+  place: () => 'The engine followed the data through this line. The code itself is not kept.',
+  decision: () => 'A member decided this. It says what is to be done about the finding, and not whether the finding is right.',
+  record: ({ facts }: InvestigationRecord) => signedText(facts) ?? 'Somebody added it by hand. It is its author\'s word, and nothing of it was checked here.',
+  claim: ({ facts }: InvestigationRecord) => (facts.stated === true ? `A record states it. ${signedText(facts) ?? 'Nobody checked it here.'}` : 'The service checked it, against the scan that it is made from.'),
+  standing: () => 'The service works this out from what has changed under the result, and answers anew each time something does.',
+  event: () => 'The activity of this workspace has it, written when it happened.'
+});
+const recordOf = (story: Story, id: string): InvestigationRecord | undefined => story.records.find(one => one.id === id);
+export const knownBy = (story: Story, id: string): string => { const one = recordOf(story, id); return one ? KNOWN_BY[one.kind](one) : ''; };
+/* Which part of what is not known is about which kind of record, where it is about no repository by name. */
+const GAP_ABOUT: Readonly<Partial<Record<Kind, string>>> = Object.freeze({ advisory: 'advisory', dependency: 'deployed', part: 'deployed', claim: 'claims', standing: 'claims', finding: 'findings', place: 'places' });
+/* What is not known that has to do with one record: with its kind, or with the whole of its repository. */
+export function unknownOf(story: Story, id: string): readonly string[] {
+  const one = recordOf(story, id);
+  if (!one) return [];
+  const isIts = ({ part, assetId }: Gap): boolean => (assetId === null || assetId === one.assetId) && (part === GAP_ABOUT[one.kind] || (one.kind === 'repository' && assetId !== null));
+  return story.unknown.filter(isIts).map(gapText);
 }
 
 /* ---- What it comes to ---- */
@@ -694,5 +761,19 @@ function foundText(story: Story, when: When): readonly Part[] {
     results > 0 && `${many(results, 'earlier result comes', 'earlier results come')} from these scans.`
   ];
 }
+/* What a result came to, how it stands and since when, why that is, and what took whose place. */
+function resultText(story: Story, when: When): readonly Part[] {
+  const { root } = story, answers = story.answers.get(root.id) ?? [], because = answers.at(-1)?.facts.because, since = textOf(root, 'since');
+  const placed = story.edges.filter(edge => edge.relation === 'replaced_by'), older = placed.filter(edge => edge.target === root.id).length;
+  const stands = withinText(verdictOf(root.facts, root.state, wordOf(root.facts)).label);
+  return [
+    `${cameText(root)}.`, `Now: ${stands}${since ? `, since ${when(since)}` : ''}${typeof because === 'string' && because ? `. The reason: ${reasonsText(because)}` : ''}.`,
+    answers.length > 1 && `${isCut(story, 'standings') ? 'At least ' : ''}${answers.length} answers were given about it.`,
+    placed.some(edge => edge.source === root.id) && 'A newer check has taken its place.', older > 0 && `It took the place of ${many(older, 'earlier result', 'earlier results')} of the same check.`
+  ];
+}
 /* What the question comes to now, in sentences: what a reader asks first, before any of it is opened. */
-export const answerText = (story: Story, when: When): string => (story.of === 'advisory' ? [...namedText(story, when), ...doubtText(story)] : foundText(story, when)).filter(Boolean).join(' ');
+const COMES_TO: Readonly<Record<Question['of'], (story: Story, when: When) => readonly Part[]>> = Object.freeze({
+  advisory: (story: Story, when: When) => [...namedText(story, when), ...doubtText(story)], finding: foundText, claim: resultText
+});
+export const answerText = (story: Story, when: When): string => COMES_TO[story.of](story, when).filter(Boolean).join(' ');

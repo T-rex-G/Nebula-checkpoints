@@ -7,10 +7,10 @@
  * matching the text it happens to be written in -- a comment, a line break
  * or a second rule for the same selector no longer moves the answer.
  *
- * The page's stylesheet is six files, read in the order account.css takes
+ * The page's stylesheet is seven files, read in the order account.css takes
  * them in (it is the one the page loads): the design tokens, the signed-in
- * workspace, its controls, its charts, its Overview, then its own rules. Asked
- * for no file by name, a check is given
+ * workspace, Neural's workbench, the controls, the charts, the Overview, then
+ * its own rules. Asked for no file by name, a check is given
  * all as one tree, so a token declared in the first resolves for a rule in the
  * others and a rule's place in the cascade counts the files before it.
  */
@@ -22,7 +22,7 @@ const STYLES = path.join(__dirname, '..', '..', 'apps', 'web', 'src', 'styles');
 const parsed = new Map();
 
 /* The files of the page's stylesheet, in the order the page loads them. */
-const PAGE_SHEETS = Object.freeze(['tokens.css', 'workspace.css', 'controls.css', 'charts.css', 'overview.css', 'account.css']);
+const PAGE_SHEETS = Object.freeze(['tokens.css', 'workspace.css', 'neural.css', 'controls.css', 'charts.css', 'overview.css', 'account.css']);
 /* One file of the stylesheet as its tree, handed straight to the parser and parsed once. */
 function file(name) {
   if (!parsed.has(name)) parsed.set(name, postcss.parse(fs.readFileSync(path.join(STYLES, name), 'utf8'), { from: name }));

@@ -2363,13 +2363,37 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         ),
         (&json!("nv.investigation/1"), &json!(root))
     );
+    // An earlier result of it, by the id that Assurance has it by. The plane's own round makes it, and none runs here.
+    let store = &gate.assets.store;
+    store
+        .review(&alpha, "7f3a0000-0000-4000-8000-0000000000c1")
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let assured = format!("/api/code-security/v1/assets/{alpha}/assurance");
+    let assured = gate.plane("GET", &assured, Some(&alice_cookie)).await?;
+    let claim = assured.body.pointer("/assets/0/claims/0/claimId");
+    let claim = claim.and_then(Value::as_str).ok_or("an earlier result")?;
+    let of_claim = format!("{investigation}?assetId={alpha}&claimId={claim}");
+    let followed = gate.plane("GET", &of_claim, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (followed.status, at(&followed.body, &["root"])),
+        (200, &json!(format!("claim:{claim}")))
+    );
     let nowhere = format!("{investigation}?advisory=GHSA-none-none-none");
+    let guess = "76543210-89ab-4cde-8f01-23456789abcd";
+    let guess = format!("{investigation}?assetId={alpha}&claimId={guess}");
+    let alone = format!("{investigation}?claimId={claim}");
     let [hers, his] = [&alice_cookie, &bob_cookie].map(|cookie| Some(cookie.as_str()));
     for (asked, cookie, status) in [
         (investigation, hers, 400),
+        (&alone, hers, 400),
         (&nowhere, hers, 404),
+        (&guess, hers, 404),
         (&of_finding, his, 404),
+        (&of_claim, his, 404),
+        (&guess, his, 404),
         (&of_finding, None, 401),
+        (&of_claim, None, 401),
     ] {
         let answer = gate.plane("GET", asked, cookie).await?;
         assert_eq!(answer.status, status, "{asked}");

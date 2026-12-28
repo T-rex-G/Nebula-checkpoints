@@ -29,6 +29,7 @@ import {
 import type { Activity, ActivityEvent, Actor, ActivityQuery, ActivityView, Dates, Decision, Facets, Following, KeyedEvent, ShownRead } from './activity-model.ts';
 import { useLiveActivity } from './use-live-activity.ts';
 import { shortCommit } from '../code-security/scan-model.ts';
+import { investigateFinding } from '../neural/neural-address.ts';
 
 const UNREADABLE = 'The activity could not be read.';
 
@@ -227,6 +228,8 @@ function EventRow({ event, arrived, focusedScan, onScan, link }: {
           {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
           {event.commit ? <> at <span className="ws-mono">{shortCommit(event.commit)}</span></> : null}
           {to ? <> · {link(to.to, to.text, `${to.text}: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
+          {/* A record that names a finding names where an investigation can start. */}
+          {event.assetId && event.findingId ? <> · {link(investigateFinding(event.assetId, event.findingId), 'Investigate', `Investigate the finding of: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
           {event.scanId && event.scanId !== focusedScan ? (
             <> · <button type="button" className="ws-link-button" onClick={() => onScan(event.scanId as string)}>Only this scan</button></>
           ) : null}

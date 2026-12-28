@@ -1,0 +1,374 @@
+/*
+ * Neural's workbench (NX-6, NX-8, NX-9; apps/web/src/features/neural/Workbench.tsx), after workspace.css and by its rules:
+ * greys but for a token's hue, motion only in the block at the end, 44px for a finger.
+ *
+ * The map is the middle of the page: the frame fills the window under the workspace's bar, and what the head, the tools,
+ * the answer and the time leave is the stage's. A line's style says how a relation is known: solid is observed, heavy
+ * verified, broken inferred. A shape says how grave a thing would be, a glyph how it stands, a sign what became of it.
+ */
+
+/* -- The frame ------------------------------------------------------------------------ */
+.ws-main:has(.ws-bench){position:relative;display:block;max-width:none;padding:0}
+.ws-page:has(.ws-bench){display:block}
+/* The page's name stands in the row of the frame's head, and what the page is for is read, not shown: the answer says it. */
+.ws-main:has(.ws-bench)>.ws-page-head{position:absolute;top:0;left:var(--space-4);display:flex;align-items:center;min-height:48px}
+.ws-main:has(.ws-bench) .ws-title{font-size:var(--font-size-xl)}
+.ws-main:has(.ws-bench) :is(.ws-eyebrow,.ws-lede){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ws-bench{--ws-side:22.5rem;--ws-sheet:.4;--ws-title:4.75rem;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);min-width:0;background:var(--surface-canvas)}
+@media (min-height:640px){.ws-bench{height:calc(100dvh - var(--ws-bar))}}
+@media (min-width:960px){.ws-bench[data-side]{grid-template-columns:minmax(0,1fr) auto var(--ws-side)}}
+/* What the shell says of the whole page, as that it waits after it asked too often, stands over the stage, enlarged or not: the frame leaves no row for it. */
+.ws-main:has(.ws-bench)>.ws-contents>.ws-notice{position:fixed;z-index:8;top:calc(var(--ws-bar) + 9rem);right:var(--space-4);width:min(26rem,calc(100vw - 2rem));margin:0;background:var(--surface-overlay);box-shadow:var(--shadow-overlay)}
+/* Enlarged it takes the window, by its place and not by the browser's full screen, which a phone may not have. */
+.ws-bench[data-wide]{position:fixed;inset:0;z-index:7;height:100dvh}
+.ws-bench-head{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-width:0;min-height:48px;padding:var(--space-1) var(--space-4) var(--space-1) calc(var(--space-4) + var(--ws-title))}
+.ws-bench[data-wide] .ws-bench-head{padding-left:var(--space-4)}
+.ws-bench-main{grid-row:2;grid-column:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.ws-bench-empty{grid-row:2;padding:var(--space-5) var(--space-4)}
+.ws-bench-main>.ws-notice{flex:none;max-width:none;margin:0 var(--space-4) var(--space-2)}
+.ws-bench-back{font-size:var(--font-size-xs);white-space:nowrap}
+.ws-bench-title{margin:0;min-width:0;max-width:26rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-display);font-size:var(--font-size-lg);font-weight:var(--font-weight-semibold);letter-spacing:-.01em}
+.ws-bench-mark{display:inline-flex;align-items:center;gap:var(--space-2)}
+.ws-bench-about{flex:1 1 0;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-bench-read{display:flex;align-items:center;gap:var(--space-2);margin-left:auto;white-space:nowrap}
+.ws-bench-ask{position:relative;display:flex;gap:var(--space-1);flex:0 1 20rem;min-width:0}
+.ws-bench-ask .ws-input{min-height:32px;font-size:var(--font-size-xs)}
+.ws-bench-ask .ws-neural-button{flex:none}
+.ws-bench-refused{position:absolute;top:calc(100% + var(--space-1));left:0;z-index:6;width:max-content;max-width:min(24rem,90vw);margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-overlay);box-shadow:var(--shadow-overlay);font-size:var(--font-size-xs)}
+.ws-bench-refused:empty{display:none}
+
+/* -- Tools, and the answer in a line -------------------------------------------------- */
+.ws-bench-tools{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:none;padding:0 var(--space-4) var(--space-2)}
+.ws-bench-search{position:relative;flex:1 1 10rem;min-width:0;max-width:22rem}
+.ws-bench-search .ws-neural-glyph{position:absolute;left:var(--space-2);top:50%;width:16px;height:16px;margin-top:-8px;color:var(--text-secondary);pointer-events:none}
+.ws-bench-search .ws-input{min-height:32px;padding-left:2rem;padding-right:var(--space-2)}
+.ws-neural-button,.ws-neural-tool,.ws-neural-segment{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;border:1px solid var(--border-control);background:transparent;
+  color:var(--text-primary);font:inherit;font-size:var(--font-size-xs);cursor:pointer}
+.ws-neural-button,.ws-neural-tool{min-height:32px;border-radius:var(--radius-md)}
+.ws-neural-button{width:max-content;max-width:100%;padding:var(--space-1) var(--space-3);text-align:left;overflow-wrap:anywhere}
+.ws-neural-button b{font-variant-numeric:tabular-nums;font-weight:var(--font-weight-semibold)}
+.ws-neural-button[data-on]{background:var(--surface-selected)}
+.ws-neural-button[data-tone]{border-color:color-mix(in oklab,var(--tone) 70%,var(--border-control));background:color-mix(in oklab,var(--tone) var(--state-wash),transparent)}
+.ws-neural-tool{width:32px;padding:0;flex:none}
+.ws-neural-tool[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--ink-contrast)}
+.ws-neural-segments{display:inline-flex;flex-wrap:wrap;flex:0 1 auto;min-width:0;border:1px solid var(--border-control);border-radius:var(--radius-md);padding:2px}
+.ws-neural-segment{min-height:26px;padding:0 var(--space-2);border-color:transparent;border-radius:var(--radius-sm);white-space:nowrap}
+.ws-neural-segment[aria-pressed="true"]{background:var(--ink);color:var(--ink-contrast)}
+:is(.ws-neural-button,.ws-neural-tool,.ws-neural-segment:not([aria-pressed="true"])):hover{background:var(--surface-hover)}
+.ws-neural-tool[aria-pressed="true"]:hover{background:var(--ink-hover)}
+:is(.ws-neural-button,.ws-neural-tool)[aria-disabled="true"]{cursor:default;opacity:.5}
+.ws-neural-glyph{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ws-bench-tools>.ws-neural-segments{margin-left:auto}
+.ws-neural-choice{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0}
+.ws-neural-choice .ws-field-label{white-space:nowrap;color:var(--text-secondary)}
+.ws-neural-choice .ws-select{width:7.5rem;min-height:32px;padding:0 var(--space-1);font-size:var(--font-size-xs);text-overflow:ellipsis}
+/* It opens under its button where there is room beside that, and else under the row, so that no edge cuts it. */
+.ws-neural-panel{flex:none}
+@media (min-width:1360px){.ws-bench:not([data-side]) .ws-neural-panel{position:relative}.ws-bench:not([data-side]) .ws-neural-popover{left:0}}
+.ws-neural-popover{position:absolute;top:calc(100% + var(--space-1));left:var(--space-4);z-index:5;display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));align-items:end;gap:var(--space-3);width:min(34rem,calc(100vw - 2rem));max-height:min(30rem,70dvh);
+  overflow-y:auto;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--surface-overlay);box-shadow:var(--shadow-overlay)}
+.ws-neural-popover[hidden]{display:none}
+.ws-neural-popover .ws-neural-choice{display:grid;gap:var(--space-1)}
+.ws-neural-popover .ws-neural-choice .ws-select{width:100%;min-height:40px;padding:0 var(--space-3);font-size:var(--font-size-sm)}
+.ws-neural-popover :is(.ws-neural-kinds,.ws-neural-actions){grid-column:1/-1;max-width:none}
+.ws-neural-actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.ws-bench-line{display:flex;align-items:center;gap:var(--space-2);flex:none;min-height:36px;padding:0 var(--space-4) var(--space-2)}
+.ws-bench-answer{flex:1 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
+.ws-bench-line>:not(.ws-bench-answer){flex:none;max-width:40%}
+.ws-bench-line .ws-neural-button{min-height:26px;padding:0 var(--space-2)}
+
+/* What has to be known first lies open, in no more room than leaves the stage its own: a long one is scrolled. */
+.ws-bench-first{flex:none;margin:0 var(--space-4) var(--space-2);padding:var(--space-1) var(--space-3);border:1px solid color-mix(in oklab,var(--tone) 45%,var(--border-default));border-radius:var(--radius-md)}
+.ws-bench-first summary{color:var(--text-primary);font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold)}
+.ws-bench-first .ws-list{max-height:min(7.5rem,18dvh);margin:var(--space-1) 0 0;overflow:auto;font-size:var(--font-size-xs);line-height:1.45}
+
+/* -- The stage ------------------------------------------------------------------------- */
+.ws-bench-stage{container:ws-stage/inline-size;position:relative;flex:1 1 0;min-height:24rem;min-width:0;border-block:1px solid var(--border-default);background:var(--surface-sunken);overflow:hidden}
+@media (min-height:640px){.ws-bench-stage{min-height:0}}
+.ws-bench-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;padding:var(--space-3) var(--space-4) var(--space-8)}
+.ws-bench-none{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:var(--space-3);padding:var(--space-4);text-align:center}
+.ws-bench-note{position:absolute;top:var(--space-10);left:50%;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);width:min(36rem,calc(100% - 2rem));margin:0;transform:translateX(-50%);padding:var(--space-3) var(--space-4);
+  border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--surface-overlay);box-shadow:var(--shadow-overlay);font-size:var(--font-size-sm)}
+
+/* -- The map ----------------------------------------------------------------------------- */
+.ws-map,.ws-neural-stage{position:absolute;inset:0;overflow:hidden}
+.ws-neural-stage{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;background-image:radial-gradient(circle,var(--border-default) 1px,transparent 1.5px);background-size:24px 24px}
+@media (max-height:639.98px){.ws-neural-stage{touch-action:pan-y}}
+.ws-neural-stage[data-dragging]{cursor:grabbing}
+.ws-map-world{position:absolute;top:0;left:0;transform-origin:0 0}
+.ws-neural-stage[data-dragging] .ws-map-world{will-change:transform;pointer-events:none}
+.ws-neural-svg{position:absolute;top:0;left:0;overflow:visible;pointer-events:none}
+/* A card's words are measured in pixels of the map, which is zoomed as a whole, so a letter keeps its share of the card. */
+.ws-map-card{appearance:none;position:absolute;display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;gap:0 9px;width:200px;height:68px;margin:0;padding:0 10px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-raised);
+  color:var(--text-primary);font:inherit;text-align:left;cursor:pointer;box-shadow:0 1px 2px var(--surface-hover)}
+.ws-map-kind{display:grid;gap:5px;justify-items:center;color:var(--text-secondary)}
+.ws-neural-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.ws-map-words{display:grid;gap:3px;min-width:0}
+.ws-map-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:13px;font-weight:600;line-height:16px;overflow-wrap:anywhere;unicode-bidi:isolate}
+.ws-map-state{display:flex;align-items:center;gap:5px;min-width:0;font-size:12.25px;line-height:15px;color:var(--text-secondary)}
+.ws-map-state>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-map-state[data-sure]{color:var(--text-primary);font-weight:500}
+.ws-map-unknown{padding-left:5px;border-left:1px solid var(--border-strong)}
+.ws-map-card:hover{border-color:var(--text-secondary);background:var(--surface-overlay)}
+.ws-map-card[aria-pressed="true"],.ws-map-card[data-holds]{border-color:var(--text-primary);box-shadow:0 0 0 2px var(--text-primary)}
+.ws-map-card[data-match]:not([aria-pressed="true"]){border-color:var(--text-primary);border-style:dashed}
+/* What is over keeps its card, in a broken edge and a quieter name. */
+.ws-map-card[data-over]{border-style:dashed}
+.ws-map-card[data-over] .ws-map-name{color:var(--text-secondary);text-decoration:line-through;text-decoration-thickness:1px}
+.ws-map-card[data-change="began"]{border-color:var(--change-appeared)}
+.ws-map-card[data-change="changed"]{border-color:var(--change-changed)}
+.ws-map-card[data-dim]:not(:hover,:focus-visible){opacity:.38}
+/* Several records in one card: two edges show behind it. */
+.ws-map-folded{grid-template-columns:18px minmax(0,1fr) auto;box-shadow:3px 3px 0 -1px var(--surface-raised),3px 3px 0 0 var(--border-strong),6px 6px 0 -1px var(--surface-raised),6px 6px 0 0 var(--border-default)}
+.ws-map-more{display:grid;justify-items:center;gap:2px;font-size:12.25px;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+.ws-map-more b{color:var(--text-primary)}
+/* What joins the record chosen to this one, on the edge of the card at the other end. */
+.ws-map-tab{position:absolute;top:-13px;left:10px;max-width:180px;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--text-secondary);border-radius:var(--radius-xs);background:var(--surface-canvas);font-size:12.25px;line-height:17px}
+.ws-map-frame{position:absolute;border:1px solid var(--border-strong);border-radius:14px;background:var(--surface-wash);pointer-events:none}
+.ws-map-frame[data-dim]{opacity:.6}
+.ws-map-fold{appearance:none;position:absolute;top:5px;left:10px;display:inline-flex;align-items:center;gap:7px;height:28px;max-width:calc(100% - 20px);padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text-primary);
+  font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;pointer-events:auto}
+.ws-map-fold:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+.ws-map-fold span{color:var(--text-secondary)}
+
+.ws-neural-edge{fill:none;stroke:color-mix(in oklab,var(--text-primary) 42%,var(--surface-sunken));stroke-width:1.25;stroke-linejoin:round;stroke-linecap:round}
+.ws-neural-edge[data-basis="inferred"] .ws-neural-line{stroke-dasharray:5 4;stroke-linecap:butt}
+.ws-neural-edge[data-basis="verified"]{stroke-width:2.5}
+.ws-neural-edge[data-long]{stroke:color-mix(in oklab,var(--text-primary) 24%,var(--surface-sunken))}
+.ws-neural-stage[data-lit] .ws-neural-edge:not([data-lit]){opacity:.35}
+.ws-neural-edge[data-lit]{stroke:var(--text-primary);stroke-width:1.75}
+.ws-neural-edge[data-lit="way"]{stroke-width:3.25}
+
+/* The names of the columns stay at the head of the stage, over what is moved under them. */
+.ws-map-heads{position:absolute;inset:0 0 auto;height:36px;overflow:hidden;border-bottom:1px solid var(--border-subtle);background:color-mix(in oklab,var(--surface-sunken) 92%,transparent);pointer-events:none}
+.ws-map-head{position:absolute;top:11px;left:0;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-map-head b{font-weight:var(--font-weight-semibold);color:var(--text-primary)}
+.ws-map-head em{font-style:normal}
+/* Where the map goes on past an edge it fades there, and a sign says how much of it. */
+.ws-map::before,.ws-map::after,.ws-neural-stage::after{content:"";position:absolute;z-index:1;opacity:0;pointer-events:none}
+.ws-map::before{inset:0 auto 0 0;width:40px;background:linear-gradient(90deg,var(--surface-sunken),transparent)}
+.ws-map::after{inset:0 0 0 auto;width:40px;background:linear-gradient(270deg,var(--surface-sunken),transparent)}
+.ws-neural-stage::after{inset:auto 0 0;height:40px;background:linear-gradient(0deg,var(--surface-sunken),transparent)}
+.ws-map[data-left]::before,.ws-map[data-right]::after,.ws-map[data-down] .ws-neural-stage::after{opacity:1}
+.ws-map-past{appearance:none;position:absolute;top:3px;z-index:2;display:inline-flex;align-items:center;gap:2px;height:30px;padding:0 var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-md);background:var(--surface-overlay);color:var(--text-primary);
+  font:inherit;font-size:var(--font-size-xs);cursor:pointer}
+.ws-map-past[data-side="left"]{left:var(--space-2)}
+.ws-map-past[data-side="right"]{right:var(--space-2)}
+.ws-map-past:hover{background:var(--surface-raised);border-color:var(--text-secondary)}
+.ws-map-tools{position:absolute;right:var(--space-3);bottom:var(--space-3);z-index:2;display:flex;gap:2px;padding:2px;border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--surface-overlay);box-shadow:var(--shadow-overlay)}
+.ws-map-tools .ws-neural-tool{border-color:transparent}
+.ws-map-mini{position:absolute;left:var(--space-3);bottom:var(--space-3);z-index:2;width:136px;height:88px;border:1px solid var(--border-control);border-radius:var(--radius-sm);background:var(--surface-overlay);overflow:hidden;cursor:crosshair;touch-action:none}
+.ws-map-mini svg{display:block;width:100%;height:100%;fill:var(--border-control)}
+.ws-map-mini-lit{fill:var(--text-primary)}
+.ws-map-pane{position:absolute;border:1.5px solid var(--text-primary);border-radius:2px;pointer-events:none}
+/* What a press will do, with the whole name of what is pressed. */
+.ws-map-hint{position:absolute;left:50%;bottom:var(--space-3);z-index:1;display:grid;justify-items:center;max-width:calc(100% - 40rem);margin:0;padding:var(--space-1) var(--space-3);transform:translateX(-50%);border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-overlay);font-size:var(--font-size-xs);color:var(--text-secondary);text-align:center;pointer-events:none}
+.ws-map-hint b{color:var(--text-primary);font-weight:var(--font-weight-medium);overflow-wrap:anywhere;unicode-bidi:isolate}
+@container ws-stage (max-width:899.98px){.ws-map-hint{bottom:calc(var(--space-3) + 52px);left:auto;right:var(--space-3);max-width:min(22rem,calc(100% - 11rem));transform:none}}
+@container ws-stage (max-width:599.98px){
+  .ws-map-hint{right:var(--space-2);left:var(--space-2);max-width:none}
+  .ws-map-tools{right:var(--space-2);bottom:var(--space-2)}
+  .ws-map-past>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+
+/* -- The list and the timeline ------------------------------------------------------------ */
+.ws-neural-list{display:grid;gap:var(--space-5);min-width:0;max-width:84rem;margin:0 auto}
+.ws-neural-of,.ws-neural-group{display:grid;gap:var(--space-2);min-width:0;align-content:start}
+.ws-neural-of{padding:var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--surface-canvas)}
+.ws-neural-of>h3,.ws-neural-lane{margin:0}
+.ws-neural-of>.ws-neural-group{padding:0 var(--space-2) var(--space-2)}
+.ws-neural-lane{display:flex;align-items:center;gap:6px;font-size:var(--font-size-sm);font-weight:var(--font-weight-semibold)}
+.ws-neural-count{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-neural-group>.ws-rows,.ws-neural-heap>.ws-rows,.ws-story-instant>.ws-rows{border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--surface-raised);overflow:hidden}
+.ws-neural-row{grid-template-columns:36px minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,1.6fr) 8.5rem;align-items:center;gap:2px var(--space-3);min-height:40px;margin:0;border-radius:0}
+.ws-rows>li+li .ws-neural-row{border-top-color:var(--border-subtle)}
+.ws-neural-row .ws-map-kind{grid-auto-flow:column;justify-content:start}
+.ws-neural-name{min-width:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere;unicode-bidi:isolate}
+.ws-neural-word{font-weight:var(--font-weight-regular);color:var(--text-secondary)}
+.ws-neural-state{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-width:0}
+.ws-neural-state .ws-sev,.ws-neural-marks .ws-sev,.ws-neural-gist .ws-sev{white-space:normal;min-width:0;overflow-wrap:anywhere}
+.ws-neural-about,.ws-neural-when{min-width:0;font-size:var(--font-size-xs);color:var(--text-secondary);overflow-wrap:anywhere}
+.ws-neural-when{text-align:right;font-variant-numeric:tabular-nums}
+.ws-neural-row[aria-pressed="true"]{background:var(--surface-selected);box-shadow:inset 0 0 0 1px var(--border-control)}
+.ws-neural-row[data-over] .ws-neural-name{color:var(--text-secondary)}
+/* What nobody rated is an empty ring. */
+.ws-bench .ws-sev-icon[data-severity="none"]{fill:none;stroke:var(--tone);stroke-width:1.75}
+.ws-neural-sign{width:13px;height:13px;flex:none;fill:none;stroke:var(--text-secondary);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ws-neural-sign[data-change="began"]{stroke:var(--change-appeared)}
+.ws-neural-sign[data-change="changed"]{stroke:var(--change-changed)}
+.ws-neural-sign[data-change="ended"]{stroke:var(--change-ended)}
+.ws-neural-change{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--font-size-xs)}
+.ws-neural-fold{appearance:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);width:100%;min-height:36px;padding:var(--space-1) var(--space-2);border:1px solid transparent;border-radius:var(--radius-md);background:transparent;color:var(--text-primary);
+  font:inherit;font-size:var(--font-size-sm);text-align:left;cursor:pointer}
+.ws-neural-fold b{font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
+.ws-neural-fold[data-heap]{border:1px dashed var(--border-strong);font-size:var(--font-size-xs)}
+.ws-neural-fold:hover{background:var(--surface-hover)}
+.ws-neural-gist{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto}
+.ws-neural-heap{display:grid;gap:var(--space-1)}
+.ws-story-instant{display:grid;grid-template-columns:5.5rem minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0}
+.ws-story-when{margin:0;padding-top:11px;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+@container ws-stage (max-width:719.98px){
+  .ws-neural-row{grid-template-columns:18px minmax(0,1fr) auto;align-items:start}
+  .ws-neural-row :is(.ws-neural-name,.ws-neural-about){grid-column:2/-1}
+  .ws-neural-row .ws-map-kind{grid-row:1/span 2;grid-auto-flow:row;padding-top:2px}
+  .ws-neural-row .ws-neural-state{grid-column:2/-1}
+  .ws-neural-row .ws-neural-when{grid-column:2/-1;text-align:left}
+  .ws-story-instant{grid-template-columns:minmax(0,1fr)}
+  .ws-story-when{padding-top:0}
+}
+
+/* -- The time ------------------------------------------------------------------------------- */
+.ws-time{flex:none;min-width:0}
+.ws-time-bar{display:flex;align-items:center;gap:var(--space-2);min-height:48px;padding:var(--space-1) var(--space-4)}
+.ws-time-note,.ws-time-now{margin:0;font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-time-bar>.ws-neural-button{flex:0 1 auto}
+.ws-time-bar>.ws-neural-button b{white-space:nowrap}
+.ws-time-note{flex:1 1 0;min-width:0}
+.ws-time-now{flex:none;max-width:16rem}
+.ws-time-now b{font-weight:var(--font-weight-medium);color:var(--text-primary)}
+/* The marks stand as far in as the thumb is wide by half, so each is under the thumb that is at it. */
+.ws-time-track{--ws-from:0;--ws-to:1;--ws-thumb:16px;position:relative;flex:1 1 12rem;min-width:0;height:36px}
+.ws-time-marks{position:absolute;inset:0 calc(var(--ws-thumb) / 2);width:calc(100% - var(--ws-thumb));height:100%;fill:none;overflow:visible}
+.ws-time-marks path{vector-effect:non-scaling-stroke;stroke-width:3}
+.ws-time-marks[data-many] path{stroke-width:1}
+.ws-time-marks [data-change="began"]{stroke:var(--change-appeared)}
+.ws-time-marks [data-change="ended"]{stroke:var(--change-ended)}
+.ws-time-marks .ws-time-still{stroke:var(--border-control);stroke-width:1}
+.ws-time-track[data-between]::before{content:"";position:absolute;top:4px;bottom:4px;left:calc(var(--ws-thumb) / 2 + (100% - var(--ws-thumb)) * var(--ws-from));width:calc((100% - var(--ws-thumb)) * (var(--ws-to) - var(--ws-from)));background:var(--surface-selected)}
+/* Two ranges lie over one another, so only their thumbs take a pointer; the one of the moment looked at is on top. */
+.ws-time-range{appearance:none;position:absolute;inset:0;width:100%;height:100%;margin:0;background:transparent;border-radius:var(--radius-sm);cursor:pointer}
+.ws-time-track[data-between] .ws-time-range{pointer-events:none}
+.ws-time-range::-webkit-slider-thumb{appearance:none;width:16px;height:28px;border:2px solid var(--surface-canvas);border-radius:var(--radius-sm);background:var(--ink);pointer-events:auto;cursor:grab}
+.ws-time-range::-moz-range-thumb{box-sizing:border-box;width:16px;height:28px;border:2px solid var(--surface-canvas);border-radius:var(--radius-sm);background:var(--ink);pointer-events:auto;cursor:grab}
+.ws-time-range[data-of="against"]::-webkit-slider-thumb{border-color:var(--ink);background:var(--surface-canvas)}
+.ws-time-range[data-of="against"]::-moz-range-thumb{border-color:var(--ink);background:var(--surface-canvas)}
+.ws-time-strip{position:relative;display:flex;gap:var(--space-2);margin:0;padding:var(--space-2) var(--space-4);overflow-x:auto;overscroll-behavior:contain;list-style:none;border-bottom:1px solid var(--border-default);background:var(--surface-sunken)}
+.ws-time-event{appearance:none;display:grid;gap:2px;align-content:start;width:13rem;height:100%;min-height:52px;padding:var(--space-2) var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--surface-raised);color:var(--text-primary);
+  font:inherit;font-size:var(--font-size-xs);text-align:left;cursor:pointer}
+.ws-time-event:hover{border-color:var(--text-secondary)}
+.ws-time-event[aria-pressed="true"]{border-color:var(--text-primary);box-shadow:0 0 0 1px var(--text-primary)}
+.ws-time-when{display:flex;align-items:center;gap:var(--space-2);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-time-when>span{display:inline-flex;align-items:center;gap:1px}
+.ws-time-said{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+
+/* -- What stands beside the stage ---------------------------------------------------------- */
+.ws-bench-edge{grid-row:2;position:relative;width:7px;cursor:col-resize;touch-action:none;border-left:1px solid var(--border-default)}
+.ws-bench-edge::after{content:"";position:absolute;top:50%;left:1px;width:3px;height:40px;margin-top:-20px;border-radius:var(--radius-full);background:var(--border-control)}
+.ws-bench-edge:hover::after{background:var(--text-primary)}
+.ws-bench-side{grid-row:2;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--surface-canvas)}
+.ws-bench-tabs{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex:none;min-height:48px;padding:0 var(--space-3) var(--space-2)}
+.ws-bench-tabs .ws-neural-tool{border-color:transparent}
+.ws-bench-body{position:relative;flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:var(--space-3) var(--space-4) var(--space-8);border-top:1px solid var(--border-default)}
+@media (max-height:639.98px) and (min-width:960px){.ws-bench-side{position:sticky;top:var(--ws-bar);max-height:calc(100dvh - var(--ws-bar))}}
+.ws-neural-detail{display:grid;gap:var(--space-4);align-content:start;min-width:0;overflow-wrap:anywhere}
+.ws-neural-detail>*{min-width:0}
+.ws-neural-detail section{display:grid;gap:var(--space-2);padding-top:var(--space-3);border-top:1px solid var(--border-subtle)}
+.ws-neural-detail>section:first-child{padding-top:0;border-top:0}
+.ws-neural-detail :is(h3,h4):not(.ws-neural-title){margin:0;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-secondary)}
+.ws-neural-detail .ws-fact{grid-template-columns:7.5rem minmax(0,1fr);gap:var(--space-2)}
+.ws-neural-what{display:flex;align-items:center;gap:var(--space-2);margin:0;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-neural-title{margin:0;font-size:var(--font-size-xl);font-weight:var(--font-weight-semibold);line-height:1.3;overflow-wrap:anywhere;unicode-bidi:isolate}
+.ws-neural-detail>:is(.ws-neural-title,.ws-neural-marks,.ws-row-meta){margin-top:calc(var(--space-3) * -1)}
+.ws-neural-marks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0}
+.ws-neural-near{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.ws-neural-aside{margin:0;padding:var(--space-2) var(--space-3);border-left:2px solid var(--text-secondary);background:var(--surface-wash);font-size:var(--font-size-sm)}
+.ws-neural-read,.ws-neural-part{display:grid;gap:var(--space-2);justify-items:start}
+.ws-neural-relations,.ws-neural-relations ul,.ws-neural-path,.ws-neural-legend ul{list-style:none;margin:0;padding:0;display:grid;font-size:var(--font-size-sm)}
+.ws-neural-relations{gap:var(--space-4)}
+.ws-neural-relations ul,.ws-neural-path,.ws-neural-legend ul{gap:var(--space-2)}
+.ws-neural-relations>li{display:grid;gap:var(--space-2);justify-items:start}
+.ws-neural-relations ul{width:100%;padding-left:var(--space-3);border-left:1px solid var(--border-control)}
+.ws-neural-relations ul li{display:grid;gap:2px}
+.ws-neural-relation{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium)}
+.ws-neural-other{display:flex;align-items:start;gap:var(--space-2);min-width:0}
+.ws-neural-other .ws-neural-icon{width:15px;height:15px;margin-top:3px;color:var(--text-secondary)}
+.ws-neural-other .ws-link-button{min-height:24px;text-align:left}
+.ws-neural-known .ws-neural-key-line{margin-right:var(--space-1);vertical-align:-1px}
+.ws-neural-key-line{width:34px;height:10px;flex:none;fill:none;stroke:var(--text-primary);stroke-width:1.25}
+.ws-neural-key-line[data-basis="verified"]{stroke-width:2.5}
+.ws-neural-key-line[data-basis="inferred"] .ws-neural-line{stroke-dasharray:5 4}
+.ws-neural-key-line[data-lit]{stroke-width:3.25}
+/* A path reads down one line, a step between each two records. */
+.ws-neural-path li{display:grid;gap:2px;padding-left:var(--space-3);border-left:1px solid var(--border-control)}
+.ws-neural-legend li{display:flex;align-items:baseline;gap:var(--space-2)}
+.ws-neural-legend li>svg{align-self:center}
+.ws-neural-open .ws-actions{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4);font-size:var(--font-size-sm)}
+.ws-story-answer{margin:0;font-size:var(--font-size-md);line-height:1.55;text-wrap:pretty}
+.ws-story-further{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}
+.ws-story-followed{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);font-size:var(--font-size-sm)}
+.ws-story-followed>span{flex:1 1 10rem;min-width:0}
+
+/* -- A narrow screen ------------------------------------------------------------------------- */
+/*
+ * What stands beside the stage on a wide screen comes from below: over two fifths of the window, and the stage gives them
+ * up, so that nothing lies under it; or over nine tenths, and then it is all that can be used until it is put down.
+ */
+@media (max-width:959.98px){
+  .ws-bench-side{position:fixed;inset:auto 0 0;z-index:8;height:calc(var(--ws-sheet) * 100dvh);padding-bottom:env(safe-area-inset-bottom,0px);border-top:1px solid var(--border-control);border-radius:var(--radius-xl) var(--radius-xl) 0 0;background:var(--surface-overlay);box-shadow:var(--shadow-modal)}
+  .ws-bench[data-sheet] .ws-bench-main{padding-bottom:calc(40dvh - var(--space-3))}
+  .ws-bench[data-sheet] :is(.ws-time,.ws-bench-tools,.ws-bench-line,.ws-bench-first,.ws-bench-ask){display:none}
+  .ws-bench-handle{appearance:none;display:grid;place-items:center;flex:none;width:100%;height:28px;padding:0;border:0;border-radius:var(--radius-xl) var(--radius-xl) 0 0;background:transparent;cursor:grab;touch-action:none}
+  .ws-bench-handle span{width:44px;height:5px;border-radius:var(--radius-full);background:var(--border-control)}
+  .ws-bench-about{display:none}
+}
+/* On a phone the tools are their drawings, in one row, and each is named to a screen reader; the page is named by the bar above it. */
+@media (max-width:719.98px){
+  .ws-bench-tools{flex-wrap:nowrap}
+  .ws-bench-search{flex:1 1 4rem}
+  :is(.ws-bench-tools .ws-neural-segment,.ws-neural-panel>.ws-neural-button)>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .ws-neural-panel>.ws-neural-button{min-width:44px;padding:0 var(--space-2)}
+  .ws-bench-tools,.ws-bench-line,.ws-bench-head,.ws-time-bar{padding-left:var(--space-3);padding-right:var(--space-3)}
+  .ws-bench-tools>.ws-neural-tool[aria-controls],.ws-bench-read .ws-chip,.ws-bench-read .ws-row-meta,.ws-bench-key{display:none}
+  .ws-bench-head{gap:var(--space-1) var(--space-2)}
+  .ws-bench-title{flex:1 1 6rem}
+  .ws-main:has(.ws-bench)>.ws-page-head{left:var(--space-3);clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .ws-bench-ask{order:3;flex:1 1 100%}
+  .ws-neural-popover{left:var(--space-3);right:var(--space-3);width:auto;max-height:60dvh}
+  .ws-bench-answer{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;font-size:var(--font-size-sm);line-height:1.35}
+  .ws-time-now{max-width:7rem}
+  /* Both moments are named in the line over the map; here the bar needs the room. */
+  .ws-time-track[data-between]~.ws-time-now{display:none}
+  .ws-time-bar .ws-neural-button>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+@media (pointer:coarse){
+  .ws-neural-button,.ws-neural-tool,.ws-bench-line .ws-neural-button,.ws-neural-fold,.ws-map-past,.ws-bench-search .ws-input,.ws-bench-ask .ws-input,.ws-story-when .ws-link-button,.ws-neural-choice .ws-select{min-height:44px}
+  .ws-neural-segment{min-width:40px;min-height:40px}
+  .ws-neural-tool{width:44px}
+  .ws-map-tools{flex-wrap:wrap;max-width:calc(100% - 2 * var(--space-2));gap:0;padding:1px}
+  .ws-map-heads{height:46px}
+  .ws-map-head{top:16px}
+  .ws-map-past{top:1px;min-width:44px;justify-content:center}
+  .ws-bench-edge{width:24px}
+  .ws-bench-handle{height:44px}
+  .ws-time-track{height:44px}
+  :is(.ws-neural-relations,.ws-neural-path) .ws-link-button{display:inline-flex;align-items:center;min-height:44px}
+  :is(.ws-bench-head,.ws-neural-open) .ws-link{display:inline-flex;align-items:center;min-height:44px}
+}
+
+/* -- Forced colours ---------------------------------------------------------------------------- */
+/* A high-contrast theme paints no ground and no shadow, so what is chosen, what is pressed and what is quiet are told by an edge in its own colours. */
+@media (forced-colors:active){
+  .ws-map-card[aria-pressed="true"],.ws-map-card[data-holds],.ws-neural-row[aria-pressed="true"],.ws-time-event[aria-pressed="true"]{outline:3px solid Highlight;outline-offset:-3px}
+  .ws-neural-segment[aria-pressed="true"],.ws-neural-tool[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}
+  .ws-map-card[data-dim]:not(:hover,:focus-visible){opacity:1;border-color:GrayText}
+  .ws-neural-edge{stroke:CanvasText}
+  .ws-neural-edge[data-lit]{stroke:Highlight}
+  .ws-neural-key-line,.ws-neural-sign,.ws-neural-icon,.ws-time-marks path{stroke:CanvasText}
+  .ws-sev-icon,.ws-map-mini svg{fill:CanvasText}
+  .ws-map-pane{border-color:Highlight}
+  .ws-time-range::-webkit-slider-thumb{forced-color-adjust:none;background:Highlight;border-color:Canvas}
+  .ws-time-range::-moz-range-thumb{forced-color-adjust:none;background:Highlight;border-color:Canvas}
+  .ws-bench-edge::after,.ws-bench-handle span{forced-color-adjust:none;background:CanvasText}
+}
+
+/* -- Motion -------------------------------------------------------------------------------------- */
+@media (prefers-reduced-motion:no-preference){
+  /* The frame is there at once: a page that rises into place would hold what is fixed to the window. */
+  :root:not([data-motion="off"]) .ws-page:has(.ws-bench){animation:none}
+  /* The map glides to where a zoom, a fit or a press sends it; under a dragging hand it follows at once. */
+  :root:not([data-motion="off"]) .ws-neural-stage:not([data-dragging])>.ws-map-world{transition:transform var(--duration-slow) var(--ease)}
+  :root:not([data-motion="off"]) .ws-map-card{transition:opacity var(--duration-base) var(--ease),border-color var(--duration-fast) var(--ease)}
+  :root:not([data-motion="off"]) .ws-bench:not([data-dragged]) .ws-bench-side{transition:height var(--duration-base) var(--ease)}
+}

@@ -9,6 +9,7 @@
  */
 import type { Severity } from '../code-security/scan-model.ts';
 import { SEVERITIES } from '../code-security/scan-model.ts';
+import { nameFor, readable } from './record-text.ts';
 
 export const SCHEMA = 'nv.relationships/1';
 export const VIEW = 'code_security';
@@ -57,7 +58,8 @@ function readNode(one: unknown): RelationNode | null {
   if (!orNull(severity, (value): value is Severity => oneOf(SEVERITIES, value)) || !orNull(at, isInstant)) return null;
   const facts = Object.entries(one.facts);
   if (!facts.every(([, value]) => isFact(value))) return null;
-  return { id, kind, label, state, severity, at, facts: Object.fromEntries(facts) as Record<string, Fact> };
+  const said = facts.map(([name, value]) => [name, typeof value === 'string' ? readable(value) : value]);
+  return { id, kind, label: nameFor(label), state, severity, at, facts: Object.fromEntries(said) as Record<string, Fact> };
 }
 
 /* An inferred edge states its rule; an observed or verified one has none. Its evidence is read through the API. */

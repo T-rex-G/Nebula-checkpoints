@@ -239,6 +239,14 @@ fn questions(asset: &str) -> Vec<(&'static str, String)> {
             format!("{}&assetId={asset}", investigate(OF_THEIRS)),
         ),
         ("an advisory of nobody's", investigate(OF_NOBODY)),
+        (
+            "a result of nobody's",
+            format!("{code}/investigation?assetId={asset}&claimId={other}"),
+        ),
+        (
+            "a result of a repository of nobody's",
+            format!("{code}/investigation?assetId={other}&claimId={other}"),
+        ),
         ("an id that is none", investigate("x")),
         ("no question", format!("{code}/investigation")),
         (

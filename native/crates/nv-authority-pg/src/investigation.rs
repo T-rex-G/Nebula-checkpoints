@@ -6,7 +6,10 @@
 //! are about them, the results that rested on them with every change of
 //! whether they stand, and what the activity recorded of it. Or it starts at a
 //! finding, and holds every result that was asked about it, where it was seen,
-//! what was decided of it, and what was claimed from those results.
+//! what was decided of it, and what was claimed from those results. Or it
+//! starts at one such claim, and holds what that was made from, every answer
+//! to whether it stands with the reasons of each, and the claim that it took
+//! the place of or that took its place.
 //!
 //! It is read in one snapshot under the owner's scope, as every other read of
 //! the store is. What it says of a claim, of a finding and of a match is what
@@ -44,6 +47,7 @@ use crate::assurance_view;
 use crate::findings::{HISTORY, size};
 use crate::relationships::{Basis, Bound, Evidence, VIEW, evidence};
 
+mod claim;
 mod claims;
 mod finding;
 mod joined;
@@ -77,6 +81,9 @@ pub const RESULTS: i64 = HISTORY.saturating_add(1);
 pub const DECISIONS: i64 = 50;
 /// The most earlier texts of an advisory that are told, the latest first.
 pub const TEXTS: i64 = 20;
+/// The most advisories behind one claim that are told, those of its latest
+/// answers first.
+pub const CITED: usize = 12;
 
 /// How a change is joined to the activity's record of it, and a decision to its.
 pub const RECORDED_WITH: &str = "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.";
@@ -98,6 +105,10 @@ pub enum Start<'a> {
     Finding {
         asset: &'a str,
         finding: &'a str,
+    },
+    Claim {
+        asset: &'a str,
+        claim: &'a str,
     },
 }
 
@@ -651,10 +662,11 @@ async fn from_advisory(
 }
 
 impl AssetStore {
-    /// What is joined to an advisory or to a finding, for the workspace's
-    /// owner, from one snapshot. A repository that this workspace does not
-    /// hold, a finding that none of its repository's latest [`RESULTS`] has,
-    /// and an advisory that nothing of the workspace is joined to are
+    /// What is joined to an advisory, to a finding or to a claim, for the
+    /// workspace's owner, from one snapshot. A repository that this workspace
+    /// does not hold, a finding that none of its repository's latest
+    /// [`RESULTS`] has, a claim that is not among those its repository is told
+    /// with, and an advisory that nothing of the workspace is joined to are
     /// [`Refused::Unknown`]; a caller who is not an active owner is
     /// [`Refused::NotOwner`].
     ///
@@ -670,14 +682,14 @@ impl AssetStore {
         // The time a read has begins before it has a connection.
         let started = Instant::now();
         let (p, w) = (principal.to_owned(), workspace.to_owned());
-        let (advisory, asset, finding) = match start {
-            Start::Advisory { id, asset } => (id.to_owned(), asset.map(str::to_owned), None),
-            Start::Finding { asset, finding } => (
-                String::new(),
-                Some(asset.to_owned()),
-                Some(finding.to_owned()),
-            ),
+        let (asset, [advisory, finding, claim]) = match start {
+            Start::Advisory { id, asset } => (asset, [Some(id), None, None]),
+            Start::Finding { asset, finding } => (Some(asset), [None, Some(finding), None]),
+            Start::Claim { asset, claim } => (Some(asset), [None, None, Some(claim)]),
         };
+        let asset = asset.map(str::to_owned);
+        let [advisory, finding, claim] =
+            [advisory, finding, claim].map(|one| one.map(str::to_owned));
         self.snapshot(
             Scope::Owner {
                 principal,
@@ -686,9 +698,15 @@ impl AssetStore {
             move |c| {
                 Box::pin(async move {
                     let who = [w.as_str(), p.as_str()];
-                    match (&finding, &asset) {
-                        (Some(finding), Some(asset)) => finding::from(c, who, asset, finding).await,
-                        _ => from_advisory(c, who, &advisory, asset.as_deref(), started).await,
+                    match (&finding, &claim, &asset) {
+                        (Some(finding), _, Some(asset)) => {
+                            finding::from(c, who, asset, finding).await
+                        }
+                        (_, Some(claim), Some(asset)) => claim::from(c, who, asset, claim).await,
+                        _ => {
+                            let advisory = advisory.as_deref().unwrap_or_default();
+                            from_advisory(c, who, advisory, asset.as_deref(), started).await
+                        }
                     }
                 })
             },

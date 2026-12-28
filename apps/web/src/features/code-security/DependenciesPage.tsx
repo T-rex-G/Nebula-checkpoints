@@ -131,8 +131,8 @@ function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d:
   return (
     <>
       <div className="ws-actions">
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} aria-label={`Download SBOM (CycloneDX 1.5): ${d.fullName}`}
-          onClick={() => void take()}>{busy ? 'Reading…' : 'Download SBOM (CycloneDX 1.5)'}</button>
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} aria-label={`Download SBOM (CycloneDX 1.7): ${d.fullName}`}
+          onClick={() => void take()}>{busy ? 'Reading…' : 'Download SBOM (CycloneDX 1.7)'}</button>
       </div>
       <Outcome said={said} />
     </>

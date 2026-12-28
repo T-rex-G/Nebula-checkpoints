@@ -25,6 +25,7 @@
  *
  * No source text is in any export: the answer holds none. A file name is built from fixed words and the date alone.
  */
+import { top25Of } from '../../../../../packages/contracts/src/cwe-top25.ts';
 import { SEVERITIES, limitShort, scanReasonText, stateSentence } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
@@ -226,7 +227,11 @@ export function toAssessmentJson(scope: AssessmentScope): Record<string, unknown
     }),
     findings: scope.findings.map(({ finding, facts }) => {
       const result = engines.get(finding.assetId);
-      return { ...finding, ...facts, status: statusOf(finding), engine: result && result.scanId === finding.scanId ? result.engine : null };
+      return {
+        ...finding, ...facts, status: statusOf(finding), engine: result && result.scanId === finding.scanId ? result.engine : null,
+        /* The rank in the evidence has no year and is of 2025. This is each edition's, by name. */
+        cweTop25: top25Of(finding.evidence?.standards?.cwe ?? '')
+      };
     }),
     notSeenInLatestScan: scope.resolved.map(one => ({ ...one, status: notSeenStatus(one) }))
   };

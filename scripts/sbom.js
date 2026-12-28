@@ -2,22 +2,27 @@
 'use strict';
 
 /*
- * The product's software bill of materials: CycloneDX 1.5 JSON, read from
+ * The product's software bill of materials: CycloneDX 1.7 JSON, read from
  * what the repository locks. package-lock.json gives the npm graph and
- * Cargo.lock, through cargo, gives the native one.
+ * Cargo.lock, through cargo, gives the native one, for every platform; the
+ * crates of this repository are the product itself. It says of itself that it
+ * is not all that a deployment runs: Node, the packages of the base image and
+ * Rust's own library are in neither lock file.
  *
  * It is reproducible: no timestamp, no serial number, and the components are
  * in a fixed order, so the same tree and artifacts give the same bytes. It is
  * bound to what it describes: the commit, the two lock files' digests, and
- * the digest of each built artifact named with --artifact.
+ * the digest of each built artifact named with --artifact. Without one it is
+ * of the stage before a build.
  *
  * Every component says whether it ships with the product (nv:scope=shipped)
  * or only builds or tests it (nv:scope=build-or-test), and where its licence
  * was read. On npm, shipped means installed by `npm ci --omit=dev`. On Cargo,
  * it means linked into the nv-control-plane binary on x86_64 Linux: a normal
  * dependency that is not a procedural macro. A licence the lock file omits is
- * read from the installed package. A licence found nowhere is NOASSERTION,
- * never a guess. Nothing is fetched and nothing is uploaded.
+ * read from the installed package. A licence found nowhere is left out, with
+ * nv:licence-source=none, and never guessed. Nothing is fetched and nothing is
+ * uploaded.
  *
  *   node scripts/sbom.js [--artifact name=path]... > nebulavisory.cdx.json
  */
@@ -30,14 +35,14 @@ const { execFileSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const SHIPPED_BINARY = 'nv-control-plane';
 const TARGET = 'x86_64-unknown-linux-gnu';
+const PRODUCT = 'nebulavisory';
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const property = (name, value) => ({ name, value: String(value) });
+const licenses = licence => (licence ? { licenses: [{ expression: licence }] } : {});
 
-function npmPurl(name, version) {
-  const [scope, bare] = name.startsWith('@') ? name.split('/') : [null, name];
-  return `pkg:npm/${scope ? `${encodeURIComponent(scope)}/` : ''}${bare}@${version}`;
-}
+/* A package URL, each part of it encoded: "@scope/name" is "%40scope/name", and the "+" of a version "%2B". */
+const purl = (type, name, version) => `pkg:${type}/${name.split('/').map(encodeURIComponent).join('/')}@${encodeURIComponent(version)}`;
 
 /* Every installed-or-locked npm package, one component per lock entry. */
 function npmComponents(root, lock) {
@@ -65,9 +70,9 @@ function npmComponents(root, lock) {
       ...(scoped ? { group: name.split('/')[0] } : {}),
       name: scoped ? name.split('/')[1] : name,
       version: entry.version,
-      purl: npmPurl(name, entry.version),
+      purl: purl('npm', name, entry.version),
       hashes: [{ alg: 'SHA-512', content: Buffer.from(digest, 'base64').toString('hex') }],
-      licenses: [{ expression: licence || 'NOASSERTION' }],
+      ...licenses(licence),
       properties: [
         property('nv:ecosystem', 'npm'),
         property('nv:scope', entry.dev ? 'build-or-test' : 'shipped'),
@@ -79,6 +84,29 @@ function npmComponents(root, lock) {
     });
   }
   return components;
+}
+
+/* Where the package at a lock path finds the one that it asks for: in its own node_modules, or else in that of each folder above. */
+function placeOf(packages, from, name) {
+  for (let at = from; ; at = at.slice(0, Math.max(0, at.lastIndexOf('/node_modules/')))) {
+    const place = `${at}${at && '/'}node_modules/${name}`;
+    if (packages[place]) return place;
+    if (!at) return null;
+  }
+}
+
+/* What each package asks for, as [its reference, theirs]. Only what may be missing is: an optional package, or a peer that is one. */
+function npmEdges({ packages }) {
+  return Object.entries(packages).map(([lockPath, entry]) => {
+    const { dependencies, optionalDependencies = {}, peerDependencies, peerDependenciesMeta = {} } = entry;
+    const asked = { ...dependencies, ...optionalDependencies, ...peerDependencies, ...(lockPath ? {} : entry.devDependencies) };
+    const found = Object.keys(asked).flatMap(name => {
+      const place = placeOf(packages, lockPath, name);
+      if (!place && !(name in optionalDependencies) && !peerDependenciesMeta[name]?.optional) throw new Error(`${lockPath || 'the product'} asks for ${name}, which the lock file does not hold`);
+      return place ? [`npm:${place}`] : [];
+    });
+    return [lockPath ? `npm:${lockPath}` : PRODUCT, found];
+  });
 }
 
 function runCargo(args, root) {
@@ -122,9 +150,10 @@ function cargoComponents({ metadata, tree, lock }) {
       'bom-ref': `cargo:${key}`,
       name: crate.name,
       version: crate.version,
-      purl: `pkg:cargo/${crate.name}@${crate.version}`,
+      purl: purl('cargo', crate.name, crate.version),
       hashes: [{ alg: 'SHA-256', content: checksum }],
-      licenses: [{ expression: crate.license || 'NOASSERTION' }],
+      /* "MIT/Apache-2.0" is how crates once wrote OR; it is no expression. */
+      ...licenses(crate.license?.replaceAll('/', ' OR ')),
       properties: [
         property('nv:ecosystem', 'cargo'),
         property('nv:scope', shipped ? 'shipped' : 'build-or-test'),
@@ -137,6 +166,21 @@ function cargoComponents({ metadata, tree, lock }) {
   return components;
 }
 
+/* What each crate asks for, on any platform. A member of the workspace is the product, so what one asks of another is no edge. */
+function cargoEdges({ metadata }) {
+  const members = new Set(metadata.workspace_members);
+  const references = new Map(metadata.packages.map(({ id, name, version }) => [id, members.has(id) ? PRODUCT : `cargo:${name}@${version}`]));
+  return metadata.resolve.nodes.map(({ id, dependencies }) => [references.get(id), dependencies.map(one => references.get(one)).filter(one => one !== PRODUCT)]);
+}
+
+/* The graph of both, in a fixed order: one that asks for nothing is told as that, since one that is left out is unknown. */
+function graphOf(edges) {
+  const graph = new Map();
+  for (const [ref, found] of edges) graph.set(ref, new Set([...(graph.get(ref) ?? []), ...found]));
+  const inOrder = (left, right) => left.localeCompare(right);
+  return [...graph.keys()].sort(inOrder).map(ref => ({ ref, dependsOn: [...graph.get(ref)].sort(inOrder) }));
+}
+
 function gitCommit(root) {
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 }
@@ -145,7 +189,8 @@ function gitCommit(root) {
 function buildSbom({ root = ROOT, artifacts = [], cargo = readCargo(root), commit = gitCommit(root) } = {}) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const lockText = fs.readFileSync(path.join(root, 'package-lock.json'));
-  const components = [...npmComponents(root, JSON.parse(lockText)), ...cargoComponents(cargo)]
+  const lock = JSON.parse(lockText);
+  const components = [...npmComponents(root, lock), ...cargoComponents(cargo)]
     .sort((left, right) => left['bom-ref'].localeCompare(right['bom-ref']));
   const seen = new Set();
   for (const component of components) {
@@ -157,11 +202,14 @@ function buildSbom({ root = ROOT, artifacts = [], cargo = readCargo(root), commi
     return property(`nv:artifact:${name}`, `sha256:${sha256(bytes)} bytes:${bytes.length}`);
   }).sort((left, right) => left.name.localeCompare(right.name));
   return {
+    $schema: 'http://cyclonedx.org/schema/bom-1.7.schema.json',
     bomFormat: 'CycloneDX',
-    specVersion: '1.5',
+    specVersion: '1.7',
     version: 1,
     metadata: {
-      component: { type: 'application', 'bom-ref': 'nebulavisory', name: pkg.name, version: pkg.version },
+      lifecycles: [{ phase: artifacts.length ? 'build' : 'pre-build' }],
+      tools: { components: [{ type: 'application', name: 'scripts/sbom.js', version: pkg.version }] },
+      component: { type: 'application', 'bom-ref': PRODUCT, name: pkg.name, version: pkg.version },
       properties: [
         property('nv:commit', commit),
         property('nv:package-lock.json:sha256', sha256(lockText)),
@@ -169,7 +217,9 @@ function buildSbom({ root = ROOT, artifacts = [], cargo = readCargo(root), commi
         ...artifactProperties
       ]
     },
-    components
+    components,
+    dependencies: graphOf([...npmEdges(lock), ...cargoEdges(cargo)]),
+    compositions: [{ aggregate: 'incomplete', assemblies: [PRODUCT] }]
   };
 }
 
@@ -197,4 +247,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = Object.freeze({ buildSbom, npmComponents, cargoComponents, cargoChecksums, parseArtifacts, npmPurl });
+module.exports = Object.freeze({ buildSbom, npmEdges, cargoComponents, parseArtifacts, purl });

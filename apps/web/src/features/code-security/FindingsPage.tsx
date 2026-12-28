@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
+import { top25Words } from '../../../../../packages/contracts/src/cwe-top25.ts';
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, motionAllowed, succeeded, useRecordAddress, useSend } from '../assets/AssetPages.tsx';
@@ -416,6 +417,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
   const { evidence } = finding;
   if (!evidence) return <p className="ws-text ws-muted">This finding was published before evidence was kept: only its rule, place and words are known.</p>;
   const cwe = evidence.standards ? cweUrl(evidence.standards.cwe) : null;
+  const top25 = evidence.standards ? top25Words(evidence.standards.cwe) : null;
   return (
     <div className="ws-evidence">
       <p className="ws-text">{kindSentence(evidence.kind)}{evidence.origin ? ` Input: ${evidence.origin}.` : ''}</p>
@@ -445,7 +447,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
                 {cwe ? <a className="ws-link" href={cwe} target="_blank" rel="noopener noreferrer">{evidence.standards.cwe}</a> : evidence.standards.cwe}
                 {evidence.standards.cweName ? ` ${evidence.standards.cweName}` : ''}
                 {evidence.standards.owasp ? ` · OWASP ${evidence.standards.owasp}${evidence.standards.owaspName ? ` ${evidence.standards.owaspName}` : ''}` : ''}
-                {evidence.standards.top25 ? ` · CWE Top 25 #${evidence.standards.top25}` : ''}
+                {top25 ? ` · ${top25}` : ''}
               </dd></div>
           ) : null}
           {evidence.subject ? Object.entries(evidence.subject).map(([key, value]) => (
@@ -940,7 +942,7 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
       <section className="ws-card ws-card-quiet" aria-labelledby="wsSbomTitle">
         <h2 className="ws-card-title" id="wsSbomTitle">Software bill of materials</h2>
         <p className="ws-text">
-          Each repository&apos;s bill of materials is on Dependencies: a CycloneDX 1.5 document of the packages its latest successful scan kept. SPDX is not offered.
+          Each repository&apos;s bill of materials is on Dependencies: a CycloneDX 1.7 document of the packages its latest successful scan kept. SPDX is not offered.
         </p>
         <div className="ws-actions">{link('/workspace/security/code/dependencies', 'Go to Dependencies')}</div>
       </section>

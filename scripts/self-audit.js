@@ -14,7 +14,8 @@
  * It exits 0 only when every required question was answered with nothing blocking, 1 when something is affected, and 2 when
  * a required question got no answer that can be trusted. What it prints and how it exits are made of the same rows by one
  * function, so neither can say more than the other. Components it has no source for are listed as unknown in every answer:
- * they never fail a run, and a run that passes says that nothing is said of them.
+ * they never fail a run, and a run that passes says that nothing is said of them. The editions of outside standards are one
+ * of these: which of them are due to be looked at again is told, and changes nothing.
  *
  * It reads the repository's pins. What a deployment runs is another matter, and is listed as unknown too.
  */
@@ -137,12 +138,20 @@ function notAsked() {
   const workflows = fs.readdirSync(path.join(ROOT, '.github', 'workflows')).filter(name => name.endsWith('.yml'));
   const actions = new Set(workflows.flatMap(name => [...read(`.github/workflows/${name}`).matchAll(/uses: (\S+@[0-9a-f]{40})/g)].map(([, action]) => action)));
   const row = (component, identity, source, next) => ({ component, required: false, identity, source, asOf: 'never', scope: 'none', status: STATUS.unknown, detail: 'no source is asked', owner: 'repository owner', next });
+  /* Which edition is current stands on a page that a person reads: all that is known here is how long ago somebody did. */
+  const { standards } = JSON.parse(read('config/standards.json'));
+  const due = standards.filter(({ checkedOn, reviewEveryDays }) => daysSince(checkedOn) > reviewEveryDays).map(({ id }) => id);
   return [
     row('Rust toolchain', /^channel = "([^"]+)"$/m.exec(read('rust-toolchain.toml'))[1], 'blog.rust-lang.org, security announcements', 'Read the announcements when the toolchain is next changed.'),
     row('Packages inside the base images', bases.join(', '), 'Debian security tracker, for bookworm', 'Before a deployment, compare each tag\'s digest with the pin: a newer one carries Debian\'s fixes.'),
     row('Caddy', `${tags.filter(tag => tag.startsWith('caddy')).join(', ')} (a tag, pinned on the machine)`, 'github.com/caddyserver/caddy, security advisories', 'Pin the digest when a machine is set up, and read its advisories then.'),
     row('PostgreSQL', `${tags.filter(tag => tag.startsWith('postgres')).join(', ')} (a tag); the hosted one is the provider's`, 'postgresql.org/support/security', 'Read it at each quarterly minor release.'),
     row('GitHub Actions', `${actions.size} actions, each by commit`, 'github.com/advisories, ecosystem Actions', 'Read an action\'s advisories when its pin is changed.'),
+    {
+      ...row('Editions of standards', `config/standards.json, ${standards.length} standards, ${digestOf('config/standards.json')}`, 'each publisher\'s own page, by a person', due.length ? 'Read their pages, then write down the day and what is current.' : 'None.'),
+      asOf: `${standards.map(({ checkedOn }) => checkedOn).sort()[0]} or later`, scope: 'how long ago each page was read; not whether another edition is out',
+      detail: due.length ? `${due.length} due to be read again: ${due.join(', ')}` : 'none is due to be read again'
+    },
     row('What is deployed', 'not read here: these are the repository\'s pins', 'the deployment\'s own record of its commit and image digest', 'Compare it with the pins above; an old deployment is not made safe by a new pin.')
   ];
 }

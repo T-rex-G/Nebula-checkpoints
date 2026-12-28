@@ -327,7 +327,7 @@ export const isGranted = (consent: Consent | null): boolean => Boolean(consent &
 export const consentWord = (consent: Consent | null): string =>
   (consent && isGranted(consent) ? [...consent.sources.map(sourceLabel), ...(consent.registry ? ['its packages\' registries'] : [])].join(', ') : 'none');
 
-/* A CycloneDX 1.5 document, as the plane serves the BOM. */
-export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && body.specVersion === '1.5';
+/* A CycloneDX document, as the plane serves the BOM: of 1.7, or of 1.5 where the plane is one of before. */
+export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && oneOf(['1.7', '1.5'], body.specVersion);
 /* A file name of fixed words and the commit: nothing a repository or a person named, as the workspace's other exports. */
 export const sbomName = (commitSha: string): string => `nebulavisory-sbom-${shortCommit(commitSha)}.cdx.json`;

@@ -414,31 +414,48 @@ every database, or the terms of the host that serves the export.
    ```
 
    It asks the database which packages are named, fetches the whole archive of each
-   ecosystem, and keeps what names one of them. So the other side learns nothing of what is
-   used here. The archive lies in the volume while it is read. It ends with 0, or with 1 and
-   the old feed as it was.
+   ecosystem and the list of its records that the source publishes beside it
+   (`modified_id.csv`), and keeps what names one of the packages. So the other side learns
+   nothing of what is used here. The archive lies in the volume while it is read. It ends
+   with 0, or with 1 and the old feed as it was.
 
-   **A 0 does not say that everything is covered. Read what the program prints.** It names
-   what it left out and why: a record that it cannot read, an ecosystem that you did not ask
-   for, or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages
-   are taken in turns, one of each workspace at a time, and the last ones are left out.
+   **A 0 does not say that everything is covered. Read what the program prints.** It says of
+   each archive whether that has all that its list has. One that lacks records of long ago is
+   refused. One without a list, or with records that its list does not have, covers nothing:
+   what it has is told, and its packages are told as not compared. The program names what else
+   it left out and why: a record that it cannot read, an ecosystem that you did not ask for,
+   or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
+   taken in turns, one of each workspace at a time, and the last ones are left out.
+
+   Each workspace is told of its own packages alone, as they were when the feed was made. What
+   it names later waits for the next feed. How much there is in all, only you see.
+
    Node.js itself is never covered, since this source has some of its advisories and not all.
-   So by this feed alone no result holds that rests on the runtime.
+   So by this feed no result holds that rests on the runtime. To have it told which security
+   releases a runtime lacks, hand in a copy of <https://nodejs.org/dist/index.json> that you
+   made, with `--node <file> --as-of <when you made it>`. That covers the runtime no more than
+   before: the list does not mark every release that mended something, and 26.15.1 of
+   17 December 2026 is one that it does not.
 3. **Do it again** every few days, and when a repository with other packages is connected,
    without `--first`. Nothing passes by a feed that is more than a week old, and a package
    that the feed does not cover is told as not compared. The timer is yours to make. Alert
    when it does not end with 0.
 
    - Leave the last feed where it is. Each archive is compared with the one that it was made
-     from, and one with fewer than half its records is refused: what is missing would read as
-     taken back. Where you know that so few are right, say `--fewer npm` in that run.
-   - A feed is as old as the oldest of its archives. One that is not made any more makes the
-     whole feed old. A new ecosystem is taken once its archive is later than the feed that is
-     there, so where the program says that it is not, wait for the next one.
+     from. One that is older is refused, and so is one with fewer records by more than one in a
+     hundred: what an archive and its list lost alike would read as taken back. Where you know
+     that so few are right, say `--fewer npm` in that run.
+   - A feed is as old as the oldest of its archives that is whole. One that is not made any
+     more makes the whole feed old. A new ecosystem is taken once its archive is later than the
+     feed that is there, so where the program says that it is not, wait for the next one.
+   - A feed that was made before migration 060 is of an earlier form, and is not read any more:
+     nothing is covered until you make a new one, with `--first`.
 
 **From a host that may not reach out,** run the same with `advisories packages` in the place
-of `advisories import` and its options, and keep what it prints in `packages.txt`. Take the
-feed that is there with you, for the comparison above:
+of `advisories import` and its options, and keep all that it prints in `packages.txt`. Its
+first line names the list, and the deployment knows whose each package in it is. It keeps its
+last 20 lists, each for 30 days, and takes no feed for another. Take the feed that is there
+with you, for the comparison above:
 
 ```bash
 docker compose exec -T app cat /var/lib/nv-advisories/feed.json > feed.json
@@ -460,9 +477,10 @@ Both files say what all workspaces use. Keep them as you keep a backup, and remo
 afterwards from both hosts.
 
 `--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`, or with
-`--loose` the records as files of their own, `<Ecosystem>/<id>.json`. A file's own date proves
-nothing, so `--as-of` then says when they were made. The digests that the program prints are
-of what arrived. They do not prove who made it: the export is not signed.
+`--loose` the records as files of their own, `<Ecosystem>/<id>.json`; and in either case with
+the list `<Ecosystem>/modified_id.csv` beside them, without which nothing is covered. A file's
+own date proves nothing, so `--as-of` then says when they were made. The digests that the
+program prints are of what arrived. They do not prove who made it: the export is not signed.
 
 ## 7. Upgrades and their limits
 

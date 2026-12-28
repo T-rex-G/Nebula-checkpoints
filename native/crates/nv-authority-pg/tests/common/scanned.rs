@@ -77,6 +77,7 @@ pub(crate) fn of_these(made_at: &str, covers: &[(&str, &str)]) -> Option<Provena
         left_out: 0,
         index: Some("1".repeat(64)),
         complete: true,
+        absent: 0,
     });
     Some(Provenance {
         made_at: made_at.to_owned(),

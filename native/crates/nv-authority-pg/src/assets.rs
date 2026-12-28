@@ -346,8 +346,20 @@ impl Mode {
 /// thinks that worth it, and it goes by how much of a table every workspace
 /// has: beside a large one, an answer to a small one took a millisecond longer
 /// (ADR-125). What it is planned by is still of the table as a whole, and no
-/// more of one question than of another.
-const ACT_FOR_A_READ: &str = "SELECT set_config('nv.request_principal', $1, true), set_config('plan_cache_mode', 'force_generic_plan', true)";
+/// more of one question than of another. Planned so it is not known how little
+/// one workspace has, and then all of a table, or of an index, may seem as
+/// cheap to read as a part of it. So an index is used wherever there is one,
+/// and a page of it is priced as on what has no moving parts, and not as on a
+/// turning disk: an answer to one workspace then goes through the rows of
+/// others only where these are few.
+const ACT_FOR_A_READ: &str = "SELECT set_config('nv.request_principal', $1, true), set_config('plan_cache_mode', 'force_generic_plan', true),
+        set_config('enable_seqscan', 'off', true), set_config('random_page_cost', '1.1', true)";
+
+/// Has what follows in a read be planned by the values asked for, and each
+/// time: where one statement serves any choice of filters, a plan for all of
+/// them at once expects next to nothing to be found, and so goes through
+/// everything to tell the newest of it.
+pub(crate) const PLANNED_BY_VALUES: &str = "SET LOCAL plan_cache_mode = force_custom_plan";
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -698,6 +710,19 @@ impl AssetStore {
         >,
     {
         self.transact_as(Mode::Read, scope, work).await
+    }
+
+    /// The same store for one piece of work that nobody waits for, with longer
+    /// for all of it. How long a statement may take is the work's to say.
+    pub(crate) fn unhurried(&self, whole: std::time::Duration) -> Self {
+        let limits = Limits {
+            read: whole,
+            ..self.limits
+        };
+        Self {
+            limits,
+            ..self.clone()
+        }
     }
 
     /// When the oldest transaction still writing to this database under the

@@ -22,8 +22,9 @@
 -- 1. The lists that were given out. A package has its turn in each workspace
 -- that names it: the first of every workspace, then the second of each. Where
 -- there is no room for all, the list ends before a turn (`cut`), so that no
--- part of a turn tells what another workspace has in it. How much there is in
--- all is an operator's to know.
+-- part of a turn tells what another workspace has in it. A package counts once
+-- for every workspace that has it: where the list ends would else say that
+-- another one has it too. How much there is in all is an operator's to know.
 CREATE TABLE nv_advisory_lists (
   list_id uuid PRIMARY KEY,
   made_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -68,7 +69,9 @@ ALTER TABLE nv_advisory_coverage
 -- that held, and how many about a package that was asked for could not be read;
 -- and the digest of the source's own index, by which it was found to be all
 -- that the source had at that date. Without an index it is not `complete`, and
--- nothing is covered by it.
+-- nothing is covered by it. `absent` is how many records that index has of
+-- which there was nothing, each changed after the date: whether one of them is
+-- new or was lost, nobody can tell.
 CREATE TABLE nv_advisory_snapshots (
   source text NOT NULL CHECK (source ~ '^[a-z][a-z0-9-]{0,31}$'),
   ecosystem text NOT NULL CHECK (ecosystem IN ('npm', 'pypi', 'go', 'maven', 'packagist', 'rubygems', 'cargo', 'nuget')),
@@ -79,6 +82,7 @@ CREATE TABLE nv_advisory_snapshots (
   left_out bigint NOT NULL CHECK (left_out >= 0),
   index_sha256 text CHECK (index_sha256 ~ '^[0-9a-f]{64}$'),
   complete boolean NOT NULL CHECK (NOT complete OR index_sha256 IS NOT NULL),
+  absent bigint NOT NULL DEFAULT 0 CHECK (absent >= 0),
   -- The state of the feed that it was last in.
   seq bigint NOT NULL CHECK (seq >= 1),
   PRIMARY KEY (source, ecosystem)
@@ -175,11 +179,28 @@ ALTER TABLE nv_asset_advisories
 CREATE INDEX nv_asset_advisories_told_idx ON nv_asset_advisories(workspace_id, advisory_id, asset_id);
 DROP INDEX nv_asset_advisories_advisory_idx;
 
--- 8. What the feed that a repository was judged by was made from, as far as its
--- workspace had something of that ecosystem in the list: which others the feed
--- holds says what others here use.
+-- A match may end since its source says nothing of it any more (`silent`),
+-- which is not that its advisory was corrected. And of one it may only be known
+-- in which release it was mended, and not since which there was something to
+-- mend (`begins`).
+ALTER TABLE nv_asset_advisories
+  DROP CONSTRAINT nv_asset_advisories_ended_reason_check,
+  ADD CONSTRAINT nv_asset_advisories_ended_reason_check CHECK (ended_reason IN ('withdrawn', 'corrected', 'silent', 'restated', 'not_declared', 'not_kept')),
+  DROP CONSTRAINT nv_asset_advisories_uncertain_check,
+  ADD CONSTRAINT nv_asset_advisories_uncertain_check CHECK (uncertain IN ('declared', 'unread', 'begins'));
+
+-- 8. What the feed that a repository was judged by was made from, as far as it
+-- had something of that repository's packages for its workspace: which others
+-- the feed holds says what others here use. Its date (`as_of`) is the oldest of
+-- those, and is missing where the feed had nothing of them.
 ALTER TABLE nv_asset_advisory_judgements
+  ALTER COLUMN as_of DROP NOT NULL,
   ADD COLUMN sources jsonb CHECK (jsonb_typeof(sources) = 'array' AND octet_length(sources::text) <= 16384);
+-- What was covered until here was covered for everybody at once, and the date
+-- was of what was read for anybody. Both are taken back: nothing is known to
+-- have been compared until a feed is taken that was made for a list.
+UPDATE nv_asset_advisory_judgements
+   SET uncovered = ARRAY(SELECT generate_series(0, components - 1)), as_of = NULL WHERE uncovered IS NOT NULL;
 
 -- 9. Who may read. The feed's own tables are the service's alone, whatever the
 -- statement: only the state of the feed as a whole (`nv_advisory_feed`) is

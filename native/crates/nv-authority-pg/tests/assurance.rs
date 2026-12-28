@@ -308,6 +308,20 @@ impl World {
         Ok(())
     }
 
+    /// What the feed was made from is as old as if so many days had gone by since, though its file is looked at. What
+    /// is asked about again when something grows old is due.
+    async fn eight_days_go_by(&mut self) -> Outcome {
+        sqlx::raw_sql(
+            "UPDATE nv_advisory_feed SET read_at = now(), as_of = now() - interval '8 days';
+             UPDATE nv_advisory_snapshots SET as_of = now() - interval '8 days';
+             UPDATE nv_asset_advisory_judgements SET as_of = now() - interval '8 days';
+             UPDATE nv_assurance_reviews SET aged_at = now() - interval '1 second'",
+        )
+        .execute(&mut self.owner)
+        .await?;
+        Ok(())
+    }
+
     /// From here on the store has no more time than a plane gives it.
     async fn held_as_the_plane(&mut self) -> Outcome {
         let address = self.scratch.role(&common::ASSET_WRITES).await?;
@@ -568,13 +582,48 @@ async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
         world.stands(&alice, &a).await?,
         [core.to_owned(), and("source_unread")]
     );
-    let old = "UPDATE nv_advisory_feed SET read_at = now(), as_of = now() - interval '8 days' WHERE $1 <> ''";
-    world.run(old, &a).await?;
+    world.eight_days_go_by().await?;
     world.review(&a).await?;
     assert_eq!(
         world.stands(&alice, &a).await?,
         [core.to_owned(), and("source_old")]
     );
+    world.end().await
+}
+
+/// What a result rests on grows old by itself, by the date of the source that
+/// covers it, and of no other that the feed has: that one is of what others
+/// use. Then it is asked about again, though nothing was written since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_grows_old_with_the_source_of_what_it_rests_on() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let claims = [check("server.tests", "pass", &[NODE])];
+    let record = build(&world.ago(72).await?, "26.15.1", &claims);
+    world.submit(&alice, &a, &record).await?.map_err(fail)?;
+    world.feed(1, &[]).await?;
+    world
+        .run(
+            "WITH other AS (UPDATE nv_advisory_snapshots SET as_of = now() - interval '30 days' WHERE ecosystem = 'pypi')
+             UPDATE nv_advisory_snapshots SET as_of = now() - interval '7 days' + interval '3 seconds' WHERE ecosystem = 'npm' AND $1 <> ''",
+            &a,
+        )
+        .await?;
+    world.review(&a).await?;
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        ["server.tests pass current"]
+    );
+    assert_eq!(world.review(&a).await?, None, "nothing is another by now");
+    tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
+    let due = world.store.to_review(Vec::new(), 10).await;
+    assert_eq!(due.map_err(fail)?, [a.as_str()]);
+    let waits = "server.tests pass unasked";
+    assert_eq!(world.stands(&alice, &a).await?, [waits]);
+    assert_eq!(world.review(&a).await?, reviewed(1, 0));
+    let old = "server.tests pass unknown source_old";
+    assert_eq!(world.stands(&alice, &a).await?, [old]);
     world.end().await
 }
 
@@ -1360,8 +1409,7 @@ async fn nothing_said_before_is_told_while_a_newer_feed_is_still_to_be_compared(
     assert_eq!(world.stands(&alice, a).await?, stands);
 
     // The feed grows old, and then a new one is there: that it is old is over.
-    let old = "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days' WHERE $1 <> ''";
-    world.run(old, "it").await?;
+    world.eight_days_go_by().await?;
     world.review(a).await?;
     let aged = [code, "scan.dependencies pass unknown source_old"];
     assert_eq!(world.stands(&alice, a).await?, aged);

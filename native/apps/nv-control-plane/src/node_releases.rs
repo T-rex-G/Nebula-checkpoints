@@ -3,7 +3,9 @@
 //! `https://nodejs.org/dist/index.json` has every release of the runtime, and
 //! says of each whether it is a security release. One that is mends something of
 //! its line, so whoever runs an earlier release of that line lacks it: that is
-//! told, as an advisory that names those releases.
+//! told, as an advisory that names those releases. In which release there was
+//! first something to mend the list does not say. So each of them may be
+//! affected, and none is said to be.
 //!
 //! **Its silence is no answer.** 26.15.1, of 17 December 2026, mended
 //! CVE-2026-143945 and is not marked, since what it mended was understood only
@@ -17,7 +19,7 @@ use std::collections::HashSet;
 
 use nv_authority_pg::advisories::Snapshot;
 use nv_github::codec;
-use nv_manifests::advisory::instant;
+use nv_manifests::advisory::{BEGINS_UNKNOWN, instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -112,6 +114,7 @@ pub(crate) fn read(bytes: &[u8], as_of: &str) -> Result<Releases, String> {
             continue;
         }
         let number = version.trim_start_matches('v');
+        let (field, unknown) = BEGINS_UNKNOWN;
         records.push((
             at,
             json!({
@@ -120,6 +123,7 @@ pub(crate) fn read(bytes: &[u8], as_of: &str) -> Result<Releases, String> {
                 "affected": [{
                     "package": { "ecosystem": "npm", "name": PACKAGE.1 },
                     "ranges": [{ "type": "SEMVER", "events": [{ "introduced": format!("{begins}-0") }, { "fixed": number }] }],
+                    "database_specific": { field: unknown },
                 }],
             }),
         ));
@@ -134,6 +138,7 @@ pub(crate) fn read(bytes: &[u8], as_of: &str) -> Result<Releases, String> {
             left_out: 0,
             index: None,
             complete: false,
+            absent: 0,
         },
         records,
     })
@@ -141,7 +146,7 @@ pub(crate) fn read(bytes: &[u8], as_of: &str) -> Result<Releases, String> {
 
 #[cfg(test)]
 mod tests {
-    use nv_manifests::advisory::{Advisory, Answer, Stated};
+    use nv_manifests::advisory::{Advisory, Answer, Stated, Unsure};
     use serde_json::{Value, json};
 
     use super::{Releases, read};
@@ -156,7 +161,8 @@ mod tests {
         read(json!(releases).to_string().as_bytes(), AS_OF)
     }
 
-    /// The versions among these that a list's advisories name, and by which.
+    /// The versions among these that a list's advisories name, and by which: each may be affected, since nobody says in
+    /// which release what was mended began.
     fn named(read: &Releases, versions: &[&str]) -> Vec<Vec<String>> {
         let advisories: Vec<Advisory> = read
             .records
@@ -167,7 +173,13 @@ mod tests {
         let by = |version: &&str| {
             let stated = Stated::read("npm", "node", version, true);
             let all = advisories.iter();
-            let all = all.filter(|one| matches!(one.judge(&stated), Answer::Affected { .. }));
+            let all = all.filter(|one| match one.judge(&stated) {
+                Answer::NotAffected => false,
+                answer => {
+                    assert_eq!(answer, Answer::MayBe(Unsure::Begins), "{version}");
+                    true
+                }
+            });
             all.map(|one| one.id.clone()).collect()
         };
         versions.iter().map(by).collect()

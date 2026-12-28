@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::advisories::{feed_now, unsettled};
+use crate::advisories::{Untold, feed_now, unsettled};
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::assurance::ClaimView;
 use crate::assurance_view;
@@ -537,7 +537,9 @@ async fn heads(
     // The feed as it is now is named beside its own word, and beside no other. What a file stated that did not say
     // where it is from stays through every later one, so that is nobody's by now.
     let feed = match known {
-        Some(one) if one.now && one.of_source => feed_now(c).await?.and_then(|feed| feed.name),
+        Some(one) if one.now && one.of_source => feed_now(c, workspace, None)
+            .await?
+            .and_then(|feed| feed.name),
         _ => None,
     };
     let root = nodes::advisory(g, id, known, feed.as_ref());
@@ -556,14 +558,23 @@ async fn heads(
             if !one.of_source {
                 g.unknown("advisory", "of_unnamed_source", None);
             } else if !one.now {
-                g.unknown("advisory", "told_before", None);
+                // What the feed as it is now says of it is known once everything here that it may name was compared with it.
+                let awaited = unsettled(c, workspace, None, Untold::Waits).await?
+                    || assurance_view::waits(c, workspace).await?;
+                if awaited {
+                    g.unknown("advisory", "to_compare", None);
+                } else {
+                    g.unknown("advisory", "told_before", None);
+                }
             }
         }
-        _ => g.unknown("advisory", "not_in_feed", None),
+        // Only its id was kept (060). It was told here, and nobody knows in which words.
+        Some(_) => g.unknown("advisory", "id_only", None),
+        None => g.unknown("advisory", "not_in_feed", None),
     }
     // One that stands may come to name what is still to be compared with it, whether or not it is told yet.
     let over = known.is_some_and(|one| one.withdrawn.is_some());
-    if !over && unsettled(c, workspace, asset).await? {
+    if !over && unsettled(c, workspace, asset, Untold::Any).await? {
         g.unknown("repositories", "not_compared", None);
     }
     Ok(root)

@@ -20,17 +20,23 @@ use sqlx::Row;
 /// How many records are held in memory at once while they are read.
 const RECORDS_AT_ONCE: i64 = 100;
 
-/// Of which packages the feed as it is now speaks to a workspace, and which
-/// sources have every advisory of each in it.
+/// Of which packages the feed as it is now speaks to a workspace, which
+/// sources have something of each in it, and of when their copies are.
 pub(crate) struct Hears {
     /// Whether the feed says where it is from and what it covers.
     says: bool,
-    /// By ecosystem and key of the name, the sources that cover it.
-    by: HashMap<String, HashMap<String, Vec<String>>>,
+    /// By ecosystem and key of the name, the sources that have it, and whether
+    /// with every advisory that they had of it.
+    by: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
+    /// By source and ecosystem, up to when the copy is known to have all that
+    /// there was, in microseconds.
+    dates: HashMap<(String, String), i64>,
+    /// The date of a feed that does not say where it is from: there is no other.
+    dated: Option<i64>,
 }
 
 impl Hears {
-    fn sources(&self, (ecosystem, name): (&str, &str)) -> Option<&Vec<String>> {
+    fn sources(&self, (ecosystem, name): (&str, &str)) -> Option<&Vec<(String, bool)>> {
         self.by.get(ecosystem)?.get(name)
     }
 
@@ -46,16 +52,65 @@ impl Hears {
 
     /// Whether it has every advisory that a source had of the package.
     pub(crate) fn covers(&self, package: (&str, &str)) -> bool {
-        self.sources(package).is_some_and(|all| !all.is_empty())
+        let mut of = self.sources(package).into_iter().flatten();
+        of.any(|(_, complete)| *complete)
     }
 
     /// Whether it is an answer that the feed has nothing of this source about
     /// the package any more: only where that source covers it.
     pub(crate) fn heard_out(&self, package: (&str, &str), source: Option<&str>) -> bool {
-        let of =
-            |all: &Vec<String>| source.is_some_and(|source| all.iter().any(|one| one == source));
-        self.sources(package).is_some_and(of)
+        let mut of = self.sources(package).into_iter().flatten();
+        of.any(|(by, complete)| *complete && Some(by.as_str()) == source)
     }
+
+    /// Up to when the feed knows what there is of the package, by the latest of
+    /// the sources that cover it; none where it does not cover it.
+    pub(crate) fn known_to(&self, (ecosystem, name): (&str, &str)) -> Option<i64> {
+        if !self.says {
+            return self.dated;
+        }
+        let of = self.sources((ecosystem, name))?.iter();
+        of.filter(|(_, complete)| *complete)
+            .filter_map(|(by, _)| self.dates.get(&(by.clone(), ecosystem.to_owned())))
+            .max()
+            .copied()
+    }
+
+    /// The sources that have something of what was asked about, each with the
+    /// ecosystem that it has it of. No other is told of: that the feed has one
+    /// says what somebody else uses.
+    pub(crate) fn told_by(&self) -> (Vec<&str>, Vec<&str>) {
+        let of = self.by.iter().flat_map(|(ecosystem, names)| {
+            let by = names.values().flatten();
+            by.map(move |(source, _)| (source.as_str(), ecosystem.as_str()))
+        });
+        let each: HashSet<(&str, &str)> = of.collect();
+        each.into_iter().unzip()
+    }
+}
+
+/// What the feed was made from: of each source and ecosystem, up to when its
+/// copy is known to have all that there was; and the date of a feed that does
+/// not say.
+type Dates = (HashMap<(String, String), i64>, Option<i64>);
+
+async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
+    let rows: Vec<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT s.source, s.ecosystem, (extract(epoch FROM CASE WHEN f.source IS NULL THEN f.as_of ELSE s.as_of END) * 1000000)::int8
+           FROM nv_advisory_feed f LEFT JOIN nv_advisory_snapshots s ON f.source IS NOT NULL AND s.seq = f.seq WHERE f.seq > 0",
+    )
+    .fetch_all(&mut *c)
+    .await?;
+    let (mut copies, mut own) = (HashMap::new(), None);
+    for row in rows {
+        match row {
+            (Some(source), Some(ecosystem), Some(at)) => {
+                copies.insert((source, ecosystem), at);
+            }
+            (_, _, at) => own = at,
+        }
+    }
+    Ok((copies, own))
 }
 
 /// What the feed as it is now may say to the workspace of these packages, each
@@ -67,28 +122,33 @@ pub(crate) async fn hears(
 ) -> Result<Hears, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
     // Of what is not whole a package is in the feed for this workspace while its own turn had room. That another
-    // workspace has it at an earlier turn is no part of the answer.
+    // workspace has it at an earlier turn is no part of the answer. What covers a package is looked up by its name, one
+    // at a time (`OFFSET 0`): joined as a whole, each was compared with every package that anybody has.
     let rows = sqlx::query(
         "WITH f AS MATERIALIZED (SELECT source IS NOT NULL AS says, list_id, cut FROM nv_advisory_feed WHERE seq > 0),
          mine AS MATERIALIZED (
            SELECT l.ecosystem, n.name, n.turn FROM f JOIN nv_advisory_list_names l ON l.list_id = f.list_id AND l.workspace_id = $1::uuid AND l.ecosystem = ANY($2::text[])
             CROSS JOIN LATERAL unnest(l.names, l.turns) AS n(name, turn))
-         SELECT f.says, heard.ecosystem, heard.name, heard.sources
+         SELECT f.says, heard.ecosystem, heard.name, heard.source, heard.complete
            FROM f LEFT JOIN (
-             SELECT w.ecosystem, w.name, COALESCE(array_agg(k.source ORDER BY k.source) FILTER (WHERE k.complete), '{}') AS sources
+             SELECT w.ecosystem, w.name, k.source, bool_or(k.complete) AS complete
                FROM unnest($2::text[], $3::text[]) AS w(ecosystem, name) CROSS JOIN f LEFT JOIN mine m USING (ecosystem, name)
-               JOIN nv_advisory_coverage k ON k.ecosystem = w.ecosystem AND k.name IN (w.name, '*')
-                AND (k.name = '*' OR m.turn + k.shares < COALESCE(f.cut, 2147483647))
-              GROUP BY w.ecosystem, w.name) heard ON true",
+              CROSS JOIN LATERAL (SELECT k.name, k.source, k.complete, k.shares FROM nv_advisory_coverage k
+                                   WHERE k.ecosystem = w.ecosystem AND k.name IN (w.name, '*') OFFSET 0) k
+              WHERE k.name = '*' OR m.turn + k.shares < COALESCE(f.cut, 2147483647)
+              GROUP BY w.ecosystem, w.name, k.source) heard ON true",
     )
     .bind(workspace)
     .bind(ecosystems)
     .bind(names)
     .fetch_all(&mut *c)
     .await?;
+    let (copies, own) = dates(c).await?;
     let mut hears = Hears {
         says: false,
         by: HashMap::new(),
+        dates: copies,
+        dated: own,
     };
     for row in &rows {
         hears.says = row.try_get("says")?;
@@ -96,7 +156,8 @@ pub(crate) async fn hears(
             (row.try_get("ecosystem")?, row.try_get("name")?);
         if let (Some(ecosystem), Some(name)) = package {
             let of = hears.by.entry(ecosystem).or_default();
-            of.insert(name, row.try_get("sources")?);
+            let by = (row.try_get("source")?, row.try_get("complete")?);
+            of.entry(name).or_default().push(by);
         }
     }
     Ok(hears)

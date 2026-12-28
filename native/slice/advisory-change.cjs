@@ -39,7 +39,7 @@ const feed = (asOf, advisories, { list, packages } = {}) => JSON.stringify({
   schema: 'nebulavisory.advisory-feed/3', feed: 'Synthetic feed', asOf, madeAt: asOf, ...(list && { list }),
   sources: [{
     id: 'made', without: [],
-    snapshots: [{ ecosystem: 'npm', asOf, sha256: 'a'.repeat(64), bytes: 1, records: advisories.length, leftOut: 0, index: 'c'.repeat(64), complete: true }],
+    snapshots: [{ ecosystem: 'npm', asOf, sha256: 'a'.repeat(64), bytes: 1, records: advisories.length, leftOut: 0, index: 'c'.repeat(64), complete: true, absent: 0 }],
     covers: [{ ecosystem: 'npm', ...(packages ? { packages: Object.fromEntries(packages.map(name => [name, 1])) } : { all: true }) }], partly: [], advisories
   }]
 });

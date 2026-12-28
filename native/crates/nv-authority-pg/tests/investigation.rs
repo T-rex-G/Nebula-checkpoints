@@ -1743,14 +1743,20 @@ fn word(told: &Investigation) -> Result<(String, String, Option<&'static str>), 
     let root = told.nodes.iter().find(|node| node.id == told.root);
     let root = root.ok_or("the advisory")?;
     let [name, as_of] = [fact(root, "feedName"), fact(root, "feedAsOf")];
-    let said = ["told_before", "of_unnamed_source", "not_in_feed"];
+    let said = [
+        "told_before",
+        "to_compare",
+        "of_unnamed_source",
+        "id_only",
+        "not_in_feed",
+    ];
     let mut said = said
         .into_iter()
         .filter(|reason| gaps(told).contains(&("advisory", *reason)));
     let why = said.next();
     assert_eq!(said.next(), None, "one reason, and no other");
     assert_eq!(name == "-", why.is_some(), "named, or said why not");
-    let undated = matches!(why, Some("of_unnamed_source" | "not_in_feed"));
+    let undated = matches!(why, Some("of_unnamed_source" | "id_only" | "not_in_feed"));
     assert_eq!(as_of == "-", undated, "of what date a source's word is");
     Ok((root.state.clone().unwrap_or_default(), name.to_owned(), why))
 }
@@ -1820,9 +1826,11 @@ async fn whose_word_an_advisory_is_is_told() -> Outcome {
     ] {
         world.feed_saying(n, records, says).await?;
         if n > 1 {
-            // What the feed before covered is no word of this one.
+            // What the feed before covered is no word of this one. What this one says is not known yet, nor that it is silent.
             let told = world.followed(&alice, RUNTIME, None).await?;
-            assert_eq!(word(&told)?.1, "-", "feed {n}, not compared yet");
+            let (_, dated, why) = word(&told)?;
+            let waits = ("-", Some("to_compare"));
+            assert_eq!((dated.as_str(), why), waits, "feed {n}, not compared yet");
         }
         world.settle().await?;
         let told = world.followed(&alice, RUNTIME, None).await?;
@@ -1893,7 +1901,8 @@ async fn a_records_part_says_whether_the_feed_covers_it() -> Outcome {
     // Between a feed and the look at the results it is not known what it covers of them.
     world.feed_saying(4, &named, own).await?;
     let told = world.followed(&alice, RUNTIME, None).await?;
-    assert_eq!(word(&told)?.1, "-");
+    let (_, dated, why) = word(&told)?;
+    assert_eq!((dated.as_str(), why), ("-", Some("to_compare")));
     // What the workspace was told for one repository is its own to know of another, whatever came of the check there.
     let at = world.ago(80).await?;
     let failed = build(&at, "26.15.0").to_string();
@@ -2104,6 +2113,16 @@ async fn what_an_advisory_said_before_is_told_with_when_it_was_told() -> Outcome
     .await?;
     let told = world.followed(&alice, RUNTIME, None).await?;
     assert!(gaps(&told).contains(&("advisory", "texts_not_kept")));
+    // Of one of which only the id was kept, it is not said that nothing was told of it here.
+    sqlx::raw_sql(
+        "UPDATE nv_workspace_advisories SET revision = NULL, modified = NULL, withdrawn = NULL, severity = NULL, summary = '', aliases = '{}', source = NULL,
+                told_seq = 0, told_as_of = NULL, since = NULL",
+    )
+    .execute(&mut world.owner)
+    .await?;
+    let told = world.followed(&alice, RUNTIME, None).await?;
+    let known = ("not_in_feed".to_owned(), "-".to_owned(), Some("id_only"));
+    assert_eq!(word(&told)?, known);
     world.end().await
 }
 

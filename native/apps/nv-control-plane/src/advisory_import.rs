@@ -15,11 +15,18 @@
 //! that, and where a record that names a package cannot be read here, what
 //! there is is told, and the package is not said to be covered.
 //!
+//! A list says when a record was changed, and not whether it is new. So one that
+//! the last feed had, and that an archive has lost though its list still has it,
+//! is taken over as it was, and the packages that it names are not covered. Of
+//! any other that is listed alone it is said how many there are.
+//!
 //! **It tells no workspace of another.** The packages are of a list that the
 //! deployment gave out, with a turn for each workspace. A package stands at its
 //! turn, and as many further as others take of a feed what it takes. Where
 //! there is no room for all, those that stand at one place are in it together
-//! or are not, and the feed says from which place on nothing is (`cut`).
+//! or are not, and the feed says from which place on nothing is (`cut`). What a
+//! package takes is counted for each workspace that has it, though it is in the
+//! file once: else where the feed ends would say that another one has it too.
 //!
 //! The file is written beside the one it replaces, read as the plane reads it
 //! ([`crate::advisory_feed`]), and only then put in its place. A run that fails
@@ -47,7 +54,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use nv_authority_pg::advisories::{EVERY, Feed, LONGEST_RECORD, MOST_NAMED, OLD_DAYS, Snapshot};
 use nv_github::{Base, codec};
-use nv_manifests::advisory::{self, Advisory, instant, package_key};
+use nv_manifests::advisory::{self, Advisory, Affected, instant, package_key};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::time::timeout;
@@ -316,17 +323,27 @@ struct Gathered {
     heard: BTreeMap<String, Heard>,
     size: usize,
     /// What is asked for and cannot be covered, and the first record that it is so for.
-    missed: BTreeMap<(String, String), String>,
+    missed: BTreeMap<(String, String), Missed>,
+    /// The ids of what the last feed had of the first source, less those that an archive has now.
+    had: BTreeSet<String>,
     /// The latest instant that a record may have been changed at.
     latest: i64,
 }
 
-/// A package by the key of its name, with its turn in the list; or all of its
-/// ecosystem ([`EVERY`]), which is of no list and before every turn.
+/// Why a package cannot be covered: this record is about it, and cannot be read
+/// here; or an archive has nothing of it any more, though its list does.
+enum Missed {
+    Unread(String),
+    Lost(String),
+}
+
+/// A package by the key of its name, with its turn in each workspace that has
+/// it; or all of its ecosystem ([`EVERY`]), which is of no list and before
+/// every turn.
 struct Wanted {
     ecosystem: String,
     name: String,
-    turn: i32,
+    turns: Vec<i32>,
 }
 
 /// The first place of an ecosystem's packages, and each by its name.
@@ -352,6 +369,23 @@ struct Fitting<'a> {
     holds: BTreeMap<usize, i32>,
     records: BTreeMap<&'a str, &'a Heard>,
     cut: Option<i32>,
+}
+
+/// A package as one workspace has it: its place, what it takes of a feed, the
+/// records about it, and how much of the file it and those are.
+struct Counted<'n, 'a> {
+    place: usize,
+    shares: i32,
+    by: &'n [(&'a str, &'a Heard)],
+    size: usize,
+}
+
+/// What a feed that was read has of the first source.
+fn had(before: Option<&Feed>) -> impl Iterator<Item = &(Advisory, String)> {
+    let sources = before.and_then(|feed| feed.provenance.as_ref());
+    let sources = sources.into_iter().flat_map(|one| &one.sources);
+    let ours = sources.filter(|one| one.id == SOURCE);
+    ours.flat_map(|one| &one.advisories)
 }
 
 /// What a name or a record takes of a feed's file, with the comma after it.
@@ -389,7 +423,7 @@ impl<'a> Line<'a> {
             Self::Package(Wanted {
                 ecosystem: ecosystem.to_owned(),
                 name,
-                turn,
+                turns: vec![turn],
             })
         })
     }
@@ -407,6 +441,7 @@ impl Gathered {
             heard: BTreeMap::new(),
             size: 0,
             missed: BTreeMap::new(),
+            had: BTreeSet::new(),
             latest: now_micros().saturating_add(AHEAD),
         };
         for (before, line) in lines.lines().enumerate() {
@@ -442,7 +477,8 @@ impl Gathered {
             }
             all.want(one);
         }
-        if all.list.is_none() && all.asked.iter().any(|one| one.turn > 0) {
+        let mut turns = all.asked.iter().flat_map(|one| &one.turns);
+        if all.list.is_none() && turns.any(|turn| *turn > 0) {
             return Err("these packages are of no list, and a feed tells a workspace only of what it had in one: hand in all the lines that \"advisories packages\" prints".to_owned());
         }
         for (ecosystem, count) in unasked {
@@ -454,7 +490,7 @@ impl Gathered {
         Ok(all)
     }
 
-    /// Asks for a package, once and at its earliest turn.
+    /// Asks for a package, once and with every turn that it has.
     fn want(&mut self, one: Wanted) {
         let place = self.asked.len();
         let places = self.places.entry(one.ecosystem.clone());
@@ -464,7 +500,7 @@ impl Gathered {
         });
         let at = *places.named.entry(one.name.clone()).or_insert(place);
         match self.asked.get_mut(at) {
-            Some(was) => was.turn = was.turn.min(one.turn),
+            Some(was) => was.turns.extend(one.turns),
             None => self.asked.push(one),
         }
     }
@@ -499,6 +535,7 @@ impl Gathered {
         for field in WITHOUT {
             fields.remove(field);
         }
+        self.had.remove(stem);
         if let Some(list) = list {
             let changed = record.get("modified").and_then(Value::as_str);
             list.has(
@@ -521,12 +558,7 @@ impl Gathered {
         // One that was changed ahead of the clock would keep every later word of it out.
         let Some((changed, id)) = read.filter(|(changed, _)| *changed <= self.latest) else {
             for (of, name) in named {
-                // Where all of an ecosystem is asked for, one record leaves none of it covered.
-                let places = self.places.get(of);
-                let all = places.is_some_and(|one| one.named.contains_key(EVERY));
-                let name = if all { EVERY.to_owned() } else { name };
-                let missed = self.missed.entry((of.to_owned(), name));
-                missed.or_insert_with(|| stem.to_owned());
+                self.misses(of, name, Missed::Unread(stem.to_owned()));
             }
             return Ok(true);
         };
@@ -538,6 +570,71 @@ impl Gathered {
             text,
         };
         self.keep(id, one).map(|()| false)
+    }
+
+    /// Has a package that is asked for be one that cannot be covered.
+    fn misses(&mut self, ecosystem: &str, name: String, why: Missed) {
+        // Where all of an ecosystem is asked for, one record leaves none of it covered.
+        let places = self.places.get(ecosystem);
+        let all = places.is_some_and(|one| one.named.contains_key(EVERY));
+        let name = if all { EVERY.to_owned() } else { name };
+        self.missed
+            .entry((ecosystem.to_owned(), name))
+            .or_insert(why);
+    }
+
+    /// Takes over from the last feed each record that this ecosystem's list
+    /// still has and its archive has nothing of any more, as it was then, and
+    /// says how many those are. It was lost, and is not new: left out, it would
+    /// read as one that its source has nothing against any more.
+    fn take_over(
+        &mut self,
+        ecosystem: &str,
+        list: &Index,
+        before: Option<&Feed>,
+    ) -> Result<u64, String> {
+        let mut count = 0_u64;
+        for (one, text) in had(before).filter(|(one, _)| list.is_absent(&one.id)) {
+            self.had.remove(&one.id);
+            let of = one.affected.iter();
+            let asked = of.filter(|of| !self.at(of.ecosystem, &of.name).is_empty());
+            let asked: Vec<(&str, String)> =
+                asked.map(|of| (of.ecosystem, of.name.clone())).collect();
+            let about = asked.iter().flat_map(|(of, name)| self.at(of, name));
+            let about: BTreeSet<usize> = about.collect();
+            let changed = codec::rfc3339_micros(&one.modified);
+            let Some(changed) = changed.filter(|_| !about.is_empty()) else {
+                continue;
+            };
+            for (of, name) in asked.into_iter().filter(|(of, _)| *of == ecosystem) {
+                self.misses(of, name, Missed::Lost(one.id.clone()));
+            }
+            let taken = Heard {
+                of: SOURCE,
+                changed,
+                text: text.clone(),
+                about,
+            };
+            self.keep(one.id.clone(), taken)?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
+    }
+
+    /// Says how many records the last feed had about what is asked for that no
+    /// archive has now, nor its list: what they said is over.
+    fn tell_gone(&self, before: Option<&Feed>, told: &mut String) {
+        let is_asked = |of: &Affected| !self.at(of.ecosystem, &of.name).is_empty();
+        let gone = had(before).filter(|(one, _)| self.had.contains(&one.id));
+        let gone = gone.filter(|(one, _)| one.affected.iter().any(is_asked));
+        let gone: Vec<&str> = gone.map(|(one, _)| one.id.as_str()).collect();
+        if let Some(first) = gone.first() {
+            let _ = writeln!(
+                told,
+                "{} records of the last feed are in no archive any more, nor in its list, {first} the first: their source says nothing of them",
+                gone.len()
+            );
+        }
     }
 
     /// Keeps a record, unless what is there of its id is the later word: one
@@ -564,7 +661,9 @@ impl Gathered {
     /// great number of them, nor one that hundreds of advisories name, keeps the
     /// others out. Those that stand at one place go in together or not at all,
     /// and nothing after them: which of them was left out would tell one
-    /// workspace what others have there.
+    /// workspace what others have there. Each is counted with all that it takes
+    /// for every workspace that has it, though the file has it once. So the end
+    /// says how much is named here, and not that two name the same.
     fn fit(&self) -> Fitting<'_> {
         let mut named: Vec<Vec<(&str, &Heard)>> = vec![Vec::new(); self.asked.len()];
         for (id, one) in &self.heard {
@@ -574,38 +673,39 @@ impl Gathered {
                 }
             }
         }
-        let mut standing: BTreeMap<i32, Vec<(usize, i32)>> = BTreeMap::new();
+        let mut standing: BTreeMap<i32, Vec<Counted<'_, '_>>> = BTreeMap::new();
         for ((place, wanted), by) in self.asked.iter().enumerate().zip(&named) {
             let size = by.iter().map(|(_, one)| takes(&one.text));
             let size = size.fold(0, usize::saturating_add);
             let shares = by.len().max(size.div_ceil(SHARE));
             let shares = i32::try_from(shares).unwrap_or(i32::MAX);
-            let at = wanted.turn.saturating_add(shares);
-            standing.entry(at).or_default().push((place, shares));
-        }
-        let (mut fitting, mut taken) = (Fitting::default(), 0_usize);
-        for (at, all) in standing {
-            let (mut more, mut with) = (BTreeMap::new(), taken);
-            for (place, _) in &all {
-                let (Some(wanted), Some(by)) = (self.asked.get(*place), named.get(*place)) else {
-                    continue;
-                };
-                let name = takes(&json!(wanted.name).to_string()).saturating_add(BESIDE);
-                with = with.saturating_add(name);
-                let new = |(id, _): &(&str, &Heard)| !fitting.records.contains_key(id);
-                more.extend(by.iter().copied().filter(new));
+            let name = takes(&json!(wanted.name).to_string()).saturating_add(BESIDE);
+            for turn in &wanted.turns {
+                let at = turn.saturating_add(shares);
+                standing.entry(at).or_default().push(Counted {
+                    place,
+                    shares,
+                    by,
+                    size: size.saturating_add(name),
+                });
             }
-            let size = more.values().map(|one| takes(&one.text));
-            with = with.saturating_add(size.fold(0, usize::saturating_add));
-            let count = fitting.records.len().saturating_add(more.len());
-            let holds = fitting.holds.len().saturating_add(all.len());
-            if count > advisory_feed::MOST || with > ROOM || holds > MOST_NAMED {
+        }
+        let mut fitting = Fitting::default();
+        let (mut lines, mut advisories, mut bytes) = (0_usize, 0_usize, 0_usize);
+        for (at, all) in standing {
+            for one in &all {
+                lines = lines.saturating_add(1);
+                advisories = advisories.saturating_add(one.by.len());
+                bytes = bytes.saturating_add(one.size);
+            }
+            if lines > MOST_NAMED || advisories > advisory_feed::MOST || bytes > ROOM {
                 fitting.cut = Some(at);
                 return fitting;
             }
-            taken = with;
-            fitting.records.extend(more);
-            fitting.holds.extend(all);
+            for one in all {
+                fitting.holds.insert(one.place, one.shares);
+                fitting.records.extend(one.by.iter().copied());
+            }
         }
         fitting
     }
@@ -661,11 +761,16 @@ impl Gathered {
                 );
             }
         }
-        for ((ecosystem, name), record) in &self.missed {
-            let _ = writeln!(
-                told,
-                "{ecosystem}/{name} is not covered: {record:?} is about it and cannot be read here"
-            );
+        for ((ecosystem, name), why) in &self.missed {
+            let why = match why {
+                Missed::Unread(record) => {
+                    format!("{record:?} is about it and cannot be read here")
+                }
+                Missed::Lost(record) => format!(
+                    "{record:?} is about it, its list has it, and its archive has nothing of it any more; what the last feed had of it is in the feed"
+                ),
+            };
+            let _ = writeln!(told, "{ecosystem}/{name} is not covered: {why}");
         }
         let left = self.asked.iter().enumerate();
         let left: Vec<String> = left
@@ -768,7 +873,11 @@ pub async fn import(asked: &Import, packages: &str, bounds: &Bounds) -> Result<S
     let before = before(asked)?;
     let mut told = String::new();
     let mut gathered = Gathered::of(packages, &asked.ecosystems, &mut told)?;
+    gathered.had = had(before.as_ref())
+        .map(|(one, _)| one.id.clone())
+        .collect();
     let osv = gather(asked, before.as_ref(), &mut gathered, bounds, &mut told).await?;
+    gathered.tell_gone(before.as_ref(), &mut told);
     let node = node(asked, &mut gathered, &mut told)?;
     let all: Vec<&Snapshot> = osv.iter().chain(&node).collect();
     let as_of = as_of(&all, before.as_ref())?;
@@ -859,7 +968,7 @@ async fn gather(
             );
             continue;
         };
-        let read = snapshot(asked, ecosystem, gathered, bounds).await;
+        let read = snapshot(asked, before, ecosystem, gathered, bounds).await;
         let (
             Read {
                 snapshot,
@@ -1047,6 +1156,7 @@ struct Read {
 /// Reads what there is of an ecosystem.
 async fn snapshot(
     asked: &Import,
+    before: Option<&Feed>,
     ecosystem: &str,
     gathered: &mut Gathered,
     bounds: &Bounds,
@@ -1072,8 +1182,12 @@ async fn snapshot(
             file.rewind().map_err(broken)?;
             let index = Index::read(&file).map_err(unread)?;
             let latest = index.latest();
+            let by_hand = dated.is_none();
             let dated = said(dated.as_ref()).and_then(|text| codec::rfc3339_micros(&text));
-            Some((index, sha256, dated.unwrap_or(latest)))
+            let dated = dated.unwrap_or(latest);
+            // A copy that stands still for weeks looks like one that is kept up of a source where nothing changes.
+            let still = by_hand && dated.saturating_sub(latest) > OLD;
+            Some((index, sha256, dated, still.then_some(latest)))
         }
     };
     let mut left_out = 0_u64;
@@ -1109,9 +1223,17 @@ async fn snapshot(
             None,
             "there is no list of its records, so it covers nothing".to_owned(),
         ),
-        Some((index, sha256, listed)) => {
-            let (up_to, all, words) = whole(&index.compared(), dated, listed)?;
-            (up_to, Some((sha256, all)), words)
+        Some((index, sha256, listed, still)) => {
+            left_out = left_out.saturating_add(gathered.take_over(ecosystem, &index, before)?);
+            let compared = index.compared();
+            let (up_to, all, mut words) = whole(&compared, dated, listed)?;
+            if let Some(latest) = still.and_then(codec::rfc3339_text) {
+                let _ = write!(
+                    words,
+                    "; the latest change that its list has is of {latest}, and its date was given by hand: if the copy stood still since then, it is as old as that"
+                );
+            }
+            (up_to, Some((sha256, all, compared.absent)), words)
         }
     };
     let as_of = codec::rfc3339_text(up_to).ok_or("its archive is of no instant that is known")?;
@@ -1123,8 +1245,9 @@ async fn snapshot(
             bytes,
             records: counted.records,
             left_out,
-            complete: index.as_ref().is_some_and(|(_, all)| *all),
-            index: index.map(|(sha256, _)| sha256),
+            complete: index.as_ref().is_some_and(|(_, all, _)| *all),
+            absent: index.as_ref().map_or(0, |(_, _, absent)| *absent),
+            index: index.map(|(sha256, ..)| sha256),
         },
         others: counted.others,
         whole,
@@ -1165,9 +1288,12 @@ fn whole(compared: &Compared, archive: i64, list: i64) -> Result<(i64, bool, Str
         );
         return Ok((up_to, false, words));
     }
-    let words = match compared.lacking {
-        0 => "it has all that its list has".to_owned(),
-        some => format!("its list has {some} that changed after it was made"),
+    let words = match (compared.lacking, compared.absent) {
+        (0, _) => "it has all that its list has".to_owned(),
+        (some, 0) => format!("its list has {some} that changed after it was made"),
+        (some, absent) => format!(
+            "its list has {some} that changed after it was made, and it has nothing at all of {absent} of them: whether those are new or were lost it does not say"
+        ),
     };
     Ok((up_to, true, words))
 }

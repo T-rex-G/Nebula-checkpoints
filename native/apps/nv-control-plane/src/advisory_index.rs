@@ -10,8 +10,13 @@
 //! just before the oldest change that it lacks. By a list that does not have
 //! all that the archive has, nothing is known.
 //!
+//! The list has when a record was changed last, and not since when it is there.
+//! One of which the archive has nothing, and that was changed since, is so
+//! either new or old and lost. How many those are is told apart, and one that
+//! the last feed had is known to be the latter ([`crate::advisory_import`]).
+//!
 //! What both lost alike neither of them tells: how many records the last feed
-//! was made from does ([`crate::advisory_import`]).
+//! was made from does, and those that it had.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -47,6 +52,8 @@ pub(crate) struct Compared {
     /// changed; and the oldest of those changes, in microseconds, with its record.
     pub lacking: u64,
     pub oldest: Option<(i64, String)>,
+    /// Of how many of those the archive has nothing at all.
+    pub absent: u64,
     /// How many are in the archive and not listed, though they are no younger
     /// than the list, and the first that was met.
     pub unlisted: u64,
@@ -111,6 +118,12 @@ impl Index {
         }
     }
 
+    /// Whether a record is listed and was not met so far: once every record of
+    /// the archive was noted, one that it has nothing of.
+    pub(crate) fn is_absent(&self, id: &str) -> bool {
+        self.listed.contains_key(id)
+    }
+
     fn lacks(&mut self, at: i64, id: &str) {
         self.lacking = self.lacking.saturating_add(1);
         let is_older = |(than, one): &(i64, String)| (at, id) < (*than, one.as_str());
@@ -121,10 +134,12 @@ impl Index {
 
     /// What it comes to, once every record of the archive was noted.
     pub(crate) fn compared(mut self) -> Compared {
-        for (id, at) in std::mem::take(&mut self.listed) {
-            self.lacks(at, &id);
+        let absent = std::mem::take(&mut self.listed);
+        for (id, at) in &absent {
+            self.lacks(*at, id);
         }
         Compared {
+            absent: u64::try_from(absent.len()).unwrap_or(u64::MAX),
             lacking: self.lacking,
             oldest: self.oldest.map(|(at, id)| (at.saturating_mul(SECOND), id)),
             unlisted: self.unlisted,
@@ -175,6 +190,7 @@ mod tests {
         );
         let none = Compared {
             lacking: 0,
+            absent: 0,
             oldest: None,
             unlisted: 0,
             one_unlisted: None,
@@ -183,16 +199,20 @@ mod tests {
     }
 
     /// What is missing, and what is there as it was before a change that is
-    /// listed, is lacking; the oldest of these is what it is whole up to.
+    /// listed, is lacking; the oldest of these is what it is whole up to. Of
+    /// one of the two there is nothing at all, which is told apart.
     #[test]
-    fn what_an_archive_lost_is_told_by_the_oldest_of_it() {
-        let lost = compared(
-            LIST,
-            &[("GHSA-c", at("2026-12-18T00:00:00Z")), ("GHSA-a", None)],
-        );
-        let lost = lost.map(|one| (one.lacking, one.oldest, one.unlisted));
+    fn what_an_archive_lost_is_told_by_the_oldest_of_it() -> Result<(), String> {
+        let mut index = Index::read(LIST.as_bytes())?;
+        index.has("GHSA-c", at("2026-12-18T00:00:00Z"));
+        index.has("GHSA-a", None);
+        let absent = ["GHSA-a", "GHSA-b", "GHSA-c", "GHSA-d"].map(|id| index.is_absent(id));
+        assert_eq!(absent, [false, true, false, false]);
+        let lost = index.compared();
         let oldest = at("2026-12-19T00:00:00Z").map(|at| (at, "GHSA-b".to_owned()));
-        assert_eq!(lost, Ok((2, oldest, 0)));
+        let told = (lost.lacking, lost.absent, lost.oldest, lost.unlisted);
+        assert_eq!(told, (2, 1, oldest, 0));
+        Ok(())
     }
 
     /// A list that lacks what the archive has says nothing of the rest either.

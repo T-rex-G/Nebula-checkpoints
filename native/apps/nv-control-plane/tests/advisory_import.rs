@@ -1349,6 +1349,145 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     Ok(())
 }
 
+/// Where there is no room for all, where a feed ends says how much is named, and
+/// not that two name the same: a package that two workspaces have is counted for
+/// each of them, so that it ends where it would if the other one had another
+/// package that takes as much.
+#[tokio::test]
+async fn where_a_feed_ends_does_not_tell_that_two_name_the_same() -> Outcome {
+    let lab = Lab::new("twice")?;
+    let about = |id: String, name: &str| {
+        let affected = json!([{ "package": { "ecosystem": "npm", "name": name } }]);
+        let record = json!({ "id": id, "modified": AS_OF, "affected": affected });
+        Entry {
+            stored: true,
+            ..entry(&record)
+        }
+    };
+    let of = |name: &'static str| (0..3_000).map(move |n| about(format!("GHSA-{name}-{n}"), name));
+    let each = (0..5_000).map(|n| about(format!("GHSA-m-{n}"), &format!("m{n}")));
+    let all: Vec<Entry> = of("guess").chain(of("other")).chain(each).collect();
+    lab.give("npm", &all)?;
+    let ours = (0..5_000).fold("1 npm/guess\n".to_owned(), |all, n| {
+        all + &format!("{} npm/m{n}\n", n + 2)
+    });
+    let from = lab.0.display().to_string();
+    let mut ends = Vec::new();
+    for theirs in ["guess", "other"] {
+        let _ = std::fs::remove_file(lab.out());
+        let lines = format!("# list {LIST}\n1 npm/{theirs}\n{ours}");
+        let more = ["--as-of", AS_OF, "--first"];
+        lab.runs(&from, &more, &["npm"], &lines).await?;
+        ends.push(at(&lab.feed()?, "/cut").and_then(Value::as_i64));
+    }
+    // Both that take 3,000 stand at 3,001, and with those there is room for m0 to m3999.
+    assert_eq!(ends, [Some(4_003), Some(4_003)]);
+    Ok(())
+}
+
+/// A list says when a record was changed, and not whether it is new. One that
+/// the last feed had was lost where the archive has nothing of it and the list
+/// still has it: what was said of it stands, its package is not covered, and
+/// that goes on until the archive has it again, or its source no more.
+#[tokio::test]
+async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
+    let lab = Lab::new("lost")?;
+    let weak = record("GHSA-weak-0001", 1, &[("npm", "lodash"), ("npm", "react")]);
+    let others = (0..300).map(|n| {
+        let name = format!("filler-{n}");
+        entry(&record(&format!("GHSA-fill-{n:04}"), 1, &[("npm", &name)]))
+    });
+    let others: Vec<Entry> = others.collect();
+    let give = |entries: &[Entry], also: &str| -> Outcome {
+        lab.put("npm", &zip(entries, false)?)?;
+        lab.list("npm", &format!("{also}{}", list_of(entries)))
+    };
+    let from = lab.0.display().to_string();
+    let run = async |as_of: &str| {
+        let more = ["--as-of", as_of];
+        let packages = "npm/lodash\nnpm/minimist\n";
+        lab.run(&from, &more, &["npm"], packages).await
+    };
+    // Which packages it has all of, and which some; the advisory's own summary; and what is listed and not there.
+    let told_of = |feed: &Value| {
+        let names = |of: &str| -> Vec<String> {
+            let all = at(feed, &format!("/sources/0/{of}/0/packages")).and_then(Value::as_object);
+            let all = all.into_iter().flatten();
+            all.map(|(name, _)| name.clone()).collect()
+        };
+        let summary = at(feed, "/sources/0/advisories/0/summary").and_then(Value::as_str);
+        let count = |key: &str| {
+            let place = format!("/sources/0/snapshots/0/{key}");
+            at(feed, &place).and_then(Value::as_u64)
+        };
+        (
+            names("covers"),
+            names("partly"),
+            summary.map(str::to_owned),
+            [count("absent"), count("leftOut")],
+        )
+    };
+    let names = |all: &[&str]| -> Vec<String> { all.iter().map(|one| (*one).to_owned()).collect() };
+    let says = |text: &str| Some(text.to_owned());
+
+    let mut all = others.clone();
+    all.push(entry(&weak));
+    give(&all, "")?;
+    run(AS_OF).await?;
+    let first = told_of(&lab.feed()?);
+    let both = names(&["lodash", "minimist"]);
+    let none = Vec::new();
+    let word = says("Synthetic GHSA-weak-0001");
+    assert_eq!(
+        first,
+        (both.clone(), none.clone(), word.clone(), [Some(0); 2])
+    );
+
+    // It was edited at six, and one that nobody knew came at seven. The archive of midnight has neither.
+    let since = "2026-12-20T07:00:00Z,GHSA-newr-0001\n2026-12-20T06:00:00Z,GHSA-weak-0001\n";
+    give(&others, since)?;
+    for round in 0..2 {
+        let told = run("2026-12-21T00:00:00Z").await?;
+        let feed = lab.feed()?;
+        assert_eq!(at(&feed, "/asOf"), Some(&json!("2026-12-20T05:59:59Z")));
+        let now = (
+            names(&["minimist"]),
+            names(&["lodash"]),
+            word.clone(),
+            [Some(2), Some(1)],
+        );
+        assert_eq!(told_of(&feed), now, "{round}");
+        for said in [
+            "npm/lodash is not covered: \"GHSA-weak-0001\" is about it, its list has it, and its archive has nothing of it any more",
+            "it has nothing at all of 2 of them: whether those are new or were lost it does not say",
+        ] {
+            assert!(told.contains(said), "{said}: {told}");
+        }
+    }
+
+    // It is there again, in other words.
+    let edited = with(weak, "summary", "Synthetic: as it was edited");
+    let edited = with(edited, "modified", "2026-12-20T06:00:00Z");
+    all.pop();
+    all.push(entry(&edited));
+    give(&all, "")?;
+    run("2026-12-21T00:00:00Z").await?;
+    let again = told_of(&lab.feed()?);
+    let word = says("Synthetic: as it was edited");
+    assert_eq!(again, (both.clone(), none.clone(), word, [Some(0); 2]));
+
+    // Its source has it no more, in neither.
+    give(&others, "")?;
+    let told = run("2026-12-21T00:00:00Z").await?;
+    assert_eq!(told_of(&lab.feed()?), (both, none, None, [Some(0); 2]));
+    let said = "1 records of the last feed are in no archive any more, nor in its list, GHSA-weak-0001 the first";
+    assert!(told.contains(said), "{told}");
+    // And what stood still for weeks is told, where its date is by hand.
+    let still = "the latest change that its list has is of 2026-12-01T00:00:00Z, and its date was given by hand";
+    assert!(told.contains(still), "{told}");
+    Ok(())
+}
+
 /// Nothing passes by a feed that is too old, so one that is so from the start
 /// is said to be.
 #[tokio::test]

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::assets::{AssetStore, Outcome, Scope};
+use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Scope};
 
 /// The most events one read returns.
 pub const MAX_EVENTS: i64 = 200;
@@ -326,6 +326,7 @@ impl AssetStore {
                             .to_string(),
                         ),
                     };
+                    sqlx::raw_sql(PLANNED_BY_VALUES).execute(&mut *c).await?;
                     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                         "{}
                             AND ($3::int8 IS NULL

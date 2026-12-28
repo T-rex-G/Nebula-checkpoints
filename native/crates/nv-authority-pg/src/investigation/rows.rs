@@ -704,13 +704,16 @@ pub(super) async fn about(
 }
 
 /// When each of these claims was written: later than what it is of was
-/// observed, since a result is asked about after it is published.
+/// observed, since a result is asked about after it is published. Each is looked
+/// up for itself: under row security no index is used for a list that is given
+/// as text and read as ids, and all claims of everybody would be gone through.
 pub(super) async fn written(
     c: &mut sqlx::PgConnection,
     claims: &[&str],
 ) -> Result<HashMap<String, String>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT claim_id::text AS claim_id, to_char(recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM nv_assurance_claims WHERE claim_id = ANY($1::uuid[])"
+        "SELECT one.claim_id::text AS claim_id, to_char(o.recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM unnest($1::uuid[]) AS one(claim_id)
+           CROSS JOIN LATERAL (SELECT o.recorded_at FROM nv_assurance_claims o WHERE o.claim_id = one.claim_id OFFSET 0) o"
     )))
     .bind(claims)
     .fetch_all(c)

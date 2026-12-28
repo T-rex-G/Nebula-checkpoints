@@ -23,7 +23,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::advisories::{Compared, KnownCount, counted};
-use crate::assets::{AssetStore, Outcome, Refused, Scope};
+use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Refused, Scope};
 use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
 
@@ -841,9 +841,7 @@ impl AssetStore {
         self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 // Planned by their values, and each time, these are read faster: 2,000 findings in 0.29 s, and by one plan in 0.4.
-                sqlx::raw_sql("SET LOCAL plan_cache_mode = force_custom_plan")
-                    .execute(&mut *c)
-                    .await?;
+                sqlx::raw_sql(PLANNED_BY_VALUES).execute(&mut *c).await?;
                 let mut tracked = tracked(c, &w, a.as_deref()).await?;
                 let tracked_truncated = past(&mut tracked, MAX_TRACKED);
                 let mut resolved = gone(c, &w, a.as_deref(), None).await?;

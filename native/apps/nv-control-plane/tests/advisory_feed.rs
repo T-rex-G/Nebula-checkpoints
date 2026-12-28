@@ -187,7 +187,7 @@ async fn what_a_file_says_that_it_covers_is_kept_until_another_says_otherwise() 
     let of = |made: &str, packages: &[&str]| {
         let packages: HashMap<_, _> = packages.iter().map(|name| (name, 0)).collect();
         let snapshot = json!({ "ecosystem": "npm", "asOf": day(2), "sha256": "a".repeat(64), "bytes": 1, "records": 1, "leftOut": 0,
-                               "index": "c".repeat(64), "complete": true });
+                               "index": "c".repeat(64), "complete": true, "absent": 0 });
         json!({
             "schema": "nebulavisory.advisory-feed/3", "feed": "Synthetic feed", "asOf": day(2), "madeAt": made, "list": list,
             "sources": [{ "id": "osv", "without": [], "snapshots": [snapshot], "covers": [{ "ecosystem": "npm", "packages": packages }],

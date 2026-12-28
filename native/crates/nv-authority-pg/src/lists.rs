@@ -6,9 +6,11 @@
 //! The packages stand in turns: the first of every workspace, then the second
 //! of each. So a workspace that names many takes none from one that names few.
 //! Where there is no room for all, a list ends before a turn and not within it:
-//! what of a turn is left out would else say what others have in it.
+//! what of a turn is left out would else say what others have in it. And each
+//! is counted for every workspace that has it. Counted once for all of them,
+//! where the list ends would say whether another one has a name that is guessed.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use nv_manifests::advisory;
 use sqlx::Row;
@@ -27,8 +29,8 @@ const REMEMBERED_DAYS: i64 = 30;
 pub struct Named {
     /// The list's id, by which a feed says what it was made for.
     pub list: String,
-    /// Each at the earliest turn that a workspace has it at, as
-    /// `ecosystem/name` by the key of its name, in this order.
+    /// Each as `ecosystem/name` by the key of its name, once for every
+    /// workspace that has it and with its turn there, in this order.
     pub packages: Vec<(i32, String)>,
     /// The first turn that there was no room for, where there was one.
     pub cut: Option<i32>,
@@ -99,17 +101,12 @@ fn in_turns(named: &[(String, String)], most: usize) -> BTreeMap<&str, (Vec<Stri
     turns
 }
 
-/// The first turn that `most` has no room for, of packages at these turns.
-fn room(turns: impl Iterator<Item = i32>, most: usize) -> Option<i32> {
-    let mut at: BTreeMap<i32, usize> = BTreeMap::new();
-    for turn in turns {
-        let count = at.entry(turn).or_default();
-        *count = count.saturating_add(1);
-    }
+/// The first turn that `most` has no room for, of so many packages at each.
+fn room(at: &BTreeMap<i32, usize>, most: usize) -> Option<i32> {
     let mut taken = 0_usize;
-    at.into_iter().find_map(|(turn, count)| {
-        taken = taken.saturating_add(count);
-        (taken > most).then_some(turn)
+    at.iter().find_map(|(turn, count)| {
+        taken = taken.saturating_add(*count);
+        (taken > most).then_some(*turn)
     })
 }
 
@@ -128,13 +125,17 @@ async fn give_out(c: &mut sqlx::PgConnection, most: usize) -> Result<Named, sqlx
     .iter()
     .map(|row| row.try_get("workspace_id"))
     .collect::<Result<_, _>>()?;
-    let mut first: HashMap<String, i32> = HashMap::new();
+    let (mut packages, mut at) = (Vec::<(i32, String)>::new(), BTreeMap::<i32, usize>::new());
     for workspace in &workspaces {
+        // What there is no room for by now has none either once more workspaces were counted.
+        let cut = room(&at, most);
+        packages.retain(|(turn, _)| cut.is_none_or(|cut| *turn < cut));
         let named = named_by(c, workspace).await?;
         for (ecosystem, (names, turns)) in in_turns(&named, most) {
             for (name, turn) in names.iter().zip(&turns) {
-                let at = first.entry(format!("{ecosystem}/{name}")).or_insert(*turn);
-                *at = (*at).min(*turn);
+                let count = at.entry(*turn).or_default();
+                *count = count.saturating_add(1);
+                packages.push((*turn, format!("{ecosystem}/{name}")));
             }
             sqlx::query(
                 "INSERT INTO nv_advisory_list_names(list_id, workspace_id, ecosystem, names, turns) VALUES ($1::uuid, $2::uuid, $3, $4, $5)",
@@ -148,12 +149,8 @@ async fn give_out(c: &mut sqlx::PgConnection, most: usize) -> Result<Named, sqlx
             .await?;
         }
     }
-    let cut = room(first.values().copied(), most);
-    let mut packages: Vec<(i32, String)> = first
-        .into_iter()
-        .map(|(package, turn)| (turn, package))
-        .filter(|(turn, _)| cut.is_none_or(|cut| *turn < cut))
-        .collect();
+    let cut = room(&at, most);
+    packages.retain(|(turn, _)| cut.is_none_or(|cut| *turn < cut));
     packages.sort_unstable();
     sqlx::query("UPDATE nv_advisory_lists SET packages = $2, cut = $3 WHERE list_id = $1::uuid")
         .bind(&list)
@@ -179,6 +176,8 @@ async fn give_out(c: &mut sqlx::PgConnection, most: usize) -> Result<Named, sqlx
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{in_turns, room};
 
     fn named(names: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -212,10 +211,11 @@ mod tests {
     /// Room ends before a turn, whatever part of it would have had some.
     #[test]
     fn room_ends_before_a_turn() {
-        assert_eq!(room([1, 1, 1, 2, 2, 3].into_iter(), 6), None);
-        assert_eq!(room([1, 1, 1, 2, 2, 3].into_iter(), 5), Some(3));
-        assert_eq!(room([1, 1, 1, 2, 2, 3].into_iter(), 4), Some(2));
-        assert_eq!(room([1, 1, 1].into_iter(), 2), Some(1));
-        assert_eq!(room(std::iter::empty(), 0), None);
+        let at = BTreeMap::from([(1, 3), (2, 2), (3, 1)]);
+        assert_eq!(room(&at, 6), None);
+        assert_eq!(room(&at, 5), Some(3));
+        assert_eq!(room(&at, 4), Some(2));
+        assert_eq!(room(&at, 2), Some(1));
+        assert_eq!(room(&BTreeMap::new(), 0), None);
     }
 }

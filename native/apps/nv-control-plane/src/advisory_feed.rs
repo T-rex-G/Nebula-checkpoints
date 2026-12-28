@@ -512,15 +512,22 @@ fn parse(bytes: &[u8], digest: String) -> Result<Feed, &'static str> {
         return Err(unreadable);
     }
     let parts = || stated.sources.iter().flatten();
+    // A package is one, however many sources have something of it.
     let covered = parts().flat_map(|one| one.covers.iter().chain(&one.partly));
-    let listed = covered
-        .map(|one| one.packages.as_ref().map_or(1, BTreeMap::len))
-        .fold(0, usize::saturating_add);
+    let covered: HashSet<(&str, &str)> = covered
+        .flat_map(|one| {
+            let each = one.packages.iter().flat_map(BTreeMap::keys);
+            let all = one.all.map(|_| WHOLE);
+            each.map(String::as_str)
+                .chain(all)
+                .map(|package| (one.ecosystem.as_str(), package))
+        })
+        .collect();
     let held = parts()
         .map(|one| one.advisories.len())
         .chain(stated.advisories.iter().map(Vec::len))
         .fold(0, usize::saturating_add);
-    if held > MOST || listed > MOST_COVERED {
+    if held > MOST || covered.len() > MOST_COVERED {
         return Err("feed_too_large");
     }
     let of = (stated.list, stated.cut);
@@ -615,7 +622,7 @@ mod tests {
     /// What was read of an ecosystem, whole or not.
     fn snapshot(ecosystem: &str, as_of: &str, complete: bool) -> Value {
         json!({ "ecosystem": ecosystem, "asOf": as_of, "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 0,
-                "index": complete.then(|| "c".repeat(64)), "complete": complete })
+                "index": complete.then(|| "c".repeat(64)), "complete": complete, "absent": 0 })
     }
 
     /// A feed of two sources: of one ecosystem the first has all, of another
@@ -862,17 +869,26 @@ mod tests {
             "partly",
             "advisories",
         ];
-        let of_snapshot = ["asOf", "sha256", "records", "leftOut", "index", "complete"];
+        let of_snapshot = [
+            "asOf", "sha256", "records", "leftOut", "index", "complete", "absent",
+        ];
         let of_source = of_source.map(|key| ("/sources/0", key));
         let of_snapshot = of_snapshot.map(|key| ("/sources/0/snapshots/0", key));
         for (at, key) in own.into_iter().chain(of_source).chain(of_snapshot) {
             let read = read(&without(at, key)).map(|_| ());
             assert_eq!(read, Err("feed_unreadable"), "without {at}/{key}");
         }
-        let many: Vec<(String, i32)> = (0..50_001).map(|n| (format!("p{n}"), 0)).collect();
-        let many: std::collections::HashMap<String, i32> = many.into_iter().collect();
-        let many = with("/sources/0/covers/0/packages", json!(many));
-        assert_eq!(read(&many).map(|_| ()), Err("feed_too_large"));
+        // Beside these are all of PyPI, one of Go, and the runtime, which both sources have and which is one package.
+        for (named, came) in [
+            (49_997, Ok(())),
+            (49_998, Err("feed_too_large")),
+            (50_001, Err("feed_too_large")),
+        ] {
+            let many: std::collections::HashMap<String, i32> =
+                (0..named).map(|n| (format!("p{n}"), 0)).collect();
+            let many = with("/sources/0/covers/0/packages", json!(many));
+            assert_eq!(read(&many).map(|_| ()), came, "{named}");
+        }
         // So many are too many whichever source has them.
         let half = |of: usize| {
             (0..5_001).map(move |n| json!({ "id": format!("GHSA-{of}-{n:04}"), "modified": DAY, "affected": [] }))

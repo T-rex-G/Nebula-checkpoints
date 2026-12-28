@@ -47,6 +47,8 @@ use crate::told::{self, Known as Heard};
 
 /// How long what a scan claims is fresh.
 const FRESH_DAYS: i64 = 30;
+/// A day in microseconds.
+const DAY: i64 = 86_400_000_000;
 /// The most records one repository ever keeps: none is taken away for another.
 pub const RECORDS_PER_ASSET: i64 = 500;
 /// The most different checks that its records may claim, so that asking about
@@ -267,18 +269,25 @@ impl Assurance {
     }
 }
 
+/// Of which repositories [`facts`] tells: every one, or those that `$1` names.
+/// Each of these is looked up for itself. One statement for both, with a
+/// condition that holds for all where nothing is named, went through the
+/// repositories of everybody for an answer to one owner.
+const OF_ALL: &str = "nv_asset_repositories r";
+pub(crate) const OF_THESE: &str =
+    "unnest($1::uuid[]) AS one(asset_id) JOIN nv_asset_repositories r ON r.asset_id = one.asset_id";
+
 /// Every fact outside the claims of a repository that can change what is said
-/// of them, as columns and as one text, for the repositories `$1` names or, with
-/// none, for all; and whether its claims were asked about with these facts, and
-/// none has aged since.
-pub(crate) fn facts() -> String {
+/// of them, as columns and as one text; and whether its claims were asked about
+/// with these facts, and none has aged since.
+pub(crate) fn facts(of: &str) -> String {
     format!(
         "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, held.access, r.head_sha, r.head_branch, now.told, now.renamed, latest.scan_id::text AS scan_id, listed.scan_id::text AS listed_id, live.scan_id IS NOT NULL AS checking,
-                e.engine_version, e.ruleset_digest, rules.unsaid, f.old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since,
+                e.engine_version, e.ruleset_digest, rules.unsaid, aged.old AND judged.waits_since IS NULL AS old, f.unread, f.seq IS NOT NULL AS fed, mark.judged, (extract(epoch FROM judged.waits_since) * 1000000)::int8 AS waits_since,
                 late.behind, judged.waits_since IS NOT NULL AND NOT late.behind AS awaited, judged.waits_since IS NOT NULL AS uncompared,
                 (extract(epoch FROM clock_timestamp()) * 1000000)::int8 AS at,
                 v.asset_id IS NOT NULL AND v.facts = said.facts AND COALESCE(v.aged_at >= clock_timestamp(), true) AS asked, v.reviewed_at, said.facts
-           FROM nv_asset_repositories r
+           FROM {of}
            LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           CROSS JOIN LATERAL (SELECT {ACCESS} AS access) held
            LEFT JOIN LATERAL (SELECT s.scan_id FROM nv_code_scans s
@@ -292,8 +301,12 @@ pub(crate) fn facts() -> String {
           CROSS JOIN LATERAL (SELECT COALESCE(e.said_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unsaid) rules
           -- A feed says nothing of now where no plane found its file as it should be for minutes. One look that failed, or one plane
           -- of two that has no file, is no silence yet.
-           LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old, source IS NOT NULL AS says,
+           LEFT JOIN LATERAL (SELECT seq, taken_at, source IS NOT NULL AS says,
                                      COALESCE(read_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unread FROM nv_advisory_feed WHERE seq > 0) f ON true
+          -- How old it is counts by what this inventory was judged by, for as long as no later feed waits to judge it. The feed's own
+          -- date is of the oldest copy that it was made from for anybody. What a record rests on ages by its own sources
+          -- (`Rests::known_to`).
+          CROSS JOIN LATERAL (SELECT COALESCE(j.as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old) aged
           -- The latest inventory is asked about within seconds of the feed that changed. Where it has not been for minutes, nobody
           -- does, and what was said of its dependencies is not known to hold. The wait is of the judgement that is there: a feed
           -- that changes again meanwhile does not begin it anew.
@@ -310,12 +323,14 @@ pub(crate) fn facts() -> String {
                                        WHERE t.asset_id = r.asset_id AND t.received_at > r.head_checked_at AND t.branch = r.default_branch AND t.after_sha <> r.head_sha
                                        ORDER BY t.received_at DESC LIMIT 1) AS told,
                                      CASE WHEN r.head_branch <> r.default_branch THEN r.default_branch END AS renamed) now
-          -- What the feed covers changes with its number alone. Whether it says so at all is told as well: a claim that was last
-          -- asked about by a plane from before that mattered is asked about once more.
+          -- What the feed covers changes with its number alone. Whether it says so at all is told as well, and how much of the
+          -- inventory it leaves out: a claim that was last asked about before that was of this workspace alone (060), or by a plane
+          -- from before it mattered, is asked about once more.
           CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', r.head_sha, 'told', now.told, 'renamed', now.renamed,
-                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, f.old, f.unread, 'covers', f.says, 'judged', mark.judged, late.behind,
+                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, aged.old, f.unread, 'covers', f.says,
+                                               'judged', mark.judged, late.behind, 'uncovered', cardinality(j.uncovered),
                                                'records', records.n, 'revoked', revoked.n) AS facts) said
-          WHERE ($1::uuid[] IS NULL OR r.asset_id = ANY($1::uuid[])) AND (latest.scan_id IS NOT NULL OR records.n > 0)"
+          WHERE latest.scan_id IS NOT NULL OR records.n > 0"
     )
 }
 
@@ -370,8 +385,18 @@ struct Rests {
     watched: bool,
     /// Whether the feed says that it covers the package.
     covered: bool,
+    /// Up to when the feed knows of it, in microseconds; none where that is not known, or is the whole inventory's.
+    known_to: Option<i64>,
     /// The advisories that name that version: each one's id, whether it does for certain, and the version it was fixed in.
     named: Vec<(String, bool, Option<String>)>,
+}
+
+impl Rests {
+    /// From when on what the feed knows of it is too old for anything to pass by it.
+    fn old_from(&self) -> Option<i64> {
+        self.known_to
+            .map(|at| at.saturating_add(OLD_DAYS.saturating_mul(DAY)))
+    }
 }
 
 /// What is said of a claim now.
@@ -569,11 +594,10 @@ impl AssetStore {
                 let due = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT asset_id FROM (
                        SELECT asset_id, reviewed_at, row_number() OVER (PARTITION BY workspace_id ORDER BY reviewed_at NULLS FIRST, asset_id) AS turn
-                         FROM ({}) due WHERE NOT asked AND asset_id <> ALL($2::text[])) each
-                      ORDER BY turn, reviewed_at NULLS FIRST, asset_id LIMIT $3",
-                    facts()
+                         FROM ({}) due WHERE NOT asked AND asset_id <> ALL($1::text[])) each
+                      ORDER BY turn, reviewed_at NULLS FIRST, asset_id LIMIT $2",
+                    facts(OF_ALL)
                 )))
-                .bind(None::<Vec<String>>)
                 .bind(aside)
                 .bind(limit)
                 .fetch_all(&mut *c)
@@ -868,6 +892,7 @@ async fn rested(
                 version,
                 ranged: false,
                 covered: false,
+                known_to: None,
                 named: Vec::new(),
             },
         ))
@@ -988,6 +1013,7 @@ async fn needs(
         let key = name_key(&one.kind, &one.name);
         let package = (one.kind.as_str(), key.as_str());
         one.covered = hears.covers(package);
+        one.known_to = hears.known_to(package);
         let naming = by_package.get(&package).map_or(&[][..], Vec::as_slice);
         let stated = advisory::Stated::read(&one.kind, &one.name, version, true);
         let of = |by: &&Heard| match by.advisory.judge(&stated) {
@@ -1043,8 +1069,9 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
             found_in: None,
             since: None,
             watched: true,
-            // These are the ones that it names. What it leaves out is counted for the claim as a whole.
+            // These are the ones that it names. What it leaves out is counted for the claim as a whole, and so is its age.
             covered: true,
+            known_to: None,
             named: vec![(row.try_get("advisory_id")?, row.try_get("certain")?, row.try_get("fixed")?)],
         })
     })
@@ -1124,6 +1151,8 @@ struct Waits {
     behind: bool,
     /// They are still to be compared, and are within those minutes.
     awaited: bool,
+    /// What it was judged by is older than a feed may be that anything passes by.
+    old: bool,
     /// The scan that inventory is of.
     listed: Option<String>,
 }
@@ -1185,8 +1214,16 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, waits: &Waits) -> Said {
         revision: of_scan.then_some(claim.revision.as_str()),
         fresh_until: claim.fresh_until,
     };
+    // A claim ages by the sources of what it rests on, and by no other that the feed has: those are of what others use.
+    let old = if made.of_advisories {
+        waits.old
+    } else {
+        let mut from = rests.iter().filter_map(Rests::old_from);
+        from.any(|at| at < now.at)
+    };
     let source = match now.source {
         _ if made.of_advisories && waits.needs_none(claim) => Source::Current,
+        Source::Current if old => Source::Old,
         Source::Current if made.of_advisories && waits.behind => Source::Unread,
         source => source,
     };
@@ -1214,9 +1251,14 @@ async fn review_one(
     asset: &str,
     correlation: &str,
 ) -> Result<Option<Reviewed>, sqlx::Error> {
+    // One feed for the whole of it, as a judgement has it: else a text that was read of the one before would be told
+    // after a judgement by the one that came since, as the word of that.
+    sqlx::query("SELECT 1 FROM nv_advisory_feed FOR SHARE")
+        .execute(&mut *c)
+        .await?;
     hold(c, asset).await?;
     // The facts first: what commits while this goes on makes the next review due.
-    let row = sqlx::query(sqlx::AssertSqlSafe(facts()))
+    let row = sqlx::query(sqlx::AssertSqlSafe(facts(OF_THESE)))
         .bind([asset])
         .fetch_optional(&mut *c)
         .await?;
@@ -1230,11 +1272,7 @@ async fn review_one(
     if let Some(scan) = row.try_get::<Option<String>, _>("scan_id")? {
         claim_scan(c, &scan).await?;
     }
-    let (fed, old, unread): (bool, Option<bool>, Option<bool>) = (
-        row.try_get("fed")?,
-        row.try_get("old")?,
-        row.try_get("unread")?,
-    );
+    let (fed, unread): (bool, Option<bool>) = (row.try_get("fed")?, row.try_get("unread")?);
     let [tip, pushed, read_at, renamed, version, digest]: [Option<String>; 6] = [
         row.try_get("head_sha")?,
         row.try_get("told")?,
@@ -1255,11 +1293,11 @@ async fn review_one(
             .zip(renamed.as_deref())
             .map(<[&str; 2]>::from),
         revoked: false,
-        source: match (fed, unread, old) {
-            (false, _, _) => Source::Missing,
-            (true, Some(true), _) => Source::Unread,
-            (true, _, Some(true)) => Source::Old,
-            (true, _, _) => Source::Current,
+        // Whether it is too old is of what each claim rests on (`say`).
+        source: match (fed, unread) {
+            (false, _) => Source::Missing,
+            (true, Some(true)) => Source::Unread,
+            (true, _) => Source::Current,
         },
         checking: row.try_get("checking")?,
     };
@@ -1276,6 +1314,7 @@ async fn review_one(
     let waits = Waits {
         behind: row.try_get("behind")?,
         awaited: row.try_get("awaited")?,
+        old: row.try_get("old")?,
         listed: row.try_get("listed_id")?,
     };
     let decided = decide(&claims, &rests, &now, &waits);
@@ -1289,7 +1328,9 @@ async fn review_one(
         ..decided.reviewed
     };
     if !more {
-        keep_facts(c, [asset, &workspace], &row, decided.withheld).await?;
+        let ages = rests.values().flatten().filter_map(Rests::old_from);
+        let ages = ages.filter(|at| *at >= now.at).min();
+        keep_facts(c, [asset, &workspace], &row, (decided.withheld, ages)).await?;
     }
     tell(c, [asset, &workspace, correlation], reviewed).await?;
     Ok(Some(reviewed))
@@ -1480,17 +1521,19 @@ async fn look_again(c: &mut sqlx::PgConnection, asset: &str) -> Result<(), sqlx:
 }
 
 /// Keeps what the claims were asked with, and whether one was `withheld`:
-/// nothing is asked again until that is another.
+/// nothing is asked again until that is another, or the first of them has aged,
+/// itself or by what the feed knows of what it rests on (`ages`).
 async fn keep_facts(
     c: &mut sqlx::PgConnection,
     [asset, workspace]: [&str; 2],
     facts: &PgRow,
-    withheld: bool,
+    (withheld, ages): (bool, Option<i64>),
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO nv_assurance_reviews(asset_id, workspace_id, facts, aged_at, judged, waits_since, reviewed_at, withheld)
-         SELECT $1::uuid, $2::uuid, $3, (SELECT min(o.fresh_until) FROM nv_assurance_claims o JOIN nv_assurance_standings t USING (claim_id)
-                                          WHERE o.asset_id = $1::uuid AND t.state <> 'replaced' AND o.fresh_until >= timestamptz 'epoch' + $4::int8 * interval '1 microsecond'),
+         SELECT $1::uuid, $2::uuid, $3, LEAST(timestamptz 'epoch' + $8::int8 * interval '1 microsecond',
+                                        (SELECT min(o.fresh_until) FROM nv_assurance_claims o JOIN nv_assurance_standings t USING (claim_id)
+                                          WHERE o.asset_id = $1::uuid AND t.state <> 'replaced' AND o.fresh_until >= timestamptz 'epoch' + $4::int8 * interval '1 microsecond')),
                 $5, timestamptz 'epoch' + $6::int8 * interval '1 microsecond', clock_timestamp(), $7
          ON CONFLICT (asset_id) DO UPDATE
             SET facts = EXCLUDED.facts, aged_at = EXCLUDED.aged_at, judged = EXCLUDED.judged, waits_since = EXCLUDED.waits_since, reviewed_at = EXCLUDED.reviewed_at,
@@ -1503,6 +1546,7 @@ async fn keep_facts(
     .bind(facts.try_get::<String, _>("judged")?)
     .bind(facts.try_get::<Option<i64>, _>("waits_since")?)
     .bind(withheld)
+    .bind(ages)
     .execute(&mut *c)
     .await?;
     Ok(())

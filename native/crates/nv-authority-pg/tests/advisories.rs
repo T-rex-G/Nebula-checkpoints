@@ -5,10 +5,12 @@
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
 
+use nv_authority_pg::Limits;
 use nv_authority_pg::advisories::{
     Compared, Feed, Found, Judged, Known, KnownCount, MAX_KEPT, Named, Origin, Provenance,
     Snapshot, Taken,
 };
+use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::{Dependencies, Quotas};
 use nv_manifests::advisory::Advisory;
 use serde_json::Value;
@@ -19,7 +21,7 @@ mod common;
 use common::scanned::{
     CORRELATION, States, World, advisory, by, day, fail, of_everything, of_these, whole_coverage,
 };
-use common::{Account, Failure, Outcome, Scratch, account};
+use common::{ASSET_WRITES, Account, Failure, Outcome, Scratch, account};
 
 const QUOTAS: Quotas = Quotas {
     osv_query: 1,
@@ -186,7 +188,7 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
         (by.current, by.whole, by.components, by.found, by.kept),
         (true, true, 3, 1, 1)
     );
-    assert_eq!(by.as_of, day(2));
+    assert_eq!(by.as_of, Some(day(2)));
 
     // More becomes known: of a version that is installed, and of a range that reaches one.
     let minimist = advisory("GHSA-minimist", 3, "minimist", "0", "1.2.6");
@@ -1006,9 +1008,15 @@ async fn what_a_feed_leaves_out_of_what_it_covers_is_named_no_more() -> Outcome 
         now.sort_unstable();
         stands.sort_unstable();
         assert_eq!(now, stands, "feed {n}");
+        // One stands by the word of an earlier feed alone where this one does not cover its package, or is another source's.
+        let is_earlier = |one: &Found| matches!(n, 4 | 6) && one.advisory_id == "GHSA-b0th";
+        let told = known.found.iter().map(|one| one.of_feed);
+        let apart: Vec<bool> = known.found.iter().map(|one| !is_earlier(one)).collect();
+        assert_eq!(told.collect::<Vec<_>>(), apart, "feed {n}");
+        // That its source is silent is all that is known of why one is over.
         assert_eq!(known.ended.len(), ended, "feed {n}");
-        let corrected = |one: &Found| one.ended_reason.as_deref() == Some("corrected");
-        assert!(known.ended.iter().all(corrected), "feed {n}");
+        let silent = |one: &Found| one.ended_reason.as_deref() == Some("silent");
+        assert!(known.ended.iter().all(silent), "feed {n}");
     }
     world.end().await
 }
@@ -1191,6 +1199,7 @@ async fn a_judgement_is_traced_to_what_its_feed_was_made_from() -> Outcome {
         left_out: 1,
         index: Some("c".repeat(64)),
         complete: true,
+        absent: 2,
     };
     for source in first.provenance.iter_mut().flat_map(|one| &mut one.sources) {
         source.snapshots = vec![snapshot.clone()];
@@ -1211,6 +1220,7 @@ async fn a_judgement_is_traced_to_what_its_feed_was_made_from() -> Outcome {
         snapshots,
         serde_json::json!([{ "source": "synthetic", "snapshots": [{
             "ecosystem": "npm", "asOf": day(1), "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 1, "index": "c".repeat(64), "complete": true,
+            "absent": 2,
         }] }])
     );
 
@@ -1241,8 +1251,10 @@ async fn a_judgement_is_traced_to_what_its_feed_was_made_from() -> Outcome {
         sha256: "a".repeat(64),
         as_of: day(1),
         complete: true,
+        absent: 2,
     };
     assert_eq!(judged.sources, [origin], "its owner is still told");
+    assert_eq!(judged.as_of, Some(day(1)), "and of when that is");
     world.end().await
 }
 
@@ -1426,6 +1438,12 @@ async fn what_was_told_before_is_taken_over_as_far_as_it_is_known() -> Outcome {
         recalled(hers, "GHSA-same", 11),
         recalled(hers, "GHSA-only-a-reason", 13),
         matched(his, "GHSA-other", &new, "npm/minimist", 19),
+        // One was judged by a feed that said what it covers, for everybody at once, and one by a feed that did not.
+        format!(
+            "INSERT INTO nv_asset_advisory_judgements(asset_id, workspace_id, scan_id, seq, as_of, whole, components, found, kept, uncovered)
+             VALUES (gen_random_uuid(), '{hers}', gen_random_uuid(), 7, '2026-12-20T00:00:00Z', true, 3, 0, 0, '{{1}}'),
+                    (gen_random_uuid(), '{his}', gen_random_uuid(), 6, '2026-12-19T00:00:00Z', true, 2, 0, 0, NULL);"
+        ),
     ];
     let rows = format!(
         "SET session_replication_role = replica; {} SET session_replication_role = DEFAULT;",
@@ -1473,6 +1491,123 @@ async fn what_was_told_before_is_taken_over_as_far_as_it_is_known() -> Outcome {
             .fetch_all(&mut owner)
             .await?;
     assert_eq!((heard, sources), (0, vec!["osv".to_owned()]));
+    // What was covered was so for everybody at once, and of a date that was everybody's: nothing of it stands.
+    let judged = "SELECT uncovered, to_char(as_of AT TIME ZONE 'UTC', 'MM-DD') FROM nv_asset_advisory_judgements ORDER BY components DESC";
+    let judged: Vec<(Option<Vec<i32>>, Option<String>)> =
+        sqlx::query_as(judged).fetch_all(&mut owner).await?;
+    let before = (None, Some("12-19".to_owned()));
+    assert_eq!(judged, [(Some(vec![0, 1, 2]), None), before]);
     owner.close().await?;
     scratch.drop().await
+}
+
+/// A judgement is by one feed from its beginning to its end, and so is asking
+/// about earlier results again: neither begins while another feed is being
+/// taken, which would have it tell of the one before in the name of that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_a_feed_is_taken_nothing_is_judged_or_asked_about() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let lodash = [("lodash", "4.17.20", "lock")];
+    world.scan(&alice, &a, 1, true, &lodash).await?;
+    let known = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
+    world.take(feed(2, &known)?).await?;
+    let mut takes = world.scratch.owner().await?;
+    for reviews in [false, true] {
+        sqlx::raw_sql("BEGIN; UPDATE nv_advisory_feed SET checked_at = checked_at")
+            .execute(&mut takes)
+            .await?;
+        let (store, asset) = (world.store.clone(), a.clone());
+        let work = tokio::spawn(async move {
+            if reviews {
+                let reviewed = store.review(&asset, CORRELATION).await;
+                reviewed.map(|one| one.is_some())
+            } else {
+                let judged = store.judge(&asset, CORRELATION).await;
+                judged.map(|one| one.is_some())
+            }
+        });
+        let waits = common::someone_waits(&world.scratch).await?;
+        sqlx::raw_sql("COMMIT").execute(&mut takes).await?;
+        assert!(waits, "reviews: {reviews}");
+        assert!(work.await?.map_err(fail)?, "reviews: {reviews}");
+    }
+    takes.close().await?;
+    world.end().await
+}
+
+/// A feed as large as one may be takes longer to be kept than an owner's page
+/// may take to be read, and here one statement of it alone does. It is taken by
+/// a plane with the bounds that it has: refused, it would be so each time, and
+/// what is known here would grow old.
+#[tokio::test]
+async fn a_feed_has_longer_to_be_taken_than_a_page_to_be_read() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let lodash = [("lodash", "4.17.20", "lock")];
+    world.scan(&alice, &a, 1, true, &lodash).await?;
+    let slow = "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(3.5); RETURN NULL; END $$;
+                CREATE TRIGGER slow AFTER INSERT ON nv_advisories FOR EACH STATEMENT EXECUTE FUNCTION slow()";
+    sqlx::raw_sql(slow).execute(&mut world.owner).await?;
+    let address = world.scratch.role(&ASSET_WRITES).await?;
+    let plane = AssetStore::connect_lazy_in(&address, "public", Limits::DEFAULT);
+    world.store = plane.map_err(fail)?;
+    let known = [advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21")];
+    assert_eq!(world.take(feed(2, &known)?).await?, new(1, 0));
+    world.end().await
+}
+
+/// Whether a repository is judged does not depend on how much others name: one
+/// of ordinary size is judged within the bounds that a plane has, by a feed that
+/// covers tens of thousands of packages of another workspace, whatever is known
+/// of the tables by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_is_judged_in_time_beside_one_that_names_much() -> Outcome {
+    let mut world = World::new().await?;
+    let (bob, his) = world.owner_of(8, 6).await?;
+    for (n, asset) in his.iter().enumerate() {
+        let names: Vec<String> = (0..5_000).map(|at| format!("another-{n}-{at}")).collect();
+        let states = names.iter().map(|name| (name.as_str(), "1.0.0", "lock"));
+        let states: Vec<States<'_>> = states.collect();
+        world.scan(&bob, asset, 1, true, &states).await?;
+    }
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let a = hers.first().cloned().unwrap_or_default();
+    let names: Vec<String> = (0..2_500).map(|at| format!("package-{at}")).collect();
+    let states = names.iter().map(|name| (name.as_str(), "1.0.0", "lock"));
+    let states: Vec<States<'_>> = states.collect();
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let given = world.store.packages(50_000).await.map_err(fail)?;
+    let packages = given.packages.iter();
+    let covers: Vec<(&str, &str)> = packages
+        .filter_map(|(_, one)| one.split_once('/'))
+        .collect();
+    assert_eq!(covers.len(), 32_500);
+    let provenance = of_these(&day(2), &covers).map(|one| Provenance {
+        list: Some(given.list.clone()),
+        ..one
+    });
+    let known = [advisory("GHSA-n4med", 1, "package-7", "0", "9.0.0")];
+    let taken = Feed {
+        provenance,
+        ..feed(2, &known)?
+    };
+    assert_eq!(world.take(taken).await?, new(1, 0));
+    let address = world.scratch.role(&ASSET_WRITES).await?;
+    let plane = AssetStore::connect_lazy_in(&address, "public", Limits::DEFAULT);
+    let plane = plane.map_err(fail)?;
+    for known_well in [false, true] {
+        if known_well {
+            sqlx::raw_sql("ANALYZE; DELETE FROM nv_asset_advisory_judgements")
+                .execute(&mut world.owner)
+                .await?;
+        }
+        let came = plane.judge(&a, CORRELATION).await.map_err(fail)?;
+        assert!(came.is_some(), "with statistics: {known_well}");
+    }
+    let judged = world.known(&alice, &a).await?.judged.ok_or("judged")?;
+    assert_eq!((judged.uncovered, judged.found), (Some(vec![]), 1));
+    world.end().await
 }

@@ -115,7 +115,10 @@ impl Telling<'_> {
                 "UPDATE nv_advisory_feed SET read_at = now() - interval '1 hour' WHERE $1 <> ''"
             }
             "old" => {
-                "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days', read_at = now() WHERE $1 <> ''"
+                "WITH s AS (UPDATE nv_advisory_snapshots SET as_of = now() - interval '8 days'),
+                      j AS (UPDATE nv_asset_advisory_judgements SET as_of = now() - interval '8 days'),
+                      r AS (UPDATE nv_assurance_reviews SET aged_at = now() - interval '1 second')
+                 UPDATE nv_advisory_feed SET as_of = now() - interval '8 days', read_at = now() WHERE $1 <> ''"
             }
             _ => return Ok(()),
         };

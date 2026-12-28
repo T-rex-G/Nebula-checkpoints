@@ -1,9 +1,10 @@
 //! What an answer over HTTP tells of another workspace (NX-9, ADR-125): nothing.
 //!
 //! The same workspace lives in two worlds that differ only in what another one
-//! has: in the first that one uses three hundred private packages, each named by
-//! an advisory of its own, and an advisory that named this workspace's package
-//! was corrected since to name one of those. A plane serves each world, and is
+//! has: in the first that one uses ten thousand private packages, each named by
+//! an advisory of its own, and the runtime, and one of `PyPI`, whose archive stood
+//! still for years; and an advisory that named this workspace's package was
+//! corrected since to name one of those. A plane serves each world, and is
 //! asked the same. What comes back has to be the same: the status, the headers,
 //! the length and the text, but for ids and times of now; and how long it takes
 //! may not tell the two worlds apart.
@@ -34,13 +35,13 @@ use serde_json::Value;
 #[path = "../../../crates/nv-authority-pg/tests/common/mod.rs"]
 mod common;
 
-use common::lived::{Lived, PRIVATE, WEAK, advisory, apart, plain};
+use common::lived::{Lived, PRIVATE, WEAK, advisory, and_of_others, apart, plain};
 use common::scanned::fail;
 use common::{ASSET_WRITES, Failure, Outcome, new_lineage, session, value_of};
 
 const SECRET: &str = "synthetic-secret-0123456789-0123456789";
 /// How many private packages the other workspace has in the one world.
-const THEIRS: usize = 300;
+const THEIRS: usize = 10_000;
 /// An advisory about one of those, and an id of the same length that nobody has.
 const OF_THEIRS: &str = "GHSA-theirs-0001";
 const OF_NOBODY: &str = "GHSA-nobody-0001";
@@ -282,7 +283,10 @@ async fn both() -> Result<[Served; 2], Failure> {
         Served::new(&["left-pad"]).await?,
     ];
     let built = match &mut worlds {
-        [first, _] => first.lived.ago(90).await?,
+        [first, _] => {
+            first.lived.beside = and_of_others;
+            first.lived.ago(90).await?
+        }
     };
     for Served { lived, .. } in &mut worlds {
         lived.built.clone_from(&built);

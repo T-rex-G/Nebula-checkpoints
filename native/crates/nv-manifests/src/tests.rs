@@ -3,8 +3,41 @@
 
 use serde_json::{Value, json};
 
-use super::advisory::{Advisory, Answer, Stated, Unsure, ecosystems, named, osv_name};
+use super::advisory::{
+    Advisory, Answer, BEGINS_UNKNOWN, Stated, Unsure, ecosystems, named, osv_name,
+};
 use super::{declared, exact, floor, format, name_key, version_key};
+
+/// A source may say which version mended a fault, and not since which it was
+/// there: whoever is below may be affected, and nobody is told that they are.
+#[test]
+fn where_a_range_begins_may_not_be_known() -> Result<(), &'static str> {
+    let read = |own: &Value| {
+        Advisory::read(&json!({
+            "id": "NODE-26.3.1", "modified": "2026-12-24T10:00:00Z",
+            "affected": [{
+                "package": { "ecosystem": "npm", "name": "node" },
+                "ranges": semver(&json!([{ "introduced": "26.0.0" }, { "fixed": "26.3.1" }])),
+                "database_specific": own
+            }]
+        }))
+        .ok_or("the record is read")
+    };
+    let (field, unknown) = BEGINS_UNKNOWN;
+    let one = read(&json!({ field: unknown }))?;
+    let begins = Answer::MayBe(Unsure::Begins);
+    assert_eq!(judge(&one, "npm", "node", "26.3.0", true), begins);
+    assert_eq!(judge(&one, "npm", "node", "26.3.1", true), NOT);
+    assert_eq!(judge(&one, "npm", "node", "25.9.0", true), NOT);
+    // That only a range is declared is told before it.
+    assert_eq!(judge(&one, "npm", "node", "26.3.0", false), DECLARED);
+    // Another word there, or none, is of somebody else.
+    for own in [json!({ field: "known" }), json!({ field: 1 }), json!(null)] {
+        let answer = judge(&read(&own)?, "npm", "node", "26.3.0", true);
+        assert_eq!(answer, affected(Some("26.3.1")), "{own}");
+    }
+    Ok(())
+}
 
 /// A record of one package, with these ranges and listed versions.
 fn advisory(ecosystem: &str, name: &str, ranges: &Value, versions: &Value) -> Option<Advisory> {

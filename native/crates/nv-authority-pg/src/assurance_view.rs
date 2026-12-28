@@ -18,7 +18,7 @@ use crate::advisories::feed_now;
 use crate::assets::Refused;
 use crate::assurance::{
     ACCESS, Assurance, Assured, CHECKS_PER_ASSET, Change, ClaimView, DEPENDENCIES, Evidence,
-    NEWEST, Named, Part, RecordView, facts,
+    NEWEST, Named, OF_THESE, Part, RecordView, facts,
 };
 use crate::findings::size;
 use crate::told::advisories_in;
@@ -108,7 +108,7 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
 /// many it took the place of are never visited.
 const EVERY: [&str; 2] = [
     "",
-    "unnest($3::uuid[]) AS one(asset_id) JOIN nv_assurance_claims o USING (asset_id)",
+    "unnest($3::uuid[]) AS one(asset_id) CROSS JOIN LATERAL (SELECT * FROM nv_assurance_claims c WHERE c.asset_id = one.asset_id OFFSET 0) o",
 ];
 fn newest_each() -> [String; 2] {
     let found = format!(
@@ -123,7 +123,8 @@ fn newest_each() -> [String; 2] {
              SELECT o.claim_id FROM nv_assurance_claims o LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
               WHERE o.asset_id = each.asset_id AND o.key = each.key ORDER BY {NEWEST} LIMIT 1) found) "
     );
-    let from = "newest JOIN nv_assurance_claims o USING (claim_id)";
+    // Each by its id: joined, all claims of everybody may seem as cheap to go through as these few to look up.
+    let from = "newest CROSS JOIN LATERAL (SELECT * FROM nv_assurance_claims c WHERE c.claim_id = newest.claim_id OFFSET 0) o";
     [found, from.to_owned()]
 }
 
@@ -149,8 +150,8 @@ async fn claims(
                   t.state, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, t.because::text AS because, t.replaced_by::text AS replaced_by,
                   row_number() OVER (PARTITION BY o.asset_id ORDER BY t.state IS NOT DISTINCT FROM 'replaced', o.observed_at DESC, o.recorded_at DESC, o.key, o.claim_id) AS place
              FROM {from}
-             LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
-             LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
+             LEFT JOIN LATERAL (SELECT * FROM nv_assurance_records r WHERE r.record_id = o.record_id OFFSET 0) p ON true
+             LEFT JOIN LATERAL (SELECT * FROM nv_assurance_standings s WHERE s.claim_id = o.claim_id OFFSET 0) t ON true
             WHERE o.workspace_id = $1::uuid) told
           WHERE place <= $4 ORDER BY asset_id, place"
     )))
@@ -338,7 +339,7 @@ async fn overdue(
     c: &mut sqlx::PgConnection,
     assets: &[String],
 ) -> Result<[HashSet<String>; 2], sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(facts()))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(facts(OF_THESE)))
         .bind(assets)
         .fetch_all(&mut *c)
         .await?;
@@ -352,6 +353,19 @@ async fn overdue(
             .collect::<Result<_, _>>()
     };
     Ok([those("asked", false)?, those("uncompared", true)?])
+}
+
+/// Whether something that was claimed of a repository of this workspace is still
+/// to be asked about with everything as it is now, the feed among it.
+pub(crate) async fn waits(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<bool, sqlx::Error> {
+    let assets = "SELECT asset_id::text FROM nv_asset_repositories WHERE workspace_id = $1::uuid";
+    let assets = sqlx::query_scalar(assets).bind(workspace);
+    let assets: Vec<String> = assets.fetch_all(&mut *c).await?;
+    let [overdue, _] = overdue(c, &assets).await?;
+    Ok(!overdue.is_empty())
 }
 
 /// A claim that stood when it was last asked about, which was before something changed.
@@ -565,7 +579,7 @@ async fn told(
         })
         .collect::<Result<_, sqlx::Error>>()?;
     Ok(Ok(Assurance {
-        feed: feed_now(c).await?,
+        feed: feed_now(c, workspace, asset).await?,
         assets,
         advisories,
         truncated,

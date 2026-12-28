@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nv_authority_pg::advisories::{Feed, Provenance, Taken};
+use nv_authority_pg::advisories::{Covers, Feed, MOST_NAMED, Provenance, Snapshot, Source, Taken};
 use nv_authority_pg::assurance::Record;
 use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
@@ -33,6 +33,42 @@ pub(crate) fn advisory(
         "id": id, "modified": format!("2020-01-{day:02}T00:00:00Z"), "summary": says, "aliases": [format!("CVE-{id}")],
         "database_specific": { "severity": severity }, "affected": affected.collect::<Vec<_>>(),
     })
+}
+
+/// What a feed was made from beside, where another workspace names the runtime
+/// and a package of `PyPI`: Node's own list of its releases, and an archive that
+/// stood still for years. So the feed is of that one's date.
+pub(crate) fn and_of_others(from: &mut Provenance) {
+    let snapshot = |ecosystem: &str, as_of: &str, complete: bool| Snapshot {
+        ecosystem: ecosystem.to_owned(),
+        as_of: as_of.to_owned(),
+        sha256: "7".repeat(64),
+        bytes: 7,
+        records: 7,
+        left_out: 0,
+        index: complete.then(|| "8".repeat(64)),
+        complete,
+        absent: 0,
+    };
+    let has = |ecosystem: &str, name: &str, complete: bool| {
+        let has = Covers {
+            complete,
+            shares: 0,
+        };
+        ((ecosystem.to_owned(), name.to_owned()), has)
+    };
+    if let Some(first) = from.sources.first_mut() {
+        let still = snapshot("pypi", "2020-02-01T00:00:00Z", true);
+        first.snapshots.retain(|one| one.ecosystem != "pypi");
+        first.snapshots.push(still);
+        first.covers.extend([has("pypi", "acme-billing", true)]);
+    }
+    from.sources.push(Source {
+        id: "nodejs".to_owned(),
+        snapshots: vec![snapshot("npm", "2020-03-01T00:00:00Z", false)],
+        covers: BTreeMap::from([has("npm", "node", false)]),
+        advisories: Vec::new(),
+    });
 }
 
 /// The packages an advisory names.
@@ -107,15 +143,22 @@ pub(crate) struct Lived {
     pub(crate) feeds: u32,
     /// When the build was that a record of this workspace tells of.
     pub(crate) built: String,
+    /// What each feed has beside what is asked for here, which is nothing.
+    pub(crate) beside: fn(&mut Provenance),
 }
+
+/// How many packages one repository of the other workspace has at the most: as
+/// many as matches with an advisory are kept of one, so that each is told.
+const IN_ONE: usize = 2_000;
 
 impl Lived {
     /// Another workspace is there too, and uses these packages beside one that this workspace has as well.
     pub(crate) async fn new(others: &[&str]) -> Result<Self, Failure> {
         let mut world = World::new().await?;
         let (who, mut assets) = world.owner_of(1, 1).await?;
-        let (other, theirs) = world.owner_of(2, 1).await?;
-        for asset in &theirs {
+        let repositories = u64::try_from(others.len().div_ceil(IN_ONE).max(1))?;
+        let (other, theirs) = world.owner_of(2, repositories).await?;
+        for (asset, others) in theirs.iter().zip(others.chunks(IN_ONE)) {
             let own = others.iter().map(|name| (*name, "1.0.0", "lock"));
             let states: Vec<States<'_>> = own.chain([("lodash", "4.17.20", "lock")]).collect();
             world.scan(&other, asset, 1, true, &states).await?;
@@ -127,6 +170,7 @@ impl Lived {
             asset,
             feeds: 0,
             built: String::new(),
+            beside: |_| {},
         })
     }
 
@@ -138,13 +182,30 @@ impl Lived {
     /// What the operator's import makes of an archive for what is named here:
     /// every advisory about it, and that the feed covers it.
     pub(crate) async fn import(&mut self, archive: &[Value]) -> Outcome {
-        self.import_until(archive, None).await
+        self.import_into(archive, MOST_NAMED, None).await
     }
 
-    /// The same where there is no room from this turn on.
-    pub(crate) async fn import_until(&mut self, archive: &[Value], cut: Option<i32>) -> Outcome {
+    /// The same where the list has room for so many packages, and the feed for
+    /// none from this turn on.
+    pub(crate) async fn import_into(
+        &mut self,
+        archive: &[Value],
+        most: usize,
+        cut: Option<i32>,
+    ) -> Outcome {
+        self.hand_in(archive, most, cut).await?;
+        self.settle().await
+    }
+
+    /// The same, before anything was judged by it.
+    pub(crate) async fn hand_in(
+        &mut self,
+        archive: &[Value],
+        most: usize,
+        cut: Option<i32>,
+    ) -> Outcome {
         self.feeds = self.feeds.saturating_add(1);
-        let given = self.world.store.packages(1000).await.map_err(fail)?;
+        let given = self.world.store.packages(most).await.map_err(fail)?;
         let asked: Vec<(&str, &str)> = given
             .packages
             .iter()
@@ -162,22 +223,23 @@ impl Lived {
             .map(|record| Some((Advisory::read(record)?, record.to_string())))
             .collect::<Option<_>>()
             .ok_or("every record is an advisory")?;
-        let as_of = self.ago(60_u32.saturating_sub(self.feeds)).await?;
-        let from = of_these(&as_of, &asked).map(|from| Provenance {
-            list: Some(given.list.clone()),
-            cut,
-            ..from
-        });
+        let made_at = self.ago(60_u32.saturating_sub(self.feeds)).await?;
+        let mut from = of_these(&made_at, &asked).ok_or("where it is from")?;
+        (from.list, from.cut) = (Some(given.list), cut);
+        (self.beside)(&mut from);
+        // It is of the oldest date that what covers something in it is of, whoever that is for.
+        let whole = from.sources.iter().flat_map(|one| &one.snapshots);
+        let whole = whole.filter(|one| one.complete).map(|one| &one.as_of);
         let feed = Feed {
             name: "Synthetic feed".to_owned(),
-            provenance: from,
-            as_of,
+            as_of: whole.min().cloned().unwrap_or(made_at),
+            provenance: Some(from),
             digest: format!("{:064x}", self.feeds),
             advisories,
         };
         let taken = self.world.hand_in(feed).await?;
         assert!(matches!(taken, Taken::New { .. }), "{taken:?}");
-        self.settle().await
+        Ok(())
     }
 
     /// The instant so many minutes ago.

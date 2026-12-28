@@ -181,6 +181,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
 
   if (deps.serves.repositories || deps.serves.sites) {
     app.get('/api/assets/v1/activity', relay);
+    app.get('/api/assets/v1/activity/days', relay);
     app.get('/api/assets/v1/activity/stream', deps.follow);
   }
   if (deps.serves.sites) {
@@ -210,6 +211,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
     app.get('/api/code-security/v1/findings', relay);
     app.get('/api/code-security/v1/posture', relay);
+    app.get('/api/code-security/v1/trends', relay);
     app.get('/api/code-security/v1/investigation', relay);
     app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
     app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);

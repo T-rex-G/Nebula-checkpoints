@@ -639,7 +639,7 @@ pub struct AssetStore {
     pool: PgPool,
     options: PgConnectOptions,
     schema: String,
-    limits: Limits,
+    pub(crate) limits: Limits,
     /// Set once a write finds the schema is not this build's.
     moved: Arc<watch::Sender<bool>>,
     /// What the last claim of a scan found, in this process alone.

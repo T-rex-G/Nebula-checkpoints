@@ -678,102 +678,6 @@ async fn overview(State(assets): State<Assets>, headers: HeaderMap) -> Response 
     }
 }
 
-/// A page of activity as the query asks for it: `before` (a cursor the plane
-/// gave), `limit` (1 to 200), and filters `stage` (a stage code), `decision`
-/// (`allow`, `deny` or `record`), `assetId` and `scanId` (lowercase UUIDs).
-/// Each at most once; anything else, or a value out of shape, refuses.
-fn activity_page(raw: Option<&str>) -> Option<nv_authority_pg::activity::Page> {
-    use nv_authority_pg::activity::{Cursor, MAX_EVENTS, Page};
-    let code = |text: &str| {
-        (1..=64).contains(&text.len())
-            && text.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    };
-    let mut page = Page::default();
-    for (key, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
-        let value = value.into_owned();
-        let slot_taken = match key.as_ref() {
-            "before" => page.before.replace(Cursor::parse(&value)?).is_some(),
-            "limit" => page
-                .limit
-                .replace(
-                    value
-                        .parse::<i64>()
-                        .ok()
-                        .filter(|n| (1..=MAX_EVENTS).contains(n) && !value.starts_with('+'))?,
-                )
-                .is_some(),
-            "stage" if code(&value) => page.stage.replace(value).is_some(),
-            "decision" if matches!(value.as_str(), "allow" | "deny" | "record") => {
-                page.decision.replace(value).is_some()
-            }
-            "assetId" if nv_authority::session::is_lower_uuid(&value) => {
-                page.asset_id.replace(value).is_some()
-            }
-            "scanId" if nv_authority::session::is_lower_uuid(&value) => {
-                page.scan_id.replace(value).is_some()
-            }
-            _ => return None,
-        };
-        if slot_taken {
-            return None;
-        }
-    }
-    Some(page)
-}
-
-/// The cursor a reader follows from, when that is all the query says.
-fn activity_after(raw: Option<&str>) -> Option<nv_authority_pg::activity::Cursor> {
-    let text = raw?.strip_prefix("after=")?;
-    nv_authority_pg::activity::Cursor::parse(text)
-}
-
-/// The workspace's recorded decisions for its owner, a page at a time: newest
-/// first, or, with `after` and nothing else, what was recorded since then,
-/// oldest first. No principal, correlation, authority or connection id
-/// leaves the plane.
-async fn activity(
-    State(core): State<Core>,
-    headers: HeaderMap,
-    RawQuery(raw): RawQuery,
-) -> Response {
-    let correlation = mint_correlation_id();
-    let who = match caller(&core, &headers, &correlation).await {
-        Ok(who) => who,
-        Err(response) => return response,
-    };
-    if let Some(after) = activity_after(raw.as_deref()) {
-        return match core
-            .store
-            .activity_since(&who.principal, &who.workspace, after)
-            .await
-        {
-            Ok(Ok(since)) => finish(Json(since).into_response(), &correlation),
-            Ok(Err(refusal)) => refused(refusal, &correlation),
-            Err(_) => unavailable(&correlation),
-        };
-    }
-    let Some(page) = activity_page(raw.as_deref()) else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "ACTIVITY_REQUEST_INVALID",
-            "Ask for activity before a cursor the service gave, at most 200 at a time, by stage, decision, repository or scan.",
-            &correlation,
-        );
-    };
-    match core
-        .store
-        .activity_page(&who.principal, &who.workspace, page)
-        .await
-    {
-        Ok(Ok(activity)) => finish(Json(activity).into_response(), &correlation),
-        Ok(Err(refusal)) => refused(refusal, &correlation),
-        Err(_) => unavailable(&correlation),
-    }
-}
-
 async fn start(State(assets): State<Assets>, headers: HeaderMap) -> Response {
     let correlation = mint_correlation_id();
     let who = match caller(&assets, &headers, &correlation).await {
@@ -1530,14 +1434,6 @@ pub(crate) async fn verify_by_system(
         }
     }
     Ok(false)
-}
-
-/// The route both halves share: what the workspace decided, whichever half of
-/// its assets it was about.
-pub fn shared_routes(core: Core) -> Router {
-    Router::new()
-        .route(&format!("{PREFIX}/activity"), get(activity))
-        .with_state(core)
 }
 
 pub fn routes(assets: Assets) -> Router {

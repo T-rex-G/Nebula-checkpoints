@@ -67,7 +67,7 @@ pub const LOOK_SECONDS: i64 = 60;
 /// How often a branch is looked at although no push was delivered.
 const CATCH_UP_SECONDS: i64 = 3_600;
 /// How long an event is kept.
-const EVENT_DAYS: i32 = 90;
+pub(crate) const EVENT_DAYS: i32 = 90;
 /// The most files of dropped listings one call lets go of.
 const FILES_AT_ONCE: u64 = 5_000;
 /// The most events one call lets go of.

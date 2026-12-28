@@ -13,10 +13,12 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use nv_authority_pg::Limits;
+use nv_authority_pg::activity::Page;
 use nv_authority_pg::advisories::MOST_NAMED;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::Quotas;
 use nv_authority_pg::investigation::Start;
+use nv_authority_pg::period::Days;
 use serde::Serialize;
 
 mod common;
@@ -56,6 +58,20 @@ impl Lived {
             all.insert(format!("assurance of {}", of.is_some()), shown(read)?);
             let read = store.posture(p, w, of, 30).await.map_err(fail)?;
             all.insert(format!("posture of {}", of.is_some()), shown(read)?);
+            let days = Days::read(None, None, None).ok_or("the usual days")?;
+            let read = store.trends(p, w, &days, [of, None]).await.map_err(fail)?;
+            all.insert(format!("trends of {}", of.is_some()), shown(read)?);
+            let by_text = Page {
+                asset_id: of.map(str::to_owned),
+                text: Some("acme".to_owned()),
+                ..Page::default()
+            };
+            for page in [Page::default(), by_text] {
+                let read = store.activity_days(p, w, &days, page.clone()).await;
+                let text = page.text.is_some();
+                let what = format!("activity by day of {}, by text {text}", of.is_some());
+                all.insert(what, shown(read.map_err(fail)?)?);
+            }
             for id in [WEAK, &format!("CVE-{WEAK}"), "GHSA-of-nobody"] {
                 let start = Start::Advisory { id, asset: of };
                 let read = store.investigation(p, w, start).await.map_err(fail)?;

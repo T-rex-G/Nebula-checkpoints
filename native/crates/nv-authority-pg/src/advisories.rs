@@ -513,21 +513,23 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [Heard]) -> Vec<Finding<'a>>
 
 /// The latest result of the repository `r` that published an inventory. One
 /// without says nothing of its packages, and does not take the one before it away.
-pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.kept = i.listed AS all_kept
+pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.listed, i.kept
               FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
+/// Whether that inventory, of the scan `s`, is whole: its scan says so of it,
+/// whatever else that scan did not read, and all that it listed is kept. One
+/// from before scans said so is not.
+pub(crate) const WHOLE: &str = "(COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.kept = s.listed)";
 
 /// Whose latest inventory was not judged against the feed as it is, the one
 /// longest without a judgement first: all of them, or the one `$1` names. Only
 /// a repository its owner has selected is: what is kept of one let go of stays
-/// as it was. An inventory is whole where its scan says so of it, whatever else
-/// that scan did not read, and one from before scans did is not.
+/// as it was.
 fn due() -> String {
     format!(
         "SELECT r.asset_id::text AS asset_id, r.workspace_id::text AS workspace_id, s.scan_id::text AS scan_id, s.attempts, f.seq,
-                COALESCE(j.scan_id = s.scan_id, false) AS same_inventory,
-                COALESCE(s.coverage -> 'inventoryComplete' = 'true'::jsonb AND s.coverage -> 'treeTruncated' = 'false'::jsonb, false) AND s.all_kept AS whole
+                COALESCE(j.scan_id = s.scan_id, false) AS same_inventory, {WHOLE} AS whole
            FROM nv_advisory_feed f
            JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
             AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')

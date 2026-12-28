@@ -95,18 +95,19 @@ export const recalledOf = ({ assurance }: Pick<Trends, 'assurance'>): readonly (
 
 /*
  * What happened in the period: as the history tells it, and without one as the answer of now does, where that is of the
- * same days and repositories; null where neither knows.
+ * same days and repositories; null where neither knows. None among the results that were looked at, where not all were, is not known either.
  */
+const amongLooked = (count: number, isCut: boolean): number | null => (isCut && !count ? null : count);
 export interface Happened { readonly fresh: number | null; readonly back: number | null; readonly began: number | null; readonly ended: number | null; readonly recalled: number | null; readonly within: string }
 export function happenedIn(posture: Posture, view: OverviewView, history: History | null): Happened {
   if (history) {
     const { trends, within } = history;
     const life = lifeTotal(lifeOf(trends, view));
-    return { fresh: life.new, back: life.back, began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
+    return { fresh: amongLooked(life.new, trends.changesCut), back: amongLooked(life.back, trends.changesCut), began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
   }
   const isOfSame = !view.dates && view.account === null && posture.days === view.days;
   const moved = (how: How): number | null => (isOfSame && view.verdict === null
-    ? countOf(posture.changes.moved.filter(one => one.how === how && (!view.severities.length || view.severities.includes(one.severity)))) : null);
+    ? amongLooked(countOf(posture.changes.moved.filter(one => one.how === how && (!view.severities.length || view.severities.includes(one.severity)))), posture.changes.movedTruncated) : null);
   const { begun, ended } = posture.advisories;
   return { fresh: moved('new'), back: moved('back'), began: isOfSame ? begun : null, ended: isOfSame ? countOf(ended) : null, recalled: null, within: `in ${posture.days} days` };
 }

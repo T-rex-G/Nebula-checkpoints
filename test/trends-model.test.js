@@ -46,6 +46,10 @@ const movedOf = how => sum(raw.changes.flatMap(one => one.moved.filter(each => e
 assert.deepEqual([life.new, life.back, life.gone], ['new', 'back', 'gone'].map(movedOf));
 assert.equal(figures.happenedIn(posture, plain, history).fresh, sum(posture.changes.moved.filter(one => one.how === 'new').map(one => one.count)), 'both answers count what is new alike');
 assert.deepEqual(figures.happenedIn(posture, plain, null), { ...figures.happenedIn(posture, plain, history), recalled: null }, 'without a history the answer of now tells of the same days, but for what was recalled');
+/* None among those that were looked at, where not all were, is no nought. */
+const unlooked = { ...posture, changes: { ...posture.changes, moved: [], movedTruncated: true } };
+const cutShort = { ...history, trends: readTrends({ ...raw, changesCut: true, changes: raw.changes.map(one => ({ ...one, moved: one.moved.filter(each => each.how !== 'back') })) }) };
+assert.deepEqual([figures.happenedIn(unlooked, plain, null), figures.happenedIn(posture, plain, cutShort)].map(({ fresh, back }) => [fresh, back]), [[null, null], [life.new, null]]);
 for (const severity of ['critical', 'serious', 'warning']) {
   const now = sum(posture.open.filter(one => one.severity === severity).map(one => one.open));
   assert.equal(figures.backlogOf(trends, plain).at(-1)[severity], now, `${severity}: the last bucket is now`);

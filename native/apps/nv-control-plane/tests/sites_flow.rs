@@ -365,8 +365,19 @@ impl Gate {
         target: &str,
         body: Option<&Value>,
     ) -> Result<Reply, Failure> {
-        self.on(self.plane, method, target, Some(who.cookie.as_str()), body)
-            .await
+        let who = Some(who.cookie.as_str());
+        let answer = self.on(self.plane, method, target, who, body).await?;
+        // Whatever was done, what the sites come to is what they come to one by one.
+        if answer.status == 200 {
+            let listed = self.on(self.plane, "GET", SITES, who, None).await?;
+            assert_eq!(listed.status, 200, "{:?}", listed.body);
+            assert_eq!(
+                listed.at(&["totals"]),
+                &counted(&listed),
+                "{method} {target}"
+            );
+        }
+        Ok(answer)
     }
 
     /// One statement on the owner's connection, for the asset `asset`.
@@ -718,6 +729,24 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
     assert_eq!(
         certificate.text(&["result", "subject"]),
         format!("CN={HOST}")
+    );
+    let listed = gate.ask(&alice, "GET", SITES, None).await?;
+    let of = |key: &str| listed.at(&["totals", key]).as_i64();
+    assert_eq!(
+        [
+            "sites",
+            "proven",
+            "checksAllowed",
+            "checksCurrent",
+            "checksNever"
+        ]
+        .map(of),
+        [Some(1), Some(1), Some(2), Some(2), Some(0)]
+    );
+    assert_ne!(
+        listed.at(&["totals", "findings"]),
+        &json!([]),
+        "one header alone shows findings"
     );
     let unnamed = gate.observe(&alice, &asset, "dns_email_policy").await?;
     assert_eq!(
@@ -1930,6 +1959,69 @@ fn held_verify(
     let (plane, cookie) = (gate.held, who.cookie.clone());
     let target = format!("{SITES}/{asset}/verify");
     tokio::spawn(async move { http(plane, "POST", &target, Some(cookie.as_str()), None).await })
+}
+
+/// What the sites of a list come to, by going through each of them.
+fn counted(listed: &Reply) -> Value {
+    let list = |of: &Value, key: &str| {
+        of.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let is = |of: &Value, key: &str, value: &Value| of.get(key) == Some(value);
+    let sites = list(&listed.body, "sites");
+    let state = |state: &str| {
+        sites
+            .iter()
+            .filter(|site| is(site, "state", &json!(state)))
+            .count()
+    };
+    // Of each proven site under a policy that has not ended, the classes that the policy names.
+    let allowed: Vec<(&Value, Value)> = sites
+        .iter()
+        .filter(|site| is(site, "state", &json!("verified")))
+        .filter(|site| site.pointer("/policy/expired") == Some(&json!(false)))
+        .flat_map(|site| {
+            list(site.get("policy").unwrap_or(&Value::Null), "classes")
+                .into_iter()
+                .map(move |class| (site, class))
+        })
+        .collect();
+    let of_class = |site: &Value, key: &str, class: &Value| -> Vec<Value> {
+        let rows = list(site, key).into_iter();
+        rows.filter(|row| row.get("class") == Some(class)).collect()
+    };
+    let current = |(site, class): &&(&Value, Value)| {
+        of_class(site, "checks", class)
+            .iter()
+            .any(|check| is(check, "current", &json!(true)))
+    };
+    let seen = |(site, class): &&(&Value, Value)| !of_class(site, "observations", class).is_empty();
+    let shown: Vec<Value> = allowed
+        .iter()
+        .filter(current)
+        .flat_map(|(site, class)| of_class(site, "findings", class))
+        .collect();
+    let findings = ["high", "medium", "low"].map(|severity| {
+        let count = shown
+            .iter()
+            .filter(|one| is(one, "severity", &json!(severity)))
+            .count();
+        json!({ "severity": severity, "count": count })
+    });
+    let findings: Vec<&Value> = findings
+        .iter()
+        .filter(|one| !is(one, "count", &json!(0)))
+        .collect();
+    json!({
+        "sites": sites.len(), "proven": state("verified"), "ended": state("expired"),
+        "pending": sites.len().saturating_sub(state("verified")).saturating_sub(state("expired")),
+        "checksAllowed": allowed.len(), "checksCurrent": allowed.iter().filter(current).count(),
+        "checksOld": allowed.iter().filter(|one| !current(one) && seen(one)).count(),
+        "checksNever": allowed.iter().filter(|one| !current(one) && !seen(one)).count(),
+        "findings": findings,
+    })
 }
 
 /// Waits until the held probe has been asked for `reads` reads in all.

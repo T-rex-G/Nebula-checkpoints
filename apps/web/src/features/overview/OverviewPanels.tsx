@@ -163,7 +163,7 @@ export function AdvisoryPanel({ posture, view, rows, history, link }: PanelProps
             <Line mark={null} label="Of these, with a published fix" isNone={!components.fixable}>{count(components.fixable)}</Line>
           </>
         ) : null}
-        {feed?.asOf ? <Line mark={null} label="Feed dated">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
+        {feed?.asOf ? <Line mark={null} label="Feed as of">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
         {isShown ? <Line mark={null} label="Repositories compared">{count(figures.current)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}</Line> : null}
       </ul>
       {/* A feed that something is wrong with is said to be so beside its figures. */}

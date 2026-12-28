@@ -2691,6 +2691,17 @@ A statement is given two seconds and an answer three. What is left grows with th
 
 *What this closes* of the limits above: the text, the severity and the withdrawal are kept as they were told; that the feed has a corrected advisory still is not told; whoever names a package of others learns nothing by it; and an answer does no work for what others use. The other limits stand. *Consequences.* The answer has one kind of record more (`text`), one relation (`said_before`), one state (`told_before`), five words more for what is not known and one bound. It stays `nv.investigation/1`: what was in it means what it meant, a page that does not know the new words reads none of it, and no deployed page reads it yet.
 
+**Second addendum (NX-9): one workbench, whose map can be worked by hand, by key and by finger.** Proposed on the NX-9 candidate, and shown on made records. Points 7 and 8 of the decision are replaced by 2 and 3 here.
+
+1. **The workspace, a question that is followed and the sites are read in one frame:** a row of tools, the stage with the map, the list or the timeline, what is chosen beside it, and a bar of time under it. The two presentations that were there before are taken out.
+2. **Everything keeps its place, at every moment too.** A record that is not there yet, or not any more, leaves its row empty. Records may be told in groups (repository, commit, package, result). A group that is folded is one card that says how many it holds, the gravest that may be said of one of them, and how much of it is not known; it opens where it stands. The view moves by itself for one thing alone: a record that the reader chose and that is out of sight.
+3. **The map comes first at every width, and is no picture for the eye alone.** Its cards are buttons with names, one of them in the order of the tab key and the others reached by the arrow keys. The lines stay hidden from a screen reader, since the details say each relation. The list says everything that the map says, and has what the map has no room for. The reader's own choice of the three is kept in their browser.
+4. **The question may start at an earlier result:** `claimId` with `assetId`. It is told what the result was made from, every answer to whether it can be relied on with the reasons of each, and what took its place. Whose it is is asked first, and one that is guessed is unknown, as another workspace's is. So is one older than what Assurance lists of its repository.
+5. **What has to be known before the rest is believed lies open over the stage,** in full sentences, and is said once where it holds for several repositories.
+6. **A map draws 480 cards at the most, 40 in a lane, and says how many are left out.** Of a site, its past is worked out from its recorded tries, and a try that came to nothing ends nothing.
+
+*Consequences.* A read more by an address that was there; no table, no right of any role, no new package. *Held by tests:* `test/e2e/neural.spec.js` (each source, by key, by finger, at each width, cut, failed, refused and live), `test/neural-bench.test.js` (groups, folds, moments, places) and `native/crates/nv-authority-pg/tests/investigation.rs`. *What it does not say:* no screen reader and no telephone in a hand has been tried, and no browser but Chromium.
+
 ## ADR-130 — One product: the earlier server is deleted, and what it answered is refused before anything is asked
 
 **Status:** Proposed on the NX-9 candidate. Tried on local PostgreSQL 16 and 17 with synthetic accounts and made-up rows. No deployed service or database was touched.

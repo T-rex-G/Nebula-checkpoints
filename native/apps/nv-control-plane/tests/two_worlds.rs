@@ -219,6 +219,13 @@ fn questions(asset: &str) -> Vec<(&'static str, String)> {
         ("its earlier results", format!("{one}/assurance")),
         ("posture", format!("{code}/posture")),
         ("its posture", format!("{code}/posture?assetId={asset}")),
+        ("trends", format!("{code}/trends")),
+        ("its trends", format!("{code}/trends?assetId={asset}")),
+        ("activity by day", "/api/assets/v1/activity/days".to_owned()),
+        (
+            "activity narrowed by a text",
+            "/api/assets/v1/activity?limit=200&q=acme".to_owned(),
+        ),
         ("overview", "/api/assets/v1/overview".to_owned()),
         ("its own advisory", investigate(WEAK)),
         (

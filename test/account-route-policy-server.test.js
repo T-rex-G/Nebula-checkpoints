@@ -214,7 +214,7 @@ async function main() {
       assert.deepEqual(seen(await paced(fill(address), { method, body, cookie: A })), account, `${route}, with an account session`);
     }
     const bridged = ACCOUNT_ROUTE_TABLE.filter(([method, route]) => !PINNED[`${method} ${route}`] && `${method} ${route}` !== 'DELETE /api/account/session');
-    assert.equal(bridged.length, 44, 'the native plane\'s routes, with the activity stream beside them');
+    assert.equal(bridged.length, 46, 'the native plane\'s routes, with the activity stream beside them');
     for (const [method, route] of bridged) {
       assert.equal((await paced(fill(route), { method, body: method === 'GET' ? undefined : {}, cookie: A })).status, 404, `${method} ${route} is not served without the plane`);
     }

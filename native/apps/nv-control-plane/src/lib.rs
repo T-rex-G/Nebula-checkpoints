@@ -24,6 +24,7 @@
 //! Every answer that changes something or refuses is one line in the log
 //! (`request_log.rs`), and how a connection at GitHub ended is one of its own.
 
+pub mod activity;
 pub mod advisory_feed;
 pub mod advisory_import;
 mod advisory_index;
@@ -49,6 +50,7 @@ mod request_log;
 pub mod scans;
 pub mod site_schedule;
 pub mod sites;
+pub mod trends;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -350,7 +352,7 @@ pub fn router_for(
     }
     let core = repositories.as_deref().or(sites.as_deref()).cloned();
     if let Some(core) = core {
-        routes = routes.merge(assets::shared_routes(core));
+        routes = routes.merge(activity::routes(core));
     }
     if let Some(sites) = sites {
         routes = routes.merge(sites::routes(sites));
@@ -365,6 +367,7 @@ pub fn router_for(
             .merge(repo_watch::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
             .merge(posture::routes(assets.clone()))
+            .merge(trends::routes(assets.clone()))
             .merge(investigation::routes(assets.clone()))
             .merge(assets::routes(assets));
     }

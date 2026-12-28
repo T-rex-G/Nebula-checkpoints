@@ -12,6 +12,8 @@ const assert = require('node:assert/strict');
 const { ago, feed, putInPlace, record } = require('./advisory-change.cjs');
 
 const POSTURE = '/api/code-security/v1/posture';
+const TRENDS = '/api/code-security/v1/trends';
+const DAYS = '/api/assets/v1/activity/days';
 const [OK, SIGNED_OUT, NOT_FOUND] = [200, 401, 404];
 const SEVERITIES = ['critical', 'serious', 'warning'];
 const total = (rows, key) => rows.reduce((sum, one) => sum + one[key], 0);
@@ -40,6 +42,15 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
     /* What changed is what each result that was published said that it changed. */
     const changed = events.flatMap(one => (one.reason === 'published' && one.change?.alike && counted.has(one.assetId) ? [one.change] : []));
     assert.deepEqual(['added', 'gone'].map(key => total(posture.changes.days, key)), ['added', 'gone'].map(key => total(changed, key)), `${what}: what changed is what the activity says`);
+    /* How it was, by day: today is the last of the days, and what is told of it is what the same pages say. Both are asked while nothing moves, and again where something did. */
+    const trends = await eventually(`the trends ${what}`, async () => { const now = await get(TRENDS); return now.changes.reduce((sum, one) => sum + one.results, 0) === total(posture.changes.days, 'results') && now; });
+    assert.equal(total(trends.open.at(-1).counts, 'count'), open.length, `${what}: as many were open at the end of today`);
+    const moved = how => total(trends.changes.flatMap(one => one.moved).filter(one => how.includes(one.how)), 'count');
+    assert.deepEqual([moved(['new', 'back']), moved(['gone'])], ['added', 'gone'].map(key => total(changed, key)), `${what}: what changed by day is what the activity says`);
+    assert.deepEqual([trends.scope.repositories, trends.openCut, trends.changesCut], [counted.size, false, false], `${what}: of the same repositories, and whole`);
+    const [days, { events: recorded, truncated }] = [await get(DAYS), await get('/api/assets/v1/activity?limit=200')];
+    const counts = days.counts.reduce((sum, one) => sum + one.allow + one.deny + one.record, 0);
+    assert(truncated || counts >= recorded.length, `${what}: every record is of a day`);
     const claims = assets.filter(one => counted.has(one.assetId)).flatMap(one => one.claims.filter(({ state }) => state !== 'replaced'));
     assert.equal(total(posture.assurance, 'holds'), claims.filter(one => one.state === 'current' && one.outcome === 'pass').length, `${what}: as many results stand as on the Assurance page`);
     if (counted.size) await says('Open by severity and validation', new RegExp(`^${open.length} open$`));
@@ -49,8 +60,11 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
   await page.goto('/workspace');
   const before = await agrees('before anything moves', () => true);
   assert.deepEqual([(await ask(POSTURE)).status, (await ask(`${POSTURE}?assetId=${asset}`, { cookie: stranger })).status], [SIGNED_OUT, NOT_FOUND], 'signed out, or of another workspace, nothing is counted');
-  const theirs = await ask(POSTURE, { cookie: stranger });
-  assert(theirs.status === OK && !JSON.stringify(theirs.body).includes(asset), 'and what they are told holds nothing of it');
+  assert.deepEqual([(await ask(TRENDS)).status, (await ask(`${TRENDS}?assetId=${asset}`, { cookie: stranger })).status], [SIGNED_OUT, NOT_FOUND], 'nor by day');
+  for (const path of [POSTURE, TRENDS, DAYS]) {
+    const theirs = await ask(path, { cookie: stranger });
+    assert(theirs.status === OK && !JSON.stringify(theirs.body).includes(asset), 'and what they are told holds nothing of it');
+  }
 
   /* After the scan of a push: the finding mended is no longer found, the fault put in is new, and a figure leads to as many findings as it says. */
   const pushed = async () => {

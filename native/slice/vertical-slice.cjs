@@ -538,27 +538,28 @@ async function main() {
     await first.page.goto('/workspace/findings');
     await first.page.getByRole('heading', { level: 2, name: 'Findings summary' }).waitFor();
     const listed = await first.page.locator('#wsMain').innerText();
-    assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    assert(/in 1 repository/.test(listed), `the open count says what it is out of:\n${listed}`);
     /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
     const posture = await first.page.evaluate(() => ({
-      tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
-      open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
+      tiles: document.querySelectorAll('.ws-kpis .ws-kpi').length,
+      open: Number(document.querySelector('.ws-kpis .ws-kpi-figure').textContent),
       parts: [...document.querySelectorAll('.ws-split-block .ws-part')].map(part => Number(part.style.flexGrow)),
       hidden: document.querySelector('.ws-split-block .ws-parts').getAttribute('aria-hidden'),
-      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
-      fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
-      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Overdue')) || null,
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => ({ count: Number(/\d+/.exec(item.textContent)[0]), name: item.querySelector('button')?.getAttribute('aria-label') ?? null })),
+      fresh: document.querySelectorAll('.ws-kpis .ws-kpi')[1].textContent,
+      due: [...document.querySelectorAll('.ws-kpis .ws-kpi')].map(tile => tile.textContent).find(text => text.startsWith('Overdue')) || null,
       /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
-      rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
+      rows: [...document.querySelectorAll('.ws-kpis .ws-kpi')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('.ws-kpi-main').getBoundingClientRect().top])
     }));
     assert.equal(posture.tiles, 6, `the posture is six tiles: ${JSON.stringify(posture)}`);
     /* The worker published the days it applied, so each open finding's day is known: a figure, never "Unknown". */
     assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Unknown'), `what is overdue is counted on known days: ${JSON.stringify(posture.due)}`);
     assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
-    assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
+    assert(posture.legend.length === 3 && posture.legend.reduce((sum, one) => sum + one.count, 0) === posture.open
+      && posture.legend.every(one => (one.count ? one.name.endsWith(`of ${posture.open} open: see them`) : one.name === null)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
     /* A first scan is compared with nothing, so the tile for what is new gives no figure rather than a 0 that claims a comparison. */
-    assert(posture.fresh.includes('No scan before could have seen them') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
+    assert(posture.fresh.includes('Unknown') && posture.fresh.includes('No earlier scan to compare') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
     const uneven = posture.rows.filter(([top, figure]) => posture.rows.some(([other, theirs]) => other === top && theirs !== figure));
     assert.deepEqual(uneven, [], `the figures of tiles in one row stand level: ${JSON.stringify(posture.rows)}`);
     assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');

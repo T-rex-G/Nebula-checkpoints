@@ -479,6 +479,13 @@ const LATER_SCAN_REASONS: ReadonlySet<StaleReason> = new Set(['newer_scan_unsucc
 export const staleLine = (reasons: readonly StaleReason[], earlierPrefix: string): string =>
   `${reasons.some(reason => LATER_SCAN_REASONS.has(reason)) ? earlierPrefix : 'Not current'}: ${reasons.map(staleLabel).join('; ')}`;
 
+/* The same in a few words, for a row of a table: what is newer is told as it was last known. */
+const STALE_SHORT: Readonly<Record<StaleReason, string>> = Object.freeze({
+  not_selected: 'no longer selected', removed: 'no longer listed', authority_lapsed: 'GitHub access not proven now', newer_scan_unsuccessful: 'newer scan without a result',
+  scan_queued: 'newer scan queued', scan_in_progress: 'newer scan in progress', head_moved: 'newer commit when last checked', aged: `result over ${STALE_AFTER_DAYS} days old`
+});
+export const staleShort = (reasons: readonly StaleReason[]): string => `Not current: ${reasons.map(one => STALE_SHORT[one]).join(', ')}`;
+
 /* The workspace's assets counted now, by status, and the rest reported but not counted. */
 export interface Assessment {
   readonly counted: number;
@@ -580,7 +587,7 @@ export function coverageCaveat(assessment: Assessment): string | null {
     .map(status => `${shortByStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   const which = parts.length ? ` (${parts.join(', ')})` : '';
   const cut = assessment.truncated ? ' Only the first 1,000 repositories were assessed.' : '';
-  return `${counted - complete} of ${repositories(counted)} ${counted - complete === 1 ? 'has' : 'have'} no scan that read it in full${which}: findings there may be missing.${cut}`;
+  return `${counted - complete} of ${repositories(counted)} not read in full${which}: findings there may be missing.${cut}`;
 }
 
 /* When no counted repository has a result: what happened instead, so a failed scan never reads as nothing to see. */

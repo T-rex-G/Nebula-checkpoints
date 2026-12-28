@@ -108,6 +108,21 @@ repositories, each figure sortable.
 - What failed is named beside what did not. A figure whose history is missing
   stands without it.
 
+## The pages behind it
+
+Findings, Code review, Dependencies and Assurance have one form. First the
+figures, drawn as on the first page; each says what it is out of and leads to
+the list that it counts. Then one list, the gravest first, a line or two for
+each row: what it is, how it stands, since when, and what to do. Everything
+else that is known of a row opens under it, in full sentences.
+
+- What a list lacks is told over it, not under it: repositories that were not
+  read, packages that were not compared, a feed that is old.
+- An empty list says why it is empty, and never that this is clean.
+- Where nobody looked there is "Unknown", and no nought.
+- An advisory is one row over all repositories that it names, so that the
+  first page, the figure and the list say the same number.
+
 ## State and action rules
 
 Golden-path screens must distinguish cold start, loading, empty, current, stale,

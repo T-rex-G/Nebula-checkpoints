@@ -6,7 +6,6 @@
 import type { ReactElement, ReactNode } from 'react';
 
 import { Parts, Spark } from '../../components/charts/marks.tsx';
-import { About } from '../../components/controls.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
 import { SeverityMark } from '../code-security/FindingsPage.tsx';
 import { severityLabel } from '../code-security/scan-model.ts';
@@ -14,41 +13,22 @@ import type { Severity } from '../code-security/scan-model.ts';
 import { severityChoice } from '../code-security/standing-model.ts';
 import { MetricText, NotNarrowed } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
+import { Tile as Figure, count } from './Tile.tsx';
+import type { TileProps } from './Tile.tsx';
 import { agoText, backlogOf, backlogTotal, coverageOf, happenedIn, isDrawable, lifeOf, matchesOf, newDifference, openDifference, recalledOf } from './overview-figures.ts';
 import type { Difference, History } from './overview-figures.ts';
 import { isBySeverity, kindsText, openLink, scansLink, severitiesText } from './overview-view.ts';
 import { advisoryFigures, assuranceFigures, assuranceLink, dependenciesLink, openFigures, reviewLink } from './posture-model.ts';
 import type { MetricName, Posture } from './posture-model.ts';
 
-const count = (value: number): string => value.toLocaleString('en');
 /* How old the feed is by what these repositories were compared with; where that was nothing, how long ago it was taken. */
 function feedAge({ advisories: { feed }, asOf }: Posture): string {
   if (!feed?.takenAt) return 'No feed was taken';
   return feed.asOf ? `Feed ${agoText(feed.asOf, asOf)} old` : `Feed taken ${agoText(feed.takenAt, asOf)} ago`;
 }
-interface TileProps {
-  readonly label: string; readonly metric: MetricName; readonly link: PageLinkOf;
-  /* The figure, null where it is not known; whether it is at least that; and what it is a part of where that belongs to it. */
-  readonly value: number | null; readonly isAtLeast?: boolean; readonly of?: number;
-  readonly change: ReactNode; readonly note: ReactNode; readonly drawing?: ReactNode;
-  readonly to: string; readonly see: string;
-}
-function Tile({ label, metric, link, value, isAtLeast = false, of, change, note, drawing, to, see }: TileProps): ReactElement {
-  const whole = of === undefined ? '' : ` of ${count(of)}`;
-  const said = value === null ? 'unknown' : `${isAtLeast ? 'at least ' : ''}${count(value)}${whole}`;
-  const figure = value === null ? <span className="ws-kpi-figure" data-words="">Unknown</span> : (
-    <span className="ws-kpi-figure">{isAtLeast ? <small>at least </small> : null}{count(value)}{whole ? <small>/{count(of ?? 0)}</small> : null}</span>
-  );
-  return (
-    <li className="ws-kpi" data-none={value ? undefined : ''}>
-      <p className="ws-kpi-label">{label}</p>
-      <About of={label}><MetricText names={[metric]} /></About>
-      <div className="ws-kpi-main">{link(to, figure, `${label}: ${said}. ${see}`, 'ws-kpi-link')}{drawing}</div>
-      <p className="ws-kpi-change">{change}</p>
-      <p className="ws-kpi-note">{note}</p>
-    </li>
-  );
-}
+type MetricProps = Omit<TileProps, 'about' | 'opens'> & { readonly metric: MetricName; readonly link: PageLinkOf; readonly to: string };
+const Tile = ({ metric, link, to, ...figure }: MetricProps): ReactElement =>
+  <Figure {...figure} about={<MetricText names={[metric]} />} opens={(shown, name, className) => link(to, shown, name, className)} />;
 
 /* How much more or less there is than there was, by an arrow and in words, and never by a colour: fewer findings are not always good news. */
 function Change({ difference, than }: { readonly difference: Difference | null; readonly than: string }): ReactElement {

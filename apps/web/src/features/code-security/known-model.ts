@@ -248,7 +248,7 @@ export const idOnlyText = (count: number): string =>
  * and this one did not take back. Each is told as its own, since the terms are the source's.
  */
 export interface Sources { readonly feed: readonly string[]; readonly others: readonly string[]; readonly unnamed: number; readonly idOnly: number }
-export function sourcesOf({ judged, found, ended }: Known): Sources {
+export function sourcesOf({ judged, found, ended }: Pick<Known, 'found' | 'ended'> & { readonly judged: Pick<Judgement, 'sources'> | null }): Sources {
   const [listed, feed] = [[...found, ...ended], [...new Set(judged?.sources.map(one => one.source) ?? [])]];
   const others = listed.flatMap(({ statedBy }) => (statedBy === null || feed.includes(statedBy) ? [] : [statedBy]));
   const count = (of: readonly KnownAdvisory[]): number => new Set(of.map(one => one.advisoryId)).size;
@@ -272,6 +272,23 @@ export interface AdvisoryGroup { readonly advisoryId: string; readonly first: Kn
 export const byAdvisory = (found: readonly KnownAdvisory[]): readonly AdvisoryGroup[] =>
   found.filter((one, at) => found.findIndex(other => other.advisoryId === one.advisoryId) === at)
     .map(first => ({ advisoryId: first.advisoryId, first, matches: found.filter(one => one.advisoryId === first.advisoryId) }));
+/*
+ * Each advisory once over several repositories, however many of them and of their versions it names, which is how the
+ * first page counts it. It is certain where it is of one of them. The gravest comes first, and what is certain before what may be.
+ */
+export interface Place { readonly assetId: string; readonly fullName: string; readonly match: KnownAdvisory }
+export interface Match extends AdvisoryGroup { readonly places: readonly Place[]; readonly isCertain: boolean }
+export function matchesOf(repositories: readonly { readonly assetId: string; readonly fullName: string; readonly known: Known | null }[]): readonly Match[] {
+  const all = repositories.flatMap(({ assetId, fullName, known }) => (known?.found ?? []).map((match): Place => ({ assetId, fullName, match })));
+  const by = all.reduce((groups, one) => groups.set(one.match.advisoryId, [...(groups.get(one.match.advisoryId) ?? []), one]), new Map<string, readonly Place[]>());
+  const rank = (one: Match): number => RATINGS.indexOf(ratingOf(one));
+  return [...by].flatMap(([advisoryId, places]): readonly Match[] => {
+    const matches = places.map(one => one.match);
+    /* One of which only the id was kept says nothing of itself, where another still does. */
+    const first = matches.find(one => !one.idOnly) ?? matches[0];
+    return first ? [{ advisoryId, places, matches, first, isCertain: matches.some(one => one.uncertain === null) }] : [];
+  }).sort((a, b) => rank(a) - rank(b) || Number(b.isCertain) - Number(a.isCertain) || a.advisoryId.localeCompare(b.advisoryId));
+}
 /* By the severity each was given; one that was given none is not said to be harmless. */
 export const RATINGS = Object.freeze([...SEVERITIES, 'unrated'] as const);
 export type Rating = (typeof RATINGS)[number];
@@ -281,7 +298,8 @@ export const ratings = (groups: readonly AdvisoryGroup[]): readonly { readonly k
 
 const STATED: Readonly<Record<How, string>> = Object.freeze({ lock: 'resolved by a lockfile', pin: 'required exactly', range: 'where its declared range starts' });
 /* Which version, and how it is known: "4.17.20, resolved by a lockfile". Nobody here sees what is installed or deployed. */
-export const versionText = (one: KnownAdvisory): string => `${one.version}, ${STATED[one.source]}`;
+export const statedText = (one: Pick<KnownAdvisory, 'source'>): string => STATED[one.source];
+export const versionText = (one: KnownAdvisory): string => `${one.version}, ${statedText(one)}`;
 
 export const UNSURE: Readonly<Record<Uncertain, string>> = Object.freeze({
   declared: 'May be affected: only a range is declared, and it may accept an affected version. Where it ends is not compared here; a lockfile would say which version it is resolved to.',
@@ -295,8 +313,8 @@ export function stateText(one: KnownAdvisory): string {
 
 /* What brought it, and whether the scan's own findings name it too. */
 export function sinceText(one: KnownAdvisory): string {
-  const brought = one.brought === 'advisory' ? 'when the advisories changed, and the code did not' : 'when the scan\'s inventory was judged';
-  return `${brought}${one.inFindings ? '; the scan\'s findings name it too' : ''}`;
+  const brought = one.brought === 'advisory' ? 'the advisories changed, the code did not' : 'the scan\'s inventory was compared';
+  return `${brought}${one.inFindings ? '; also among the scan\'s findings' : ''}`;
 }
 
 /* Beside the feed's name and date, which are not those of a word that an earlier feed gave. */

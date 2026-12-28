@@ -10,8 +10,9 @@
  * Its outcome is said once in the page's live region.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
+import { About } from '../../components/controls.tsx';
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
   Callout, Failed, LeavesFocus, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, afterAgain, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
@@ -27,11 +28,11 @@ import {
   stateLabel, scanSentence, verdictLabel, aheadText, attemptText, queueText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
-import { limitShort } from './scan-model.ts';
 import { filtersSearch } from './findings-address.ts';
-import { NO_FILTERS, assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, newOpenOf, readChecked, readStanding, staleLine } from './standing-model.ts';
+import { NO_FILTERS, findingsPath, headPath, headText, newOpenOf, readChecked, readStanding } from './standing-model.ts';
 import type { AssetAssessment } from './standing-model.ts';
-import { RepoName } from './AssetCoverage.tsx';
+import { Cell, DenseTable, NotKnown, OpenCell, ReadCell, RepoName, ScanCell, findingsOf } from './AssetCoverage.tsx';
+import type { Head } from './AssetCoverage.tsx';
 import { RepositoryWatch } from './RepositoryWatch.tsx';
 import { useAskAgain } from './use-ask-again.ts';
 import { WATCHES_PATH, nextWatchPoll, readWatches, triggerText } from './watch-model.ts';
@@ -254,9 +255,8 @@ function ScanView({ detail, asset, visible, cancelling, cancelError, onCancel, l
 }
 
 /*
- * Each selected repository at a glance: where its latest scan left it, the result its findings are counted from with
- * how much was read and the limits it recorded, and the engine and ruleset that result was published under. Choosing
- * one shows its scans below.
+ * Each selected repository in one row: where its latest scan left it, how much the result its findings are counted from
+ * read and the limits it recorded, what is open and new there, and what advisories name. Choosing one shows its scans below.
  */
 const REPOSITORIES_ID = 'wsCodeReposTitle';
 function RepositorySummary({ rows, newOpen, chosen, onChoose, link }: {
@@ -264,86 +264,76 @@ function RepositorySummary({ rows, newOpen, chosen, onChoose, link }: {
   /* How many open findings of a repository its result before did not have; null where none was compared. */
   readonly newOpen: (assetId: string) => number | null;
 }): ReactElement {
-  /* What the result changed, and nothing where it could not be told. */
-  const newOf = ({ assetId, fullName }: RepositoryRow): ReactElement | null => {
+  /* What the result changed, and that nobody knows it where nothing could be compared. */
+  const newOf = ({ assetId, fullName }: RepositoryRow): ReactNode => {
     const fresh = newOpen(assetId);
-    if (fresh === null) return null;
-    if (!fresh) return <span className="ws-row-meta">Nothing new and open since the result before</span>;
-    const text = `${fresh} new since the result before`;
-    return <span className="ws-row-meta">{link(`/workspace/findings${filtersSearch({ ...NO_FILTERS, assetId, trend: 'new' }, null)}`, text, `${text}: ${fullName}`)}</span>;
+    if (fresh === null) return <NotKnown why="not compared" />;
+    return fresh ? link(findingsOf(assetId, { trend: 'new' }), fresh, `${fresh} new since the result before: ${fullName}`, 'ws-cell-link') : 0;
   };
-  /* What is known of its packages now, which may have changed since the result was made (ADR-125). */
-  const knownOf = (row: RepositoryRow): ReactElement | null => {
-    const text = row.known ? countText(row.known) : null;
-    return text ? <span className="ws-row-meta">{text} {link(dependenciesOf(row.assetId), 'See its packages', `See the packages of ${row.fullName}`)}</span> : null;
-  };
-  const engineOf = (row: RepositoryRow): ReactElement | string => {
-    const scan = row.result ?? row.latest;
-    if (!scan) return 'Not scanned';
+  /* What is known of its packages now, which may have changed since the result was made (ADR-125). A nought is one only where every package was compared. */
+  const knownOf = ({ known, assetId, fullName }: RepositoryRow): ReactNode => {
+    if (!known || (!known.affected && !known.possible && known.compared === 'none')) return <NotKnown why="no package compared" />;
+    const { affected, possible, current, all, compared } = known;
+    const some = `${all ? '' : 'at least '}${affected}`;
+    const notes = [possible ? `+${possible} may` : null, compared === 'all' ? null : 'in part', current ? null : 'reassessment due'].filter(Boolean);
     return (
-      <span className="ws-cell-stack">
-        <span>{scan.engine === 'uranus' ? 'Uranus' : scan.engine} {scan.engineVersion}</span>
-        {scan.rulesetDigest ? <span className="ws-row-meta">ruleset <span className="ws-mono ws-id" title={scan.rulesetDigest}>{shortDigest(scan.rulesetDigest)}</span></span> : null}
-      </span>
+      <>
+        {affected || possible ? link(dependenciesOf(assetId), some, `${countText(known) ?? ''} See the packages of ${fullName}`, 'ws-cell-link') : some}
+        {notes.length ? <span className="ws-row-meta"> {notes.join(', ')}</span> : null}
+      </>
     );
   };
-  const resultOf = (row: RepositoryRow): ReactElement => {
-    if (!row.result) return <span className="ws-muted">No result yet</span>;
-    const { coverage } = row.result;
-    return (
-      <span className="ws-cell-stack">
-        <span>{coverage.read.toLocaleString()} of {coverage.eligible.toLocaleString()} eligible files<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></span>
-        {coverage.limits.length ? <span className="ws-row-meta">Limits: {coverage.limits.map(limitShort).join(', ')}</span> : null}
-        {newOf(row)}
-        {knownOf(row)}
-      </span>
-    );
-  };
-  const latestOf = (row: RepositoryRow): ReactElement => (
-    <span className="ws-cell-stack">
-      <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
-      {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} />{row.latest.attempts > 1 ? ` · attempt ${row.latest.attempts} of ${row.latest.maxAttempts}` : ''}</span> : null}
-      {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Result from an earlier scan')}</span> : null}
-    </span>
-  );
+  /* The engine and rules that most results were made by are named once, over all of them, and where one was made by others that stands in its row. */
+  const engines = rows.flatMap(row => engineOf(row) ?? []);
+  const common = engines.reduce<string | null>((most, one) => (most !== null && times(engines, most) >= times(engines, one) ? most : one), null);
   /* The name starts with the words shown, so a person who speaks to the page can say what they see. */
-  const showWord = (shown: boolean): string => (shown ? 'Shown below' : 'Show scans');
-  const show = (row: RepositoryRow): ReactElement => (
-    <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-pressed={row.assetId === chosen} onClick={() => onChoose(row.assetId)}
-      aria-label={`${showWord(row.assetId === chosen)}: ${row.fullName}`}>{showWord(row.assetId === chosen)}</button>
-  );
+  const show = ({ assetId, fullName }: RepositoryRow): ReactElement => {
+    const word = assetId === chosen ? 'Shown below' : 'Show scans';
+    return <button type="button" className="ws-reset" aria-pressed={assetId === chosen} onClick={() => onChoose(assetId)} aria-label={`${word}: ${fullName}`}>{word}</button>;
+  };
   return (
     <section className="ws-block" aria-labelledby={REPOSITORIES_ID}>
-      <div className="ws-block-head">
-        <h2 className="ws-section-title" id={REPOSITORIES_ID} tabIndex={-1}>Repositories</h2>
-        <p className="ws-row-meta">Each one's latest scan, and the result its findings are counted from</p>
+      <div className="ws-card-head">
+        <span className="ws-card-name">
+          <h2 className="ws-card-title" id={REPOSITORIES_ID} tabIndex={-1}>Repositories</h2>
+          <About of="these repositories">
+            <p>Each repository&apos;s latest scan, and the result its findings are counted from: the latest one that finished. New: open findings that the result before did not have.</p>
+            <p>Advisories are matched by version, not by whether the fault can be reached.</p>
+          </About>
+        </span>
+        {common ? <p className="ws-row-meta">Engine: {common}</p> : null}
       </div>
-      <table className="ws-table ws-only-wide">
-        <caption className="ws-sr">Each selected repository's latest scan, its counted result and the engine that produced it</caption>
-        <thead><tr><th scope="col">Repository</th><th scope="col">Latest scan</th><th scope="col">Counted result</th><th scope="col">Engine</th><th scope="col"><span className="ws-sr">Scans</span></th></tr></thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.assetId} aria-current={row.assetId === chosen ? 'true' : undefined}>
-              <th scope="row"><RepoName name={row.fullName} /></th>
-              <td>{latestOf(row)}</td><td>{resultOf(row)}</td><td>{engineOf(row)}</td><td className="ws-cell-end">{show(row)}</td>
-            </tr>
-          ))}
+      <DenseTable caption="Each selected repository's latest scan, how much its counted result read, what is open and new there, and what advisories name" heads={REPOSITORY_HEADS} className="ws-reviews">
+        <tbody role="rowgroup">
+          {rows.map(row => {
+            const engine = engineOf(row);
+            return (
+              <tr key={row.assetId} role="row" aria-current={row.assetId === chosen ? 'true' : undefined}>
+                <th scope="row" role="rowheader"><RepoName name={row.fullName} />{engine && engine !== common ? <span className="ws-row-meta ws-under">Engine: {engine}</span> : null}</th>
+                <Cell isWide><ScanCell row={row} /></Cell>
+                <Cell><ReadCell row={row} /></Cell>
+                <Cell><OpenCell row={row} link={link} /></Cell>
+                <Cell name="New" isCount>{newOf(row)}</Cell>
+                <Cell name="Advisories">{knownOf(row)}</Cell>
+                <Cell isCount>{show(row)}</Cell>
+              </tr>
+            );
+          })}
         </tbody>
-      </table>
-      <ul className="ws-cards ws-only-narrow" aria-label="Selected repositories">
-        {rows.map(row => (
-          <li key={row.assetId} className="ws-mini" aria-current={row.assetId === chosen ? 'true' : undefined}>
-            <p className="ws-row-title"><RepoName name={row.fullName} /></p>
-            {latestOf(row)}
-            <p className="ws-row-meta">{resultOf(row)}</p>
-            <p className="ws-row-meta">{engineOf(row)}</p>
-            <div>{show(row)}</div>
-          </li>
-        ))}
-      </ul>
+      </DenseTable>
     </section>
   );
 }
+const REPOSITORY_HEADS: readonly Head[] = Object.freeze([
+  { label: 'Repository' }, { label: 'Latest scan' }, { label: 'Coverage' }, { label: 'Open' }, { label: 'New', isCount: true }, { label: 'Advisories' }, { label: 'Scans', isRead: true }
+]);
+/* What made the result that is counted, in a few words. */
+function engineOf({ result, latest }: RepositoryRow): string | null {
+  const scan = result ?? latest;
+  if (!scan) return null;
+  return `${scan.engine === 'uranus' ? 'Uranus' : scan.engine} ${scan.engineVersion}${scan.rulesetDigest ? `, ruleset ${shortDigest(scan.rulesetDigest)}` : ''}`;
+}
+const times = (all: readonly string[], one: string): number => all.filter(other => other === one).length;
 
 /*
  * Where the default branch was when GitHub was last asked, against the result shown, and the button that asks again.

@@ -405,4 +405,31 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.deepEqual(['?state=again', '?repo=x&state=stated', '?state=signed', '?state=toString', '?state=AGAIN', ''].map(standingNamed), ['again', 'stated', 'signed', null, null, null]);
 }
 
+/* ---- A row: why in one line, and what is next in a few words ---- */
+{
+  const { whyText, nextStep } = model;
+  const reason = over => ({ why: 'advisory_affects', layer: 'resolved', kind: 'npm', name: 'lodash', then: '4.17.20', now: null, advisory: 'GHSA-a', fixed: '4.17.21', foundIn: null, ranged: false, covered: null, of: null, ...over });
+  const whys = ['access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'signature_uncounted', 'advisory_gone', 'aged', 'push_told', 'branch_changed', 'advisory_may_affect',
+    'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old', 'not_covered'];
+  const said = whys.map(why => whyText({ state: 'stale', outcome: 'pass', because: [reason({ why, now: 'c'.repeat(40) })] }));
+  assert.equal(new Set(said).size, whys.length, 'no two reasons are told alike');
+  for (const one of said) assert.doesNotMatch(one, /undefined|null|reach|exploit/, one);
+  assert.equal(whyText({ state: 'stale', outcome: 'pass', because: [reason(), reason({ why: 'aged' })] }), 'GHSA-a names lodash 4.17.20, and 1 more', 'the others are counted, and stand under it');
+  assert.equal(whyText({ state: 'stale', outcome: 'pass', because: [reason({ why: 'advisory_may_affect', ranged: true })] }), 'GHSA-a may name lodash from 4.17.20');
+  assert.match(whyText({ state: null, outcome: 'pass', because: [] }), /^Not asked about since/);
+  assert.match(whyText({ state: 'current', outcome: 'pass', because: [] }), /is known to have changed$/, 'never that nothing did');
+  assert.match(whyText({ state: 'current', outcome: 'fail', because: [] }), /failed at this commit/);
+  /* What is next never says less than who has to do it, and leads where the sentence does. */
+  const step = (why, over = {}, scanId = 's') => nextStep({ state: 'stale', outcome: 'pass', scanId, record: null, because: [reason({ why, ...over })] }, 'asset');
+  assert.deepEqual([step('advisory_affects').short, step('advisory_affects', { fixed: null }).short, step('revision_moved').short, step('aged', {}, null).short, step('source_missing').short],
+    ['Move to 4.17.21', 'Change the version', 'Scan again', 'Add a new record', 'For the operator']);
+  assert.equal(step('source_missing').link, null);
+}
+
+/* An investigation is offered of what a scan, a builder or an author says, and not of what only a taken-back key does. */
+{
+  const of = standing => model.isFollowed({ record: { signature: { standing } } });
+  assert.deepEqual([model.isFollowed({ record: null }), model.isFollowed({ record: { signature: null } }), of('trusted'), of('unlisted'), of('unsaid'), of('revoked')], [true, true, true, true, true, false]);
+}
+
 console.log('assurance model tests passed');

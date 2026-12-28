@@ -32,6 +32,14 @@ pub(crate) const COUNTS: &str = "EXISTS (SELECT 1 FROM nv_assurance_signature_st
 /// who signs somebody else's record too takes nothing from it.
 pub(crate) const STATED: &str = "(NOT o.signed OR EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'unlisted'))";
 
+/// Whether what the record `record` says that it saw is anybody's word: nobody
+/// signed it, or somebody did whose key is not taken back.
+pub(crate) fn heeded(record: &str) -> String {
+    format!(
+        "({record}.envelope IS NULL OR EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = {record}.record_id AND s.standing <> 'revoked'))"
+    )
+}
+
 /// The signature that is told of a record: one that counts where there is any,
 /// and one by a key that is taken back only where there is no other; and of
 /// those the one that was received first.

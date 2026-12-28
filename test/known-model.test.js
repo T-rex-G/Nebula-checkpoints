@@ -11,13 +11,13 @@
 const assert = require('node:assert/strict');
 const {
   JUDGED_WHAT, readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, sourceText, otherSourceText, unnamedText, sourcesOf, endedText,
-  endedCount, advisorySeverity
+  endedCount, advisorySeverity, wholeText
 } = require('../apps/web/src/features/code-security/known-model.ts');
 
 const FEED = Object.freeze({ name: 'Synthetic feed', source: 'osv', asOf: '2026-12-24T00:00:00Z', takenAt: '2026-12-24T00:01:00Z', checkedAt: '2026-12-24T09:00:00Z', problem: null, old: false, lookedAt: true });
 const JUDGED = Object.freeze({
   scanId: '9c1b2c3d-0000-4000-8000-000000000011', asOf: '2026-12-24T00:00:00Z', judgedAt: '2026-12-24T00:01:05Z', current: true, ofLatest: true, whole: true, components: 3, found: 1, kept: 1,
-  uncovered: Object.freeze([]), source: 'osv', snapshots: Object.freeze([Object.freeze({ ecosystem: 'npm', sha256: 'a'.repeat(64) })])
+  uncovered: Object.freeze([]), sources: Object.freeze([Object.freeze({ source: 'osv', ecosystem: 'npm', sha256: 'a'.repeat(64), asOf: '2026-12-24T00:00:00Z', complete: true })])
 });
 const FOUND = Object.freeze({
   judgementId: '0a1b2c3d-0000-4000-8000-000000000001', advisoryId: 'GHSA-35jh-r3h4-6jhm', aliases: ['CVE-2021-23337'], severity: 'high', summary: 'Command injection',
@@ -42,8 +42,8 @@ for (const [why, over] of [
   ['a judgement that does not say what was left out', { judged: { ...JUDGED, uncovered: undefined } }],
   ['more left out than there are', { judged: { ...JUDGED, uncovered: [0, 1, 2, 3] } }],
   ['a place that is none', { judged: { ...JUDGED, uncovered: [-1] } }],
-  ['a source that is no word', { judged: { ...JUDGED, source: 7 } }],
-  ['a snapshot without its digest', { judged: { ...JUDGED, snapshots: [{ ecosystem: 'npm', sha256: 'abc' }] } }],
+  ['no word on what it was made from', { judged: { ...JUDGED, sources: undefined } }],
+  ...Object.entries({ source: 7, ecosystem: '', sha256: 'abc', asOf: null, complete: 'yes' }).map(([field, value]) => [`made from one whose ${field} is none`, { judged: { ...JUDGED, sources: [{ ...JUDGED.sources[0], [field]: value }] } }]),
   ['an ending nobody gives', { ended: [{ ...OVER, endedReason: 'fixed' }] }],
   ['a severity nobody gives', { found: [{ ...FOUND, severity: 'awful' }] }],
   ['one that does not say whether its feed named a source', { found: [{ ...FOUND, statedBy: undefined }] }],
@@ -85,12 +85,18 @@ assert.match(sourceText('osv'), /^The feed was made from the export of OSV\.dev,
 assert.equal(sourceText('own-list'), 'The feed was made from own-list', 'one that this page does not know is named as it names itself');
 /* What another feed stated, and this one did not take back, is listed beside this one's own: each is told as whose word it is. */
 const [byOwn, byNobody] = ['own-list', null].map((statedBy, n) => ({ ...FOUND, judgementId: `by-${n}`, advisoryId: `NV-${n}`, statedBy }));
-const whose = (source, found, ended = []) => sourcesOf(read({ judged: { ...JUDGED, source }, found, ended }));
-assert.deepEqual(whose('osv', [FOUND]), { feed: 'osv', others: [], unnamed: 0 });
-assert.deepEqual(whose('osv', [FOUND, byOwn, { ...byOwn, judgementId: 'again' }]), { feed: 'osv', others: ['own-list'], unnamed: 0 });
-assert.deepEqual(whose(null, [FOUND, byNobody, { ...byNobody, judgementId: 'again' }]), { feed: null, others: ['osv'], unnamed: 1 }, 'a feed that names no source leaves the words of the one before with theirs');
-assert.deepEqual(whose('osv', [], [{ ...OVER, statedBy: 'own-list' }]), { feed: 'osv', others: ['own-list'], unnamed: 0 }, 'one that ended is listed too');
-assert.deepEqual(sourcesOf(read({ judged: null, found: [] })), { feed: null, others: [], unnamed: 0 });
+const madeFrom = (...sources) => sources.map(source => ({ ...JUDGED.sources[0], source }));
+const whose = (sources, found, ended = []) => sourcesOf(read({ judged: { ...JUDGED, sources: madeFrom(...sources) }, found, ended }));
+assert.deepEqual(whose(['osv'], [FOUND]), { feed: ['osv'], others: [], unnamed: 0 });
+assert.deepEqual(whose(['osv'], [FOUND, byOwn, { ...byOwn, judgementId: 'again' }]), { feed: ['osv'], others: ['own-list'], unnamed: 0 });
+assert.deepEqual(whose(['osv', 'own-list', 'osv'], [FOUND, byOwn]), { feed: ['osv', 'own-list'], others: [], unnamed: 0 }, 'a feed of two sources has the words of both');
+assert.deepEqual(whose([], [FOUND, byNobody, { ...byNobody, judgementId: 'again' }]), { feed: [], others: ['osv'], unnamed: 1 }, 'a feed that names no source leaves the words of the one before with theirs');
+assert.deepEqual(whose(['osv'], [], [{ ...OVER, statedBy: 'own-list' }]), { feed: ['osv'], others: ['own-list'], unnamed: 0 }, 'one that ended is listed too');
+assert.deepEqual(sourcesOf(read({ judged: null, found: [] })), { feed: [], others: [], unnamed: 0 });
+/* What may be concluded from what a feed was made from; and the runtime's own list, which does not mark all, is never said to be more than it is. */
+assert.match(wholeText({ complete: true }), /^all that its source had by then, as that source's own list of its records says$/);
+assert.match(wholeText({ complete: false }), /^not known to be all .*nothing is known$/);
+assert.match(sourceText('nodejs'), /does not mark every release that mended something, so what this list does not name is not known\.$/);
 assert.match(otherSourceText('osv'), /^Some of those listed here were stated by another feed, made from the export of OSV\.dev, .* Creative Commons Attribution 4\.0 /);
 assert.deepEqual([1, 2].map(unnamedText), ['1 advisory listed here was stated by a feed that did not say where it is from.', '2 advisories listed here were stated by a feed that did not say where it is from.']);
 assert.match(knownVerdict(read({ judged: null, found: [] })), /have not been judged by the feed yet/);
@@ -126,6 +132,8 @@ assert.equal(feedProblem(FEED), null);
 assert.match(feedProblem({ ...FEED, problem: 'feed_older' }), /older than the one taken last\. What is said here is by the one taken last\.$/);
 assert.match(feedProblem({ ...FEED, problem: 'feed_same_date' }), /something else than the one taken last, and is of the same date\. What is said here/);
 assert.match(feedProblem({ ...FEED, asOf: null, problem: 'feed_unreadable' }), /none of it was taken\. Nothing has been judged by it yet\.$/);
+assert.match(feedProblem({ ...FEED, problem: 'feed_source_older' }), /made from is older than what the one taken last was made from\. What is said here/);
+assert.match(feedProblem({ ...FEED, problem: 'feed_unknown_list' }), /a list of packages that this deployment does not know, so nobody could be told what is in it\. What is said here/);
 assert.match(feedProblem({ ...FEED, problem: 'feed_of_a_later_release' }), /: feed of a later release\./, 'a reason this page does not know is said as it is');
 
 const [one, maybe] = read({ found: [FOUND, MAYBE] }).found;

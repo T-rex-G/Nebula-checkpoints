@@ -2024,9 +2024,11 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   const packagesPath = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
   const { known, ...rest } = answered(packagesPath);
   const [lodash, padding] = known.found;
+  /* Beside the export, the list of its releases that a project publishes, which is never all of what is known of it. */
+  const runtime = { source: 'nodejs', ecosystem: 'npm', sha256: 'b'.repeat(64), asOf: '2026-12-19T00:00:00Z', complete: false };
   await openPopulated(page, '/workspace');
   await page.route(url => url.pathname === packagesPath, route => route.fulfill({
-    contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2] }, found: [lodash, { ...padding, statedBy: null }] } })
+    contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2], sources: [...known.judged.sources, runtime] }, found: [lodash, { ...padding, statedBy: null }] } })
   }));
   await page.goto('/workspace/security/code/dependencies');
   const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: payments.fullName });
@@ -2037,7 +2039,12 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   await expect(section.getByText('Not covered by the feed', { exact: true }).filter({ visible: true })).toHaveCount(1);
   await section.getByText('Where these advisories are from').click();
   await expect(section).toContainText('The feed was made from the export of OSV.dev, which gathers the GitHub Advisory Database');
-  await expect(section).toContainText(`npm: the archive of SHA-256 ${'a'.repeat(64)}`);
+  /* Each source with its own date, and with whether it was read whole. */
+  await expect(section).toContainText('The feed was made from the list of its releases that the Node.js project publishes.');
+  const made = section.getByRole('listitem').filter({ hasText: 'SHA-256' });
+  await expect(made).toHaveCount(2);
+  await expect(made.first()).toContainText(/^npm, from osv: as of .*, all that its source had by then, as that source's own list of its records says\. SHA-256 a{64}$/);
+  await expect(made.last()).toContainText(/^npm, from nodejs: as of .*, not known to be all that its source had, so where it says nothing nothing is known\. SHA-256 b{64}$/);
   await expect(section).toContainText('1 advisory listed here was stated by a feed that did not say where it is from.');
   await noGraveViolation(page);
   await shoot(page, info, 'advisory-sources');
@@ -3863,18 +3870,24 @@ test('an investigation shows what was so at a moment, in order, and what cannot 
   await expect(earlier, 'the button that did it keeps the focus').toBeFocused();
   expect(seen, 'from the correction back to the first scan').toEqual([[0, 'Holds'], [0, 'To check again'], [1, 'To check again'], [1, 'Holds'], [0, 'Holds'], [0, 'Holds'], [0, 'not there']]);
   /* Said beside the moment, and not only among what is folded. */
-  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What was stated before is not kept.' });
+  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What is deployed is seen by nobody here' });
   await expect(beside).toBeVisible();
-  await expect(beside).toContainText('What is deployed is seen by nobody here');
   await expect(beside).toContainText('so there may be one that is not told of here.');
   await expect(beside).toContainText('Of findings only those of the latest scan are told.');
   await expect(beside).toContainText('Where a finding is, how grave and how sure it is, and how often it was found are as the latest scan that has it says.');
+  /* The advisory itself is told as this workspace was told of it then: not at all yet, then rated and worded otherwise than it is now. */
+  const advised = row(page, recordOf('advisory').id), before = recordOf('text');
+  await expect(advised).toContainText('Not told yet');
+  await expect(advised).not.toContainText(recordOf('advisory').facts.summary);
   /* A moment is in the address, and the select goes to any of them. */
   await expect(page).toHaveURL(/[?&]at=2026-12-18T09%3A41%3A12Z/);
   await card.getByRole('combobox', { name: 'As of' }).selectOption(version.at);
   await expect(row(page, version.id)).toContainText('Affected');
   await page.reload();
   await expect(row(page, version.id)).toContainText('Affected');
+  await expect(advised).toContainText('Critical');
+  await expect(advised).toContainText(before.facts.summary);
+  await expect(row(page, before.id), 'its words of then are said once').toHaveCount(0);
   await shoot(page, info, 'investigation-moment');
   /* A record opened says of which moment it is told, also where its detail takes the place of all the rest. */
   await card.getByRole('combobox', { name: 'As of' }).selectOption(recordOf('standing', one => one.state === 'stale').at);
@@ -3890,7 +3903,8 @@ test('two moments of an investigation are compared: what changed says from what 
   const [first, doubted] = [recordOf('record').at, recordOf('standing', one => one.state === 'stale').at];
   await page.goto(following(`&view=list&at=${encodeURIComponent(doubted)}&with=${encodeURIComponent(first)}`));
   const card = story(page);
-  await expect(card.getByRole('region', { name: 'Changed, 2' })).toContainText('Holds → To check again');
+  await expect(card.getByRole('region', { name: 'Changed, 3' })).toContainText('Holds → To check again');
+  await expect(row(page, recordOf('advisory').id)).toContainText('Not told yet → Critical');
   await expect(card.getByRole('region', { name: /^Began since/ })).toContainText('Began: affected');
   await expect(row(page, result.id)).toBeVisible();
   await expect(card.getByRole('region', { name: /^Ended since/ })).toHaveCount(0);
@@ -3911,6 +3925,28 @@ test('two moments of an investigation are compared: what changed says from what 
   const detail = card.getByRole('complementary');
   await expect(detail).toContainText('An answer is not compared for itself: its result says from what to what it went.');
   await expect(detail).not.toContainText('at neither of the two moments');
+});
+
+/* What this workspace was told of an advisory before it was told what it says now (NX-9): each text beside the advisory, with its time and the record that holds it. */
+test('what an advisory said before stands beside it, and is what it says at a moment of then', async ({ page }, info) => {
+  const [text, advisory] = [recordOf('text'), recordOf('advisory')];
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, CORRECTED);
+  await page.goto(following('&view=list'));
+  const card = story(page), detail = card.getByRole('complementary', { name: text.facts.summary });
+  await expect(lane(card.locator('.ws-neural-list'), 'Advisories, 2')).toContainText('Earlier text');
+  await row(page, text.id).click();
+  await expect(detail).toContainText('Told otherwise since');
+  await expect(detail).toContainText('Held by what this workspace was told of it before');
+  await noGraveViolation(page);
+  await noSidewaysScroll(page);
+  await shoot(page, info, 'investigation-text');
+  await page.goto(following(`&view=list&node=${encodeURIComponent(text.id)}&at=${encodeURIComponent(text.at)}`));
+  await expect(detail, 'a record that is chosen stays, and says what is shown for it').toContainText('An earlier text is not shown for itself here');
+  await noGraveViolation(page);
+  await page.goto(following(`&view=list&at=${encodeURIComponent(text.at)}`));
+  await expect(row(page, advisory.id)).toContainText(text.facts.summary);
+  await expect(row(page, text.id)).toHaveCount(0);
 });
 
 test('an open investigation reads once more after a burst, keeps each record where it stood, and says what changed', async ({ page }, info) => {
@@ -3951,7 +3987,8 @@ test('an open investigation reads once more after a burst, keeps each record whe
   await expect(card).toContainText('Something of it has changed since this page was opened.');
   await card.getByRole('button', { name: 'See what changed' }).click();
   await expect(card.getByRole('combobox', { name: 'Compared with' })).toHaveValue(NAMED.asOf);
-  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('2 changed');
+  /* Both results, and the advisory itself, which was told otherwise. */
+  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('3 changed');
   await expect(card.getByRole('heading', { name: ADVISORY }), 'the button that did it is gone').toBeFocused();
   /* A record added to a repository that is not told of may bring it in, and so may a scan of it. */
   await tell(page, 'activity', { data: { events: [event('assurance', other.assetId, 6, 'record_taken')] } });

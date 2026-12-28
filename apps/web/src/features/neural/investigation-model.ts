@@ -18,7 +18,8 @@ import { BASES, VIEW, all, readBound } from './relationships-model.ts';
 import type { Basis, Bound, Evidence, Fact, RelationWords } from './relationships-model.ts';
 
 export const SCHEMA = 'nv.investigation/1';
-export const KINDS = Object.freeze(['advisory', 'dependency', 'part', 'repository', 'revision', 'scan', 'finding', 'place', 'decision', 'record', 'claim', 'standing', 'event'] as const);
+/* A `text` is what the workspace was told that the advisory says before it was told what it says now. */
+export const KINDS = Object.freeze(['advisory', 'text', 'dependency', 'part', 'repository', 'revision', 'scan', 'finding', 'place', 'decision', 'record', 'claim', 'standing', 'event'] as const);
 export type Kind = (typeof KINDS)[number];
 
 /* ---- Where a question starts ---- */
@@ -48,13 +49,13 @@ export function investigationPath(question: Question, repo: string | null): stri
 /* ---- What the plane writes ---- */
 
 export const RELATION_NAMES = Object.freeze([
-  'names', 'may_name', 'goes_by', 'states', 'scanned_by', 'read', 'listed', 'found', 'cites', 'about', 'decided', 'shown_by', 'then', 'claimed', 'made_from', 'part_of', 'rests_on', 'became',
+  'names', 'may_name', 'goes_by', 'said_before', 'states', 'scanned_by', 'read', 'listed', 'found', 'cites', 'about', 'decided', 'shown_by', 'then', 'claimed', 'made_from', 'part_of', 'rests_on', 'became',
   'because', 'followed_by', 'replaced_by', 'recorded_with'
 ] as const);
 export type Relation = (typeof RELATION_NAMES)[number];
 /* The states of each kind; a kind with none has no state. */
 export const STATES: Readonly<Record<Kind, readonly string[]>> = Object.freeze({
-  advisory: ['in_feed', 'not_in_feed', 'withdrawn'], dependency: ['affected', 'possible', 'ended'], part: [], repository: ['listed', 'removed'], revision: [], scan: ['succeeded'],
+  advisory: ['in_feed', 'told_before', 'not_in_feed', 'withdrawn'], text: ['stated', 'withdrawn'], dependency: ['affected', 'possible', 'ended'], part: [], repository: ['listed', 'removed'], revision: [], scan: ['succeeded'],
   finding: [...DISPOSITIONS, ...RESOLVED_STATES], place: [], decision: DISPOSITIONS, record: [], claim: [...CLAIM_STATES, 'unasked'], standing: CLAIM_STATES, event: ['allow', 'deny', 'record']
 });
 /* What the records are narrowed by, `kind:state`: a version by the match, a finding by where it stands, an earlier result by whether it can be relied on, as Assurance counts it. */
@@ -62,13 +63,15 @@ export const NARROWED_BY: readonly string[] = Object.freeze([
   ...STATES.dependency.map(state => `dependency:${state}`), ...STATES.finding.map(state => `finding:${state}`), ...STANDINGS.map(standing => `claim:${standing}`)
 ]);
 /* An advisory's severity is its database's; a finding's is the engine's. */
-const SEVERITIES_OF: Readonly<Partial<Record<Kind, readonly string[]>>> = Object.freeze({ advisory: ADVISORY_SEVERITIES, finding: SEVERITIES });
+const SEVERITIES_OF: Readonly<Partial<Record<Kind, readonly string[]>>> = Object.freeze({ advisory: ADVISORY_SEVERITIES, text: ADVISORY_SEVERITIES, finding: SEVERITIES });
+/* What is of no repository. */
+const OF_NONE: ReadonlySet<Kind> = new Set(['advisory', 'text']);
 
 export interface InvestigationRecord {
   readonly id: string; readonly kind: Kind; readonly label: string; readonly state: string | null; readonly severity: string | null;
   /* When it came to be, and when it ended or another took its place; null where its record does not say, or it stands. */
   readonly at: string | null; readonly until: string | null;
-  /* The repository it is of; null for an advisory, which is nobody's. */
+  /* The repository it is of; null for an advisory and what it said, which are of none. */
   readonly assetId: string | null;
   readonly facts: Readonly<Record<string, Fact>>;
 }
@@ -102,7 +105,7 @@ function readNode(one: unknown): InvestigationRecord | null {
   if (!isText(id) || !id.startsWith(`${kind}:`) || typeof label !== 'string' || !instantOrNull(at) || !instantOrNull(until)) return null;
   if (STATES[kind].length ? !oneOf(STATES[kind], state) : state !== null) return null;
   if (severity !== null && !oneOf(SEVERITIES_OF[kind] ?? [], severity)) return null;
-  if (kind === 'advisory' ? assetId !== null : !isText(assetId)) return null;
+  if (OF_NONE.has(kind) ? assetId !== null : !isText(assetId)) return null;
   const facts = Object.entries(one.facts);
   if (!facts.every(isFact)) return null;
   /* What it came to and whose word that is are what is said of a result. */
@@ -145,7 +148,7 @@ const from = (table: Readonly<Record<string, string>>) => (code: string): string
 const known = <T extends string>(values: readonly T[], say: (value: T) => string) => (code: string): string => (oneOf(values, code) ? say(code) : spaced(code));
 
 const KIND_WORDS: Readonly<Record<Kind, readonly [string, string]>> = Object.freeze({
-  advisory: ['Advisory', 'Advisories'], dependency: ['Version', 'Versions'], part: ['Part of a build', 'Parts of a build'], repository: ['Repository', 'Repositories'],
+  advisory: ['Advisory', 'Advisories'], text: ['Earlier text', 'Earlier texts'], dependency: ['Version', 'Versions'], part: ['Part of a build', 'Parts of a build'], repository: ['Repository', 'Repositories'],
   revision: ['Commit', 'Commits'], scan: ['Scan', 'Scans'], finding: ['Finding', 'Findings'], place: ['Place in the code', 'Places in the code'], decision: ['Decision', 'Decisions'],
   record: ['Qualification record', 'Qualification records'], claim: ['Earlier result', 'Earlier results'], standing: ['Answer', 'Answers'], event: ['Recorded event', 'Recorded events']
 });
@@ -153,7 +156,8 @@ export const kindLabel = (kind: Kind, count = 1): string => KIND_WORDS[kind][cou
 
 /* A state in a word or two. That of an earlier result, and of an answer about one, also goes by what it came to: assurance-model.ts says those. */
 const STATE_WORDS: Readonly<Partial<Record<Kind, (state: string) => string>>> = Object.freeze({
-  advisory: from({ in_feed: 'In the feed', not_in_feed: 'Not known from the feed', withdrawn: 'Withdrawn' }),
+  advisory: from({ in_feed: 'In the feed', told_before: 'As told before', not_in_feed: 'Not known from the feed', withdrawn: 'Withdrawn' }),
+  text: from({ stated: 'Stated', withdrawn: 'Withdrawn' }),
   dependency: from({ affected: 'Affected', possible: 'May be affected', ended: 'No longer so' }),
   repository: from({ listed: 'Listed by GitHub', removed: 'No longer listed by GitHub' }),
   scan: from({ succeeded: 'Finished' }),
@@ -216,7 +220,7 @@ export const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
   policy: code('Policy'), artifact: code('Build'), byYou: flag('By you'),
   key: code('Check'), engine: text('Checked by'), engineVersion: text('Its version'), stated: flag('A record\'s word, not checked here'), observedAt: time('Checked'), since: time('As it is now since'),
   freshUntil: time('To be relied on until'), seq: count('Which answer', value => `Number ${value}`),
-  modified: time('Last changed'), withdrawnAt: time('Withdrawn'), feedName: text('Feed'), feedAsOf: time('Feed as of'),
+  modified: time('Last changed'), withdrawnAt: time('Withdrawn'), toldSince: time('Told so here since'), feedName: text('Feed'), feedAsOf: time('Its source read as of'),
   access: flag('May be read by this workspace'), followed: flag('Followed to its scans, findings and results'),
   commit: identifier('Commit'), digest: identifier('Digest')
 });
@@ -245,6 +249,7 @@ export const RELATIONS: Readonly<Record<Relation, RelationWords>> = Object.freez
   names: { out: 'Names', back: 'Named by', step: 'names' },
   may_name: { out: 'May name', back: 'May be named by', step: 'may name' },
   goes_by: { out: 'Goes by the same id as', back: 'Goes by the same id as', step: 'goes by the same id as' },
+  said_before: { out: 'Told before as', back: 'Told otherwise since', step: 'was told before as' },
   states: { out: 'States in its files', back: 'Stated in the files of', step: 'states in its files' },
   scanned_by: { out: 'Scanned by', back: 'Scan of', step: 'was scanned by' },
   read: { out: 'Read', back: 'Read by', step: 'read' },
@@ -271,15 +276,15 @@ export const relationWords = (relation: Relation, source: Kind): RelationWords =
 
 /* What is not known, by the part and the reason the plane gives. */
 export const GAPS: Readonly<Record<string, string>> = Object.freeze({
-  'advisory:kept_as_it_is_now': 'What an advisory says, how it is rated and whether it was withdrawn are told as they were stated last. What was stated before is not kept.',
-  'advisory:maybe_earlier': 'The feed as it is now is not known to say this, so it may be the word of an earlier one. How old it is, and whether it was changed since, is not known here.',
-  'advisory:not_in_feed': 'The feed of advisories tells nothing of it here: it does not hold it, or has named nothing of this workspace by it. What is told is from records of this workspace that name it.',
-  'advisory:of_another_feed': 'An earlier feed stated this last. The feed as it is now says nothing of it: it is from another source, or does not say from which. How old the word is, and whether it was changed since, is not known here.',
-  'advisory:of_unnamed_source': 'The feed that stated this last did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
+  'advisory:as_told_last': 'What an advisory says and how it is rated are told as this workspace was told last. What it was told before is there where that advisory is followed.',
+  'advisory:not_in_feed': 'The feed of advisories has told this workspace nothing of it: it does not hold it, or has named nothing here by it. What is told is from records of this workspace that name it.',
+  'advisory:of_unnamed_source': 'The feed that stated this did not say where it was from, so it is not told as the word of the feed as it is now. How old it is, and whether it was changed since, is not known here.',
+  'advisory:texts_not_kept': 'What this workspace was told of the advisory was not kept from the start, so it may have been told otherwise before the first text that is shown.',
+  'advisory:told_before': 'This is what this workspace was told last, and not the word of the feed as it is now. That one says nothing of it here: its source leaves it out, or is not known to have been read whole, or it is about packages that this workspace does not name. Whether it was changed since is not known here.',
   'advisory:others_go_by_it': 'More than one advisory goes by the id that was asked for, and each may name other versions. This is about the one named above. The others are listed beside it, and each leads to a question of its own.',
   'deployed:no_collector': 'What is deployed is seen by nobody here, now or at any other moment.',
   'repositories:not_compared': 'The packages of at least one repository have not been compared with the feed as it is now, or more of them were named than are kept. Whether the advisory names one of those is not known yet: Dependencies says of which repository.',
-  'repositories:once_not_looked_for': 'A repository in which a result was in doubt because of it only before, or of which only a finding that is gone named it, is not looked for, so there may be one that is not told of here.',
+  'repositories:once_not_looked_for': 'A repository of which only a finding that is gone named it is not looked for, so there may be one that is not told of here.',
   'findings:no_result': 'No scan of it has succeeded, so its findings are not known.',
   'findings:none_names_it': 'No finding of its latest scan names the advisory or is about a version that it names. A new advisory makes no finding by itself, since the code is not read again for it.',
   'claims:none': 'No earlier result of it is known here.',
@@ -294,6 +299,7 @@ export const gapText = (gap: Pick<Gap, 'part' | 'reason'>): string => own(GAPS, 
 /* What a part that was cut holds, in words. */
 export const BOUNDS: Readonly<Record<string, (bound: Bound) => string>> = Object.freeze({
   matches: ({ cap }: Bound) => `the first ${cap} versions that it names, those named now before those named once`,
+  texts: ({ cap }: Bound) => `the latest ${cap} texts that it was told in before`,
   repositories: ({ cap }: Bound) => `the first ${cap} repositories`,
   followed: ({ read }: Bound) => `the scans, findings and results of ${read} of its repositories`,
   findings: ({ cap }: Bound) => `at most ${cap} findings of each repository, the gravest first`,

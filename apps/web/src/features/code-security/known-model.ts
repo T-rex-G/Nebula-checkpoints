@@ -27,15 +27,16 @@ export interface Feed {
   /* Whether the service still looks at its file. */
   readonly lookedAt: boolean;
 }
-export interface Snapshot { readonly ecosystem: string; readonly sha256: string }
+/* What a feed was made from: of which source and ecosystem it was, of what date, and whether it was known to be all that the source had then. What a feed says of a package rests on the last. */
+export interface Origin { readonly source: string; readonly ecosystem: string; readonly sha256: string; readonly asOf: string; readonly complete: boolean }
 /* What the repository was last judged by: whether that is its latest inventory and the feed as it is now, and whether that inventory is of its latest result. */
 export interface Judgement {
   readonly asOf: string; readonly judgedAt: string; readonly current: boolean; readonly ofLatest: boolean; readonly whole: boolean;
   readonly components: number; readonly found: number; readonly kept: number;
-  /* The places in that inventory of the packages that the feed did not cover; null where it did not say. */
+  /* The places in that inventory of the packages that the feed did not cover for this workspace; null where it did not say. */
   readonly uncovered: readonly number[] | null;
-  /* What that feed was made from, as far as it is of this repository's own ecosystems. */
-  readonly source: string | null; readonly snapshots: readonly Snapshot[];
+  /* What that feed was made from, as far as it is of this repository's own ecosystems; nothing where it did not say. */
+  readonly sources: readonly Origin[];
 }
 /* An advisory that names a version the repository states. */
 export interface KnownAdvisory {
@@ -67,16 +68,17 @@ export function readFeed(one: unknown): Feed | null | undefined {
   return { name, source, asOf, takenAt, checkedAt, problem, old, lookedAt };
 }
 
-const isSnapshot = (one: unknown): one is Snapshot => isRecord(one) && isText(one.ecosystem) && isText(one.sha256) && isSha256Hex(one.sha256);
+const isOrigin = (one: unknown): one is Origin =>
+  isRecord(one) && isText(one.source) && isText(one.ecosystem) && isText(one.sha256) && isSha256Hex(one.sha256) && isText(one.asOf) && isBool(one.complete);
 
 function readJudgement(one: unknown): Judgement | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
-  const { asOf, judgedAt, current, ofLatest, whole, components, found, kept, uncovered, source, snapshots } = one;
+  const { asOf, judgedAt, current, ofLatest, whole, components, found, kept, uncovered, sources } = one;
   if (!isText(asOf) || !isText(judgedAt) || !isBool(current) || !isBool(ofLatest) || !isBool(whole) || !isCount(components) || !isCount(found) || !isCount(kept)) return undefined;
   if (!(uncovered === null || (Array.isArray(uncovered) && uncovered.every(isCount) && uncovered.length <= components))) return undefined;
-  if (!textOrNull(source) || !Array.isArray(snapshots) || !snapshots.every(isSnapshot)) return undefined;
-  return { asOf, judgedAt, current, ofLatest, whole, components, found, kept, uncovered, source, snapshots };
+  if (!Array.isArray(sources) || !sources.every(isOrigin)) return undefined;
+  return { asOf, judgedAt, current, ofLatest, whole, components, found, kept, uncovered, sources };
 }
 
 function readEnding(one: Record<string, unknown>): KnownAdvisory['ended'] | undefined {
@@ -121,7 +123,9 @@ const PROBLEMS: Readonly<Record<string, string>> = Object.freeze({
   feed_too_large: 'it is larger than this service takes, or more than it keeps beside what was taken before',
   feed_ahead: 'it is dated in the future',
   feed_older: 'it is older than the one taken last',
-  feed_same_date: 'it says something else than the one taken last, and is of the same date'
+  feed_same_date: 'it says something else than the one taken last, and is of the same date',
+  feed_source_older: 'something that it was made from is older than what the one taken last was made from',
+  feed_unknown_list: 'it was made for a list of packages that this deployment does not know, so nobody could be told what is in it'
 });
 /* Why the file as it is now was not taken, and what that leaves; null where nothing is wrong. */
 export function feedProblem(feed: Feed): string | null {
@@ -204,20 +208,24 @@ export function knownLimits({ feed, judged, found }: Known): readonly string[] {
 }
 /* Whose words the advisories are, and under which terms: what the databases ask of whoever shows them. One that this page does not know is named as it names itself. */
 const SOURCES: Readonly<Record<string, string>> = Object.freeze({
-  osv: 'the export of OSV.dev, which gathers the GitHub Advisory Database, the PyPI, Go and RustSec advisory databases, the malicious packages of OpenSSF and others. What an advisory says is the word of its own database, and is under that database\'s licence: Creative Commons Attribution 4.0 for the first three, and CC0 1.0, Apache 2.0 or MIT for most others. Its longer texts, its links and its credits are left out here.'
+  osv: 'the export of OSV.dev, which gathers the GitHub Advisory Database, the PyPI, Go and RustSec advisory databases, the malicious packages of OpenSSF and others. What an advisory says is the word of its own database, and is under that database\'s licence: Creative Commons Attribution 4.0 for the first three, and CC0 1.0, Apache 2.0 or MIT for most others. Its longer texts, its links and its credits are left out here.',
+  nodejs: 'the list of its releases that the Node.js project publishes. Each one that is marked there as a security release is told of whoever runs an earlier release of its line. The project does not mark every release that mended something, so what this list does not name is not known.'
 });
+/* How old what a feed was made from is, and what may be concluded from it: of an archive that is not known to be whole, nothing where it is silent. */
+export const wholeText = ({ complete }: Pick<Origin, 'complete'>): string => (complete
+  ? 'all that its source had by then, as that source\'s own list of its records says' : 'not known to be all that its source had, so where it says nothing nothing is known');
 export const sourceText = (source: string): string => `The feed was made from ${SOURCES[source] ?? source}`;
 export const otherSourceText = (source: string): string => `Some of those listed here were stated by another feed, made from ${SOURCES[source] ?? source}`;
 export const unnamedText = (count: number): string =>
   `${plural(count, 'advisory', 'advisories')} listed here ${count === 1 ? 'was' : 'were'} stated by a feed that did not say where it is from.`;
 /*
- * Whose words are listed: those of the feed that was judged by, and beside them what other feeds stated and this one did
- * not take back. Each is told as its own, since the terms are the source's.
+ * Whose words are listed: those of the sources of the feed that was judged by, and beside them what other feeds stated
+ * and this one did not take back. Each is told as its own, since the terms are the source's.
  */
-export interface Sources { readonly feed: string | null; readonly others: readonly string[]; readonly unnamed: number }
+export interface Sources { readonly feed: readonly string[]; readonly others: readonly string[]; readonly unnamed: number }
 export function sourcesOf({ judged, found, ended }: Known): Sources {
-  const [listed, feed] = [[...found, ...ended], judged?.source ?? null];
-  const others = listed.flatMap(({ statedBy }) => (statedBy === null || statedBy === feed ? [] : [statedBy]));
+  const [listed, feed] = [[...found, ...ended], [...new Set(judged?.sources.map(one => one.source) ?? [])]];
+  const others = listed.flatMap(({ statedBy }) => (statedBy === null || feed.includes(statedBy) ? [] : [statedBy]));
   return { feed, others: [...new Set(others)], unnamed: new Set(listed.filter(one => one.statedBy === null).map(one => one.advisoryId)).size };
 }
 

@@ -293,7 +293,7 @@ const known = (advisoryId, name, version, over = {}) => ({
 const KNOWN = {
   feed: { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
   judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2,
-    uncovered: [], source: 'osv', snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64) }] },
+    uncovered: [], sources: [{ source: 'osv', ecosystem: 'npm', sha256: 'a'.repeat(64), asOf: '2026-12-20T00:00:00Z', complete: true }] },
   found: [
     known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
     known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })

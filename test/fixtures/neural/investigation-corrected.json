@@ -18,7 +18,22 @@
     "feedAsOf": "2026-12-20T06:00:00Z",
     "feedName": "Security team feed",
     "modified": "2026-12-20T05:31:00Z",
-    "summary": "A request with a crafted header can end the process"
+    "summary": "A request with a crafted header can end the process",
+    "toldSince": "2026-12-20T06:05:09Z"
+   }
+  },
+  {
+   "id": "text:GHSA-synt-hetc-node/1",
+   "kind": "text",
+   "label": "GHSA-synt-hetc-node",
+   "state": "stated",
+   "severity": "critical",
+   "at": "2026-12-19T06:05:14Z",
+   "until": "2026-12-20T06:05:09Z",
+   "assetId": null,
+   "facts": {
+    "modified": "2026-12-19T05:12:00Z",
+    "summary": "A request with a crafted header can end the process of every version"
    }
   },
   {
@@ -434,6 +449,21 @@
   }
  ],
  "edges": [
+  {
+   "id": "said_before:advisory:GHSA-synt-hetc-node>text:GHSA-synt-hetc-node/1",
+   "source": "advisory:GHSA-synt-hetc-node",
+   "target": "text:GHSA-synt-hetc-node/1",
+   "relation": "said_before",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_workspace_advisory_texts",
+    "key": "GHSA-synt-hetc-node/1",
+    "path": "/api/code-security/v1/investigation?advisory=GHSA-synt-hetc-node"
+   },
+   "rule": null,
+   "at": "2026-12-19T06:05:14Z",
+   "until": "2026-12-20T06:05:09Z"
+  },
   {
    "id": "names:advisory:GHSA-synt-hetc-node>dependency:ea64acd8-2c33-4450-9e1a-d836e65fb1d0",
    "source": "advisory:GHSA-synt-hetc-node",
@@ -1067,6 +1097,12 @@
  ],
  "limits": [
   {
+   "part": "texts",
+   "read": 1,
+   "cap": 20,
+   "truncated": false
+  },
+  {
    "part": "findings",
    "read": 2,
    "cap": 40,
@@ -1112,11 +1148,6 @@
   {
    "part": "deployed",
    "reason": "no_collector",
-   "assetId": null
-  },
-  {
-   "part": "advisory",
-   "reason": "kept_as_it_is_now",
    "assetId": null
   }
  ]

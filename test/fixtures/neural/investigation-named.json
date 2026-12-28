@@ -18,7 +18,8 @@
     "feedAsOf": "2026-12-19T06:00:00Z",
     "feedName": "Security team feed",
     "modified": "2026-12-19T05:12:00Z",
-    "summary": "A request with a crafted header can end the process"
+    "summary": "A request with a crafted header can end the process",
+    "toldSince": "2026-12-19T06:05:14Z"
    }
   },
   {
@@ -939,11 +940,6 @@
   {
    "part": "deployed",
    "reason": "no_collector",
-   "assetId": null
-  },
-  {
-   "part": "advisory",
-   "reason": "kept_as_it_is_now",
    "assetId": null
   }
  ]

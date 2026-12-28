@@ -5,14 +5,18 @@
  * against the lock files, honest about what ships, and bound to what it
  * describes. The npm side reads this repository's real lock file. The Cargo
  * side reads a synthetic cargo view, so the unit gate needs no Rust
- * toolchain. What cargo itself says is read when somebody runs the script.
+ * toolchain. Naming a built program in NV_SBOM_PROGRAM asks for the real one,
+ * as the native job of CI does: what cargo itself says is read then.
  * That the document is valid is test/standards-documents.test.js's.
  */
 const assert = require('assert');
+const { execFileSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { buildSbom, npmEdges, cargoComponents, parseArtifacts, purl } = require('../scripts/sbom');
+const { refusals } = require('./helpers/official-schemas');
 
 const ROOT = path.join(__dirname, '..');
 const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
@@ -116,4 +120,15 @@ try {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
-console.log('sbom tests passed');
+/* The real one: made by the command, of both lock files and the program that is named, and held to the publisher's schema. */
+const program = process.env.NV_SBOM_PROGRAM;
+if (program) {
+  const said = execFileSync(process.execPath, [path.join(ROOT, 'scripts/sbom.js'), '--artifact', `nv-control-plane=${program}`], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const real = JSON.parse(said);
+  assert.deepStrictEqual(refusals('cyclonedx', real), [], 'the publisher\'s schema refuses nothing of it');
+  const locked = [...fs.readFileSync(path.join(ROOT, 'Cargo.lock'), 'utf8').matchAll(/^name = "(.+)"\nversion = "(.+)"\nsource = /gm)].map(([, name, version]) => `cargo:${name}@${version}`);
+  assert.deepStrictEqual(real.components.map(component => component['bom-ref']).filter(ref => ref.startsWith('cargo:')).sort(), locked.sort(), 'every crate that Cargo.lock names, and no other');
+  assert(said.includes(crypto.createHash('sha256').update(fs.readFileSync(program)).digest('hex')), 'and it is of that very program');
+}
+
+console.log(`sbom tests passed${program ? ', and of the program that was named' : ''}`);

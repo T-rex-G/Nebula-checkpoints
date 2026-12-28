@@ -347,6 +347,11 @@ jobs:
       - run: node native/differential/contracts.cjs
       - run: npm ci --ignore-scripts
       - run: node native/differential/authority.cjs
+      # What the program built above is made of, by both lock files, held to
+      # the publisher's own schema (ADR-132). Naming the program asks for it.
+      - run: node test/sbom.test.js
+        env:
+          NV_SBOM_PROGRAM: target/release/nv-control-plane
       - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
 
   # The NX-4/NX-5 local vertical slice (native/slice/vertical-slice.cjs,

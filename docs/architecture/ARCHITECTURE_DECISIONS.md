@@ -2780,3 +2780,29 @@ A statement is given two seconds and an answer three. What is left grows with th
 **Held by tests:** `test/design-tokens.test.js` (what has a hue is named by its scale; no other token has one; contrast on every surface; the distance of every pair of a scale for four kinds of eyes, by the matrices of Machado, Oliveira and Fernandes, 2009), `test/workspace-style.test.js` (every severity and every tone has one place in its map, and severity is drawn after state).
 
 **What it does not say.** The distances are of a simulation: nobody with a deficiency has looked at the pages. The sizes of the libraries are of their packages on 27 December 2026, minified and compressed, React left out; none of them was installed or run.
+
+## ADR-132 — What is handed to others follows the current edition of its standard, and a file held by tests says which that is
+
+**Status:** Proposed on the NX-9 candidate, 28 December 2026, amending ADR-114 §6. Shown on local processes and on made data. Nothing of it is deployed.
+
+**Context.** A repository's bill of materials was CycloneDX 1.5, held to its schema once, by hand. 1.7 has been the current edition since October 2025. The SARIF export was checked against sentences of the specification, because no copy of the schema was here. MITRE published another Top 25 in December 2026, and a stored rank does not say of which year it is. Which edition of what is in use stood in many places and was held in none.
+
+**Decision.**
+
+1. **A repository's bill of materials is CycloneDX 1.7.** It says that it was made before a build, since it is read from manifests and lock files. The graph has the one step that is known, from the repository to the packages it asks for itself; the rest is said to be unknown. Under the scan's number it is the second version of the document, the first having been one of 1.5.
+2. **What nobody saw is not told as a version.** Where a manifest declares only a range, the package has no version. The lowest one accepted stands beside it under that name, and an advisory is joined to that.
+3. **The list is called complete only where no more is known to be:** the repository read whole, the scan without a doubt of its inventory, and a lock file behind every package. Fewer kept than listed is incomplete. Everything else is unknown, which is what a deployment without lookups says.
+4. **The product's own bill of materials follows the same edition,** with the graph of both lock files, and says that it is not all that a deployment runs. CI makes it from the program that it has just built and holds it to the schema. It is kept nowhere: the same commit and program give the same bytes.
+5. **What is handed out is held to the publisher's own schema, in tests, offline.** The schemas are copies with a digest, and a copy that changed is refused before it is read. What a schema does not ask is asked beside it: the edition by name, that each reference leads somewhere, package URLs and licences of the right form.
+6. **One file says which editions are current and in use** (`config/standards.json`): the page that was read, the day, the licence as stated there. Its test fails on facts: a digest, a text that is gone, an edition in the code that no entry has. It never fails because time went by. How old a reading is is a line of the daily self-audit, which it does not fail either.
+7. **A rank in the CWE Top 25 is told with its year.** 2026 stands beside 2025, and a weakness that left says so. The two lists do not measure the same, so nothing speaks of a rise or a fall. A rank that a scan stored is of 2025 for good, since every engine that stored one read that list. The engine is not changed.
+8. **Our standing against ASVS 5.0.0 is written down, row by row** (`config/asvs-5.0.0.json`), by our own reading: level 2, and level 3 for authorisation and for tokens. A row is met only with the name of a test that shows it. The lists for APIs, language models and agents stand beside it, with the year at every number. No conformity is claimed anywhere.
+9. **Not adopted.** SPDX as an export: the store keeps no licence answer that could fill it. The Agent Control Standard, at version 0.1.0: no agent runs here. CycloneDX 2.0 is announced and not out.
+
+**Limits.** A reader that takes only 1.5 cannot take what is handed out now, and there is no choice. The document of an older scan changes its form when it is next asked for. It names what the scan's own lookups named, and not what the deployment's feed matched. That a test shows what its row in the ASVS file says was judged once, by an agent that wrote the row, and has to be judged again when either changes.
+
+**Instead of:** both editions side by side, for a need that nobody has; a check by schema at run time, which finds in production what a test finds before it; schemas fetched by the tests, which would fail when nothing here changed; and a library that writes the format, for a hundred lines.
+
+**Consequences.** ajv 6.15.0, which eslint brings already, becomes a development package by name. 420 KB of schemas and their notices lie under `test/schemas/`. No migration, no new right, no new route; the content type says 1.7. The page still reads 1.5, so that it can be deployed before the plane.
+
+**Held by tests:** `test/standards-documents.test.js`, `test/standards-registry.test.js`, `test/asvs-matrix.test.js`, `test/cwe-top25.test.js`, `test/sbom.test.js`, `test/dependencies-model.test.js`, `test/assessment-export.test.js`, `test/self-audit.test.js`, the unit tests of `native/apps/nv-control-plane/src/dependencies.rs`, `native/apps/nv-control-plane/tests/assets_flow.rs`, and `test/native-ci-contract.test.js` (that CI makes the product's own and holds it to the schema).

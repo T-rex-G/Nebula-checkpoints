@@ -1164,6 +1164,17 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 - **What is still not asked about:** the Debian packages in the images, PostgreSQL, Caddy and the Rust toolchain. And nothing asks between pushes (`CI_PROPOSALS.md`, the owner's list, 6).
 - **Reach in this product.** Where the access boundary is on, an anonymous caller is refused before Node parses any JSON of theirs. Without it, a sign-in token is parsed before its signature is checked. The scan worker parses the JSON files of the repositories it reads, in a process of its own that holds no credential.
 
+**Amendment, 28 December 2026 — the packages (NX-9).** Node stays at 26.15.1. What the retirement of ADR-130 left was brought up to date, each step with the tests that would show a fault in it, and in a commit of its own: Express 5.3.0 (ADR-096), the types of Node 26, React 19.3.1, pg 8.23.1, Vite 8.4.5, PostCSS 8.5.35, ESLint 10.17.0 with typescript-eslint 8.76.0. The lock file was resolved as of a week before, so that nothing in it was published only hours ago. The youngest package that changed was seven days old, and none runs a script when it is installed.
+
+**What stays, why, and when it is looked at again:**
+
+- **TypeScript 5.9.3.** The compiler is a part of the engine: 19 of its files use the compiler's own programming interface, and the ruleset digest names this version. TypeScript 7 no longer exports that interface. Its new one speaks to a second process, which none of the engine's bounds on time and memory would cover. Version 6 keeps the interface, and moves the digest. So 6.0.3 is first compared on a candidate, over the same inputs, and is taken only where no finding differs without a reason. No advisory names 5.9.3. Next look: 31 March 2027, or an advisory, or the day that the interface of 7 is called stable.
+- **Playwright 1.61.1,** and with it the Chromium of the browser tests, which is eleven major versions old. A newer one cannot be tried where this was made, since its browser cannot be fetched there. It is a change of its own, with the whole browser suite in CI.
+- **The Rust toolchain 1.100.1 and its crates.** No advisory names any of them. 1.101.0 is out, and there was no image of it.
+- **Debian 12 in the images.** It has had long-term support alone since July 2026. The builder and the image that runs have to move to Debian 13 together, with a rehearsal of the deployment.
+- **`postgres:17` and `caddy:2` in the VPS profile.** They are named by tag on purpose. Whoever deploys resolves each to the digest of that day, which has the newest fixes (`DEPLOY_VPS.md`).
+- **`minimatch` 10.2.5 under `archiver`,** a development tool, with two moderate advisories. It reads our own patterns alone. The fix needs an `archiver` that is not out.
+
 ## ADR-096 — Express 4 stays the HTTP foundation of this mission; Express 5 follows it
 
 **Status:** Proposed for the owner's decision, 18 October 2026. Express 4.22.3 remains the qualified baseline of this mission.

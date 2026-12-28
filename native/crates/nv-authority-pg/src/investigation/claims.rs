@@ -128,8 +128,10 @@ fn claim(
     let id = format!("claim:{}", one.claim_id);
     let record = one.evidence.record.as_ref();
     let made = written.get(&one.claim_id).unwrap_or(&one.observed_at);
-    let until = one.changes.iter().find(|one| one.state == "replaced");
-    let until = until.map(|one| one.at.clone());
+    // Only while another has its place: it may have that again.
+    let last = one.changes.first().filter(|one| one.state == "replaced");
+    let until = last.map(|one| one.at.clone());
+    let signed = record.and_then(|record| record.signature.as_ref());
     let at = [Some(made.as_str()), until.as_deref()];
     g.node(Node {
         state: Some(one.state.clone().unwrap_or_else(|| "unasked".to_owned())),
@@ -144,6 +146,8 @@ fn claim(
             ("observedAt", Some(text(&one.observed_at))),
             ("freshUntil", Some(text(&one.fresh_until))),
             ("stated", Some(Value::from(record.is_some()))),
+            ("signer", signed.map(|signed| text(&signed.signer))),
+            ("signature", signed.map(|signed| text(&signed.standing))),
             ("since", said(one.since.as_ref())),
             ("restsOn", rests_on(&one.rests_on)),
             ("touched", touched.map(|touched| text(touched.code()))),
@@ -168,6 +172,8 @@ fn claim(
             ("artifact", said(record.artifact.as_ref())),
             ("policy", Some(Value::from(policy))),
             ("byYou", Some(Value::from(record.by_you))),
+            ("signer", signed.map(|signed| text(&signed.signer))),
+            ("signature", signed.map(|signed| text(&signed.standing))),
         ]),
         ..node(from.clone(), "record", record.name.clone(), Some(asset))
     });

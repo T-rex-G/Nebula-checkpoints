@@ -302,7 +302,8 @@ const GLYPHS: Readonly<Record<Glyph, string>> = Object.freeze({
   alert: 'M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5h.01',
   stop: 'M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5z',
   dot: 'M8 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z',
-  clock: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5.2V8l2 1.4'
+  clock: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5.2V8l2 1.4',
+  key: 'M5 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 8h6.5v3M11.5 8v2.5'
 });
 
 /* A glyph in its tone; never read, because the word beside it says the same. */

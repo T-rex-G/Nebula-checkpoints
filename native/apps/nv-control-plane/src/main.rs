@@ -46,7 +46,10 @@
 //! `NV_ADVISORY_FEED_FILE`, when set, is the absolute path of a local file of
 //! advisories in the OSV schema, by which the inventory of each connected
 //! repository is judged again whenever the file changes (ADR-125). It is read
-//! where it is, and nothing is fetched.
+//! where it is, and nothing is fetched. `NV_PROVENANCE_TRUST_FILE`, when set, is
+//! the absolute path of the local file that names the builders whose signature
+//! on a record of a build counts, by their public keys (ADR-127). Unset, none
+//! does. It is not read where others than its owner may write it.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
@@ -66,6 +69,7 @@
 //! schema moved stops the service, which then exits failed.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -322,8 +326,10 @@ struct Configured {
     core: Option<Core>,
     repositories: Option<Assets>,
     sites: Option<SitePlane>,
-    /// The operator's own feed of advisories, where repositories are served.
+    /// The operator's own files, where repositories are served: a feed of
+    /// advisories, and the builders that are trusted.
     feed: Option<PathBuf>,
+    trust: Option<PathBuf>,
 }
 
 async fn configured() -> Result<Configured, String> {
@@ -346,12 +352,16 @@ async fn configured() -> Result<Configured, String> {
     let feed =
         nv_control_plane::advisory_feed::configured(variable("NV_ADVISORY_FEED_FILE")?.as_deref())?
             .filter(|_| repositories.is_some());
+    let trust =
+        nv_control_plane::provenance::configured(variable("NV_PROVENANCE_TRUST_FILE")?.as_deref())?
+            .filter(|_| repositories.is_some());
     Ok(Configured {
         sessions,
         core,
         repositories,
         sites,
         feed,
+        trust,
     })
 }
 
@@ -397,8 +407,9 @@ fn broker(assets: Assets) -> Result<Assets, String> {
     }
 }
 
-/// The packages that this deployment names, a line for each, as many as a feed
-/// may cover. That there are more is said apart: the lines go into a file.
+/// The packages that this deployment names, as a list that is given out: its
+/// id, from which turn on it had no room, and a line for each package with its
+/// turn. That there are more is said apart as well: the lines go into a file.
 async fn packages() -> Result<String, String> {
     let address = variable("NV_NATIVE_ASSETS_DATABASE_URL")?
         .ok_or("NV_NATIVE_ASSETS_DATABASE_URL is needed to ask which packages are named")?;
@@ -407,12 +418,17 @@ async fn packages() -> Result<String, String> {
         .packages(MOST_NAMED)
         .await
         .map_err(|error| format!("which packages are named could not be read: {error:?}"))?;
-    if named.more {
+    let mut lines = format!("# list {}\n", named.list);
+    if let Some(cut) = named.cut {
+        let _ = writeln!(lines, "# cut {cut}");
         eprintln!(
-            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and the rest are not covered: they are of the workspaces that name most"
+            "nv-control-plane: more packages are named than the {MOST_NAMED} that a feed may cover, and those from turn {cut} on are not covered: they are of the workspaces that name most"
         );
     }
-    Ok(named.packages.into_iter().map(|one| one + "\n").collect())
+    for (turn, package) in &named.packages {
+        let _ = writeln!(lines, "{turn} {package}");
+    }
+    Ok(lines)
 }
 
 /// What a command comes to, to be told on the program's output.
@@ -495,6 +511,7 @@ async fn main() -> ExitCode {
         repositories,
         sites,
         feed,
+        trust,
     } = match configured().await {
         Ok(configured) => configured,
         Err(problem) => {
@@ -531,22 +548,26 @@ async fn main() -> ExitCode {
     tracing::info!(%address, version = env!("CARGO_PKG_VERSION"), schema = SCHEMA, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
     // What owners approved to be read on its own, for as long as the service runs.
     let mut unasked = tokio::task::JoinSet::new();
-    let looked = Arc::new(tokio::sync::Notify::new());
     if let Some(sites) = sites.clone() {
         unasked.spawn(nv_control_plane::site_schedule::run(sites));
     }
     if let Some(assets) = repositories.clone() {
         unasked.spawn(nv_control_plane::repo_watch::run(assets.clone()));
-        let looked = core
-            .as_ref()
-            .zip(feed.as_ref())
-            .map(|_| Arc::clone(&looked));
+        let mut looked = Vec::new();
+        let mut first = || {
+            let one = Arc::new(tokio::sync::Notify::new());
+            looked.push(Arc::clone(&one));
+            (assets.store.clone(), one)
+        };
+        if let Some(feed) = feed {
+            let (store, first) = first();
+            unasked.spawn(nv_control_plane::advisory_feed::run(store, feed, first));
+        }
+        if let Some(trust) = trust {
+            let (store, first) = first();
+            unasked.spawn(nv_control_plane::provenance::run(store, trust, first));
+        }
         unasked.spawn(nv_control_plane::assurance::run(assets, looked));
-    }
-    if let Some((core, feed)) = core.zip(feed) {
-        unasked.spawn(nv_control_plane::advisory_feed::run(
-            core.store, feed, looked,
-        ));
     }
     Box::pin(nv_control_plane::serve(
         listener,

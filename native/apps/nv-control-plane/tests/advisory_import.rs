@@ -193,6 +193,39 @@ fn entry(record: &Value) -> Entry {
     }
 }
 
+/// The source's own list of these: a line for each record, the latest first.
+fn list_of(entries: &[Entry]) -> String {
+    let line = |one: &Entry| {
+        let id = one.name.strip_suffix(".json")?;
+        let record = serde_json::from_slice::<Value>(&one.data).ok();
+        let changed = record
+            .as_ref()
+            .and_then(|one| one.get("modified")?.as_str());
+        // What the source does not say in a way that is read here it lists all the same.
+        let changed = changed.filter(|at| at.starts_with('2')).unwrap_or(AS_OF);
+        Some(format!("{changed},{id}\n"))
+    };
+    let mut lines: Vec<String> = entries.iter().filter_map(line).collect();
+    lines.sort_by(|a, b| b.cmp(a));
+    lines.concat()
+}
+
+const LIST: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+/// The packages in these lines as a deployment prints a list of them, each at
+/// the next turn. All of an ecosystem has none.
+fn listed(packages: &str) -> String {
+    let lines = packages.lines().filter(|line| !line.is_empty());
+    let lines = (1..).zip(lines).map(|(turn, line)| {
+        if line.ends_with("/*") {
+            format!("{line}\n")
+        } else {
+            format!("{turn} {line}\n")
+        }
+    });
+    lines.fold(format!("# list {LIST}\n"), |all, line| all + &line)
+}
+
 /// A folder of this test's own, with the archives in it and the feed beside them.
 struct Lab(PathBuf);
 
@@ -221,6 +254,17 @@ impl Lab {
         )?)
     }
 
+    fn list(&self, ecosystem: &str, lines: &str) -> Outcome {
+        let path = self.0.join(ecosystem).join("modified_id.csv");
+        Ok(std::fs::write(path, lines)?)
+    }
+
+    /// An archive of these, and the list of them beside it.
+    fn give(&self, ecosystem: &str, entries: &[Entry]) -> Outcome {
+        self.put(ecosystem, &zip(entries, false)?)?;
+        self.list(ecosystem, &list_of(entries))
+    }
+
     fn feed(&self) -> Result<Value, Failure> {
         Ok(serde_json::from_slice(&std::fs::read(self.out())?)?)
     }
@@ -236,8 +280,8 @@ impl Lab {
             .collect())
     }
 
-    /// Runs the command from this place, for these ecosystems and packages, and
-    /// says that it is the first where nothing is there yet.
+    /// Runs the command from this place, for these ecosystems and a list of
+    /// these packages, and says that it is the first where nothing is there yet.
     async fn run(
         &self,
         from: &str,
@@ -251,10 +295,10 @@ impl Lab {
             &["--first"]
         };
         let more = [more, first].concat();
-        self.runs(from, &more, ecosystems, packages).await
+        self.runs(from, &more, ecosystems, &listed(packages)).await
     }
 
-    /// The same with these words and no others.
+    /// The same with these words and these lines, and no others.
     async fn runs(
         &self,
         from: &str,
@@ -292,12 +336,14 @@ fn at<'a>(feed: &'a Value, place: &str) -> Option<&'a Value> {
     feed.pointer(place)
 }
 
+/// The ids of the advisories that it has of OSV.dev, its first source.
 fn ids(feed: &Value) -> Vec<&str> {
-    let records = feed
-        .get("advisories")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten();
+    ids_of(feed, 0)
+}
+
+fn ids_of(feed: &Value, source: usize) -> Vec<&str> {
+    let records = at(feed, &format!("/sources/{source}/advisories")).and_then(Value::as_array);
+    let records = records.into_iter().flatten();
     records.filter_map(|one| one.get("id")?.as_str()).collect()
 }
 
@@ -340,6 +386,7 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
         entry(&node),
         Entry {
             name: "GHSA-zlib-0001.json".into(),
+            data: br#"{"modified":"2026-12-01T00:00:00Z"}"#.into(),
             packed: Some(BY_ZLIB.into()),
             crc: Some(0x0adc_cd9e),
             size: Some(267),
@@ -369,8 +416,10 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
         "summary",
         "Synthetic: in other words",
     );
-    lab.put("npm", &zip(&npm, false)?)?;
-    lab.put("PyPI", &zip(&[entry(&later), entry(&commits)], true)?)?;
+    let pypi = [entry(&later), entry(&commits)];
+    lab.give("npm", &npm)?;
+    lab.put("PyPI", &zip(&pypi, true)?)?;
+    lab.list("PyPI", &list_of(&pypi))?;
     let packages = "npm/lodash\nnpm/minimist\nnpm/node\npypi/flask-login\ncargo/serde\n";
     let told = lab.made(&["npm", "pypi", "go"], packages).await?;
     assert!(told.contains("go: no package of it is named"), "{told}");
@@ -380,6 +429,7 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
         "{told}"
     );
     assert_eq!(told.matches("there was none of it before").count(), 2);
+    assert_eq!(told.matches("it has all that its list has").count(), 2);
 
     let feed = lab.feed()?;
     assert_eq!(
@@ -392,25 +442,29 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
         ],
         "what there is of the runtime is told"
     );
+    for (place, value) in [
+        ("/schema", json!("nebulavisory.advisory-feed/3")),
+        ("/asOf", json!(AS_OF)),
+        ("/list", json!(LIST)),
+        ("/sources/0/id", json!("osv")),
+    ] {
+        assert_eq!(at(&feed, place), Some(&value), "{place}");
+    }
+    assert_eq!(at(&feed, "/cut"), None, "there was room for all");
     assert_eq!(
-        at(&feed, "/schema"),
-        Some(&json!("nebulavisory.advisory-feed/2"))
-    );
-    assert_eq!(at(&feed, "/asOf"), Some(&json!(AS_OF)));
-    assert_eq!(
-        at(&feed, "/advisories/0/summary"),
+        at(&feed, "/sources/0/advisories/0/summary"),
         Some(&json!("Synthetic: in other words")),
         "of two states of a record the later"
     );
-    assert_eq!(
-        at(&feed, "/covers"),
-        Some(
-            &json!([{ "ecosystem": "npm", "packages": ["lodash", "minimist"] }, { "ecosystem": "pypi", "packages": ["flask-login"] }])
-        )
-    );
+    // Each with how much of the feed it takes: as many advisories as are about it.
+    let covers = json!([{ "ecosystem": "npm", "packages": { "lodash": 2, "minimist": 2 } }, { "ecosystem": "pypi", "packages": { "flask-login": 1 } }]);
+    assert_eq!(at(&feed, "/sources/0/covers"), Some(&covers));
+    let partly = json!([{ "ecosystem": "npm", "packages": { "node": 1 } }]);
+    assert_eq!(at(&feed, "/sources/0/partly"), Some(&partly));
     let counts = |n: usize| {
-        ["records", "leftOut"]
-            .map(|key| at(&feed, &format!("/source/snapshots/{n}/{key}")).and_then(Value::as_u64))
+        ["records", "leftOut"].map(|key| {
+            at(&feed, &format!("/sources/0/snapshots/{n}/{key}")).and_then(Value::as_u64)
+        })
     };
     assert_eq!(
         [counts(0), counts(1)],
@@ -442,7 +496,7 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
     lab.made(&["pypi"], "pypi/*\n").await?;
     let whole = lab.feed()?;
     assert_eq!(
-        at(&whole, "/covers"),
+        at(&whole, "/sources/0/covers"),
         Some(&json!([{ "ecosystem": "pypi", "all": true }]))
     );
     assert_eq!(
@@ -455,12 +509,15 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
 
     // A folder of records is no archive that is missing: it is read where it is said to be one.
     std::fs::remove_file(lab.0.join("npm/all.zip"))?;
-    for one in npm.iter().filter(|one| one.packed.is_none()) {
+    let files = npm.iter().filter(|one| one.packed.is_none()).cloned();
+    let files: Vec<Entry> = files.collect();
+    for one in &files {
         std::fs::write(lab.0.join("npm").join(&one.name), &one.data)?;
     }
+    lab.list("npm", &list_of(&files))?;
     let before = std::fs::read(lab.out())?;
     let said = lab.made(&["npm"], "npm/lodash\n").await.err();
-    assert!(said.is_some_and(|said| said.contains("its archive cannot be read")));
+    assert!(said.is_some_and(|said| said.contains("its archive is not there")));
     assert_eq!(std::fs::read(lab.out())?, before);
     let from = lab.0.display().to_string();
     let told = lab
@@ -483,7 +540,7 @@ async fn a_feed_is_made_of_what_names_the_packages_and_says_what_it_covers() -> 
 async fn an_archive_that_does_not_hold_together_changes_nothing() -> Outcome {
     let lab = Lab::new("damaged")?;
     let good = entry(&record("GHSA-good-0001", 1, &[("npm", "lodash")]));
-    lab.put("npm", &zip(std::slice::from_ref(&good), false)?)?;
+    lab.give("npm", std::slice::from_ref(&good))?;
     lab.made(&["npm"], "npm/lodash\n").await?;
     let before = std::fs::read(lab.out())?;
 
@@ -638,7 +695,7 @@ async fn an_archive_that_does_not_hold_together_changes_nothing() -> Outcome {
                 name: "README.md".into(),
                 ..Entry::default()
             })?,
-            "holds no record",
+            "it lacks 1 of the records that its list has, GHSA-good-0001 of 2026-12-01T00:00:00Z the oldest of them: so it is not known to be whole",
         ),
     ];
     for (what, bytes, why) in cases {
@@ -649,6 +706,301 @@ async fn an_archive_that_does_not_hold_together_changes_nothing() -> Outcome {
         assert_eq!(std::fs::read(lab.out())?, before, "{what}");
         assert_eq!(lab.left()?, Vec::<String>::new(), "{what}");
     }
+    Ok(())
+}
+
+/// An archive is all that its source had where the source's own list of its
+/// records says so, and up to the date that it says it for. A list that is
+/// missing, or that is behind the archive, leaves everything told and nothing
+/// covered. An archive that lost something of long ago, and a list that cannot
+/// be read, change nothing: the last feed stands.
+#[tokio::test]
+async fn an_archive_is_whole_as_far_as_the_list_of_its_records_says() -> Outcome {
+    let lab = Lab::new("whole")?;
+    let one = |id: &str, modified: &str| {
+        let of = record(id, 1, &[("npm", "lodash")]);
+        entry(&with(of, "modified", modified))
+    };
+    let [early, late] = [
+        ("GHSA-earl-0001", "2026-12-02T00:00:00Z"),
+        ("GHSA-late-0001", "2026-12-19T22:00:00.5Z"),
+    ]
+    .map(|(id, at)| one(id, at));
+    let both = [early.clone(), late.clone()];
+    let all = list_of(&both);
+    let first = "2026-12-19T22:00:00.5Z,GHSA-late-0001\n";
+    let since = format!("2026-12-20T03:00:00Z,GHSA-newr-0001\n{all}");
+    let covered = |feed: &Value| {
+        let has = |of: &str| at(feed, &format!("/sources/0/{of}/0/packages/lodash")).is_some();
+        let complete = at(feed, "/sources/0/snapshots/0/complete").and_then(Value::as_bool);
+        let index = at(feed, "/sources/0/snapshots/0/index").is_some_and(Value::is_string);
+        (has("covers"), has("partly"), complete, index)
+    };
+    let (whole, some) = (
+        (true, false, Some(true), true),
+        (false, true, Some(false), true),
+    );
+    let without = (false, true, Some(false), false);
+    for (what, has, list, as_of, of, says) in [
+        (
+            "whole",
+            &both[..],
+            Some(all.as_str()),
+            AS_OF,
+            whole,
+            "it has all that its list has",
+        ),
+        // The list is of a little later: the archive is whole up to what came in between.
+        (
+            "made before its list",
+            &both[..],
+            Some(&since),
+            AS_OF,
+            whole,
+            "its list has 1 that changed after it was made",
+        ),
+        (
+            "without what changed last",
+            &both[..1],
+            Some(&all),
+            "2026-12-19T21:59:59Z",
+            whole,
+            "its list has 1 that changed after it was made",
+        ),
+        (
+            "without a list",
+            &both[..],
+            None,
+            AS_OF,
+            without,
+            "there is no list of its records, so it covers nothing",
+        ),
+        (
+            "more than is listed",
+            &both[..],
+            Some(first),
+            AS_OF,
+            some,
+            "1 of them are not in the list of its records, GHSA-earl-0001 the first, so it covers nothing",
+        ),
+    ] {
+        // Each from the beginning: a feed that is older than the one before is another test's.
+        let _ = std::fs::remove_file(lab.out());
+        lab.put("npm", &zip(has, false)?)?;
+        let _ = std::fs::remove_file(lab.0.join("npm/modified_id.csv"));
+        if let Some(list) = list {
+            lab.list("npm", list)?;
+        }
+        let told = lab.made(&["npm"], "npm/lodash\n").await?;
+        let feed = lab.feed()?;
+        assert!(told.contains(says), "{what}: {told}");
+        assert_eq!(covered(&feed), of, "{what}");
+        assert_eq!(at(&feed, "/asOf"), Some(&json!(as_of)), "{what}");
+        assert_eq!(ids(&feed).len(), has.len(), "{what}: what there is is told");
+    }
+
+    lab.give("npm", &both)?;
+    lab.made(&["npm"], "npm/lodash\n").await?;
+    let before = std::fs::read(lab.out())?;
+    // Of a state of it that is older than the one that is listed the later is lacking.
+    let older = [one("GHSA-earl-0001", "2026-11-02T00:00:00Z"), late.clone()];
+    for (what, has, list, why) in [
+        (
+            "what is long known is lost",
+            &both[1..],
+            all.clone(),
+            "it lacks 1 of the records that its list has, GHSA-earl-0001 of 2026-12-02T00:00:00Z the oldest of them: so it is not known to be whole",
+        ),
+        (
+            "in an earlier state",
+            &older[..],
+            all.clone(),
+            "it lacks 1 of the records that its list has, GHSA-earl-0001",
+        ),
+        (
+            "a list of long ago",
+            &both[..1],
+            "2026-12-02T00:00:00Z,GHSA-earl-0001\n".into(),
+            "",
+        ),
+        (
+            "a list that was cut in a line",
+            &both[..],
+            format!("{first}2026-12-0"),
+            "the list of its records is not read: its line 2 is not a date and the id of a record",
+        ),
+        (
+            "an answer that is no list",
+            &both[..],
+            "<html></html>\n".into(),
+            "the list of its records is not read",
+        ),
+        (
+            "an empty one",
+            &both[..],
+            String::new(),
+            "the list of its records is not read: it lists nothing",
+        ),
+    ] {
+        lab.put("npm", &zip(has, false)?)?;
+        lab.list("npm", &list)?;
+        let came = lab.made(&["npm"], "npm/lodash\n").await;
+        if why.is_empty() {
+            // What is dated by hand is of the date that is given, its list too: nothing says that it is older.
+            assert!(
+                came.is_err_and(|said| said.contains("--fewer npm")),
+                "{what}"
+            );
+        } else {
+            let said = came.err().ok_or(what)?;
+            assert!(said.contains(why), "{what}: {said}");
+        }
+        assert_eq!(std::fs::read(lab.out())?, before, "{what}");
+        assert_eq!(lab.left()?, Vec::<String>::new(), "{what}");
+    }
+    Ok(())
+}
+
+/// Node's own list of its releases is a source beside the first: what it marks
+/// is told of the runtime, which stays not covered, since it does not mark all.
+/// It is read only where the runtime is asked for.
+#[tokio::test]
+async fn what_node_says_of_its_releases_is_told_and_covers_nothing() -> Outcome {
+    let lab = Lab::new("node")?;
+    lab.give(
+        "npm",
+        &[entry(&record(
+            "GHSA-good-0001",
+            1,
+            &[("npm", "lodash"), ("npm", "node")],
+        ))],
+    )?;
+    let release = |version: &str, date: &str, security: bool| json!({ "version": version, "date": date, "files": [], "security": security });
+    let releases = json!([
+        release("v26.15.1", "2026-12-17", false),
+        release("v26.15.0", "2026-12-07", true)
+    ]);
+    let (path, from) = (lab.0.join("index.json"), lab.0.display().to_string());
+    std::fs::write(&path, releases.to_string())?;
+    let path = path.display().to_string();
+    let run = async |packages: &str| {
+        let more = ["--as-of", AS_OF, "--node", &path];
+        lab.run(&from, &more, &["npm"], packages).await
+    };
+    let told = run("npm/lodash\nnpm/node\n").await?;
+    let says = "npm/node: 1 security releases among the 2 of Node's own list, as of 2026-12-20T00:00:00Z; it does not mark all that mended something, so it covers nothing";
+    assert!(told.contains(says), "{told}");
+    let feed = lab.feed()?;
+    assert_eq!(
+        (ids(&feed), ids_of(&feed, 1)),
+        (vec!["GHSA-good-0001"], vec!["NODEJS-v26.15.0"])
+    );
+    for (place, value) in [
+        ("/sources/1/id", json!("nodejs")),
+        ("/sources/1/covers", json!([])),
+        (
+            "/sources/1/partly",
+            json!([{ "ecosystem": "npm", "packages": { "node": 2 } }]),
+        ),
+        ("/sources/1/snapshots/0/complete", json!(false)),
+        (
+            "/sources/0/covers",
+            json!([{ "ecosystem": "npm", "packages": { "lodash": 1 } }]),
+        ),
+        (
+            "/sources/0/partly",
+            json!([{ "ecosystem": "npm", "packages": { "node": 2 } }]),
+        ),
+    ] {
+        assert_eq!(at(&feed, place), Some(&value), "{place}");
+    }
+
+    let told = run("npm/lodash\n").await?;
+    assert!(
+        told.contains("npm/node is not asked for, so Node's list of its releases was not read"),
+        "{told}"
+    );
+    assert_eq!(at(&lab.feed()?, "/sources/1"), None);
+    let before = std::fs::read(lab.out())?;
+    std::fs::write(&path, "<html></html>")?;
+    let said = run("npm/node\n").await.err().ok_or("refused")?;
+    assert!(
+        said.contains("index.json: it is no list of Node's releases"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read(lab.out())?, before);
+    Ok(())
+}
+
+/// The packages are of a list that a deployment gave out, each with its turn. A
+/// line that is of none changes nothing.
+#[tokio::test]
+async fn packages_are_of_one_list_or_are_not_taken() -> Outcome {
+    let lab = Lab::new("lines")?;
+    lab.give(
+        "npm",
+        &[entry(&record("GHSA-good-0001", 1, &[("npm", "lodash")]))],
+    )?;
+    let from = lab.0.display().to_string();
+    let run = async |lines: &str| {
+        let more = ["--as-of", AS_OF, "--first"];
+        lab.runs(&from, &more, &["npm"], lines).await
+    };
+    let (head, line) = (
+        format!("# list {LIST}\n"),
+        "of the packages is not as a list has it",
+    );
+    for (what, lines, why) in [
+        (
+            "of no list",
+            "1 npm/lodash\n".to_owned(),
+            "these packages are of no list",
+        ),
+        ("a list with no id", "# list\n1 npm/lodash\n".into(), line),
+        (
+            "a list with another",
+            "# list yesterday\n1 npm/lodash\n".into(),
+            line,
+        ),
+        (
+            "two lists",
+            format!("{head}{head}1 npm/lodash\n"),
+            "line 2 of the packages",
+        ),
+        (
+            "without a turn",
+            format!("{head}npm/lodash\n"),
+            "line 2 of the packages",
+        ),
+        ("before the first", format!("{head}0 npm/lodash\n"), line),
+        (
+            "a turn that is no number",
+            format!("{head}first npm/lodash\n"),
+            line,
+        ),
+        ("all of one with a turn", format!("{head}1 pypi/*\n"), line),
+        (
+            "cut nowhere",
+            format!("{head}# cut 0\n1 npm/lodash\n"),
+            line,
+        ),
+        (
+            "another word",
+            format!("{head}# note\n1 npm/lodash\n"),
+            line,
+        ),
+        (
+            "another ecosystem",
+            format!("{head}1 debian/lodash\n"),
+            line,
+        ),
+    ] {
+        let said = run(&lines).await.err().ok_or(what)?;
+        assert!(said.contains(why), "{what}: {said}");
+        assert!(!lab.out().exists(), "{what}");
+    }
+    run(&format!("{head}# cut 2\n1 npm/lodash\n")).await?;
+    assert_eq!(at(&lab.feed()?, "/list"), Some(&json!(LIST)));
     Ok(())
 }
 
@@ -678,20 +1030,8 @@ async fn what_cannot_be_read_leaves_its_package_not_covered() -> Outcome {
     );
     // One that is written with a space is about the package that it means.
     let spaced = record("GHSA-spac-0001", 1, &[("NPM", " spaced\n")]);
-    lab.put(
-        "npm",
-        &zip(
-            &[
-                entry(&long),
-                entry(&undated),
-                renamed,
-                entry(&fine),
-                entry(&ahead),
-                entry(&spaced),
-            ],
-            false,
-        )?,
-    )?;
+    let npm = [&long, &undated, &fine, &ahead, &spaced].map(entry);
+    lab.give("npm", &[&npm[..], &[renamed]].concat())?;
     // Among them, in the archive that is read last, one about a package of an ecosystem that was read before it.
     let late = with(
         record("GHSA-both-0009", 1, &[("npm", "late"), ("PyPI", "late")]),
@@ -703,42 +1043,31 @@ async fn what_cannot_be_read_leaves_its_package_not_covered() -> Outcome {
         record("PYSEC-2026-1", 1, &[("PyPI", "idna")]),
         late,
     ];
-    lab.put("PyPI", &zip(&pypi.each_ref().map(entry), false)?)?;
+    lab.give("PyPI", &pypi.each_ref().map(entry))?;
     let silent = json!([{ "package": { "ecosystem": "crates.io" } }]);
     let silent = with(record("GHSA-sile-0001", 1, &[]), "affected", silent);
-    lab.put(
-        "crates.io",
-        &zip(
-            &[
-                entry(&silent),
-                entry(&record("RUSTSEC-2026-0001", 1, &[("crates.io", "serde")])),
-            ],
-            false,
-        )?,
-    )?;
+    let serde = record("RUSTSEC-2026-0001", 1, &[("crates.io", "serde")]);
+    lab.give("crates.io", &[entry(&silent), entry(&serde)])?;
     let broken = with(
         record("GO-2026-0002", 1, &[("Go", "example.test/y")]),
         "withdrawn",
         "then",
     );
-    lab.put(
-        "Go",
-        &zip(
-            &[
-                entry(&record("GO-2026-0001", 1, &[("Go", "example.test/x")])),
-                entry(&broken),
-            ],
-            false,
-        )?,
-    )?;
+    let fine = record("GO-2026-0001", 1, &[("Go", "example.test/x")]);
+    lab.give("Go", &[entry(&fine), entry(&broken)])?;
 
     let packages = "npm/lodash\nnpm/minimist\nnpm/left-pad\nnpm/chalk\nnpm/late\nnpm/ahead\nnpm/spaced\npypi/idna\ncargo/serde\ngo/*\n";
     let told = lab.made(&["npm", "pypi", "cargo", "go"], packages).await?;
     let feed = lab.feed()?;
-    assert_eq!(
-        at(&feed, "/covers"),
-        Some(&json!([{ "ecosystem": "npm", "packages": ["chalk", "spaced"] }]))
-    );
+    let covers = json!([{ "ecosystem": "npm", "packages": { "chalk": 1, "spaced": 1 } }]);
+    assert_eq!(at(&feed, "/sources/0/covers"), Some(&covers));
+    // Of the others there is some, and that is no word of the rest.
+    let npm = json!({ "ahead": 0, "late": 0, "left-pad": 0, "lodash": 1, "minimist": 0 });
+    let partly = json!([
+        { "ecosystem": "cargo", "packages": { "serde": 1 } }, { "ecosystem": "go", "all": true },
+        { "ecosystem": "npm", "packages": npm }, { "ecosystem": "pypi", "packages": { "idna": 1 } },
+    ]);
+    assert_eq!(at(&feed, "/sources/0/partly"), Some(&partly));
     assert_eq!(
         ids(&feed),
         [
@@ -764,7 +1093,7 @@ async fn what_cannot_be_read_leaves_its_package_not_covered() -> Outcome {
         assert!(told.contains(said), "{said}: {told}");
     }
     let left_out =
-        |n: usize| at(&feed, &format!("/source/snapshots/{n}/leftOut")).and_then(Value::as_u64);
+        |n: usize| at(&feed, &format!("/sources/0/snapshots/{n}/leftOut")).and_then(Value::as_u64);
     assert_eq!(
         [0, 1, 2, 3].map(left_out),
         [Some(1), Some(1), Some(4), Some(2)]
@@ -772,44 +1101,38 @@ async fn what_cannot_be_read_leaves_its_package_not_covered() -> Outcome {
     Ok(())
 }
 
-/// An archive of far fewer records than the one before is not taken for the
-/// whole of its ecosystem: its silence would take every advisory away.
+/// What an archive and its list lost alike neither of them tells. So one with
+/// fewer records than the one before, by more than one in a hundred, is not
+/// taken for the whole of its ecosystem: its silence would take every advisory
+/// away.
 #[tokio::test]
 async fn an_archive_that_shrank_is_not_taken_for_the_whole() -> Outcome {
     let lab = Lab::new("shrunk")?;
-    let many: Vec<Entry> = (0..9)
-        .map(|n| {
-            entry(&record(
-                &format!("GHSA-many-000{n}"),
-                1,
-                &[("npm", "lodash")],
-            ))
-        })
-        .collect();
-    lab.put("npm", &zip(&many, false)?)?;
+    let one = |n: u32| {
+        let id = format!("GHSA-many-{n:04}");
+        entry(&record(&id, 1, &[("npm", "lodash")]))
+    };
+    let many: Vec<Entry> = (0..200).map(one).collect();
+    let first = |n: usize| many.get(..n).ok_or("so many");
+    lab.give("npm", &many)?;
     lab.made(&["npm"], "npm/lodash\n").await?;
-    lab.put("npm", &zip(many.get(..4).ok_or("four")?, false)?)?;
-    let said = lab
-        .made(&["npm"], "npm/lodash\n")
-        .await
-        .err()
-        .ok_or("refused")?;
-    assert!(
-        said.contains("holds 4 records")
-            && said.contains("held 9")
-            && said.contains("say --fewer npm"),
-        "{said}"
-    );
-    lab.put("npm", &zip(many.get(..5).ok_or("five")?, false)?)?;
+    lab.give("npm", first(197)?)?;
+    let said = lab.made(&["npm"], "npm/lodash\n").await.err();
+    let said = said.ok_or("refused")?;
+    for part in ["holds 197 records", "held 200", "say --fewer npm"] {
+        assert!(said.contains(part), "{said}");
+    }
+    lab.give("npm", first(198)?)?;
     lab.made(&["npm"], "npm/lodash\n").await?;
     // Whoever knows that it is right says so, and of which ecosystem.
-    lab.put("npm", &zip(many.get(..1).ok_or("one")?, false)?)?;
+    lab.give("npm", first(1)?)?;
     let from = lab.0.display().to_string();
     let fewer = ["--as-of", AS_OF, "--fewer", "npm"];
     lab.run(&from, &fewer, &["npm"], "npm/lodash\n").await?;
     assert_eq!(ids(&lab.feed()?), ["GHSA-many-0000"]);
     // One that holds nothing is never the whole of anything.
     lab.put("npm", &zip(&[], false)?)?;
+    std::fs::remove_file(lab.0.join("npm/modified_id.csv"))?;
     let said = lab.run(&from, &fewer, &["npm"], "npm/lodash\n").await;
     assert!(said.is_err_and(|said| said.contains("holds no record")));
     Ok(())
@@ -822,11 +1145,11 @@ async fn an_archive_that_shrank_is_not_taken_for_the_whole() -> Outcome {
 async fn nothing_is_made_without_the_last_feed_unless_it_is_the_first() -> Outcome {
     let lab = Lab::new("first")?;
     let good = record("GHSA-good-0001", 1, &[("npm", "lodash")]);
-    lab.put("npm", &zip(&[entry(&good)], false)?)?;
-    let from = lab.0.display().to_string();
+    lab.give("npm", &[entry(&good)])?;
+    let (from, lines) = (lab.0.display().to_string(), listed("npm/lodash\n"));
     let run = async |more: &[&str]| {
         let more = [&["--as-of", AS_OF], more].concat();
-        lab.runs(&from, &more, &["npm"], "npm/lodash\n").await
+        lab.runs(&from, &more, &["npm"], &lines).await
     };
     let said = run(&[]).await.err().ok_or("refused")?;
     assert!(said.contains("there is no feed at"), "{said}");
@@ -849,7 +1172,7 @@ async fn nothing_is_made_without_the_last_feed_unless_it_is_the_first() -> Outco
     // Whose it is or not, the plane takes no feed that is older than the one it has.
     std::fs::write(lab.out(), other("2026-12-21T00:00:00Z"))?;
     let said = run(&["--first"]).await.err().ok_or("refused")?;
-    let later = "the archive of npm is as of 2026-12-20T00:00:00Z, and the feed that is there as of 2026-12-21T00:00:00Z";
+    let later = "what there is of npm is as of 2026-12-20T00:00:00Z, and the feed that is there as of 2026-12-21T00:00:00Z";
     assert!(said.contains(later), "{said}");
     std::fs::write(lab.out(), other("2026-12-19T00:00:00Z"))?;
     let told = run(&["--first"]).await?;
@@ -883,9 +1206,9 @@ async fn nothing_is_made_without_the_last_feed_unless_it_is_the_first() -> Outco
 fn the_feed_is_its_owners_alone_to_change() -> Outcome {
     let lab = Lab::new("mode")?;
     let good = record("GHSA-good-0001", 1, &[("npm", "lodash")]);
-    lab.put("npm", &zip(&[entry(&good)], false)?)?;
+    lab.give("npm", &[entry(&good)])?;
     let packages = lab.0.join("packages.txt");
-    std::fs::write(&packages, "npm/lodash\n")?;
+    std::fs::write(&packages, listed("npm/lodash\n"))?;
     let mut shell = std::process::Command::new("sh");
     let program = env!("CARGO_BIN_EXE_nv-control-plane");
     shell.args(["-c", "umask 0; exec \"$0\" \"$@\"", program]);
@@ -900,10 +1223,11 @@ fn the_feed_is_its_owners_alone_to_change() -> Outcome {
     Ok(())
 }
 
-/// A feed has room for so many advisories and no more. The packages have their
-/// turns in the order they are given, and one that takes as much as many others
+/// A feed has room for so many advisories and no more. The packages have the
+/// turns that their list gives them, and one that takes as much as many others
 /// waits for as many. So whoever names a great number of them is left out at
-/// the end, and one that thousands of advisories name keeps no other out.
+/// the end, and one that thousands of advisories name keeps no other out. From
+/// where there was no room on nothing is in it, and it says from where.
 #[tokio::test]
 async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     let lab = Lab::new("room")?;
@@ -916,10 +1240,14 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
         }
     };
     let covered = |feed: &Value| -> Vec<String> {
-        let names = at(feed, "/covers/0/packages").and_then(Value::as_array);
-        let names = names.into_iter().flatten().filter_map(Value::as_str);
-        names.map(str::to_owned).collect()
+        let names = at(feed, "/sources/0/covers/0/packages").and_then(Value::as_object);
+        names
+            .into_iter()
+            .flatten()
+            .map(|one| one.0.clone())
+            .collect()
     };
+    let cut = |feed: &Value| at(feed, "/cut").and_then(Value::as_i64);
     let lines = |names: &[&str], many: usize| {
         let many = (0..many).map(|n| format!("npm/m{n}\n"));
         let names = names.iter().map(|name| format!("npm/{name}\n"));
@@ -929,15 +1257,17 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     let heavy = |many: usize| (0..many).map(|n| about(format!("GHSA-h-{n}"), "heavy"));
     let few = ["one", "two"].map(|name| about(format!("GHSA-{name}"), name));
 
-    // 10,502 of them, and the heavy one has its turn after a thousand others: the last 502 are left out. One that
-    // no advisory names needs no room, so it is covered wherever it stands.
+    // 10,502 of them, and the heavy one has its turn after a thousand others: the last 502 are left out. So is one that
+    // no advisory names, which would need no room: that it is in the feed would tell that others are not.
     let all: Vec<Entry> = each(9_500).chain(heavy(1_000)).chain(few.clone()).collect();
-    lab.put("npm", &zip(&all, false)?)?;
+    lab.give("npm", &all)?;
     let packages = lines(&["one", "heavy", "two"], 9_500) + "npm/quiet\n";
     let told = lab.made(&["npm"], &packages).await?;
     let feed = lab.feed()?;
     let names = covered(&feed);
-    assert_eq!((ids(&feed).len(), names.len()), (10_000, 9_002));
+    assert_eq!((ids(&feed).len(), names.len()), (10_000, 9_001));
+    // m8997 has turn 9,001 and takes one share, so the place after it is the first of which nothing is.
+    assert_eq!(cut(&feed), Some(9_003));
     for (name, is) in [
         ("one", true),
         ("heavy", true),
@@ -946,11 +1276,11 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
         ("m8997", true),
         ("m8998", false),
         ("m9499", false),
-        ("quiet", true),
+        ("quiet", false),
     ] {
         assert_eq!(names.iter().any(|one| one == name), is, "{name}");
     }
-    let left = "502 of the packages are not covered, since a feed has no room for them: npm/m8998, npm/m8999,";
+    let left = "503 of the packages are not in the feed, since it has no room for them: npm/m8998, npm/m8999,";
     assert!(told.contains(left), "{told}");
     assert!(told.contains("npm/m9017 and others"), "{told}");
 
@@ -961,12 +1291,27 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
 
     // The second that is asked for alone has nearly as many as a feed holds. It is that one that is left out.
     let all: Vec<Entry> = each(100).chain(heavy(9_950)).chain(few.clone()).collect();
-    lab.put("npm", &zip(&all, false)?)?;
+    lab.give("npm", &all)?;
     let packages = lines(&["one", "heavy", "two"], 100);
     let told = again(&packages).await?;
-    assert_eq!(covered(&lab.feed()?).len(), 102);
-    let left = "1 of the packages are not covered, since a feed has no room for them: npm/heavy\n";
+    let feed = lab.feed()?;
+    assert_eq!((covered(&feed).len(), cut(&feed)), (102, Some(9_952)));
+    let left = "1 of the packages are not in the feed, since it has no room for them: npm/heavy\n";
     assert!(told.contains(left), "{told}");
+
+    // Two that stand at one place, each of which would fit alone: which of them was left out would tell the workspace
+    // that named one what another has there. So neither is in it.
+    let of = |name: &'static str| (0..5_001).map(move |n| about(format!("GHSA-{name}-{n}"), name));
+    let all: Vec<Entry> = of("left").chain(of("right")).chain(few.clone()).collect();
+    lab.give("npm", &all)?;
+    let at_once = format!("# list {LIST}\n1 npm/left\n1 npm/one\n1 npm/right\n2 npm/two\n");
+    let told = lab.runs(&from, &fewer, &["npm"], &at_once).await?;
+    let feed = lab.feed()?;
+    assert_eq!(
+        (covered(&feed), cut(&feed)),
+        (vec!["one".to_owned(), "two".to_owned()], Some(5_002))
+    );
+    assert!(told.contains("2 of the packages are not in the feed, since it has no room for them: npm/left, npm/right\n"), "{told}");
 
     // So it is with one whose advisories are few and long: alone it would fit, and it waits for as long as they are.
     let long = |id: String, name: &str, many: usize| {
@@ -981,26 +1326,165 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
     let others = (0..100).map(|n| long(format!("GHSA-m-{n}"), &format!("m{n}"), 900));
     let heavy = |many: usize| (0..many).map(|n| long(format!("GHSA-l-{n}"), "heavy", 12_000));
     let all: Vec<Entry> = others.chain(heavy(30)).chain(few).collect();
-    lab.put("npm", &zip(&all, false)?)?;
+    lab.give("npm", &all)?;
     let told = again(&packages).await?;
     assert_eq!(covered(&lab.feed()?).len(), 102);
     assert!(told.contains(left), "{told}");
 
-    // Where not one of them fits there is no feed, and the one that is there stays.
-    lab.put("npm", &zip(&heavy(40).collect::<Vec<_>>(), false)?)?;
+    // Where the first of them does not fit there is no feed, and the one that is there stays.
+    lab.give("npm", &heavy(40).collect::<Vec<_>>())?;
     let before = std::fs::read(lab.out())?;
     let said = again("npm/heavy\n").await.err();
-    assert!(said.is_some_and(|said| said.contains("not one of these packages fits")));
+    let why = "what stands first of these packages does not fit";
+    assert!(said.is_some_and(|said| said.contains(why)));
     assert_eq!(std::fs::read(lab.out())?, before);
 
     // And a feed covers so many packages, whatever names them.
-    lab.put("npm", &zip(&each(1).collect::<Vec<_>>(), false)?)?;
+    lab.give("npm", &each(1).collect::<Vec<_>>())?;
     let told = again(&lines(&[], 50_003)).await?;
-    assert_eq!(covered(&lab.feed()?).len(), 50_000);
-    assert!(
-        told.contains("the last 3 of the packages are not covered: a feed may cover 50000"),
-        "{told}"
+    let feed = lab.feed()?;
+    assert_eq!((covered(&feed).len(), cut(&feed)), (50_000, Some(50_001)));
+    let left = "3 of the packages are not in the feed, since it has no room for them: npm/m50000, npm/m50001, npm/m50002\n";
+    assert!(told.contains(left), "{told}");
+    Ok(())
+}
+
+/// Where there is no room for all, where a feed ends says how much is named, and
+/// not that two name the same: a package that two workspaces have is counted for
+/// each of them, so that it ends where it would if the other one had another
+/// package that takes as much.
+#[tokio::test]
+async fn where_a_feed_ends_does_not_tell_that_two_name_the_same() -> Outcome {
+    let lab = Lab::new("twice")?;
+    let about = |id: String, name: &str| {
+        let affected = json!([{ "package": { "ecosystem": "npm", "name": name } }]);
+        let record = json!({ "id": id, "modified": AS_OF, "affected": affected });
+        Entry {
+            stored: true,
+            ..entry(&record)
+        }
+    };
+    let of = |name: &'static str| (0..3_000).map(move |n| about(format!("GHSA-{name}-{n}"), name));
+    let each = (0..5_000).map(|n| about(format!("GHSA-m-{n}"), &format!("m{n}")));
+    let all: Vec<Entry> = of("guess").chain(of("other")).chain(each).collect();
+    lab.give("npm", &all)?;
+    let ours = (0..5_000).fold("1 npm/guess\n".to_owned(), |all, n| {
+        all + &format!("{} npm/m{n}\n", n + 2)
+    });
+    let from = lab.0.display().to_string();
+    let mut ends = Vec::new();
+    for theirs in ["guess", "other"] {
+        let _ = std::fs::remove_file(lab.out());
+        let lines = format!("# list {LIST}\n1 npm/{theirs}\n{ours}");
+        let more = ["--as-of", AS_OF, "--first"];
+        lab.runs(&from, &more, &["npm"], &lines).await?;
+        ends.push(at(&lab.feed()?, "/cut").and_then(Value::as_i64));
+    }
+    // Both that take 3,000 stand at 3,001, and with those there is room for m0 to m3999.
+    assert_eq!(ends, [Some(4_003), Some(4_003)]);
+    Ok(())
+}
+
+/// A list says when a record was changed, and not whether it is new. One that
+/// the last feed had was lost where the archive has nothing of it and the list
+/// still has it: what was said of it stands, its package is not covered, and
+/// that goes on until the archive has it again, or its source no more.
+#[tokio::test]
+async fn a_record_that_an_archive_lost_is_no_word_that_it_is_over() -> Outcome {
+    let lab = Lab::new("lost")?;
+    let weak = record("GHSA-weak-0001", 1, &[("npm", "lodash"), ("npm", "react")]);
+    let others = (0..300).map(|n| {
+        let name = format!("filler-{n}");
+        entry(&record(&format!("GHSA-fill-{n:04}"), 1, &[("npm", &name)]))
+    });
+    let others: Vec<Entry> = others.collect();
+    let give = |entries: &[Entry], also: &str| -> Outcome {
+        lab.put("npm", &zip(entries, false)?)?;
+        lab.list("npm", &format!("{also}{}", list_of(entries)))
+    };
+    let from = lab.0.display().to_string();
+    let run = async |as_of: &str| {
+        let more = ["--as-of", as_of];
+        let packages = "npm/lodash\nnpm/minimist\n";
+        lab.run(&from, &more, &["npm"], packages).await
+    };
+    // Which packages it has all of, and which some; the advisory's own summary; and what is listed and not there.
+    let told_of = |feed: &Value| {
+        let names = |of: &str| -> Vec<String> {
+            let all = at(feed, &format!("/sources/0/{of}/0/packages")).and_then(Value::as_object);
+            let all = all.into_iter().flatten();
+            all.map(|(name, _)| name.clone()).collect()
+        };
+        let summary = at(feed, "/sources/0/advisories/0/summary").and_then(Value::as_str);
+        let count = |key: &str| {
+            let place = format!("/sources/0/snapshots/0/{key}");
+            at(feed, &place).and_then(Value::as_u64)
+        };
+        (
+            names("covers"),
+            names("partly"),
+            summary.map(str::to_owned),
+            [count("absent"), count("leftOut")],
+        )
+    };
+    let names = |all: &[&str]| -> Vec<String> { all.iter().map(|one| (*one).to_owned()).collect() };
+    let says = |text: &str| Some(text.to_owned());
+
+    let mut all = others.clone();
+    all.push(entry(&weak));
+    give(&all, "")?;
+    run(AS_OF).await?;
+    let first = told_of(&lab.feed()?);
+    let both = names(&["lodash", "minimist"]);
+    let none = Vec::new();
+    let word = says("Synthetic GHSA-weak-0001");
+    assert_eq!(
+        first,
+        (both.clone(), none.clone(), word.clone(), [Some(0); 2])
     );
+
+    // It was edited at six, and one that nobody knew came at seven. The archive of midnight has neither.
+    let since = "2026-12-20T07:00:00Z,GHSA-newr-0001\n2026-12-20T06:00:00Z,GHSA-weak-0001\n";
+    give(&others, since)?;
+    for round in 0..2 {
+        let told = run("2026-12-21T00:00:00Z").await?;
+        let feed = lab.feed()?;
+        assert_eq!(at(&feed, "/asOf"), Some(&json!("2026-12-20T05:59:59Z")));
+        let now = (
+            names(&["minimist"]),
+            names(&["lodash"]),
+            word.clone(),
+            [Some(2), Some(1)],
+        );
+        assert_eq!(told_of(&feed), now, "{round}");
+        for said in [
+            "npm/lodash is not covered: \"GHSA-weak-0001\" is about it, its list has it, and its archive has nothing of it any more",
+            "it has nothing at all of 2 of them: whether those are new or were lost it does not say",
+        ] {
+            assert!(told.contains(said), "{said}: {told}");
+        }
+    }
+
+    // It is there again, in other words.
+    let edited = with(weak, "summary", "Synthetic: as it was edited");
+    let edited = with(edited, "modified", "2026-12-20T06:00:00Z");
+    all.pop();
+    all.push(entry(&edited));
+    give(&all, "")?;
+    run("2026-12-21T00:00:00Z").await?;
+    let again = told_of(&lab.feed()?);
+    let word = says("Synthetic: as it was edited");
+    assert_eq!(again, (both.clone(), none.clone(), word, [Some(0); 2]));
+
+    // Its source has it no more, in neither.
+    give(&others, "")?;
+    let told = run("2026-12-21T00:00:00Z").await?;
+    assert_eq!(told_of(&lab.feed()?), (both, none, None, [Some(0); 2]));
+    let said = "1 records of the last feed are in no archive any more, nor in its list, GHSA-weak-0001 the first";
+    assert!(told.contains(said), "{told}");
+    // And what stood still for weeks is told, where its date is by hand.
+    let still = "the latest change that its list has is of 2026-12-01T00:00:00Z, and its date was given by hand";
+    assert!(told.contains(still), "{told}");
     Ok(())
 }
 
@@ -1010,7 +1494,7 @@ async fn what_a_feed_has_no_room_for_is_left_out_by_its_turn() -> Outcome {
 async fn a_feed_that_is_old_when_it_is_made_is_said_to_be() -> Outcome {
     let lab = Lab::new("old")?;
     let good = record("GHSA-good-0001", 1, &[("npm", "lodash")]);
-    lab.put("npm", &zip(&[entry(&good)], false)?)?;
+    lab.give("npm", &[entry(&good)])?;
     let from = lab.0.display().to_string();
     let run = async |as_of: &str| {
         let more = ["--as-of", as_of];
@@ -1072,18 +1556,21 @@ async fn serve(
     Ok((base, heard))
 }
 
-/// Over the network one address is asked for each ecosystem and no other: what
-/// leads elsewhere, is undated, breaks off, falls silent or does not end is
-/// refused in its time, and nobody is told which packages are asked for.
+/// Over the network two files are asked for of each ecosystem, its archive and
+/// then the list of its records, and nothing else: what leads elsewhere, is
+/// undated, breaks off, falls silent or does not end is refused in its time,
+/// and nobody is told which packages are asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_address_is_asked_and_whatever_it_does_is_borne() -> Outcome {
     let lab = Lab::new("served")?;
-    let bytes = zip(
-        &[entry(&record("GHSA-good-0001", 1, &[("npm", "lodash")]))],
-        false,
-    )?;
+    let good = [entry(&record("GHSA-good-0001", 1, &[("npm", "lodash")]))];
+    let (bytes, list) = (zip(&good, false)?, list_of(&good));
     let dated = "last-modified: Fri, 18 Dec 2026 08:30:00 GMT\r\n";
     let long = format!("content-length: {}\r\n", bytes.len());
+    let listed = format!(
+        "last-modified: Fri, 18 Dec 2026 09:00:00 GMT\r\ncontent-length: {}\r\n",
+        list.len()
+    );
     let answer = |head: String, parts: Vec<Vec<u8>>, holds: bool| Answer {
         head: format!("HTTP/1.1 {head}\r\n"),
         parts,
@@ -1107,6 +1594,22 @@ async fn one_address_is_asked_and_whatever_it_does_is_borne() -> Outcome {
                 vec![bytes.clone()],
                 false,
             ),
+        ),
+        (
+            "/good/npm/modified_id.csv",
+            ok(&listed, vec![list.clone().into()], false),
+        ),
+        (
+            "/good/PyPI/modified_id.csv",
+            ok(&listed, vec![list.clone().into()], false),
+        ),
+        (
+            "/unlisted/npm/all.zip",
+            ok(&format!("{dated}{long}"), vec![bytes.clone()], false),
+        ),
+        (
+            "/unlisted/npm/modified_id.csv",
+            answer("503 Service Unavailable\r\n".into(), vec![], false),
         ),
         (
             "/slow/npm/all.zip",
@@ -1212,10 +1715,23 @@ async fn one_address_is_asked_and_whatever_it_does_is_borne() -> Outcome {
         Some(&json!("2026-12-17T23:59:59Z")),
         "the oldest of them"
     );
+    let complete =
+        |n: usize| at(&feed, &format!("/sources/0/snapshots/{n}/complete")) == Some(&json!(true));
+    assert!(complete(0) && complete(1), "each by its own list");
     let asked = heard
         .lock()
         .map_or_else(|_| String::new(), |all| all.concat());
-    assert_eq!(asked.matches("GET /good/").count(), 2);
+    let paths = asked
+        .lines()
+        .filter_map(|line| line.strip_prefix("GET /good/"));
+    let paths: Vec<&str> = paths.filter_map(|line| line.split(' ').next()).collect();
+    let files = [
+        "npm/all.zip",
+        "npm/modified_id.csv",
+        "PyPI/all.zip",
+        "PyPI/modified_id.csv",
+    ];
+    assert_eq!(paths, files);
     for word in ["lodash", "idna", "cookie", "authorization"] {
         assert!(!asked.to_lowercase().contains(word), "{asked}");
     }
@@ -1231,13 +1747,15 @@ async fn one_address_is_asked_and_whatever_it_does_is_borne() -> Outcome {
     for (how, why) in [
         (
             "good",
-            "is as of 2026-12-18T08:30:00Z, and the feed that is there as of 2026-12-20T00:00:00Z",
+            "is as of 2026-12-18T08:30:00Z, and the one that the feed that is there was made from as of 2026-12-20T00:00:00Z",
         ),
         (
             "moved",
             "answered 302, and what leads elsewhere is not followed",
         ),
-        ("nowhere", "answered 404"),
+        ("nowhere", "its archive is not there"),
+        // That there is no list is an answer. One that cannot be had now is none.
+        ("unlisted", "modified_id.csv: it answered 503"),
         ("undated", "--as-of is needed"),
         ("misdated", "--as-of is needed"),
         ("ahead", "ahead of this machine's clock"),
@@ -1256,10 +1774,14 @@ async fn one_address_is_asked_and_whatever_it_does_is_borne() -> Outcome {
         let said = ask(how, &[], &["npm"]).await.err().ok_or(how)?;
         assert!(said.contains(why), "{how}: {said}");
         assert!(begun.elapsed() < Duration::from_secs(5), "{how}");
-        assert!(
-            heard.lock().is_ok_and(|all| all.len() == 1),
-            "{how}: nothing else is asked"
-        );
+        let asked = heard.lock().map_or_else(|_| Vec::new(), |all| all.clone());
+        let files = [("all.zip", 0), ("modified_id.csv", 1)];
+        let files = files.map(|(name, place)| (format!("GET /{how}/npm/{name} "), place));
+        assert!((1..=2).contains(&asked.len()), "{how}: {asked:?}");
+        for (file, place) in files {
+            let is = asked.get(place).is_none_or(|one| one.starts_with(&file));
+            assert!(is, "{how}: nothing else is asked: {asked:?}");
+        }
         assert_eq!(
             (std::fs::read(lab.out())?, lab.left()?),
             (before.clone(), vec![]),
@@ -1282,6 +1804,7 @@ fn what_is_asked_for_is_understood_or_refused() {
         import.to_owned(),
         format!("{import} --ecosystem pypi --packages names --as-of {AS_OF}"),
         format!("{import} --first"),
+        format!("{import} --node index.json --as-of {AS_OF}"),
         format!("{import} --ecosystem pypi --fewer npm --fewer pypi"),
         format!("advisories import --from folder --loose --as-of {AS_OF} --ecosystem cargo --out /srv/feed.json"),
         format!("advisories import --from folder --as-of {AS_OF} --ecosystem cargo --out /srv/feed.json"),
@@ -1298,6 +1821,9 @@ fn what_is_asked_for_is_understood_or_refused() {
         format!("{import} --packages"),
         format!("{import} --packages --as-of"),
         format!("{import} --out /srv/other.json"),
+        // Node's list says of each release its day, and not of when the copy is.
+        format!("{import} --node index.json"),
+        format!("{import} --as-of {AS_OF} --node"),
         // What is compared with nothing is not fewer, nor is what is not asked for; and an address is no folder.
         format!("{import} --first --fewer npm"),
         format!("{import} --fewer pypi"),

@@ -3,16 +3,22 @@
 //! it again without its code being read.
 //!
 //! The file is `{"feed": …, "asOf": …, "advisories": […]}`, each advisory a
-//! record in the OSV schema. The second form has `schema`, `madeAt`, `source`
-//! and `covers` as well: what it was made from and when, and which packages it
-//! holds every advisory of. One of the first form says none of it, and then no
-//! package is known to have been asked about. The plane reads the file and asks
-//! nobody anything: how it comes to be there is the operator's, who may have
-//! this program make it ([`crate::advisory_import`]). It is taken whole or not
-//! at all, and why one was not is kept beside what was taken last
-//! (`nv_authority_pg::advisories`), where the owners of repositories see it.
+//! record in the OSV schema. One of that form does not say where it is from,
+//! and then no package is known to have been asked about. The other form has
+//! `schema`, `madeAt` and `sources`: of each source what was read and when, its
+//! advisories, and which packages those are all of (`covers`) or only some of
+//! (`partly`); and by `list` and `cut` which list of packages it was made for
+//! and from where on it had no room, so that it speaks to each workspace of its
+//! own (NX-9). The form between the two (NX-8) said what it covers to everybody
+//! at once. It is read no more: such a feed is made again.
+//!
+//! The plane reads the file and asks nobody anything: how it comes to be there
+//! is the operator's, who may have this program make it
+//! ([`crate::advisory_import`]). It is taken whole or not at all, and why one
+//! was not is kept beside what was taken last (`nv_authority_pg::advisories`),
+//! where the owners of repositories see it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +26,8 @@ use std::time::{Duration, Instant};
 
 use nv_authority_pg::StoreError;
 use nv_authority_pg::advisories::{
-    EVERY as WHOLE, Feed, LONGEST_RECORD, MOST_NAMED as MOST_COVERED, Provenance, Snapshot, Taken,
+    Covers, EVERY as WHOLE, Feed, LONGEST_RECORD, MOST_NAMED as MOST_COVERED, Provenance, Snapshot,
+    Source, Taken,
 };
 use nv_authority_pg::assets::AssetStore;
 use nv_github::codec;
@@ -45,8 +52,8 @@ pub(crate) const MOST: usize = 10_000;
 /// The longest name a feed may have, and the longest id of its source.
 const LONGEST_NAME: usize = 80;
 const LONGEST_SOURCE: usize = 32;
-/// What the file's second form calls itself.
-pub const SCHEMA: &str = "nebulavisory.advisory-feed/2";
+/// What the form that says where it is from calls itself.
+pub const SCHEMA: &str = "nebulavisory.advisory-feed/3";
 /// What is read of a record here. A file may leave any other field out of its
 /// records, and says which.
 const READ: [&str; 7] = [
@@ -67,10 +74,15 @@ const READ: [&str; 7] = [
 /// A path that is not absolute: where it leads would depend on where the plane
 /// was started.
 pub fn configured(setting: Option<&str>) -> Result<Option<PathBuf>, String> {
+    absolute("NV_ADVISORY_FEED_FILE", setting)
+}
+
+/// The file that the operator's setting `name` names, or none where it is unset.
+pub(crate) fn absolute(name: &str, setting: Option<&str>) -> Result<Option<PathBuf>, String> {
     match setting {
         None | Some("") => Ok(None),
         Some(path) if Path::new(path).is_absolute() => Ok(Some(PathBuf::from(path))),
-        Some(_) => Err("NV_ADVISORY_FEED_FILE must be an absolute path when set".to_owned()),
+        Some(_) => Err(format!("{name} must be an absolute path when set")),
     }
 }
 
@@ -268,42 +280,49 @@ pub(crate) fn read(path: &Path) -> Result<Feed, &'static str> {
     parse(&bytes, digest)
 }
 
-/// The file as an operator makes it: a name, a date and the advisories, or all
-/// of these fields, which is its second form.
+/// The file as an operator makes it: a name, a date and the advisories; or, in
+/// the place of those, the fields that say where they are from.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Stated {
     feed: String,
     as_of: String,
-    advisories: Vec<Record>,
+    #[serde(default, deserialize_with = "there")]
+    advisories: Option<Vec<Record>>,
     #[serde(default, deserialize_with = "there")]
     schema: Option<String>,
     #[serde(default, deserialize_with = "there")]
     made_at: Option<String>,
     #[serde(default, deserialize_with = "there")]
-    source: Option<Source>,
+    list: Option<String>,
     #[serde(default, deserialize_with = "there")]
-    covers: Option<Vec<Covered>>,
+    cut: Option<i32>,
+    #[serde(default, deserialize_with = "there")]
+    sources: Option<Vec<Part>>,
 }
 
-/// What it was made from: its source's id, what was left out of every record
-/// because nothing here reads it, and the snapshot of each ecosystem.
+/// What it has of one source: its id, what was left out of every record
+/// because nothing here reads it, what was read of it, its advisories, the
+/// packages that those are all of, and the packages that they are some of.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Source {
+struct Part {
     id: String,
     without: Vec<String>,
     snapshots: Vec<Snapshot>,
+    covers: Vec<Covered>,
+    partly: Vec<Covered>,
+    advisories: Vec<Record>,
 }
 
-/// What it holds every advisory of that its source had: these packages of an
-/// ecosystem, or all of them.
+/// Packages of an ecosystem, each with how much of a feed it takes; or all of
+/// the ecosystem.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Covered {
     ecosystem: String,
     #[serde(default, deserialize_with = "there")]
-    packages: Option<Vec<String>>,
+    packages: Option<BTreeMap<String, i32>>,
     #[serde(default, deserialize_with = "there")]
     all: Option<bool>,
 }
@@ -337,60 +356,156 @@ impl<'de> Deserialize<'de> for Record {
     }
 }
 
-/// Where a file of the second form is from and what it covers, or none where
-/// what it says of that does not hold together: of an ecosystem it covers, it
-/// says what it was made from.
-fn provenance(
-    as_of: &str,
-    made_at: String,
-    source: Source,
-    covers: &[Covered],
-) -> Option<Provenance> {
-    let id = source.id.as_bytes();
-    let word = (1..=LONGEST_SOURCE).contains(&id.len())
-        && id.first().is_some_and(u8::is_ascii_lowercase)
-        && id
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
-    let dated = codec::rfc3339_micros(as_of)? <= codec::rfc3339_micros(instant(&made_at)?)?;
-    let kept = source.without.iter().all(|one| !READ.contains(&&**one));
-    let mut from = HashSet::new();
-    let traced = source.snapshots.iter().all(|one| {
-        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-        advisory::covers(&one.ecosystem)
-            && one.sha256.len() == 64
-            && one.sha256.bytes().all(hex)
-            && from.insert(one.ecosystem.as_str())
-    });
-    let mut covered = BTreeSet::new();
-    for Covered {
-        ecosystem,
-        packages,
-        all,
-    } in covers
-    {
-        let names = match (packages, all) {
-            _ if !from.contains(ecosystem.as_str()) => return None,
-            (None, Some(true)) => vec![WHOLE.to_owned()],
-            (Some(names), None) if !names.iter().any(|name| name == WHOLE) => {
-                let keys = names.iter().map(|name| package_key(ecosystem, name));
-                keys.collect::<Option<_>>()?
-            }
-            _ => return None,
-        };
-        covered.extend(names.into_iter().map(|name| (ecosystem.clone(), name)));
+/// Whether these bytes are digits as SHA-256 and the id of a list are written.
+fn is_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && is_hex(text)
+}
+
+/// Whether it is written as the id of a list is, which is a UUID.
+pub(crate) fn is_list(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let lengths: Vec<usize> = parts.iter().map(|one| one.len()).collect();
+    lengths == [8, 4, 4, 4, 12] && parts.iter().all(|one| is_hex(one))
+}
+
+/// These records as advisories. One that is none, or is there twice, and none
+/// of them is taken: what is missing would be missing from every judgement.
+/// Where they are said to be all of a package, one that is compared with no
+/// package has no place among them: it may be about that one, which would pass.
+fn advisories(
+    records: Vec<Record>,
+    of_source: bool,
+    ids: &mut HashSet<String>,
+) -> Result<Vec<(Advisory, String)>, String> {
+    let mut all = Vec::with_capacity(records.len());
+    for (place, record) in records.into_iter().enumerate() {
+        if of_source && record.vague {
+            return Err(format!(
+                "its record {place} does not say which packages it is about"
+            ));
+        }
+        let one = record
+            .advisory
+            .filter(|(one, _)| ids.insert(one.id.clone()));
+        all.push(
+            one.ok_or_else(|| format!("its record {place} is not an advisory, or is there twice"))?,
+        );
     }
-    (word && dated && kept && traced).then_some(Provenance {
-        made_at,
-        source: source.id,
-        snapshots: source.snapshots,
-        covers: covered,
+    Ok(all)
+}
+
+/// What it has of a source, or why that does not hold together: it covers a
+/// package only by a snapshot that has all that there was.
+fn source(part: Part, ids: &mut HashSet<String>) -> Result<Source, String> {
+    let id = part.id;
+    let word = (1..=LONGEST_SOURCE).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !word || part.without.iter().any(|one| READ.contains(&&**one)) {
+        return Err(format!(
+            "{id:?} is no id of a source, or it leaves out what is read here"
+        ));
+    }
+    let mut read = HashMap::new();
+    for one in &part.snapshots {
+        let sound = advisory::covers(&one.ecosystem)
+            && instant(&one.as_of).is_some()
+            && is_digest(&one.sha256)
+            && one.index.as_deref().map_or(!one.complete, is_digest);
+        if !sound || read.insert(one.ecosystem.clone(), one.complete).is_some() {
+            return Err(format!(
+                "what it says of {id}'s {:?} does not hold together",
+                one.ecosystem
+            ));
+        }
+    }
+    let mut covers = BTreeMap::new();
+    for (complete, all) in [(true, part.covers), (false, part.partly)] {
+        for one in all {
+            let of = one.ecosystem;
+            if read.get(&of).is_none_or(|had_all| complete && !had_all) {
+                return Err(format!(
+                    "it covers packages of {of:?} by no snapshot of {id} that would have them"
+                ));
+            }
+            let names = match (one.packages, one.all) {
+                (None, Some(true)) => vec![(Some(WHOLE.to_owned()), 0)],
+                (Some(names), None) => names
+                    .into_iter()
+                    .map(|(name, shares)| {
+                        let key = package_key(&of, &name).filter(|key| key != WHOLE);
+                        (key.filter(|_| shares >= 0), shares)
+                    })
+                    .collect(),
+                _ => return Err(format!("it covers neither all of {of} nor any of it")),
+            };
+            for (name, shares) in names {
+                let has = Covers { complete, shares };
+                let new = name.is_some_and(|name| covers.insert((of.clone(), name), has).is_none());
+                if !new {
+                    return Err(format!(
+                        "a name that it covers of {of} is no package, or is there twice"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(Source {
+        advisories: advisories(part.advisories, true, ids)?,
+        id,
+        snapshots: part.snapshots,
+        covers,
     })
 }
 
-/// What the file states, or why it is not taken: one record that is not an
-/// advisory, or is there twice, and none of it is, since what is missing would
-/// be missing from every judgement.
+/// Where it is from and what it was made for, or why what it says of that does
+/// not hold together. It is of the oldest date that what it covers something
+/// by is of, or that anything in it is where it covers nothing.
+fn provenance(
+    [as_of, made_at]: [&str; 2],
+    (list, cut): (Option<String>, Option<i32>),
+    parts: Vec<Part>,
+) -> Result<Provenance, String> {
+    if list.as_deref().is_some_and(|list| !is_list(list))
+        || cut.is_some_and(|cut| cut < 1 || list.is_none())
+    {
+        return Err("it says for which list it was made in no way that is known".to_owned());
+    }
+    let (mut ids, mut words) = (HashSet::new(), HashSet::new());
+    let mut sources = Vec::with_capacity(parts.len());
+    for part in parts {
+        let one = source(part, &mut ids)?;
+        if !words.insert(one.id.clone()) {
+            return Err(format!("{} is there twice", one.id));
+        }
+        sources.push(one);
+    }
+    let at = |text: &str| instant(text).and_then(codec::rfc3339_micros);
+    let dated = |by_all: bool| {
+        let read = sources.iter().flat_map(|one| &one.snapshots);
+        let read = read.filter(|one| one.complete || by_all);
+        read.filter_map(|one| at(&one.as_of)).min()
+    };
+    let (of, made) = (at(as_of), at(made_at));
+    if of.is_none() || of != dated(false).or_else(|| dated(true)) || of > made {
+        return Err("its dates do not hold together".to_owned());
+    }
+    Ok(Provenance {
+        made_at: made_at.to_owned(),
+        list,
+        cut,
+        sources,
+    })
+}
+
+/// What the file states, or why it is not taken.
 fn parse(bytes: &[u8], digest: String) -> Result<Feed, &'static str> {
     let unreadable = "feed_unreadable";
     let stated: Stated = serde_json::from_slice(bytes).map_err(|_| unreadable)?;
@@ -401,52 +516,44 @@ fn parse(bytes: &[u8], digest: String) -> Result<Feed, &'static str> {
     if !named || instant(&as_of).is_none() {
         return Err(unreadable);
     }
-    let covered = stated.covers.iter().flatten();
-    let listed = covered
-        .flat_map(|one| one.packages.iter().flatten())
-        .count();
-    if stated.advisories.len() > MOST || listed > MOST_COVERED {
+    let parts = || stated.sources.iter().flatten();
+    // A package is one, however many sources have something of it.
+    let covered = parts().flat_map(|one| one.covers.iter().chain(&one.partly));
+    let covered: HashSet<(&str, &str)> = covered
+        .flat_map(|one| {
+            let each = one.packages.iter().flat_map(BTreeMap::keys);
+            let all = one.all.map(|_| WHOLE);
+            each.map(String::as_str)
+                .chain(all)
+                .map(|package| (one.ecosystem.as_str(), package))
+        })
+        .collect();
+    let held = parts()
+        .map(|one| one.advisories.len())
+        .chain(stated.advisories.iter().map(Vec::len))
+        .fold(0, usize::saturating_add);
+    if held > MOST || covered.len() > MOST_COVERED {
         return Err("feed_too_large");
     }
-    let provenance = match (
+    let of = (stated.list, stated.cut);
+    let read = match (
         stated.schema.as_deref(),
         stated.made_at,
-        stated.source,
-        &stated.covers,
+        stated.sources,
+        stated.advisories,
     ) {
-        (None, None, None, None) => None,
-        (Some(SCHEMA), Some(made_at), Some(source), Some(covers)) => {
-            let says = provenance(&as_of, made_at, source, covers);
-            if says.is_none() {
-                tracing::warn!(
-                    "what the advisory feed says of its source and of what it covers does not hold together"
-                );
-                return Err(unreadable);
-            }
-            says
+        (None, None, None, Some(records)) if of == (None, None) => {
+            advisories(records, false, &mut HashSet::new()).map(|all| (all, None))
         }
-        _ => {
-            tracing::warn!("the advisory feed is neither of its first form nor of its second");
-            return Err(unreadable);
+        (Some(SCHEMA), Some(made_at), Some(parts), None) => {
+            provenance([&as_of, &made_at], of, parts).map(|from| (Vec::new(), Some(from)))
         }
+        _ => Err("it is of no form that is read here: make it again".to_owned()),
     };
-    let (mut ids, mut advisories) = (HashSet::new(), Vec::new());
-    for (place, record) in stated.advisories.into_iter().enumerate() {
-        // A package that is said to be covered would pass, though this may be about it.
-        if provenance.is_some() && record.vague {
-            tracing::warn!(
-                place,
-                "a record of the advisory feed does not say which packages it is about"
-            );
-            return Err(unreadable);
-        }
-        let read = record.advisory;
-        let Some(one) = read.filter(|(one, _)| ids.insert(one.id.clone())) else {
-            tracing::warn!(place, "a record of the advisory feed is not an advisory");
-            return Err(unreadable);
-        };
-        advisories.push(one);
-    }
+    let (advisories, provenance) = read.map_err(|why| {
+        tracing::warn!(why, "the advisory feed was not read");
+        unreadable
+    })?;
     Ok(Feed {
         name,
         as_of,
@@ -458,6 +565,7 @@ fn parse(bytes: &[u8], digest: String) -> Result<Feed, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    use nv_authority_pg::advisories::Feed;
     use serde_json::{Value, json};
 
     use super::{configured, file, parse};
@@ -514,144 +622,307 @@ mod tests {
         assert_eq!(feed("A local feed", day, &many), Err("feed_too_large"));
     }
 
-    /// The second form is closed as the first is, at every level: whatever is
-    /// left out, or is there and is not known, refuses the whole of it.
+    const DAY: &str = "2026-12-24T00:00:00Z";
+
+    /// What was read of an ecosystem, whole or not.
+    fn snapshot(ecosystem: &str, as_of: &str, complete: bool) -> Value {
+        json!({ "ecosystem": ecosystem, "asOf": as_of, "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 0,
+                "index": complete.then(|| "c".repeat(64)), "complete": complete, "absent": 0 })
+    }
+
+    /// A feed of two sources: of one ecosystem the first has all, of another
+    /// what a day before had, and of a third what there was without a list. The
+    /// second never has all.
+    fn whole() -> Value {
+        let of_osv = [
+            snapshot("npm", DAY, true),
+            snapshot("pypi", "2026-12-23T00:00:00Z", true),
+            snapshot("go", "2026-12-20T00:00:00Z", false),
+        ];
+        json!({
+            "schema": "nebulavisory.advisory-feed/3", "feed": "A feed", "asOf": "2026-12-23T00:00:00Z", "madeAt": "2026-12-24T06:00:00.5Z",
+            "list": "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "cut": 7,
+            "sources": [
+                { "id": "osv", "without": ["details"], "snapshots": of_osv,
+                  "covers": [{ "ecosystem": "npm", "packages": { "Lodash": 2, "minimist": 0 } }, { "ecosystem": "pypi", "all": true }],
+                  "partly": [{ "ecosystem": "npm", "packages": { "node": 1 } }, { "ecosystem": "go", "packages": { "example.test/a": 0 } }],
+                  "advisories": [] },
+                { "id": "nodejs", "without": [], "snapshots": [snapshot("npm", DAY, false)], "covers": [],
+                  "partly": [{ "ecosystem": "npm", "packages": { "node": 1 } }], "advisories": [] },
+            ],
+        })
+    }
+
+    fn with(place: &str, value: Value) -> Value {
+        let mut feed = whole();
+        let (at, key) = place.rsplit_once('/').unwrap_or_default();
+        if let Some(Value::Object(fields)) = feed.pointer_mut(at) {
+            fields.insert(key.to_owned(), value);
+        }
+        feed
+    }
+
+    fn read(feed: &Value) -> Result<Feed, &'static str> {
+        parse(feed.to_string().as_bytes(), String::new())
+    }
+
+    /// What it says of each source: whether it has all of a package, and how
+    /// much of a feed that takes.
+    #[test]
+    fn a_feed_says_of_each_source_what_it_has() -> Result<(), &'static str> {
+        let says = read(&whole())?.provenance;
+        let says = says.ok_or("it says where it is from")?;
+        assert_eq!((says.list.is_some(), says.cut), (true, Some(7)));
+        let covers = |place: usize| -> Vec<(String, bool, i32)> {
+            let one = says.sources.get(place).map(|one| &one.covers);
+            let all = one
+                .into_iter()
+                .flatten()
+                .map(|((of, name), has)| (format!("{of}/{name}"), has.complete, has.shares));
+            all.collect()
+        };
+        let osv = [
+            ("go/example.test/a", false, 0),
+            ("npm/lodash", true, 2),
+            ("npm/minimist", true, 0),
+            ("npm/node", false, 1),
+            ("pypi/*", true, 0),
+        ];
+        assert_eq!(
+            covers(0),
+            osv.map(|(name, all, takes)| (name.to_owned(), all, takes))
+        );
+        assert_eq!(covers(1), [("npm/node".to_owned(), false, 1)]);
+
+        // Of no list it speaks to everybody of what it has whole, and to nobody of the rest.
+        let mut of_none = whole();
+        if let Value::Object(fields) = &mut of_none {
+            fields.remove("list");
+            fields.remove("cut");
+        }
+        assert!(read(&of_none).is_ok());
+        // Where nothing is whole it is of the oldest there is.
+        let mut parts = with("/asOf", "2026-12-20T00:00:00Z".into());
+        for (at, says) in [
+            ("/sources/0/snapshots/0/complete", json!(false)),
+            ("/sources/0/snapshots/1/complete", json!(false)),
+            ("/sources/0/covers", json!([])),
+        ] {
+            *parts.pointer_mut(at).ok_or(at)? = says;
+        }
+        assert!(read(&parts).is_ok());
+        let first = format!(r#"{{"feed":"A feed","asOf":"{DAY}","advisories":[]}}"#);
+        let first = parse(first.as_bytes(), String::new());
+        assert_eq!(first.map(|feed| feed.provenance), Ok(None));
+        Ok(())
+    }
+
+    /// It is closed as the first form is, at every level: whatever is left out,
+    /// or is there and is not known, refuses the whole of it.
     #[test]
     #[allow(clippy::too_many_lines)] // a row for each way to be wrong
     fn a_feed_that_says_what_it_covers_says_all_of_it_or_is_refused() {
-        let whole = json!({
-            "schema": "nebulavisory.advisory-feed/2", "feed": "A feed", "asOf": "2026-12-24T00:00:00Z", "madeAt": "2026-12-24T06:00:00.5Z",
-            "source": { "id": "osv", "without": ["details"], "snapshots": [
-                { "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 0 },
-                { "ecosystem": "pypi", "sha256": "b".repeat(64), "bytes": 7, "records": 3, "leftOut": 1 },
-            ] },
-            "covers": [{ "ecosystem": "npm", "packages": ["Lodash", "minimist"] }, { "ecosystem": "pypi", "all": true }],
-            "advisories": [],
-        });
-        let read = |feed: &Value| parse(feed.to_string().as_bytes(), String::new());
-        let says = read(&whole).map(|feed| feed.provenance);
-        let covers = [("npm", "lodash"), ("npm", "minimist"), ("pypi", "*")];
-        let covers = covers.map(|(ecosystem, name)| (ecosystem.to_owned(), name.to_owned()));
-        assert_eq!(
-            says.map(|says| says.map(|one| one.covers)),
-            Ok(Some(covers.into()))
-        );
-        let first = r#"{"feed":"A feed","asOf":"2026-12-24T00:00:00Z","advisories":[]}"#;
-        assert_eq!(
-            parse(first.as_bytes(), String::new()).map(|feed| feed.provenance),
-            Ok(None)
-        );
-
-        let with = |place: &str, value: Value| {
-            let mut feed = whole.clone();
-            let (at, key) = place.rsplit_once('/').unwrap_or_default();
-            if let Some(Value::Object(fields)) = feed.pointer_mut(at) {
-                fields.insert(key.to_owned(), value);
-            }
-            feed
-        };
+        let one = json!([{ "id": "GHSA-made-0001", "modified": DAY, "affected": [] }]);
+        let mut in_both = with("/sources/0/advisories", one.clone());
+        in_both
+            .pointer_mut("/sources/1/advisories")
+            .into_iter()
+            .for_each(|all| *all = one.clone());
         for (what, feed) in [
             ("an unknown field", with("/coverage", json!([]))),
             (
-                "another schema",
-                with("/schema", "nebulavisory.advisory-feed/3".into()),
+                "the form before it",
+                with("/schema", "nebulavisory.advisory-feed/2".into()),
             ),
-            ("a null", with("/covers", Value::Null)),
+            (
+                "one after it",
+                with("/schema", "nebulavisory.advisory-feed/4".into()),
+            ),
+            ("a null", with("/sources", Value::Null)),
             ("a schema that is null", with("/schema", Value::Null)),
+            ("a list that is null", with("/list", Value::Null)),
+            (
+                "a list by another name",
+                with("/list", "the last one".into()),
+            ),
+            (
+                "a list in capitals",
+                with("/list", "1B4E28BA-2FA1-41D2-883F-0016D3CCA427".into()),
+            ),
+            ("cut before the first", with("/cut", 0.into())),
             (
                 "made before it is as of",
-                with("/madeAt", "2026-12-23T23:59:59Z".into()),
+                with("/madeAt", "2026-12-22T23:59:59Z".into()),
             ),
             ("made at no instant", with("/madeAt", "today".into())),
-            ("a source with no word", with("/source/id", "".into())),
             (
-                "a source that is no plain word",
-                with("/source/id", "OSV dev".into()),
+                "newer than the oldest that is whole",
+                with("/asOf", DAY.into()),
             ),
             (
+                "older than it",
+                with("/asOf", "2026-12-20T00:00:00Z".into()),
+            ),
+            ("advisories of no source", with("/advisories", json!([]))),
+            ("one advisory of two sources", in_both),
+            ("a source with no word", with("/sources/0/id", "".into())),
+            (
+                "a source that is no plain word",
+                with("/sources/0/id", "OSV dev".into()),
+            ),
+            ("a source twice", with("/sources/1/id", "osv".into())),
+            (
                 "a field of the source",
-                with("/source/url", "https://example.test".into()),
+                with("/sources/0/url", "https://example.test".into()),
             ),
             (
                 "what is read left out",
-                with("/source/without", json!(["affected"])),
+                with("/sources/0/without", json!(["affected"])),
             ),
             (
                 "one ecosystem twice",
-                with("/source/snapshots/1/ecosystem", "npm".into()),
-            ),
-            (
-                "a digest that is none",
-                with("/source/snapshots/0/sha256", "A".repeat(64).into()),
-            ),
-            (
-                "fewer than none",
-                with("/source/snapshots/0/records", (-1).into()),
-            ),
-            (
-                "a snapshot's own field",
-                with("/source/snapshots/0/url", "x".into()),
-            ),
-            (
-                "covered and made of nothing",
-                with("/covers/1/ecosystem", "cargo".into()),
+                with("/sources/0/snapshots/1/ecosystem", "npm".into()),
             ),
             (
                 "an ecosystem that is not read",
-                with("/covers/1/ecosystem", "debian".into()),
+                with("/sources/0/snapshots/2/ecosystem", "debian".into()),
             ),
-            ("neither all nor any", with("/covers/1/all", false.into())),
-            ("both", with("/covers/1/packages", json!(["idna"]))),
+            (
+                "a snapshot of no instant",
+                with("/sources/0/snapshots/2/asOf", "2026-12-20".into()),
+            ),
+            (
+                "a digest that is none",
+                with("/sources/0/snapshots/0/sha256", "A".repeat(64).into()),
+            ),
+            (
+                "a list's digest that is none",
+                with("/sources/0/snapshots/0/index", "c".into()),
+            ),
+            (
+                "whole by no list",
+                with("/sources/0/snapshots/0/index", Value::Null),
+            ),
+            (
+                "fewer than none",
+                with("/sources/0/snapshots/0/records", (-1).into()),
+            ),
+            (
+                "a snapshot's own field",
+                with("/sources/0/snapshots/0/url", "x".into()),
+            ),
+            (
+                "covered by what is not whole",
+                with("/sources/0/covers/1/ecosystem", "go".into()),
+            ),
+            (
+                "covered and made of nothing",
+                with("/sources/0/covers/1/ecosystem", "cargo".into()),
+            ),
+            (
+                "some of what nothing was read of",
+                with("/sources/0/partly/1/ecosystem", "cargo".into()),
+            ),
+            (
+                "neither all nor any",
+                with("/sources/0/covers/1/all", false.into()),
+            ),
+            (
+                "both",
+                with("/sources/0/covers/1/packages", json!({ "idna": 0 })),
+            ),
             (
                 "all by another name",
-                with("/covers/0/packages", json!(["lodash", "*"])),
+                with(
+                    "/sources/0/covers/0/packages",
+                    json!({ "lodash": 0, "*": 0 }),
+                ),
             ),
             (
                 "a name that is none",
-                with("/covers/0/packages", json!([""])),
+                with("/sources/0/covers/0/packages", json!({ "": 0 })),
+            ),
+            (
+                "one that takes less than nothing",
+                with("/sources/0/covers/0/packages", json!({ "lodash": -1 })),
+            ),
+            (
+                "names in the form before it",
+                with("/sources/0/covers/0/packages", json!(["lodash"])),
+            ),
+            (
+                "all and some of one package",
+                with("/sources/0/partly/0/packages", json!({ "LODASH": 0 })),
             ),
         ] {
             assert_eq!(read(&feed).map(|_| ()), Err("feed_unreadable"), "{what}");
         }
-        for key in ["schema", "madeAt", "source", "covers"] {
-            let mut feed = whole.clone();
-            if let Value::Object(fields) = &mut feed {
+        // Without its list it cannot say where that ended.
+        let without = |at: &str, key: &str| {
+            let mut feed = whole();
+            if let Some(Value::Object(fields)) = feed.pointer_mut(at) {
                 fields.remove(key);
             }
-            assert_eq!(
-                read(&feed).map(|_| ()),
-                Err("feed_unreadable"),
-                "without its {key}"
-            );
+            feed
+        };
+        let own = ["schema", "madeAt", "sources", "list"].map(|key| ("", key));
+        let of_source = [
+            "id",
+            "without",
+            "snapshots",
+            "covers",
+            "partly",
+            "advisories",
+        ];
+        let of_snapshot = [
+            "asOf", "sha256", "records", "leftOut", "index", "complete", "absent",
+        ];
+        let of_source = of_source.map(|key| ("/sources/0", key));
+        let of_snapshot = of_snapshot.map(|key| ("/sources/0/snapshots/0", key));
+        for (at, key) in own.into_iter().chain(of_source).chain(of_snapshot) {
+            let read = read(&without(at, key)).map(|_| ());
+            assert_eq!(read, Err("feed_unreadable"), "without {at}/{key}");
         }
-        let many: Vec<String> = (0..50_001).map(|n| format!("p{n}")).collect();
-        let many = with("/covers/0/packages", json!(many));
+        // Beside these are all of PyPI, one of Go, and the runtime, which both sources have and which is one package.
+        for (named, came) in [
+            (49_997, Ok(())),
+            (49_998, Err("feed_too_large")),
+            (50_001, Err("feed_too_large")),
+        ] {
+            let many: std::collections::HashMap<String, i32> =
+                (0..named).map(|n| (format!("p{n}"), 0)).collect();
+            let many = with("/sources/0/covers/0/packages", json!(many));
+            assert_eq!(read(&many).map(|_| ()), came, "{named}");
+        }
+        // So many are too many whichever source has them.
+        let half = |of: usize| {
+            (0..5_001).map(move |n| json!({ "id": format!("GHSA-{of}-{n:04}"), "modified": DAY, "affected": [] }))
+        };
+        let mut many = with("/sources/0/advisories", half(0).collect());
+        assert!(read(&many).is_ok());
+        many.pointer_mut("/sources/1/advisories")
+            .into_iter()
+            .for_each(|all| *all = half(1).collect());
         assert_eq!(read(&many).map(|_| ()), Err("feed_too_large"));
     }
 
-    /// Where a feed says that it covers a package, a record that is compared
-    /// with none would leave that package a pass: one about all of an
-    /// ecosystem, or one that does not say what it is about.
+    /// Where a feed says what it has of a source, a record that is compared
+    /// with no package would leave one a pass: one about all of an ecosystem,
+    /// or one that does not say what it is about.
     #[test]
     fn a_record_that_is_compared_with_no_package_has_no_place_in_a_feed_that_covers_any() {
         let read = |affected: &Value, says: bool| {
-            let mut feed = json!({
-                "feed": "A feed", "asOf": "2026-12-24T00:00:00Z",
-                "advisories": [{ "id": "GHSA-made-0001", "modified": "2026-12-01T00:00:00Z", "affected": affected }],
-            });
-            if let (true, Value::Object(fields)) = (says, &mut feed) {
-                fields.insert("schema".to_owned(), "nebulavisory.advisory-feed/2".into());
-                fields.insert("madeAt".to_owned(), "2026-12-24T06:00:00Z".into());
-                fields.insert(
-                    "source".to_owned(),
-                    json!({ "id": "osv", "without": [], "snapshots": [{ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 7, "records": 3, "leftOut": 0 }] }),
-                );
-                fields.insert(
-                    "covers".to_owned(),
-                    json!([{ "ecosystem": "npm", "all": true }]),
-                );
-            }
-            parse(feed.to_string().as_bytes(), String::new()).map(|feed| feed.advisories.len())
+            let record = json!([{ "id": "GHSA-made-0001", "modified": "2026-12-01T00:00:00Z", "affected": affected }]);
+            let feed = if says {
+                with("/sources/0/advisories", record)
+            } else {
+                json!({ "feed": "A feed", "asOf": DAY, "advisories": record })
+            };
+            read(&feed).map(|feed| {
+                let sources = feed.provenance.iter().flat_map(|one| &one.sources);
+                let of_sources = sources.map(|one| one.advisories.len());
+                of_sources.sum::<usize>().max(feed.advisories.len())
+            })
         };
         let of = |name: &str| json!([{ "package": { "ecosystem": "npm", "name": name } }]);
         assert_eq!(

@@ -1244,7 +1244,9 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
             ))
             .await?;
         world
-            .set(format!("UPDATE nv_advisories SET withdrawn = {withdrawn}"))
+            .set(format!(
+                "UPDATE nv_workspace_advisories SET withdrawn = {withdrawn}"
+            ))
             .await?;
         let now = counted(world.of(&alice, 7).await?);
         assert_eq!(now, (vec![], 0, ended), "{found} found, {withdrawn}");
@@ -1254,7 +1256,7 @@ async fn an_advisory_is_one_however_many_versions_it_names() -> Outcome {
         .set("UPDATE nv_asset_advisory_judgements SET found = 1, kept = 0".to_owned())
         .await?;
     world
-        .set("UPDATE nv_advisories SET withdrawn = NULL".to_owned())
+        .set("UPDATE nv_workspace_advisories SET withdrawn = NULL".to_owned())
         .await?;
     world
         .set(

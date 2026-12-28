@@ -53,14 +53,17 @@ pub mod findings;
 pub mod head;
 pub mod inventory;
 pub mod investigation;
+mod lists;
 pub mod lookups;
 pub mod posture;
+pub mod provenance;
 pub mod relationships;
 pub mod role;
 pub mod scans;
 pub mod schema;
 pub mod site_findings;
 pub mod sites;
+mod told;
 pub mod watch;
 
 pub use role::{RoleProblem, RoleProfile, RoleRefused, TableGrant, Write};

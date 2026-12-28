@@ -258,7 +258,7 @@ pub(super) async fn from(
     let mut records = Vec::new();
     if !one.advisories.is_empty() {
         let ids: Vec<&str> = one.advisories.iter().map(|one| one.id.as_str()).collect();
-        (records, _) = records_of(c, workspace, &ids, Some(asset)).await?;
+        records = records_of(c, workspace, &ids, Some(asset)).await?;
     }
     for (cited, (known, _)) in one.advisories.iter().zip(records) {
         let node = nodes::advisory(&mut g, &cited.id, known.as_ref(), None);
@@ -272,7 +272,7 @@ pub(super) async fn from(
         g.edge(link("cites", [&root, &node], held, at));
     }
     if !one.advisories.is_empty() {
-        g.unknown("advisory", "kept_as_it_is_now", None);
+        g.unknown("advisory", "as_told_last", None);
     }
     if let Ok(assurance) = assurance_view::read(c, who, Some(asset)).await? {
         let of = assurance.assets.iter().flat_map(|one| &one.claims);

@@ -59,6 +59,8 @@ for (const [what, broken] of Object.entries({
   'a day with more compared than there were': { ...body, changes: { ...body.changes, days: [{ ...someDay, compared: someDay.results + 1 }] } },
   'a result on no day': { ...body, changes: { ...body.changes, days: [{ ...someDay, day: 'Monday' }] } },
   'more stated than stand': { ...body, assurance: [{ ...someClaims, stated: someClaims.holds + 1 }] },
+  'more stated and signed than stand': { ...body, assurance: [{ ...someClaims, signed: 1 }] },
+  'nothing said of what is signed': { ...body, assurance: [{ ...someClaims, signed: undefined }] },
   'a finding first seen some time': { ...body, first: [{ ...body.first[0], firstSeen: '2026-12-20' }] },
   'last asked about once': { ...body, followed: { ...body.followed, lookedAt: 'yesterday' } }
 })) assert.equal(model.readPosture(broken), null, what);
@@ -115,9 +117,14 @@ assert.deepEqual(assured.assets.filter(one => !one.counted).map(one => [one.full
 const tallies = assured.assets.filter(one => one.counted).map(one => tally(one.claims));
 assert.equal(relied.repositories, tallies.length);
 const sum = of => tallies.reduce((all, one) => all + one[of], 0);
-assert.deepEqual([relied.all, relied.holds, relied.stated, relied.failed, relied.again, relied.open],
-  [sum('all'), sum('holds'), sum('stated'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
+assert.deepEqual([relied.all, relied.holds, relied.stated, relied.signed, relied.failed, relied.again, relied.open],
+  [sum('all'), sum('holds'), sum('stated'), sum('signed'), sum('failed'), sum('again'), sum('unasked') + sum('unknown')]);
 assert.ok(relied.stated > 0 && relied.stated === relied.holds, 'what a record states is counted apart from what was checked here');
+{
+  /* And what somebody signed apart from both. */
+  const signed = model.assuranceFigures({ ...posture, assurance: posture.assurance.map((one, n) => ({ ...one, holds: 4, stated: 1, signed: n ? 0 : 2 })) });
+  assert.deepEqual([signed.holds, signed.stated, signed.signed], [4 * posture.assurance.length, posture.assurance.length, 2]);
+}
 {
   const asking = model.assuranceFigures({ ...posture, assurance: posture.assurance.slice(0, 1).map(one => ({ ...one, holds: 0, stated: 0, failed: 0, again: 0, unasked: 3, unknown: 1 })) });
   assert.deepEqual([asking.all, asking.open, asking.unasked], [4, 4, 3], 'and what is being asked about, from what is not known for another reason');
@@ -187,7 +194,9 @@ assert.match(saidOf({ ...feed, old: true }), /more than a week old/);
 const unread = { ...feed, lookedAt: false };
 assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0 }), /Nothing reads the feed any more, .* will not be heard\. It covers every package/, 'each was compared: that nobody reads the feed does not undo it');
 assert.match(saidOf(unread, { ...advisories, compared: 1, current: 0 }), /will not be heard\. 1 of 2 repositories was never compared with one\. It covers/);
-for (const none of [null, { ...feed, asOf: null }]) assert.match(saidOf(none), /has taken no feed .* not a clean result/);
+for (const none of [null, { ...feed, asOf: null, takenAt: null }]) assert.match(saidOf(none), /has taken no feed .* not a clean result/);
+/* One was taken, and has nothing of what these repositories use: then its own date is of what others use, and is not told. */
+assert.match(saidOf({ ...feed, asOf: null }), /^By the feed taken here \S+\. /);
 assert.match(saidOf(feed, { ...advisories, of: 0, current: 0 }), /No repository has a result yet/);
 assert.doesNotMatch(saidOf(feed, { ...advisories, current: 2 }), /yet to be compared/);
 /* A file that was not taken is said wherever the feed is, with why: what is said is by the one before, or by none. */
@@ -195,7 +204,7 @@ const refused = { ...feed, problem: 'feed_older' };
 assert.match(saidOf(refused), /^By the feed dated .*\. The feed as it is now was not taken: it is older than the one taken last\. What is said here is by the one taken last\. 1 of 2 repositories has yet/);
 assert.match(saidOf({ ...refused, lookedAt: false }), /was not taken: .* Nothing reads the feed any more/);
 assert.match(saidOf(refused, { ...advisories, of: 0, current: 0 }), /none is compared with it\. The feed as it is now was not taken/);
-assert.match(saidOf({ ...refused, asOf: null, problem: 'feed_missing' }), /not a clean result\. The feed as it is now was not taken: its file is not there, .* Nothing has been judged by it yet\.$/);
+assert.match(saidOf({ ...refused, asOf: null, takenAt: null, problem: 'feed_missing' }), /not a clean result\. The feed as it is now was not taken: its file is not there, .* Nothing has been judged by it yet\.$/);
 
 /* What is about to be known and nothing tells of is asked for again: results that are to be asked about, and packages to be compared with a feed that is read. */
 const settled = { ...posture, advisories: { ...posture.advisories, feed }, assurance: posture.assurance.map(one => ({ ...one, asked: true, unasked: 0, uncompared: false })) };
@@ -207,7 +216,7 @@ assert.deepEqual([withOne({ asked: false }), withOne({ unasked: 1 }), withOne({ 
 assert.equal(awaits(withOne({ uncompared: true, access: false })), false, 'one that may not be read is compared no more');
 assert.deepEqual([null, { ...comparedRows[0].known, current: false }].map(known => awaits({}, [{ ...comparedRows[0], known }])), [true, true]);
 assert.equal(awaits({}, [{ ...comparedRows[0], result: null, known: null }]), false, 'one without a result has nothing to compare');
-for (const silent of [null, { ...feed, asOf: null }, { ...feed, lookedAt: false }]) {
+for (const silent of [null, { ...feed, asOf: null, takenAt: null }, { ...feed, lookedAt: false }]) {
   const over = { advisories: { ...posture.advisories, feed: silent } };
   assert.equal(awaits(over, rows) || awaits({ ...over, ...withOne({ uncompared: true }) }, rows), false, 'nor where nobody reads a feed');
 }
@@ -277,7 +286,7 @@ assert.match(model.lookFirst(told, model.NO_VIEW, model.postureRows(told, now), 
 const many = model.readPosture({ ...body, first: Array.from({ length: 10 }, (_, n) => ({ ...body.first[0], findingId: `f-${n}` })) });
 assert.equal(model.lookFirst(many, model.NO_VIEW, rows, at).length, model.MOST_LOOKS, 'bounded');
 /* Each is told for any one of its causes, and what is critical and not confirmed waits for what keeps the figures from being known. */
-const single = model.readPosture({ ...strained, followed: { ...strained.followed, ended: [], failing: 1 }, assurance: strained.assurance.map(one => ({ ...one, holds: 0, stated: 0, failed: 0, again: 1, unasked: 0, unknown: 0 })) });
+const single = model.readPosture({ ...strained, followed: { ...strained.followed, ended: [], failing: 1 }, assurance: strained.assurance.map(one => ({ ...one, holds: 0, stated: 0, signed: 0, failed: 0, again: 1, unasked: 0, unknown: 0 })) });
 const alone = model.lookFirst(single, model.NO_VIEW, model.postureRows(single, now), at);
 assert.deepEqual(alone.filter(one => ['followed', 'unanswered', 'assurance'].includes(one.id)).map(one => one.title), ['1 repository could not be asked about the last time', '1 earlier result cannot be relied on'],
   'one that is followed and could not be asked about is not one that is followed no more');

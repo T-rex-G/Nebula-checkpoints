@@ -16,8 +16,11 @@ const ADVISORY = 'GHSA-made-0020';
 const [OK, ACCEPTED, SIGNED_OUT, NOT_FOUND] = [200, 202, 401, 404];
 
 const utc = instant => `to_char(${instant} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
-/* The rows of one repository that a relation can say it is held by, each by the key that is given beside its table's name. */
+/* The rows of one repository, or of its workspace, that a relation can say it is held by, each by the key that is given beside its table's name. */
+const OF_WORKSPACE = 'WHERE workspace_id = (SELECT workspace_id FROM nv_asset_repositories WHERE asset_id = $1::uuid)';
 const HELD_BY = Object.freeze({
+  nv_workspace_advisories: `SELECT advisory_id AS key FROM nv_workspace_advisories ${OF_WORKSPACE}`,
+  nv_workspace_advisory_texts: `SELECT advisory_id || '/' || row_number() OVER (PARTITION BY advisory_id ORDER BY until) AS key FROM nv_workspace_advisory_texts ${OF_WORKSPACE}`,
   nv_asset_advisories: 'SELECT judgement_id::text AS key FROM nv_asset_advisories WHERE asset_id = $1::uuid',
   nv_asset_audit: 'SELECT audit_id::text AS key FROM nv_asset_audit WHERE asset_id = $1::uuid',
   nv_code_scans: 'SELECT scan_id::text AS key FROM nv_code_scans WHERE asset_id = $1::uuid',

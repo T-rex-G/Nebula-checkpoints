@@ -49,6 +49,8 @@ pub struct Affected {
     listed: Vec<String>,
     places: Vec<Version>,
     ranges: Vec<Range>,
+    /// Whether it does not say where its range begins ([`BEGINS_UNKNOWN`]).
+    begins_unknown: bool,
 }
 
 /// A version a repository states, read once for every advisory that may name it.
@@ -110,6 +112,8 @@ pub enum Unsure {
     Declared,
     /// The version, or the advisory's range, is written in a form whose order is not known here.
     Unread,
+    /// The source says which version mended it, and not since which there was something to mend ([`BEGINS_UNKNOWN`]).
+    Begins,
 }
 
 impl Unsure {
@@ -118,9 +122,15 @@ impl Unsure {
         match self {
             Self::Declared => "declared",
             Self::Unread => "unread",
+            Self::Begins => "begins",
         }
     }
 }
+
+/// What a source that is read here says beside a package whose range has to
+/// begin somewhere, though the source does not say where: the field of the
+/// package's own `database_specific`, and its value. The schema has no word for it.
+pub const BEGINS_UNKNOWN: (&str, &str) = ("nebulavisory_begins", "unknown");
 
 /// How versions are ordered: by Semantic Versioning, or as numbers with dots
 /// between them and nothing else, which the other ecosystems here order alike.
@@ -604,12 +614,16 @@ impl Affected {
         if ranges.is_empty() && listed.is_empty() {
             ranges.push(Range::Unread(None));
         }
+        let (field, unknown) = BEGINS_UNKNOWN;
+        let own = value.get("database_specific");
+        let begins = own.and_then(|own| own.get(field)?.as_str());
         Some(Self {
             ecosystem,
             name: package_key(ecosystem, package.get("name")?.as_str()?)?,
             listed,
             places,
             ranges,
+            begins_unknown: begins == Some(unknown),
         })
     }
 
@@ -634,6 +648,7 @@ impl Affected {
             self.lists_from(stated).or(without.then_some(false))
         };
         match (within || listed == Some(true), stated.exact) {
+            (true, true) if self.begins_unknown => Answer::MayBe(Unsure::Begins),
             (true, true) => Answer::Affected { fixed: None },
             (true, false) => Answer::MayBe(Unsure::Declared),
             (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),

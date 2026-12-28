@@ -33,6 +33,7 @@ for (const [name, document] of Object.entries({ NAMED, CORRECTED, FINDING })) {
   assert.deepEqual([read.nodes.length, read.edges.length], [document.nodes.length, document.edges.length], `${name} is read whole`);
 }
 const first = (document, kind) => document.nodes.find(one => one.kind === kind);
+const kindOf = (document, kind) => document.nodes.filter(one => one.kind === kind);
 const refusals = {
   'another schema': document => { document.schema = 'nv.investigation/2'; },
   'another view': document => { document.view = 'assessments'; },
@@ -49,6 +50,7 @@ const refusals = {
   'a fact of another type': document => { first(document, 'claim').facts.stated = 'yes'; },
   'a result that does not say what it came to': document => { delete first(document, 'claim').facts.outcome; },
   'an advisory of a repository': document => { document.nodes[0].assetId = first(document, 'repository').assetId; },
+  'an earlier text of a repository': document => { document.nodes.push({ ...clone(kindOf(CORRECTED, 'text')[0]), assetId: first(document, 'repository').assetId }); },
   'a moment that is none': document => { document.nodes[1].at = 'yesterday'; },
   'a relation nobody knows': document => { document.edges[0].relation = 'attacks'; },
   'a relation twice': document => { document.edges.push(clone(document.edges[0])); },
@@ -92,7 +94,9 @@ assert.ok(gaps.length >= 12, `the plane's gaps are found in its source: ${gaps.l
 assert.deepEqual([...new Set(gaps)].sort(), Object.keys(model.GAPS).sort(), 'each gap has a sentence, and only those');
 assert.match(model.gapText({ part: 'weather', reason: 'not_asked' }), /^The service does not know weather/, 'an unknown gap still says what is missing');
 assert.deepEqual([...new Set(all(/limit\(\s*"([a-z_]+)"/g))].sort(), Object.keys(model.BOUNDS).sort(), 'each bound has words, and only those');
-for (const record of new Set(all(/evidence\(\s*"(nv_[a-z_]+)"/g))) assert.doesNotMatch(recordWords(record), /^nv/, `${record} is said in words`);
+const records = new Set(all(/\b(?:evidence|told)\(\s*"(nv_[a-z_]+)"/g));
+assert.ok(records.has('nv_workspace_advisory_texts') && records.size >= 12, `the plane's records are found in its source: ${[...records].join(' ')}`);
+for (const record of records) assert.doesNotMatch(recordWords(record), /^nv/, `${record} is said in words`);
 /* The reasons why a result is in doubt are the plane's own list: the match that holds AccessEnded. */
 const [reasonsIn = ''] = all(/match self \{([^}]*Self::AccessEnded => [^}]*)\}/g, fs.readFileSync(path.join(__dirname, '../native/crates/nv-authority/src/assurance.rs'), 'utf8'));
 assert.deepEqual(all(/=> "([a-z_]+)"/g, reasonsIn).sort(), Object.keys(model.REASONS).sort(), 'each reason has words, and only those');
@@ -124,7 +128,6 @@ const before = CORRECTED.nodes.filter(one => one.at).map(one => one.at).sort()[0
 assert.ok(!at(before).has(claim.id), 'a result is not there before it was written down');
 /* The same answer with something else in it; and in it the records of a kind, or the one of an id. */
 const otherwise = (document, change) => { const next = clone(document); change(next); return story(next); };
-const kindOf = (document, kind) => document.nodes.filter(one => one.kind === kind);
 const recordIn = (document, id) => document.nodes.find(one => one.id === id);
 const statusOf = (told, id, moment) => graph.shownAt(told, moment).nodes.find(one => one.id === id)?.status;
 /* While it is to be asked about again, what it is and since when are withheld: now that is said, and of before what was answered, or that it is not told. */
@@ -133,10 +136,64 @@ const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === '
 assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
 assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
 assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
+for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Being asked about', 'nor does the last answer say by itself that the result holds');
+assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Holds', 'at its own moment it is what was answered');
 for (const { at: moment } of corrected.steps) {
   for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
 }
 assert.deepEqual([...corrected.steps].map(one => one.at), [...corrected.steps].map(one => one.at).sort(), 'the instants are in order');
+/*
+ * Whose word a result is: by a record that somebody signed it says who, with a mark that is neither the one of what was
+ * checked here nor the one of what a record only states. Where that signature counts no more it says so, and what it said
+ * while it did stays what it was.
+ */
+const word = kindOf(CORRECTED, 'claim').find(one => one.facts.stated === true && one.facts.outcome === 'pass');
+const wordSteps = kindOf(CORRECTED, 'standing').filter(one => one.id.startsWith(`standing:${word.id.slice('claim:'.length)}/`)).sort((a, b) => a.facts.seq - b.facts.seq);
+const [stoodThen, standsNow] = [wordSteps.find(one => one.state === 'current'), wordSteps.at(-1)];
+const signedAs = (signature, state, because) => otherwise(CORRECTED, document => {
+  for (const one of [recordIn(document, word.id), first(document, 'record')]) Object.assign(one.facts, { signer: 'Release builder', signature });
+  for (const one of [recordIn(document, word.id), recordIn(document, standsNow.id)]) Object.assign(one, { state });
+  if (because) recordIn(document, standsNow.id).facts.because = because;
+});
+const nowOf = (told, id) => graph.shownAt(told, null).nodes.find(one => one.id === id);
+const vouched = signedAs('trusted', 'current');
+assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Holds, signed by Release builder', { tone: 'info', glyph: 'key' }]);
+assert.match(nowOf(vouched, word.id).detail, /^Passed, as a record says that Release builder signed/);
+assert.equal(nowOf(vouched, first(CORRECTED, 'record').id).status, 'Signed by Release builder');
+assert.equal(nowOf(corrected, first(CORRECTED, 'record').id).status, 'Its author\'s word', 'one that nobody signed is only that');
+const uncounted = signedAs('revoked', 'unknown', 'signature_uncounted');
+assert.equal(nowOf(uncounted, word.id).status, 'Not known', 'a pass by a signature that counts no more does not hold, and is not called stated');
+assert.equal(nowOf(uncounted, first(CORRECTED, 'record').id).status, 'Its signature does not count now');
+assert.match(nowOf(uncounted, standsNow.id).detail, /^Because the signature it was taken by does not count now/);
+assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Holds, signed by Release builder', 'what was said then is not said otherwise');
+const wordStarts = graph.compared(vouched, before, vouched.asOf).nodes.find(one => one.id === word.id);
+assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Began: holds, signed by Release builder'], 'a name stays as it is written, wherever it stands');
+/*
+ * The advisory in the words that this workspace was told it in then, so far as they are kept, and never in those of now:
+ * how it was rated, what it said, whether it was withdrawn. Which feed has it so is known of now alone.
+ */
+const [advised] = kindOf(CORRECTED, 'advisory'), [earlier] = kindOf(CORRECTED, 'text');
+const advisoryAt = (told, moment) => graph.shownAt(told, moment).nodes.find(one => one.id === advised.id);
+const saysOf = one => [one.status, one.detail, one.facts.filter(([label]) => ['Feed', 'Its source read as of', 'Last changed'].includes(label)).map(([, value]) => value)];
+assert.deepEqual(saysOf(advisoryAt(corrected, earlier.at)), ['Critical', earlier.facts.summary, [earlier.facts.modified]], 'then it says what it said then');
+for (const moment of [null, corrected.asOf]) assert.deepEqual(saysOf(advisoryAt(corrected, moment)), ['High', advised.facts.summary, [advised.facts.modified, 'Security team feed', advised.facts.feedAsOf]], 'and now what it says now');
+assert.deepEqual(saysOf(advisoryAt(corrected, earlier.until)), ['High', advised.facts.summary, [advised.facts.modified]], 'told otherwise, it says that from then on');
+assert.deepEqual(saysOf(advisoryAt(corrected, before)), ['Not told yet', '', []], 'before the first text this workspace was told nothing');
+/* Where the first of them are not here, by the plane's word or for the bound, it is not said that nothing was. */
+const notWhole = otherwise(CORRECTED, document => { document.unknown.push({ part: 'advisory', reason: 'texts_not_kept', assetId: null }); });
+const cutOff = otherwise(CORRECTED, document => { document.limits.find(one => one.part === 'texts').truncated = true; });
+for (const told of [notWhole, cutOff]) assert.deepEqual(saysOf(advisoryAt(told, before)), ['Not told here', '', []]);
+assert.ok(!graph.shownAt(corrected, earlier.at).nodes.some(one => one.what === 'text'), 'and the words are said once');
+const kept = graph.shownAt(corrected, null).nodes.find(one => one.id === earlier.id);
+assert.deepEqual([kept.word, kept.label, kept.status, kept.kind], ['Earlier text', earlier.facts.summary, 'Critical', 'advisory'], 'with all that is kept each of them stands beside the advisory');
+const recalledAt = otherwise(CORRECTED, document => { const { facts } = first(document, 'text'); Object.assign(first(document, 'text'), { state: 'withdrawn' }); facts.withdrawnAt = facts.modified; });
+assert.equal(advisoryAt(recalledAt, earlier.at).status, 'Withdrawn', 'one that was withdrawn for a while says so then');
+/* Of one that this workspace was told of before its texts were kept nothing says since when: what it says now is said, and beside it that what came before is not kept. */
+const undated = otherwise(CORRECTED, document => { delete first(document, 'advisory').facts.toldSince; });
+assert.deepEqual([advisoryAt(undated, before).status, model.gapText({ part: 'advisory', reason: 'texts_not_kept' })],
+  ['High', 'What this workspace was told of the advisory was not kept from the start, so it may have been told otherwise before the first text that is shown.']);
+assert.equal(corrected.steps.find(step => step.at === earlier.until).said.includes('1 advisory told otherwise'), true, 'the moment at which it was told otherwise says that');
+
 /* The finding: what the decision in force made it, and not in a scan that did not have it. */
 const finding = story(FINDING);
 const root = FINDING.nodes.find(one => one.id === FINDING.root);
@@ -181,7 +238,15 @@ assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'To check again, for o
 const later = otherwise(CORRECTED, document => { recordIn(document, untouched.id).facts.since = CORRECTED.asOf; });
 const unknown = graph.compared(later, answers[0].at, answers[1].at);
 assert.deepEqual([changeOf(unknown, untouched.id)[0], unknown.count.untold], ['untold', 1]);
-assert.match(graph.comparedText(unknown), /How 1 earlier result stood at these moments is not told here\./);
+assert.match(graph.comparedText(unknown), /How 1 record stood at these moments is not told here\./);
+/* The advisory is compared by what it said: rated otherwise it says from what to what, and with the same rating that its words are others. Its earlier texts are not compared for themselves. */
+assert.deepEqual(changeOf(graph.compared(corrected, earlier.at, earlier.until), advised.id), ['changed', 'Critical → High']);
+assert.ok(graph.compared(corrected, earlier.at, corrected.asOf).nodes.every(one => one.what !== 'text'));
+const reworded = otherwise(CORRECTED, document => { first(document, 'text').severity = advised.severity; });
+assert.deepEqual(changeOf(graph.compared(reworded, earlier.at, earlier.until), advised.id), ['changed', 'High, in other words']);
+assert.deepEqual(changeOf(graph.compared(corrected, earlier.until, corrected.asOf), advised.id), ['same', 'High']);
+assert.deepEqual(changeOf(graph.compared(corrected, before, before), advised.id), ['same', 'Not told yet']);
+assert.deepEqual(changeOf(graph.compared(notWhole, before, before), advised.id), ['untold', 'Not told here'], 'of two moments of which nothing is kept it is not said to be as it was');
 /* Beside now, a result is what may be said of it now. */
 assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Holds → Being asked about']);
 
@@ -222,7 +287,7 @@ const former = (states, newerIs = {}) => otherwise(CORRECTED, document => {
   those.forEach((one, nth) => {
     one.state = states[nth];
     if (one.state !== 'replaced') return;
-    const { state = untouched.state, ...facts } = newerIs;
+    const { state = untouched.state, ...facts } = Array.isArray(newerIs) ? newerIs[nth] : newerIs;
     const newer = { ...clone(untouched), id: `claim:0a1b2c3d-0000-4000-8000-00000000030${nth}`, state, facts: { ...clone(untouched).facts, outcome: 'fail', touched: 'unsaid', ...facts } };
     document.nodes.push(newer);
     document.edges.push({ ...clone(document.edges.find(edge => edge.relation === 'claimed')), id: `replaced_by:${one.id}>${newer.id}`, source: one.id, target: newer.id, relation: 'replaced_by' });
@@ -252,6 +317,8 @@ for (const [state, one, two] of [
   assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and a newer check has taken its place: ${one}.`), state);
   assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and newer checks have taken their place: ${two}.`), state);
 }
+/* Two of them that stand differently are told each for itself. */
+assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and newer checks have taken their place: 1 holds, 1 is not known to hold.'));
 assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
 const byFeed = (document, change = () => {}) => {
   const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));
@@ -270,17 +337,19 @@ assert.match(graph.shownAt(story(NAMED), null).nodes.find(one => one.what === 'c
 /* An answer says how a result stood from then on, and what the check itself had come to is said by the check alone. */
 for (const document of [NAMED, CORRECTED]) for (const one of graph.shownAt(story(document), null).nodes) if (one.kind === 'standing') assert.ok(one.facts.every(([label]) => label !== 'It came to'), one.id);
 
-/* Whose word an advisory is: none of the three that no date is given for is said to be the word of the feed as it is now, or to stand. */
-for (const reason of ['of_another_feed', 'of_unnamed_source', 'maybe_earlier']) assert.match(model.gapText({ part: 'advisory', reason }), /not known here\.$/, reason);
+/* Whose word an advisory is: neither of the two that no feed of now has is said to be the word of the feed as it is now, or to stand. */
+for (const reason of ['told_before', 'of_unnamed_source']) assert.match(model.gapText({ part: 'advisory', reason }), /not (?:told as )?the word of the feed as it is now\..* not known here\.$/, reason);
 assert.doesNotMatch(Object.values(model.GAPS).join(' '), /as the feed has them now|word stands/);
-/* A feed may not say where it is from, and of two that go by one id one may have been left out since: neither is said to be otherwise. */
-assert.match(model.gapText({ part: 'advisory', reason: 'of_another_feed' }), /is from another source, or does not say from which/);
+/* A feed may leave it out, be read in part, or be about packages that are not named here: none of these is said to be otherwise, and none of them alone to be the reason. */
+assert.match(model.gapText({ part: 'advisory', reason: 'told_before' }), /leaves it out, or is not known to have been read whole, or it is about packages that this workspace does not name/);
+const toldBefore = otherwise(NAMED, document => { Object.assign(document.nodes[0], { state: 'told_before' }); delete document.nodes[0].facts.feedName; });
+assert.equal(graph.shownAt(toldBefore, null).nodes[0].status, 'As told before', 'its rating of then is not said of it now');
 assert.match(model.gapText({ part: 'advisory', reason: 'others_go_by_it' }), /^More than one advisory goes by the id that was asked for/);
 /* Which repositories were looked at decides whether it is known. The advisory is told by the first answer, and so is that; what else a further answer does not know is told. */
 const oneMore = clone(NAMED);
-oneMore.unknown = [['advisory', 'maybe_earlier'], ['claims', 'not_asked']].map(([part, reason]) => ({ ...clone(NAMED.unknown[0]), part, reason }));
+oneMore.unknown = [['advisory', 'told_before'], ['claims', 'not_asked']].map(([part, reason]) => ({ ...clone(NAMED.unknown[0]), part, reason }));
 const wider = graph.storyOf(model.readInvestigation(clone(NAMED)), [model.readInvestigation(oneMore)]);
-assert.deepEqual(wider.unknown.map(one => one.reason).filter(reason => ['maybe_earlier', 'not_asked'].includes(reason)), ['not_asked']);
+assert.deepEqual(wider.unknown.map(one => one.reason).filter(reason => ['told_before', 'not_asked'].includes(reason)), ['not_asked']);
 
 /* What the service is still to settle: a page that shows it asks again by itself. */
 assert.ok(NAMED.unknown.some(one => one.reason === 'once_not_looked_for'));

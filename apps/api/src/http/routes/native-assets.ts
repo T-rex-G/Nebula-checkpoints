@@ -35,8 +35,8 @@ export interface NativeAssetRouteDeps {
 
 /* 4 KiB: a scan request names one asset, a site request one name or policy, and nothing the page sends comes near this. */
 const JSON_BODY_LIMIT = 4096;
-/* 32 KiB: the longest qualification record the plane takes, and all that the account's own parser reads. */
-const RECORD_BODY_LIMIT = 32_768;
+/* 64 KiB, as the plane has it: a qualification record of 32 KiB at most, in the envelope that its builder signed, all of it in base64. */
+const RECORD_BODY_LIMIT = 65_536;
 /* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
 const WEBHOOK_LIMIT = 1_048_576;
 /* 4 MiB: the most of the plane's answer the bridge holds in memory to relay. */

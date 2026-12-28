@@ -5,6 +5,7 @@
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use sqlx::Row;
 #[path = "../../../crates/nv-authority-pg/tests/common/mod.rs"]
 mod common;
 
-use common::scanned::{States, World, advisory, day};
+use common::scanned::{States, World, advisory, day, fail};
 use common::{Outcome, unique};
 
 fn feed(n: u32, records: &[Value]) -> String {
@@ -175,22 +176,33 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
     world.end().await
 }
 
-/// The second form in the operator's file, as the plane takes it: what it was
+/// The form that says where a file is from, as the plane takes it: what it was
 /// made from and what it covers are kept with it, a wider one of the same
 /// snapshot is a newer one, and one of the first form after it says neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_file_says_that_it_covers_is_kept_until_another_says_otherwise() -> Outcome {
     let mut world = World::new().await?;
     let path: PathBuf = std::env::temp_dir().join(format!("nv-feed-{}.json", unique()));
+    let list = world.store.packages(100).await.map_err(fail)?.list;
     let of = |made: &str, packages: &[&str]| {
+        let packages: HashMap<_, _> = packages.iter().map(|name| (name, 0)).collect();
+        let snapshot = json!({ "ecosystem": "npm", "asOf": day(2), "sha256": "a".repeat(64), "bytes": 1, "records": 1, "leftOut": 0,
+                               "index": "c".repeat(64), "complete": true, "absent": 0 });
         json!({
-            "schema": "nebulavisory.advisory-feed/2", "feed": "Synthetic feed", "asOf": day(2), "madeAt": made,
-            "source": { "id": "osv", "without": [], "snapshots": [{ "ecosystem": "npm", "sha256": "a".repeat(64), "bytes": 1, "records": 1, "leftOut": 0 }] },
-            "covers": [{ "ecosystem": "npm", "packages": packages }], "advisories": [],
+            "schema": "nebulavisory.advisory-feed/3", "feed": "Synthetic feed", "asOf": day(2), "madeAt": made, "list": list,
+            "sources": [{ "id": "osv", "without": [], "snapshots": [snapshot], "covers": [{ "ecosystem": "npm", "packages": packages }],
+                          "partly": [], "advisories": [] }],
         })
         .to_string()
     };
-    let says = "SELECT concat_ws(' ', f.source, h.snapshots -> 0 ->> 'ecosystem', (SELECT string_agg(name, ',' ORDER BY name) FROM nv_advisory_coverage))
+    let of_no_list = |text: &str| -> Result<String, serde_json::Error> {
+        let mut feed: Value = serde_json::from_str(text)?;
+        if let Some(own) = feed.get_mut("list") {
+            *own = "00000000-0000-4000-8000-000000000000".into();
+        }
+        Ok(feed.to_string())
+    };
+    let says = "SELECT concat_ws(' ', f.source, h.snapshots #>> '{0,snapshots,0,ecosystem}', (SELECT string_agg(name, ',' ORDER BY name) FROM nv_advisory_coverage))
                   FROM nv_advisory_feed f JOIN nv_advisory_feed_history h USING (seq)";
     let mut seen = Seen::default();
     for (text, taken, problem, said) in [
@@ -223,6 +235,13 @@ async fn what_a_file_says_that_it_covers_is_kept_until_another_says_otherwise() 
             of("yesterday", &["chalk"]),
             2,
             Some("feed_unreadable"),
+            "osv npm lodash,minimist",
+        ),
+        // Of a list that this deployment did not give out, or not to anybody who is here still.
+        (
+            of_no_list(&of("2026-12-02T03:00:00Z", &["chalk"]))?,
+            2,
+            Some("feed_unknown_list"),
             "osv npm lodash,minimist",
         ),
         (feed(3, &[]), 3, None, ""),

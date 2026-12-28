@@ -28,7 +28,9 @@
  * listed changes with it, with no scan made (ADR-125). A record of this
  * repository's own build is added, an advisory recalls the results that rest
  * on its runtime and no other, and the patched build brings them back, with
- * the plane killed in between (ADR-127). The workspace's first page is left
+ * the plane killed in between (ADR-127). A builder signs such a record by a key
+ * made here, which the operator names in a file, and takes back while all of it
+ * runs. The workspace's first page is left
  * open through all of it (ADR-128): it follows the push, an advisory and the
  * end of the access by itself, and its figures are those of the other pages.
  * Both accounts follow
@@ -61,7 +63,7 @@ const grantsTool = require('../../scripts/db-role-grants.js');
 const { freePort } = require('../../test/helpers/free-port');
 const { imageTree } = require('../../test/helpers/image-tree');
 const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-change.cjs');
-const { followAssurance } = require('./assurance.cjs');
+const { followAssurance, followSignatures } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
 const { followInvestigation } = require('./investigation.cjs');
@@ -297,6 +299,8 @@ async function main() {
   publish({});
   /* The operator's own feed of advisories: named from the start, and not there until step 7. */
   const advisories = path.join(lab, 'advisories.json');
+  /* And their own file of the builders that are trusted: not there until step 8. */
+  const builders = path.join(lab, 'builders.json');
   /* The product runs from what the image holds and nothing beside it, so a file left out of the image stops this run. */
   const image = imageTree();
   let browser = null;
@@ -331,7 +335,7 @@ async function main() {
       NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
       NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published,
-      NV_ADVISORY_FEED_FILE: advisories
+      NV_ADVISORY_FEED_FILE: advisories, NV_PROVENANCE_TRUST_FILE: builders
     };
     const launch = async () => {
       const started = start('host', process.execPath, ['scripts/genesis-host.js'], settings, image);
@@ -397,6 +401,8 @@ async function main() {
     }
 
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    /* A browser that the kernel ends for want of memory otherwise reads as a page that went elsewhere. */
+    browser.on('disconnected', () => { logs += '[browser] gone\n'; });
     const open = async who => {
       const context = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' });
       context.on('request', request => { if (request.url().startsWith(`${ORIGIN}/api/`)) requests.push(Date.now()); });
@@ -407,6 +413,7 @@ async function main() {
       pages.push(page);
       page.on('console', message => { logs += `[page] ${message.type()}: ${message.text()}\n`; });
       page.on('pageerror', error => { logs += `[page] error: ${error.message}\n`; });
+      page.on('crash', () => { logs += '[page] its process ended\n'; });
       await openShell(page, shell, who.state);
       const arrivals = [];
       page.on('request', request => {
@@ -934,6 +941,9 @@ async function main() {
       file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', page: packages, eventually, query: rowsOf, restart, accessible, shoot
     });
     console.log(`slice earlier results: ${JSON.stringify(recall)}`);
+    /* And a record that its builder signed, told as that for as long as the operator trusts the key. */
+    const vouched = await followSignatures({ file: builders, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', page: packages, eventually, query: rowsOf, accessible, shoot });
+    console.log(`slice signed records: ${JSON.stringify(vouched)}`);
     await packages.close();
     /* 9. The first page follows an advisory as well, and counts nothing of a repository once its access has ended (ADR-128). */
     const advised = await overviewPage.advised({ file: advisories, scans: async () => (await rowsOf('SELECT count(*)::int AS scans, sum(files_served)::int AS files FROM nv_code_scans'))[0] });
@@ -1053,7 +1063,7 @@ async function main() {
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, an advisory and a finding followed, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, a signed record told and its key taken back, an advisory and a finding followed, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

@@ -1338,7 +1338,7 @@ test('results are narrowed by whether they stand, in the address, and a record\'
   await expect(given).toContainText('It is no longer selected, or its installation no longer lists it. What was checked of it is kept, and is in no figure.');
   await expect(page.locator('main section.ws-card').last()).toHaveAccessibleName(docs.fullName);
   const kinds = summary.getByRole('group', { name: 'Results by whether they stand' });
-  await expect(kinds.getByRole('button')).toHaveText(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 2', 'Hold 0']);
+  await expect(kinds.getByRole('button')).toHaveText(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 2', 'Hold as signed 0', 'Hold 0']);
   await kinds.getByRole('button', { name: /^Hold as stated/ }).click();
   await expect(page).toHaveURL(/\/assurance\?state=stated$/);
   await expect(page.getByRole('region', { name: payments.fullName }).locator('.ws-claims > li')).toHaveCount(2);
@@ -2004,7 +2004,7 @@ test('an advisory that changes is seen in the dependencies without a scan, and w
   answer = { ...answer, known: { ...answer.known, feed: { ...known.feed, problem: 'feed_unreadable', old: true }, judged: { ...known.judged, whole: false } } };
   await tell(page, 'activity', { data: { events: [{ ...recorded, eventId: 'e0a1b2c3-0000-4000-8000-0000000000c4' }] } });
   await expect(section).toContainText('What is said here is by the one taken last.');
-  await expect(section).toContainText('The feed is more than a week old');
+  await expect(section).toContainText('What the feed has of these packages is more than a week old');
   await expect(section).toContainText('none is said to be over because it was not read');
   await expect(advisories).toHaveCount(3);
   await noGraveViolation(page);
@@ -2024,9 +2024,11 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   const packagesPath = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
   const { known, ...rest } = answered(packagesPath);
   const [lodash, padding] = known.found;
+  /* Beside the export, the list of its releases that a project publishes, which is never all of what is known of it. */
+  const runtime = { source: 'nodejs', ecosystem: 'npm', sha256: 'b'.repeat(64), asOf: '2026-12-19T00:00:00Z', complete: false, absent: 0 };
   await openPopulated(page, '/workspace');
   await page.route(url => url.pathname === packagesPath, route => route.fulfill({
-    contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2] }, found: [lodash, { ...padding, statedBy: null }] } })
+    contentType: 'application/json', body: JSON.stringify({ ...rest, known: { ...known, judged: { ...known.judged, uncovered: [2], sources: [...known.judged.sources, runtime] }, found: [lodash, { ...padding, statedBy: null }] } })
   }));
   await page.goto('/workspace/security/code/dependencies');
   const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: payments.fullName });
@@ -2037,7 +2039,12 @@ test('what the feed does not cover is said wherever it is told of, and each advi
   await expect(section.getByText('Not covered by the feed', { exact: true }).filter({ visible: true })).toHaveCount(1);
   await section.getByText('Where these advisories are from').click();
   await expect(section).toContainText('The feed was made from the export of OSV.dev, which gathers the GitHub Advisory Database');
-  await expect(section).toContainText(`npm: the archive of SHA-256 ${'a'.repeat(64)}`);
+  /* Each source with its own date, and with whether it was read whole. */
+  await expect(section).toContainText('The feed was made from the list of its releases that the Node.js project publishes.');
+  const made = section.getByRole('listitem').filter({ hasText: 'SHA-256' });
+  await expect(made).toHaveCount(2);
+  await expect(made.first()).toContainText(/^npm, from osv: as of .*, all that its source had by then, as that source's own list of its records says\. SHA-256 a{64}$/);
+  await expect(made.last()).toContainText(/^npm, from nodejs: as of .*, not known to be all that its source had, so where it says nothing nothing is known\. SHA-256 b{64}$/);
   await expect(section).toContainText('1 advisory listed here was stated by a feed that did not say where it is from.');
   await noGraveViolation(page);
   await shoot(page, info, 'advisory-sources');
@@ -2420,6 +2427,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(every).toHaveCount(1);
   await expect(server).toHaveCount(0);
   await expect(fold).toHaveText('The 2 results that still stand');
+  await expect(page.locator('.ws-page')).toContainText('What an earlier feed stated counts until it is taken back.');
   await expect(fold).toHaveAttribute('aria-expanded', 'false');
   await fold.click();
   await expect(fold).toHaveAttribute('aria-expanded', 'true');
@@ -2431,7 +2439,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(server.locator('.ws-chip')).toHaveAttribute('data-tone', 'neutral');
   await expect(server).toContainText('The record says that it passed on');
   await expect(server).toContainText('at commit 3f9a1c2, by release gate 24. 464 programs.');
-  await expect(server).toContainText('It is its author\'s word: this service did not check it. This service has scanned the commit that the record names: it is one of this repository.');
+  await expect(server).toContainText('It is its author\'s word: nobody signed it, and this service did not check it. This service has scanned the commit that the record names: it is one of this repository.');
   await expect(deployed.locator('.ws-chip')).toHaveText('Not known');
   await expect(deployed).toContainText('node, deployed, was not observed when this was checked. The record says: nobody looked at what is deployed');
   await expect(deployed).toContainText('What to do: Look at node, deployed, check again, and add the new record here.');
@@ -2488,7 +2496,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
 
   /* A file that is no record is not sent, and one the service refuses is answered in its words. */
   await card.getByText('Add a record, or take a policy back').click();
-  const choose = document => card.getByLabel('Add a qualification record (a JSON file of 32 KiB at most)')
+  const choose = document => card.getByLabel(/^Add a qualification record, by itself or as its builder signed it/)
     .setInputFiles({ name: 'record.json', mimeType: 'application/json', buffer: Buffer.from(typeof document === 'string' ? document : JSON.stringify(document)) });
   await choose('{');
   await expect(card.getByRole('alert')).toHaveText('The file is not JSON.');
@@ -2553,6 +2561,100 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: replaced by a newer check' })).toHaveCount(2);
   await expect(history.locator(':scope > li').filter({ hasText: 'The server\'s tests pass: failed' })).toHaveCount(1);
   expect(sent.map(([, path]) => path.split('/').slice(-1)[0])).toEqual(['records', 'records', 'revoke', 'records']);
+});
+
+test('what was checked here, what a builder signed and what a record only states are told apart by word and by mark, and a key taken back ends the second alone', async ({ page }, info) => {
+  test.slow();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const store = fixtures.assuranceStore();
+  /* The longest name that a builder may have here, in one word. */
+  store.signer = 'Release-Builder-'.padEnd(80, 'x');
+  const [payments, website] = fixtures.REPOSITORIES;
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname.includes('/assurance'), (route, request) => {
+    const answer = store(request.url(), request.method(), request.postDataJSON());
+    if (!answer) return route.fallback();
+    for (const claim of answer.body.assets?.find(one => one.assetId === website.assetId)?.claims ?? []) claim.outcome = 'pass';
+    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await page.goto('/workspace/security/code/assurance');
+  const card = page.getByRole('region', { name: payments.fullName, exact: true });
+  const summary = page.getByRole('region', { name: 'What can be relied on now' });
+  const result = ({ fullName }, title) => page.getByRole('region', { name: fullName, exact: true }).locator('.ws-claims > li').filter({ hasText: title });
+  const [checked, signed, stated] = [result(website, 'No critical or serious finding in the code'), result(payments, 'The native core\'s tests pass'), result(payments, 'The server\'s tests pass')];
+  /* What still stands is folded away in each card. */
+  const folds = page.locator('.ws-fold[aria-expanded="false"]');
+  const unfold = async () => { while (await folds.count()) await folds.first().click(); };
+  const boundary = page.getByText('A signature says who wrote a record, and that nobody changed it since. It does not say that it is so, nor how the build was made, nor what is deployed.');
+  await expect(card).toBeVisible();
+  await expect(boundary, 'nothing here is signed, and nothing is said of signatures').toHaveCount(0);
+
+  /* The record of a newer build in the envelope of its signature, which claims the one check. */
+  const newer = fixtures.qualification('2026-12-20T09:30:00Z', '26.15.1', 2);
+  const statement = { predicate: { record: { ...newer, claims: newer.claims.filter(one => one.key === 'native.tests') } } };
+  const envelope = { payloadType: 'application/vnd.in-toto+json', payload: Buffer.from(JSON.stringify(statement)).toString('base64'), signatures: [{ keyid: '', sig: 'AA==' }] };
+  await card.getByText('Add a record, or take a policy back').click();
+  await card.getByLabel(/^Add a qualification record, by itself or as its builder signed it/).setInputFiles({ name: 'record.dsse.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(envelope)) });
+  await expect(page.locator('.ws-notice').first()).toContainText(`the record was added, signed by ${store.signer}. What it says is asked about now.`);
+  const kinds = summary.getByRole('group', { name: 'Results by whether they stand' });
+  const comesTo = counts => expect(async () => {
+    await page.clock.fastForward(3000);
+    await expect(kinds.getByRole('button')).toHaveText(counts, { timeout: 1000 });
+  }).toPass();
+  await comesTo(['All 4', 'To check again 0', 'Failed 0', 'Not known 1', 'Hold as stated 1', 'Hold as signed 1', 'Hold 1']);
+  await expect(summary).toContainText('3 of 4 earlier results still stand, 1 of them as a trusted builder signed and 1 of them by a record\'s word alone.');
+  await unfold();
+
+  const levels = [[checked, 'Holds', 'good'], [signed, `Holds, signed by ${store.signer}`, 'info'], [stated, 'Holds as stated', 'neutral']];
+  const marks = [];
+  for (const [one, label, tone] of levels) {
+    const chip = one.locator('.ws-chip');
+    await expect(chip).toHaveText(label);
+    await expect(chip).toHaveAttribute('data-tone', tone);
+    marks.push(await chip.locator('svg path').first().getAttribute('d'));
+  }
+  expect(new Set(marks).size, 'the mark differs, and not the colour alone').toBe(3);
+  await expect(signed).toContainText(`${store.signer} signed it with the key 5e5e5e5, and it was received on `);
+  await expect(signed).toContainText('This service did not check what it says.');
+  await expect(stated).toContainText('nobody signed it, and this service did not check it.');
+  await expect(checked).not.toContainText('signed');
+  await expect(boundary, 'what a signature proves is said once').toHaveCount(1);
+  await page.setViewportSize({ width: isPhone(info) ? 390 : 1440, height: 900 });
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await noSidewaysScroll(page);
+    await noGraveViolation(page);
+    await shoot(page, info, `assurance-signed-${colorScheme}`);
+  }
+
+  /* By keyboard: the kinds are three buttons after each other, and what was signed is shown by itself. */
+  await kinds.getByRole('button', { name: /^Hold as stated/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(kinds.getByRole('button', { name: /^Hold as signed/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/assurance\?state=signed$/);
+  await expect(page.locator('.ws-claims > li')).toHaveCount(1);
+  await expect(signed).toBeVisible();
+  await kinds.getByRole('button', { name: /^All/ }).click();
+
+  /* The key is taken back as of before the record came: what passed by it is not known, and neither of the others changes. */
+  store.takeBack('2026-12-19T00:00:00Z', 'The machine that held it was taken over.');
+  await page.getByRole('button', { name: 'Read which results still stand again' }).click();
+  await comesTo(['All 4', 'To check again 0', 'Failed 0', 'Not known 2', 'Hold as stated 1', 'Hold as signed 0', 'Hold 1']);
+  await unfold();
+  await expect(signed.locator('.ws-chip')).toHaveText('Not known');
+  await expect(signed).toContainText(`${store.signer} signed it with a key that was taken back as of before it was received here, so whose word it is is not known.`);
+  await expect(signed).toContainText('That signature does not count now: that key was taken back as of ');
+  await expect(signed).toContainText('What to do: Make the check again, have it signed by a key that is trusted for this repository, and add that here.');
+  await expect(checked.locator('.ws-chip')).toHaveText('Holds');
+  await expect(stated.locator('.ws-chip')).toHaveText('Holds as stated');
+  /* What was said of it then is kept, by the name as the operator wrote it. */
+  await card.getByText('What became of each result', { exact: true }).click();
+  const became = card.getByRole('list', { name: `What became of each result of ${payments.fullName}, the newest check first` }).locator(':scope > li').first().getByRole('listitem');
+  await expect(became.last()).toContainText(`: not known. ${store.signer} signed it with a key that was taken back`);
+  await expect(became.first()).toContainText(`: holds, signed by ${store.signer}.`);
+  await noSidewaysScroll(page);
 });
 
 test('a repository that one answer leaves out is not said to be unchecked, and a workspace that cannot be read is not said to be empty', async ({ page }) => {
@@ -3026,9 +3128,9 @@ test('neural says what a read left out, and asks again for a read that failed', 
 
 /* ---- Domains & sites, and Neural's Security Assessments (NX-6 continuation, ADR-119) ------------------------------- */
 
+/* By the width that the page was given: a phone's browser widens its own window to whatever runs off it, so that would hold of any page. */
 const noSidewaysScroll = async page => {
-  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-  expect(widths.scroll).toBeLessThanOrEqual(widths.view);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
 };
 
 test('domains & sites: a name is registered, proven, monitored, observed and removed, and every refusal says what to do', async ({ page }, info) => {
@@ -4022,18 +4124,24 @@ test('an investigation shows what was so at a moment, in order, and what cannot 
   await expect(earlier, 'the button that did it keeps the focus').toBeFocused();
   expect(seen, 'from the correction back to the first scan').toEqual([[0, 'Holds'], [0, 'To check again'], [1, 'To check again'], [1, 'Holds'], [0, 'Holds'], [0, 'Holds'], [0, 'not there']]);
   /* Said beside the moment, and not only among what is folded. */
-  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What was stated before is not kept.' });
+  const beside = card.locator('.ws-row-meta').filter({ hasText: 'What is deployed is seen by nobody here' });
   await expect(beside).toBeVisible();
-  await expect(beside).toContainText('What is deployed is seen by nobody here');
   await expect(beside).toContainText('so there may be one that is not told of here.');
   await expect(beside).toContainText('Of findings only those of the latest scan are told.');
   await expect(beside).toContainText('Where a finding is, how grave and how sure it is, and how often it was found are as the latest scan that has it says.');
+  /* The advisory itself is told as this workspace was told of it then: not at all yet, then rated and worded otherwise than it is now. */
+  const advised = row(page, recordOf('advisory').id), before = recordOf('text');
+  await expect(advised).toContainText('Not told yet');
+  await expect(advised).not.toContainText(recordOf('advisory').facts.summary);
   /* A moment is in the address, and the select goes to any of them. */
   await expect(page).toHaveURL(/[?&]at=2026-12-18T09%3A41%3A12Z/);
   await card.getByRole('combobox', { name: 'As of' }).selectOption(version.at);
   await expect(row(page, version.id)).toContainText('Affected');
   await page.reload();
   await expect(row(page, version.id)).toContainText('Affected');
+  await expect(advised).toContainText('Critical');
+  await expect(advised).toContainText(before.facts.summary);
+  await expect(row(page, before.id), 'its words of then are said once').toHaveCount(0);
   await shoot(page, info, 'investigation-moment');
   /* A record opened says of which moment it is told, also where its detail takes the place of all the rest. */
   await card.getByRole('combobox', { name: 'As of' }).selectOption(recordOf('standing', one => one.state === 'stale').at);
@@ -4049,7 +4157,8 @@ test('two moments of an investigation are compared: what changed says from what 
   const [first, doubted] = [recordOf('record').at, recordOf('standing', one => one.state === 'stale').at];
   await page.goto(following(`&view=list&at=${encodeURIComponent(doubted)}&with=${encodeURIComponent(first)}`));
   const card = story(page);
-  await expect(card.getByRole('region', { name: 'Changed, 2' })).toContainText('Holds → To check again');
+  await expect(card.getByRole('region', { name: 'Changed, 3' })).toContainText('Holds → To check again');
+  await expect(row(page, recordOf('advisory').id)).toContainText('Not told yet → Critical');
   await expect(card.getByRole('region', { name: /^Began since/ })).toContainText('Began: affected');
   await expect(row(page, result.id)).toBeVisible();
   await expect(card.getByRole('region', { name: /^Ended since/ })).toHaveCount(0);
@@ -4070,6 +4179,28 @@ test('two moments of an investigation are compared: what changed says from what 
   const detail = card.getByRole('complementary');
   await expect(detail).toContainText('An answer is not compared for itself: its result says from what to what it went.');
   await expect(detail).not.toContainText('at neither of the two moments');
+});
+
+/* What this workspace was told of an advisory before it was told what it says now (NX-9): each text beside the advisory, with its time and the record that holds it. */
+test('what an advisory said before stands beside it, and is what it says at a moment of then', async ({ page }, info) => {
+  const [text, advisory] = [recordOf('text'), recordOf('advisory')];
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, CORRECTED);
+  await page.goto(following('&view=list'));
+  const card = story(page), detail = card.getByRole('complementary', { name: text.facts.summary });
+  await expect(lane(card.locator('.ws-neural-list'), 'Advisories, 2')).toContainText('Earlier text');
+  await row(page, text.id).click();
+  await expect(detail).toContainText('Told otherwise since');
+  await expect(detail).toContainText('Held by what this workspace was told of it before');
+  await noGraveViolation(page);
+  await noSidewaysScroll(page);
+  await shoot(page, info, 'investigation-text');
+  await page.goto(following(`&view=list&node=${encodeURIComponent(text.id)}&at=${encodeURIComponent(text.at)}`));
+  await expect(detail, 'a record that is chosen stays, and says what is shown for it').toContainText('An earlier text is not shown for itself here');
+  await noGraveViolation(page);
+  await page.goto(following(`&view=list&at=${encodeURIComponent(text.at)}`));
+  await expect(row(page, advisory.id)).toContainText(text.facts.summary);
+  await expect(row(page, text.id)).toHaveCount(0);
 });
 
 test('an open investigation reads once more after a burst, keeps each record where it stood, and says what changed', async ({ page }, info) => {
@@ -4110,7 +4241,8 @@ test('an open investigation reads once more after a burst, keeps each record whe
   await expect(card).toContainText('Something of it has changed since this page was opened.');
   await card.getByRole('button', { name: 'See what changed' }).click();
   await expect(card.getByRole('combobox', { name: 'Compared with' })).toHaveValue(NAMED.asOf);
-  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('2 changed');
+  /* Both results, and the advisory itself, which was told otherwise. */
+  await expect(card.getByRole('status').filter({ hasText: 'changed' })).toContainText('3 changed');
   await expect(card.getByRole('heading', { name: ADVISORY }), 'the button that did it is gone').toBeFocused();
   /* A record added to a repository that is not told of may bring it in, and so may a scan of it. */
   await tell(page, 'activity', { data: { events: [event('assurance', other.assetId, 6, 'record_taken')] } });
@@ -4343,6 +4475,20 @@ test('an investigation asks again for what is still to be settled, and tells of 
   await page.clock.runFor(200_000);
   await settled(page);
   expect(asked.length, 'nothing is waited for any more').toBe(3);
+});
+
+test('what has to be known before an investigation is believed lies open, and the rest is folded', async ({ page }) => {
+  const told = structuredClone(NAMED);
+  told.unknown.push(...['id_only', 'to_compare', 'told_before'].map(reason => ({ part: 'advisory', reason, assetId: null })));
+  await openPopulated(page, '/workspace');
+  await serveInvestigation(page, told);
+  await page.goto(following('&view=list'));
+  const card = story(page), folded = card.getByText('What is not known here (2)', { exact: true }), rest = card.locator('details').filter({ hasText: 'What is not known here' }).getByRole('listitem');
+  for (const words of ['Only the id of it was kept', 'Something here is still to be compared with the feed as it is now', 'That one says nothing of it here']) await expect(card.getByText(words)).toBeVisible();
+  await expect(rest.first()).toBeHidden();
+  await folded.click();
+  await expect(rest).toHaveCount(2);
+  await expect(rest.first()).toBeVisible();
 });
 
 test('an advisory asked of one repository says so and leads to all of them, and asking of another loses no focus', async ({ page }) => {

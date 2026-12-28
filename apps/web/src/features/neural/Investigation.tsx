@@ -95,7 +95,7 @@ function FollowedFurther({ send, root, assetId, name, told, onHeard, onLeave }: 
 
 /* The records whose coming changes what an answer holds, and the two that may bring a repository into it beside what an advisory comes to name. */
 const CHANGING: ReadonlySet<string> = new Set(['advisory', 'assurance', 'triage', 'scan', 'watch']);
-const BRINGING: ReadonlySet<string> = new Set(['record_taken', 'published']);
+const BRINGING: ReadonlySet<string> = new Set(['record_taken', 'record_signed', 'published']);
 
 /* ---- A moment, and another to compare it with ---- */
 
@@ -108,7 +108,7 @@ function momentsWith({ steps }: Story, at: string | null): readonly { readonly a
   return [...steps, { at, said: before && after ? 'between two changes' : beside }].sort((a, b) => a.at.localeCompare(b.at));
 }
 /* What an earlier moment cannot show, as the answer says it, and what it leaves out. */
-const LASTING: ReadonlySet<string> = new Set(['kept_as_it_is_now', 'no_collector', 'once_not_looked_for']);
+const LASTING: ReadonlySet<string> = new Set(['as_told_last', 'texts_not_kept', 'no_collector', 'once_not_looked_for']);
 function notThen(story: Story): readonly string[] {
   const kept = story.unknown.filter(one => LASTING.has(one.reason)).map(gapText);
   const asLast = 'Where a finding is, how grave and how sure it is, and how often it was found are as the latest scan that has it says.';
@@ -157,8 +157,8 @@ function Moments({ story, at, against, comparison, onChange }: {
 
 /* What a reader has to know before believing the rest; the others are folded. */
 const LAID_OPEN: ReadonlySet<string> = new Set([
-  'access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'advisory:of_another_feed', 'advisory:of_unnamed_source', 'advisory:maybe_earlier', 'advisory:others_go_by_it',
-  'repositories:not_compared'
+  'access:ended', 'claims:not_asked', 'claims:not_compared', 'advisory:not_in_feed', 'advisory:id_only', 'advisory:to_compare', 'advisory:told_before', 'advisory:of_unnamed_source',
+  'advisory:others_go_by_it', 'repositories:not_compared'
 ]);
 function Gaps({ story }: { readonly story: Story }): ReactElement | null {
   const say = (one: Gap): string => `${one.assetId && story.names.size > 1 ? `${story.names.get(one.assetId) ?? 'A repository'}: ` : ''}${gapText(one)}`;
@@ -390,13 +390,19 @@ function Live({ following }: { readonly following: Following }): ReactElement {
 /* The way from an advisory asked of one repository to the same question of all of them. */
 const wholeOf = (id: string, link: PageLinkOf): ReactElement => link(investigateAdvisory(id), 'Ask it of the whole workspace', `Ask it of the whole workspace: ${id}`);
 
+/* Whose word an advisory is, and how old: that of the feed as it is now, by its name, or what was told before, by the date of its source alone. */
+function Dated({ facts: { feedName, feedAsOf } }: { readonly facts: InvestigationRecord['facts'] }): ReactElement | null {
+  if (feedAsOf === undefined) return null;
+  return <>{feedName === undefined ? ' · told before, from a source read as of ' : ` · by ${String(feedName)}, as of `}<When at={String(feedAsOf)} /></>;
+}
+
 /* What is asked, and what it comes to: of one repository alone, where that is all that was asked. */
 function Head({ question, repo, story, titleId, title, link }: {
   readonly question: Question; readonly repo: string | null; readonly story: Story | null; readonly titleId: string; readonly title: RefObject<HTMLHeadingElement | null>; readonly link: PageLinkOf;
 }): ReactElement {
   const root = useMemo(() => (story ? shownAt(story, null).nodes.find(one => one.id === story.root.id) ?? null : null), [story]);
   const asked = question.of === 'advisory' ? question.id : 'A finding';
-  const { aliases, feedName, feedAsOf, summary } = story?.root.facts ?? {};
+  const facts = story?.root.facts ?? {}, { aliases, summary } = facts;
   const isAdvisory = question.of === 'advisory';
   return (
     <div className="ws-story-top">
@@ -405,7 +411,7 @@ function Head({ question, repo, story, titleId, title, link }: {
         <h2 className="ws-story-title" id={titleId} ref={title} tabIndex={-1}>{root?.label ?? asked}</h2>
         {root ? <StatusChip look={root.look}>{root.status}</StatusChip> : null}
         {root?.severity ? <p className="ws-row-meta"><SeverityMark severity={root.severity}>{root.detail}</SeverityMark></p> : null}
-        {root && isAdvisory ? <p className="ws-row-meta">{[summary, aliases && `also ${String(aliases)}`].filter(Boolean).join(' · ')}{feedName ? <> · by {String(feedName)}, as of <When at={String(feedAsOf)} /></> : null}</p> : null}
+        {root && isAdvisory ? <p className="ws-row-meta">{[summary, aliases && `also ${String(aliases)}`].filter(Boolean).join(' · ')}<Dated facts={facts} /></p> : null}
       </div>
       {story && repo && question.of === 'advisory' ? <p className="ws-row-meta">Asked of {story.names.get(repo) ?? 'one repository'} alone. {wholeOf(question.id, link)}</p> : null}
       {story ? <p className="ws-story-answer">{answerText(story, formatInstant)}</p> : null}
@@ -559,6 +565,11 @@ function WayOut({ node, story, link }: { readonly node: InvestigationNode; reado
 }
 
 /* What stands before the facts of a record: that it is not there at the moment looked at, or that its repository is not followed; and how much is shown around it. */
+/* What is shown for a record that is not shown for itself at a moment, or between two; null where nothing is. */
+function shownFor(kind: Kind, isCompared: boolean): string | null {
+  if (kind === 'text') return 'An earlier text is not shown for itself here: the advisory says what it said then, and from what to what it went.';
+  return kind === 'standing' && isCompared ? 'An answer is not compared for itself: its result says from what to what it went.' : null;
+}
 function Beside({ node, story, at, opened, further, near, toDetail, isHere, isCompared, isListed, onFollow, onNear }: {
   readonly node: InvestigationNode; readonly story: Story; readonly at: string | null; readonly opened: readonly string[]; readonly further: ReadonlyMap<string, Further>; readonly near: Near;
   readonly toDetail: () => void; readonly isHere: boolean; readonly isCompared: boolean; readonly isListed: boolean; readonly onFollow: (assetId: string) => void; readonly onNear: (near: Near) => void;
@@ -571,9 +582,9 @@ function Beside({ node, story, at, opened, further, near, toDetail, isHere, isCo
     <>
       {isHere ? null : (
         <Callout tone="info">
-          {isCompared && node.what === 'standing' ? <p className="ws-text">An answer is not compared for itself: its result says from what to what it went.</p> : (
-            <p className="ws-text">{isCompared ? 'It is there at neither of the two moments' : <>It is not there as of {at ? <When at={at} isExact /> : 'this moment'}</>}. What is told of it here is all that is kept.</p>
-          )}
+          <p className="ws-text">
+            {shownFor(node.what, isCompared) ?? <>{isCompared ? 'It is there at neither of the two moments' : <>It is not there as of {at ? <When at={at} isExact /> : 'this moment'}</>}. What is told of it here is all that is kept.</>}
+          </p>
         </Callout>
       )}
       <p className="ws-row-meta ws-story-then" role="status">{isReading ? 'Reading its scans, findings and results…' : problem}</p>

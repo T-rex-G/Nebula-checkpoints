@@ -52,7 +52,7 @@ const EARLIER = /^nv_(?:alpha_|code_audit|exposure_|github_app_|governance_|evid
    * are each read or written by apps/api/src or the earlier product's, and
    * nothing stale is named.
    */
-  assert.equal(NATIVE.length, 41, 'the asset store writes 41 tables');
+  assert.equal(NATIVE.length, 51, 'the asset store writes 51 tables');
   for (const table of live) {
     assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table) + OPERATORS.includes(table), 1, `${table} is the service's, the native store's or the operator's, and one's only`);
   }
@@ -180,7 +180,7 @@ const EARLIER = /^nv_(?:alpha_|code_audit|exposure_|github_app_|governance_|evid
       [table, ['SELECT', ...(named ? WRITES[named] : [...listed.matchAll(/Write::(\w+)/g)].map(([, verb]) => verb.toUpperCase()))]]));
   };
   const reader = read('native/crates/nv-authority-pg/src/lib.rs').split('pub const READER')[1].split('\n};')[0];
-  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 46]]) {
+  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 56]]) {
     assert.equal(Object.keys(profile(source)).length, tables);
     assert.deepEqual(Object.fromEntries(Object.entries(held).sort()), Object.fromEntries(Object.entries(profile(source)).sort()));
   }

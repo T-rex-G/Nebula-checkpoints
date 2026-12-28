@@ -161,7 +161,7 @@ impl World {
             digest: format!("{n:064x}"),
             advisories,
         };
-        match self.store.take_feed(feed).await.map_err(fail)? {
+        match self.hand_in(feed).await? {
             advisories::Taken::New { .. } => Ok(()),
             other => Err(format!("the feed is not taken as a new one: {other:?}").into()),
         }
@@ -305,6 +305,20 @@ impl World {
             .bind(asset)
             .execute(&mut self.owner)
             .await?;
+        Ok(())
+    }
+
+    /// What the feed was made from is as old as if so many days had gone by since, though its file is looked at. What
+    /// is asked about again when something grows old is due.
+    async fn eight_days_go_by(&mut self) -> Outcome {
+        sqlx::raw_sql(
+            "UPDATE nv_advisory_feed SET read_at = now(), as_of = now() - interval '8 days';
+             UPDATE nv_advisory_snapshots SET as_of = now() - interval '8 days';
+             UPDATE nv_asset_advisory_judgements SET as_of = now() - interval '8 days';
+             UPDATE nv_assurance_reviews SET aged_at = now() - interval '1 second'",
+        )
+        .execute(&mut self.owner)
+        .await?;
         Ok(())
     }
 
@@ -568,13 +582,48 @@ async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
         world.stands(&alice, &a).await?,
         [core.to_owned(), and("source_unread")]
     );
-    let old = "UPDATE nv_advisory_feed SET read_at = now(), as_of = now() - interval '8 days' WHERE $1 <> ''";
-    world.run(old, &a).await?;
+    world.eight_days_go_by().await?;
     world.review(&a).await?;
     assert_eq!(
         world.stands(&alice, &a).await?,
         [core.to_owned(), and("source_old")]
     );
+    world.end().await
+}
+
+/// What a result rests on grows old by itself, by the date of the source that
+/// covers it, and of no other that the feed has: that one is of what others
+/// use. Then it is asked about again, though nothing was written since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_grows_old_with_the_source_of_what_it_rests_on() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    let claims = [check("server.tests", "pass", &[NODE])];
+    let record = build(&world.ago(72).await?, "26.15.1", &claims);
+    world.submit(&alice, &a, &record).await?.map_err(fail)?;
+    world.feed(1, &[]).await?;
+    world
+        .run(
+            "WITH other AS (UPDATE nv_advisory_snapshots SET as_of = now() - interval '30 days' WHERE ecosystem = 'pypi')
+             UPDATE nv_advisory_snapshots SET as_of = now() - interval '7 days' + interval '3 seconds' WHERE ecosystem = 'npm' AND $1 <> ''",
+            &a,
+        )
+        .await?;
+    world.review(&a).await?;
+    assert_eq!(
+        world.stands(&alice, &a).await?,
+        ["server.tests pass current"]
+    );
+    assert_eq!(world.review(&a).await?, None, "nothing is another by now");
+    tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
+    let due = world.store.to_review(Vec::new(), 10).await;
+    assert_eq!(due.map_err(fail)?, [a.as_str()]);
+    let waits = "server.tests pass unasked";
+    assert_eq!(world.stands(&alice, &a).await?, [waits]);
+    assert_eq!(world.review(&a).await?, reviewed(1, 0));
+    let old = "server.tests pass unknown source_old";
+    assert_eq!(world.stands(&alice, &a).await?, [old]);
     world.end().await
 }
 
@@ -1360,8 +1409,7 @@ async fn nothing_said_before_is_told_while_a_newer_feed_is_still_to_be_compared(
     assert_eq!(world.stands(&alice, a).await?, stands);
 
     // The feed grows old, and then a new one is there: that it is old is over.
-    let old = "UPDATE nv_advisory_feed SET as_of = now() - interval '8 days' WHERE $1 <> ''";
-    world.run(old, "it").await?;
+    world.eight_days_go_by().await?;
     world.review(a).await?;
     let aged = [code, "scan.dependencies pass unknown source_old"];
     assert_eq!(world.stands(&alice, a).await?, aged);
@@ -2503,21 +2551,34 @@ async fn a_record_holds_only_where_the_feed_covers_what_it_rests_on() -> Outcome
     world.end().await
 }
 
-/// The list of what is covered is made of what every workspace here names. No
-/// read of an owner's can see it, whichever statement asks.
+/// What the feed holds is made of what every workspace here names. No read of
+/// an owner's can see any of it, whichever statement asks: what it covers and
+/// states, what it was made from, and the lists that it was made for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
     let mut world = World::new().await?;
-    let (alice, _) = world.owner_of(7, 1).await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    // Hers too is in the list: it is not told by reading there, but as what she was told.
+    let states = [("of-another", "1.0.0", "lock")];
+    world.scan(&alice, &a, 1, true, &states).await?;
+    let record = advisory("GHSA-0f-another", 1, "of-another", "0", "9.0.0");
     world
-        .feed_saying(1, &[], of(&[("npm", "of-another")]))
+        .feed_saying(1, &[record], of(&[("npm", "of-another")]))
         .await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname LIKE 'nv\\_advisor%'
+            AND relname <> 'nv_advisory_feed' ORDER BY relname",
+    )
+    .fetch_all(&mut world.owner)
+    .await?;
+    assert_eq!(tables.len(), 7, "{tables:?}");
     let role = world.scratch.role(&common::ASSET_WRITES).await?;
     let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
     for (setting, value, seen) in [
-        ("nv.request_principal", alice.principal.as_str(), 0_i64),
-        ("nv.request_principal", "", 0),
-        ("nv.asset_scope", "system", 1),
+        ("nv.request_principal", alice.principal.as_str(), false),
+        ("nv.request_principal", "", false),
+        ("nv.asset_scope", "system", true),
     ] {
         sqlx::raw_sql("BEGIN").execute(&mut service).await?;
         sqlx::query("SELECT set_config($1, $2, true)")
@@ -2525,14 +2586,16 @@ async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
             .bind(value)
             .execute(&mut service)
             .await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_advisory_coverage")
-            .fetch_one(&mut service)
-            .await?;
-        assert_eq!(count, seen, "{setting} {value}");
-        let written = sqlx::raw_sql("INSERT INTO nv_advisory_coverage VALUES ('npm', 'forged')")
-            .execute(&mut service)
-            .await;
-        assert_eq!(written.is_ok(), seen == 1, "{setting} {value}");
+        for table in &tables {
+            let read = format!("SELECT count(*) FROM {table}");
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(read))
+                .fetch_one(&mut service)
+                .await?;
+            assert_eq!(count > 0, seen, "{table} {setting} {value}");
+        }
+        let forged = "INSERT INTO nv_advisory_coverage(ecosystem, name, source) VALUES ('npm', 'forged', 'synthetic')";
+        let written = sqlx::raw_sql(forged).execute(&mut service).await;
+        assert_eq!(written.is_ok(), seen, "{setting} {value}");
         sqlx::raw_sql("ROLLBACK").execute(&mut service).await?;
     }
     service.close().await?;

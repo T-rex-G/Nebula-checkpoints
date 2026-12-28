@@ -7,20 +7,15 @@ use nv_manifests::name_key;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use super::{ASKED, DECISIONS, FINDINGS, MATCHES, Moment, REPOSITORIES, RESULTS, TIME};
+use super::{ASKED, DECISIONS, FINDINGS, MATCHES, Moment, REPOSITORIES, RESULTS, TEXTS, TIME};
 use crate::activity::actor;
-use crate::assurance::{ACCESS, MOST_REASONS, facts};
+use crate::assurance::ACCESS;
 use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
 
-/// How many advisories that go by one id are looked at, whoever they are for;
-/// and how many of them are told of, or looked for in the earlier answers.
-const LOOKED_AT: usize = 200;
-pub(super) const GOES_BY: usize = 10;
-/// How many of the latest answers of a repository are looked through for an
-/// advisory that nothing else joins to it.
-const LOOKED_BACK: i64 = 2000;
+/// How many advisories that go by one id are told of.
+const GOES_BY: usize = 10;
 /// Whether the reasons of the answer `t` name the advisory `$2`.
 const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advisory', $2::text))";
 /// Joins the package `p` to the repository `r` where a record of it states
@@ -28,34 +23,41 @@ const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advis
 /// parts begins with that, and else those of every workspace are read.
 const STATED_THERE: &str = "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid LIMIT 1) there";
 
-/// An advisory as the feed has it now.
+/// Of the advisory `a`, each package of the workspace that it was told to be about.
+const ABOUT: &str = "CROSS JOIN LATERAL (SELECT split_part(one, '/', 1) AS ecosystem, substr(one, strpos(one, '/') + 1) AS name FROM unnest(a.about) AS one) p";
+
+/// An advisory as the workspace was told of it last.
 pub(super) struct AdvisoryRow {
     pub id: String,
     pub aliases: Vec<String>,
     pub severity: Option<String>,
     pub summary: String,
-    pub modified: String,
+    /// None where only the id is known.
+    pub modified: Option<String>,
     pub withdrawn: Option<String>,
-    /// Whether it is still said which packages it is about. One that its own
-    /// source has left out since is kept for what it did here, and names none.
-    pub stated: bool,
-    /// Whose word it is, by who stated it last.
-    pub word: Word,
+    /// Whether the feed as it is now is what it was told by.
+    pub now: bool,
+    /// The date of the feed that it was told by, and whether that said where it
+    /// is from: only then is there a date.
+    pub as_of: Option<String>,
+    pub of_source: bool,
+    /// Since when it is told in these words, where that is known, and whether
+    /// it was told in others before that are not kept.
+    pub since: Option<String>,
+    pub had_others: bool,
 }
 
-/// Whose word an advisory is, as far as this workspace may know that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Word {
-    /// That of the feed as it is now.
-    Now,
-    /// That of the same source, and the feed as it is now is not known to have
-    /// said it: it may be the word of an earlier one.
-    Unsure,
-    /// That of an earlier feed: the one as it is now is made from another
-    /// source, or does not say from which.
-    Another,
-    /// That of a feed that did not say where it is from.
-    Unnamed,
+/// A text that an advisory was told in before: from when, where that is known,
+/// until when.
+pub(super) struct TextRow {
+    /// Which of them it is, from the first on.
+    pub nth: i64,
+    pub since: Option<String>,
+    pub until: String,
+    pub modified: String,
+    pub withdrawn: Option<String>,
+    pub severity: Option<String>,
+    pub summary: String,
 }
 
 impl AdvisoryRow {
@@ -168,33 +170,32 @@ pub(super) async fn moment(c: &mut sqlx::PgConnection) -> Result<String, sqlx::E
     .await
 }
 
-/// The feed's advisories of this id, or that go by it too: its own first, and
-/// of the others one that was withdrawn last, and before those one that its
-/// source has left out since. An id that another goes by is nobody's alone:
-/// two databases may each have a record of one weakness, and name other
-/// versions by it.
+/// The advisories of this id, or that go by it too, that the workspace was
+/// told of: the one of that very id first, and of the others those that the
+/// feed as it is now says before the rest, and one that was withdrawn last. An
+/// id that another goes by is nobody's alone: two databases may each have a
+/// record of one weakness, and name other versions by it.
 pub(super) async fn advisories(
     c: &mut sqlx::PgConnection,
+    workspace: &str,
     asked: &str,
 ) -> Result<Vec<AdvisoryRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT a.advisory_id, a.aliases, a.severity, a.summary, to_char(a.modified AT TIME ZONE 'UTC', {TIME}) AS modified,
-                to_char(a.withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn,
-                EXISTS (SELECT 1 FROM nv_advisory_packages p WHERE p.advisory_id = a.advisory_id) AS stated,
-                a.source IS NULL AS unnamed, a.source IS DISTINCT FROM (SELECT f.source FROM nv_advisory_feed f) AS another
-           FROM nv_advisories a WHERE a.advisory_id = $1 OR $1 = ANY(a.aliases)
-          ORDER BY a.advisory_id <> $1, a.withdrawn IS NOT NULL, stated DESC, a.advisory_id LIMIT {LOOKED_AT}"
+                to_char(a.withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn, to_char(a.told_as_of AT TIME ZONE 'UTC', {TIME}) AS as_of,
+                to_char(a.since AT TIME ZONE 'UTC', {TIME}) AS since, a.source IS NOT NULL AS of_source,
+                a.told_seq > 0 AND a.told_seq IS NOT DISTINCT FROM (SELECT f.seq FROM nv_advisory_feed f) AS now,
+                a.known_since IS DISTINCT FROM (SELECT COALESCE((array_agg(t.since ORDER BY t.until))[1], CASE WHEN count(*) = 0 THEN a.since END)
+                                                  FROM nv_workspace_advisory_texts t WHERE t.workspace_id = a.workspace_id AND t.advisory_id = a.advisory_id) AS had_others
+           FROM nv_workspace_advisories a WHERE a.workspace_id = $1::uuid AND (a.advisory_id = $2 OR $2 = ANY(a.aliases))
+          ORDER BY a.advisory_id <> $2, a.withdrawn IS NOT NULL, now DESC, a.advisory_id LIMIT {GOES_BY}"
     )))
+    .bind(workspace)
     .bind(asked)
     .fetch_all(c)
     .await?
     .iter()
     .map(|row| {
-        let word = match (row.try_get("unnamed")?, row.try_get("another")?) {
-            (true, _) => Word::Unnamed,
-            (false, true) => Word::Another,
-            (false, false) => Word::Unsure,
-        };
         Ok(AdvisoryRow {
             id: row.try_get("advisory_id")?,
             aliases: row.try_get("aliases")?,
@@ -202,94 +203,101 @@ pub(super) async fn advisories(
             summary: row.try_get("summary")?,
             modified: row.try_get("modified")?,
             withdrawn: row.try_get("withdrawn")?,
-            stated: row.try_get("stated")?,
-            word,
+            now: row.try_get("now")?,
+            as_of: row.try_get("as_of")?,
+            of_source: row.try_get("of_source")?,
+            since: row.try_get("since")?,
+            had_others: row.try_get("had_others")?,
         })
     })
     .collect()
 }
 
-/// Whether the feed as it is now is known to have said the advisory. One that
-/// covers a package and is silent of an advisory of its own source takes that
-/// package from it, unless it was changed after the feed's date. So one that is
-/// no younger, and still names a package that the feed covers, is of that feed.
-/// Its text has to be that source's too: a feed may state an older one than is
-/// kept, and then only the id is its own.
-///
-/// The list of what it covers is made of what every workspace names, so it is
-/// not asked. The rows of these repositories are: an inventory that was
-/// compared with that feed keeps what was left out of it, and a passed result
-/// of a record says so of each part it rests on, where it says all there is.
-pub(super) async fn said_by_this_feed(
+/// The texts that the workspace was told the advisory in before the one of
+/// now, the latest first and one past the bound.
+pub(super) async fn texts(
     c: &mut sqlx::PgConnection,
     [workspace, id]: [&str; 2],
-    assets: &[String],
-) -> Result<bool, sqlx::Error> {
-    let named: Vec<(String, String)> = sqlx::query_as(
-        "SELECT p.ecosystem, p.name FROM nv_advisories a JOIN nv_advisory_feed f ON a.modified <= f.as_of
-           JOIN nv_advisory_feed_history h ON h.seq = a.taken_seq AND h.source = f.source
-           JOIN nv_advisory_packages p ON p.advisory_id = a.advisory_id WHERE a.advisory_id = $1",
-    )
-    .bind(id)
-    .fetch_all(&mut *c)
-    .await?;
-    if named.is_empty() {
-        return Ok(false);
-    }
-    let covered: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT n.ecosystem, n.name
-           FROM nv_advisory_feed f JOIN nv_asset_advisory_judgements j ON j.seq = f.seq JOIN nv_code_scans s ON s.scan_id = j.scan_id
-           JOIN nv_asset_advisories o ON o.asset_id = j.asset_id AND o.workspace_id = $3::uuid AND o.advisory_id = $2
-           JOIN nv_code_scan_components n ON n.scan_id = s.scan_id AND n.attempt = s.attempts AND n.ecosystem = o.ecosystem AND n.name = o.name
-          WHERE j.workspace_id = $3::uuid AND j.asset_id = ANY($1::uuid[]) AND NOT n.ordinal = ANY(j.uncovered)
-          UNION
-         SELECT o.kind, o.part
-           FROM ({}) a JOIN nv_assurance_components o ON o.asset_id = a.asset_id::uuid AND o.workspace_id = $3::uuid AND o.version IS NOT NULL
-           JOIN nv_advisory_packages p ON p.advisory_id = $2 AND p.ecosystem = o.kind AND p.name = o.part
-           JOIN nv_assurance_needs n ON n.record_id = o.record_id AND n.layer = o.layer AND n.kind = o.kind AND n.name = o.name
-           JOIN nv_assurance_claims k ON k.claim_id = n.claim_id AND k.outcome = 'pass'
-           JOIN nv_assurance_standings t ON t.claim_id = k.claim_id AND t.state <> 'replaced'
-          WHERE a.asked AND jsonb_array_length(t.because) < {MOST_REASONS}
-            AND NOT t.because @> jsonb_build_array(jsonb_build_object('why', 'not_covered', 'layer', o.layer, 'kind', o.kind, 'name', o.name))",
-        facts()
+) -> Result<Vec<TextRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT row_number() OVER (ORDER BY t.until) AS nth, to_char(t.since AT TIME ZONE 'UTC', {TIME}) AS since, to_char(t.until AT TIME ZONE 'UTC', {TIME}) AS until,
+                to_char(t.modified AT TIME ZONE 'UTC', {TIME}) AS modified, to_char(t.withdrawn AT TIME ZONE 'UTC', {TIME}) AS withdrawn, t.severity, t.summary
+           FROM nv_workspace_advisory_texts t WHERE t.workspace_id = $1::uuid AND t.advisory_id = $2 ORDER BY t.until DESC LIMIT $3"
     )))
-    .bind(assets)
-    .bind(id)
     .bind(workspace)
+    .bind(id)
+    .bind(TEXTS.saturating_add(1))
     .fetch_all(c)
-    .await?;
-    Ok(covered.iter().any(|(ecosystem, name)| {
-        let key = name_key(ecosystem, name);
-        let mut still = named.iter();
-        still.any(|(of, one)| of == ecosystem && *one == key)
-    }))
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(TextRow {
+            nth: row.try_get("nth")?,
+            since: row.try_get("since")?,
+            until: row.try_get("until")?,
+            modified: row.try_get("modified")?,
+            withdrawn: row.try_get("withdrawn")?,
+            severity: row.try_get("severity")?,
+            summary: row.try_get("summary")?,
+        })
+    })
+    .collect()
 }
 
-/// Those of these advisories that name a version of this workspace, or named
-/// one, or that are about a part of one of its records.
-pub(super) async fn touching(
+/// How an advisory is joined to the workspace, or to the one repository of it
+/// that was asked about.
+pub(super) struct Joined {
+    /// Whether it names or named a version there.
+    pub names: bool,
+    /// Whether a record there states a package that it is or was about.
+    pub is_of_a_part: bool,
+    /// Whether a result there was ever in doubt because of it.
+    pub doubted: bool,
+    /// Which packages of the workspace it was told to be about, each an
+    /// ecosystem and the key of a name.
+    pub about: HashSet<(String, String)>,
+}
+
+/// How each of these advisories is joined, by its id.
+pub(super) async fn joined(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
     ids: &[&str],
-) -> Result<HashSet<String>, sqlx::Error> {
-    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+) -> Result<HashMap<String, Joined>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH r AS MATERIALIZED (SELECT asset_id FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid))
-         SELECT one.id FROM unnest($3::text[]) AS one(id)
-          WHERE EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = one.id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid))
-             OR EXISTS (SELECT 1 FROM nv_advisory_packages p CROSS JOIN r {STATED_THERE} WHERE p.advisory_id = one.id)"
+         SELECT a.advisory_id, a.about,
+                EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid)) AS names,
+                EXISTS (SELECT 1 FROM r {ABOUT} {STATED_THERE}) AS is_of_a_part,
+                EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR d.asset_id = $2::uuid)) AS doubted
+           FROM nv_workspace_advisories a WHERE a.workspace_id = $1::uuid AND a.advisory_id = ANY($3::text[])"
     )))
     .bind(workspace)
     .bind(asset)
     .bind(ids)
     .fetch_all(c)
-    .await?;
-    Ok(ids.into_iter().collect())
+    .await?
+    .iter()
+    .map(|row| {
+        let about: Vec<String> = row.try_get("about")?;
+        let package = |one: &String| {
+            let (ecosystem, name) = one.split_once('/')?;
+            Some((ecosystem.to_owned(), name.to_owned()))
+        };
+        let joined = Joined {
+            names: row.try_get("names")?,
+            is_of_a_part: row.try_get("is_of_a_part")?,
+            doubted: row.try_get("doubted")?,
+            about: about.iter().filter_map(package).collect(),
+        };
+        Ok((row.try_get("advisory_id")?, joined))
+    })
+    .collect()
 }
 
 /// A finding that cites an advisory: by which names, and which package it is
-/// about, as a file spells it, where it is about one.
-#[derive(Clone)]
+/// about, by its ecosystem and the key of its name, where it is about one.
 pub(super) struct Citation {
     id: String,
     cve: Option<String>,
@@ -331,28 +339,17 @@ pub(super) async fn citing(
     .iter()
     .map(|row| {
         let ecosystem: Option<String> = row.try_get("ecosystem")?;
+        let package: Option<(String, String)> = ecosystem.zip(row.try_get("package")?);
         Ok(Citation {
             id: row.try_get("advisory_id")?,
             cve: row.try_get("cve")?,
-            about: ecosystem.zip(row.try_get("package")?),
+            about: package.map(|(ecosystem, name)| {
+                let key = name_key(&ecosystem, &name);
+                (ecosystem, key)
+            }),
         })
     })
     .collect()
-}
-
-/// The packages that these advisories name: of each its advisory, its
-/// ecosystem, and the name that all its spellings share.
-pub(super) async fn packages(
-    c: &mut sqlx::PgConnection,
-    ids: &[&str],
-) -> Result<HashSet<(String, String, String)>, sqlx::Error> {
-    let named: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT advisory_id, ecosystem, name FROM nv_advisory_packages WHERE advisory_id = ANY($1::text[])",
-    )
-    .bind(ids)
-    .fetch_all(c)
-    .await?;
-    Ok(named.into_iter().collect())
 }
 
 fn match_of(row: &PgRow) -> Result<MatchRow, sqlx::Error> {
@@ -428,43 +425,41 @@ pub(super) async fn elsewhere(
 }
 
 /// The repositories of which a record states a package that the advisory is
-/// about, and then those of which a finding of the latest result names it.
+/// about, or was, or of which a result was ever in doubt because of it. An
+/// advisory that was corrected may name nothing here by now, and what it had put
+/// in doubt is still told.
 ///
-/// Those that may be read come first. Of the records', then those of which a
-/// result has the advisory among its reasons, and of these one that a newer
-/// took the place of after one that stands: so where only a few are followed,
-/// a result in doubt is among them wherever there is one.
+/// Those that may be read come first, and then those of which a result has the
+/// advisory among its reasons, and of these one that a newer took the place of
+/// after one that stands: so where only a few are followed, a result in doubt
+/// is among them wherever there is one.
 pub(super) async fn told_of(
     c: &mut sqlx::PgConnection,
-    workspace: &str,
-    id: &str,
+    [workspace, id]: [&str; 2],
     asset: Option<&str>,
-    ids: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
-    let over = i64::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i64::MAX);
-    let mut told: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH stated AS MATERIALIZED (
            SELECT r.asset_id, r.full_name, {ACCESS} AS access FROM nv_asset_repositories r
             WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-              AND EXISTS (SELECT 1 FROM nv_advisory_packages p {STATED_THERE} WHERE p.advisory_id = $2))
+              AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id)
+                   OR EXISTS (SELECT 1 FROM nv_workspace_advisories a {ABOUT} {STATED_THERE} WHERE a.workspace_id = $1::uuid AND a.advisory_id = $2)))
          SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
-           SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_standings t
-            WHERE t.workspace_id = $1::uuid AND t.asset_id = stated.asset_id AND {NAMES_IT}) doubted
+           SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_doubts d JOIN nv_assurance_standings t USING (claim_id)
+            WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = stated.asset_id AND {NAMES_IT}) doubted
           ORDER BY stated.access DESC, doubted.place NULLS LAST, stated.full_name, stated.asset_id LIMIT $4"
     )))
     .bind(workspace)
     .bind(id)
     .bind(asset)
-    .bind(over)
-    .fetch_all(&mut *c)
-    .await?;
-    told.extend(cited(c, workspace, asset, ids, 1).await?);
-    Ok(told)
+    .bind(i64::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i64::MAX))
+    .fetch_all(c)
+    .await
 }
 
 /// The repositories of which a finding names one of these advisories, by its
 /// own id or by its CVE, in one of so many of the latest results.
-async fn cited(
+pub(super) async fn cited(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     asset: Option<&str>,
@@ -489,79 +484,19 @@ async fn cited(
     .await
 }
 
-/// By advisory, the repositories of which one of the latest answers had it
-/// among its reasons, one past the bound.
-pub(super) type Answered = HashMap<String, Vec<String>>;
-
-/// The earlier answers looked through for all of these advisories at once: of
-/// the repository `of` alone where there is one, and else of the workspace.
-/// `asset` comes first of an advisory's repositories, and then those that may
-/// be read.
-pub(super) async fn answered(
-    c: &mut sqlx::PgConnection,
-    workspace: &str,
-    [of, asset]: [Option<&str>; 2],
-    ids: &[&str],
-) -> Result<Answered, sqlx::Error> {
-    // Whether an answer names one of them is asked of the whole of it first: to take each apart costs three times that.
-    // And whether a repository may be read is worked out once for it, and not for each reason: that costs far more.
-    let had: Vec<(String, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT had.advisory, (array_agg(r.asset_id::text ORDER BY r.asset_id IS NOT DISTINCT FROM $4::uuid DESC, {ACCESS} DESC, r.full_name, r.asset_id))[1:$5::int]
-           FROM (SELECT DISTINCT r.asset_id, b.reason ->> 'advisory' AS advisory
-                   FROM nv_asset_repositories r
-                  CROSS JOIN LATERAL (SELECT h.because FROM nv_assurance_changes h WHERE h.workspace_id = $1::uuid AND h.asset_id = r.asset_id
-                                       ORDER BY h.at DESC LIMIT {LOOKED_BACK}) t
-                  CROSS JOIN LATERAL jsonb_array_elements(t.because) AS b(reason)
-                  WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-                    AND jsonb_path_query_array(t.because, '$[*].advisory') ?| $2::text[] AND b.reason ->> 'advisory' = ANY($2::text[])) had
-           JOIN nv_asset_repositories r ON r.asset_id = had.asset_id AND r.workspace_id = $1::uuid
-          GROUP BY had.advisory"
-    )))
-    .bind(workspace)
-    .bind(ids)
-    .bind(of)
-    .bind(asset)
-    .bind(i32::try_from(REPOSITORIES.saturating_add(1)).unwrap_or(i32::MAX))
-    .fetch_all(c)
-    .await?;
-    Ok(had.into_iter().collect())
-}
-
-/// The repositories that something of before joins to the advisory, asked
-/// where nothing of now does: one of the latest results had a finding that
-/// names it, or an answer had it among its reasons. An advisory that was
-/// corrected may name another package by now, and what it had put in doubt is
-/// still told. The answers are looked through here only where they were not yet.
-pub(super) async fn told_once(
-    c: &mut sqlx::PgConnection,
-    workspace: &str,
-    id: &str,
-    asset: Option<&str>,
-    ids: &[String],
-    already: Option<Answered>,
-) -> Result<Vec<String>, sqlx::Error> {
-    let mut told = cited(c, workspace, asset, ids, RESULTS).await?;
-    let mut had = match already {
-        Some(had) => had,
-        None => answered(c, workspace, [asset, asset], &[id]).await?,
-    };
-    let of = had.remove(id).unwrap_or_default().into_iter();
-    told.extend(of.filter(|one| asset.is_none_or(|asset| asset == one)));
-    Ok(told)
-}
-
 /// Those of these claims that had the advisory among their reasons at any
 /// time, whether or not that answer is among those that are told.
 pub(super) async fn doubted(
     c: &mut sqlx::PgConnection,
-    id: &str,
+    [workspace, id]: [&str; 2],
     claims: &[&str],
 ) -> Result<HashSet<String>, sqlx::Error> {
-    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT t.claim_id::text FROM nv_assurance_changes t WHERE t.claim_id = ANY($1::uuid[]) AND {NAMES_IT}"
-    )))
-    .bind(claims)
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT d.claim_id::text FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.claim_id = ANY($3::uuid[])",
+    )
+    .bind(workspace)
     .bind(id)
+    .bind(claims)
     .fetch_all(c)
     .await?;
     Ok(ids.into_iter().collect())
@@ -769,13 +704,16 @@ pub(super) async fn about(
 }
 
 /// When each of these claims was written: later than what it is of was
-/// observed, since a result is asked about after it is published.
+/// observed, since a result is asked about after it is published. Each is looked
+/// up for itself: under row security no index is used for a list that is given
+/// as text and read as ids, and all claims of everybody would be gone through.
 pub(super) async fn written(
     c: &mut sqlx::PgConnection,
     claims: &[&str],
 ) -> Result<HashMap<String, String>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT claim_id::text AS claim_id, to_char(recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM nv_assurance_claims WHERE claim_id = ANY($1::uuid[])"
+        "SELECT one.claim_id::text AS claim_id, to_char(o.recorded_at AT TIME ZONE 'UTC', {TIME}) AS at FROM unnest($1::uuid[]) AS one(claim_id)
+           CROSS JOIN LATERAL (SELECT o.recorded_at FROM nv_assurance_claims o WHERE o.claim_id = one.claim_id OFFSET 0) o"
     )))
     .bind(claims)
     .fetch_all(c)

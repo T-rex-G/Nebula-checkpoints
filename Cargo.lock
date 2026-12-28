@@ -877,6 +877,7 @@ name = "nv-control-plane"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "form_urlencoded",
  "http-body-util",
  "hyper",
@@ -890,6 +891,7 @@ dependencies = [
  "nv-github",
  "nv-github-sim",
  "nv-manifests",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

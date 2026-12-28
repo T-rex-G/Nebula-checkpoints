@@ -10,10 +10,10 @@ import type { PageLinkOf } from '../assets/AssetPages.tsx';
 import { investigateAdvisory } from '../neural/neural-address.ts';
 import { kindLabel } from './dependencies-model.ts';
 import {
-  JUDGED_WHAT, advisorySeverity, byAdvisory, endedCount, endedText, feedProblem, knownLimits, knownVerdict, otherSourceText, ratingOf, ratings, sinceText, sourceText, sourcesOf, stateText, unnamedText,
-  versionText
+  JUDGED_WHAT, advisorySeverity, byAdvisory, earlierText, endedCount, endedText, feedProblem, idOnlyText, knownLimits, knownVerdict, otherSourceText, ratingOf, ratings, sinceText, sourceText, sourcesOf,
+  stateText, unnamedText, versionText, wholeText
 } from './known-model.ts';
-import type { AdvisoryGroup, Known, Rating, Snapshot } from './known-model.ts';
+import type { AdvisoryGroup, Known, Origin, Rating } from './known-model.ts';
 import { ShareBar } from './ShareBar.tsx';
 
 /* As many as are read at a glance; the rest are asked for. */
@@ -36,7 +36,7 @@ function Advisory({ group: { first, matches }, follow, goOn }: { readonly group:
           <li key={one.judgementId}>
             <span className="ws-mono">{one.name} {versionText(one)}</span>. {stateText(one)}{' '}
             <span className="ws-row-meta">
-              {one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span>. Known since <When at={one.since} />, {sinceText(one)}.{one.stated ? '' : ' Not read again.'}
+              {one.ecosystem} · {kindLabel(one)} · found in <span className="ws-mono">{one.path}</span>. Known since <When at={one.since} />, {sinceText(one)}.{one.stated ? '' : ' Not read again.'}{earlierText(one)}
             </span>
           </li>
         ))}
@@ -88,17 +88,26 @@ function Ended({ known }: { readonly known: Known }): ReactElement {
   );
 }
 
-/* Whose words these are, and the archives they are from, by which a judgement can be made again. */
-function Source({ known, snapshots }: { readonly known: Known; readonly snapshots: readonly Snapshot[] }): ReactElement | null {
-  const { feed, others, unnamed } = sourcesOf(known);
-  if (!feed && !others.length && !unnamed) return null;
+/* Whose words these are, and what they were read from: how old that is, whether it was known to be all there was, and the digest by which a judgement can be made again. */
+function Source({ known, origins }: { readonly known: Known; readonly origins: readonly Origin[] }): ReactElement | null {
+  const { feed, others, unnamed, idOnly } = sourcesOf(known);
+  if (!feed.length && !others.length && !unnamed && !idOnly) return null;
   return (
     <details className="ws-ids">
       <summary>Where these advisories are from</summary>
-      {feed ? <p className="ws-text ws-muted">{sourceText(feed)}</p> : null}
-      {snapshots.length ? <ul className="ws-list">{snapshots.map(one => <li key={one.ecosystem}>{one.ecosystem}: the archive of SHA-256 <span className="ws-mono">{one.sha256}</span></li>)}</ul> : null}
+      {feed.map(one => <p key={one} className="ws-text ws-muted">{sourceText(one)}</p>)}
+      {origins.length ? (
+        <ul className="ws-list">
+          {origins.map(one => (
+            <li key={`${one.source} ${one.ecosystem}`}>
+              {one.ecosystem}, from {one.source}: as of <When at={one.asOf} />, {wholeText(one)}. SHA-256 <span className="ws-mono">{one.sha256}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {others.map(one => <p key={one} className="ws-text ws-muted">{otherSourceText(one)}</p>)}
       {unnamed ? <p className="ws-text ws-muted">{unnamedText(unnamed)}</p> : null}
+      {idOnly ? <p className="ws-text ws-muted">{idOnlyText(idOnly)}</p> : null}
     </details>
   );
 }
@@ -116,12 +125,16 @@ export function KnownAdvisories({ known, assetId, fullName, link }: { readonly k
       <h4 className="ws-subtitle" ref={heading} tabIndex={-1}>Known advisories</h4>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       <p className="ws-summary">{knownVerdict(known)}</p>
-      {feed.asOf ? <p className="ws-row-meta">By {feed.name}, as of <When at={feed.asOf} />{judged ? <>; judged <When at={judged.judgedAt} /></> : null}.</p> : null}
+      {feed.takenAt ? (
+        <p className="ws-row-meta">
+          By {feed.name}{feed.asOf ? <>, as of <When at={feed.asOf} /></> : null}; taken here <When at={feed.takenAt} />{judged ? <>; judged <When at={judged.judgedAt} /></> : null}.
+        </p>
+      ) : null}
       {limits.length ? <ul className="ws-list">{limits.map(line => <li key={line}>{line}</li>)}</ul> : null}
       {found.length ? <Standing groups={byAdvisory(found)} label={`Known advisories in ${fullName}`} follow={follow} goOn={() => heading.current?.focus()} /> : null}
       {ended.length ? <Ended known={known} /> : null}
       {judged ? <details className="ws-ids"><summary>Which versions are judged, and which are not</summary><p className="ws-text ws-muted">{JUDGED_WHAT}</p></details> : null}
-      <Source known={known} snapshots={judged?.snapshots ?? []} />
+      <Source known={known} origins={judged?.sources ?? []} />
     </>
   );
 }

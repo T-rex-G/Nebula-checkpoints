@@ -110,6 +110,8 @@ pub struct Now<'a> {
     pub renamed: Option<[&'a str; 2]>,
     /// Whether the policy the check was made under was revoked.
     pub revoked: bool,
+    /// Whether it was taken by a signature that does not count now.
+    pub uncounted: bool,
     pub source: Source,
     /// Whether the same check is under way again.
     pub checking: bool,
@@ -131,6 +133,8 @@ pub enum Why {
     EngineChanged,
     /// The policy it was made under was revoked.
     PolicyRevoked,
+    /// The signature that it was taken by does not count now.
+    SignatureUncounted,
     /// The advisory that made it fail does not name the version any more.
     AdvisoryGone,
     /// It is older than it is fresh.
@@ -162,6 +166,7 @@ impl Why {
             Self::RevisionMoved => "revision_moved",
             Self::EngineChanged => "engine_changed",
             Self::PolicyRevoked => "policy_revoked",
+            Self::SignatureUncounted => "signature_uncounted",
             Self::AdvisoryGone => "advisory_gone",
             Self::Aged => "aged",
             Self::PushTold => "push_told",
@@ -306,6 +311,8 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
     let mut rules = claim.engine.into_iter().zip(now.engine);
     let other_rules = rules.any(|(then, now)| differs(then, now));
     let by_rules = claim.outcome == Outcome::Pass && claim.engine.iter().any(Option::is_some);
+    // And with whose word it is: a pass was taken because of who signed it. What failed did, whoever says so.
+    let by_nobody = claim.outcome == Outcome::Pass && now.uncounted;
     let mut because = by_needs(claim);
     because.extend(
         [
@@ -320,6 +327,7 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
             (Why::EngineChanged, other_rules),
             (Why::RulesUnsaid, by_rules && now.unsaid && !other_rules),
             (Why::PolicyRevoked, now.revoked),
+            (Why::SignatureUncounted, by_nobody),
             (Why::Aged, now.at > claim.fresh_until),
             (Why::SourceMissing, listens && now.source == Source::Missing),
             (Why::SourceUnread, listens && now.source == Source::Unread),

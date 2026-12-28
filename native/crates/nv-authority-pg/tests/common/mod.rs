@@ -5,6 +5,7 @@
 // Each test binary uses part of this module.
 #![allow(dead_code)]
 
+pub(crate) mod lived;
 pub(crate) mod scanned;
 
 use std::error::Error;
@@ -104,6 +105,12 @@ pub(crate) fn on_this_machine(service: &PgConnectOptions) -> Outcome {
 
 impl Scratch {
     pub(crate) async fn new() -> Result<Self, Failure> {
+        Self::before(None).await
+    }
+
+    /// The same with the migrations that come before this one alone, for what
+    /// that one makes of what it finds.
+    pub(crate) async fn before(first_left_out: Option<&str>) -> Result<Self, Failure> {
         let address = std::env::var("NV_TEST_DATABASE_URL").map_err(
             |_| "NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service",
         )?;
@@ -133,7 +140,8 @@ impl Scratch {
         )
         .execute(&mut connection)
         .await?;
-        for (id, migration) in lineage(made_new)? {
+        let all = lineage(made_new)?.into_iter();
+        for (id, migration) in all.take_while(|(id, _)| Some(id.as_str()) != first_left_out) {
             let mut transaction = connection.begin().await?;
             sqlx::raw_sql(AssertSqlSafe(migration.clone()))
                 .execute(&mut *transaction)
@@ -337,9 +345,9 @@ pub(crate) async fn at_least_waiting(scratch: &Scratch, count: i64) -> Result<bo
 
 /// The least the asset store's role holds (`ASSET_WRITER`).
 pub(crate) const ASSET_WRITES: [&str; 5] = [
-    "GRANT SELECT, INSERT, DELETE ON nv_code_scan_manifests, nv_advisory_packages, nv_advisory_coverage, nv_advisory_feed_history TO ",
+    "GRANT SELECT, INSERT, DELETE ON nv_code_scan_manifests, nv_advisory_packages, nv_advisory_coverage, nv_advisory_feed_history, nv_provenance_signers TO ",
     "GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_asset_site_suspensions, nv_schema_migrations TO ",
-    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_asset_watches, nv_code_scans, nv_code_scan_lookups, nv_asset_site_policies, nv_advisory_feed, nv_asset_advisory_judgements, nv_asset_advisories, nv_assurance_standings, nv_assurance_reviews, nv_assurance_rules TO ",
-    "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions, nv_code_scan_inventories, nv_code_scan_components, nv_asset_dependency_consents, nv_code_scan_finding_advisories, nv_assurance_records, nv_assurance_components, nv_assurance_claims, nv_assurance_needs, nv_assurance_changes, nv_assurance_revocations TO ",
-    "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states, nv_asset_events, nv_code_scan_files, nv_dependency_lookup_cache, nv_asset_sites, nv_asset_site_challenges, nv_asset_site_observations, nv_advisories TO ",
+    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_asset_watches, nv_code_scans, nv_code_scan_lookups, nv_asset_site_policies, nv_advisory_feed, nv_advisory_snapshots, nv_asset_advisory_judgements, nv_asset_advisories, nv_workspace_advisories, nv_assurance_standings, nv_assurance_reviews, nv_assurance_rules, nv_assurance_signature_standings, nv_provenance_trust TO ",
+    "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions, nv_code_scan_inventories, nv_code_scan_components, nv_asset_dependency_consents, nv_code_scan_finding_advisories, nv_assurance_records, nv_assurance_components, nv_assurance_claims, nv_assurance_needs, nv_assurance_changes, nv_assurance_revocations, nv_advisory_list_names, nv_workspace_advisory_texts, nv_assurance_doubts, nv_assurance_signatures TO ",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states, nv_asset_events, nv_code_scan_files, nv_dependency_lookup_cache, nv_asset_sites, nv_asset_site_challenges, nv_asset_site_observations, nv_advisories, nv_advisory_lists TO ",
 ];

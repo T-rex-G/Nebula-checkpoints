@@ -49,10 +49,11 @@ export interface Overview {
   readonly repositories: readonly Repository[];
 }
 
-/* One answer from the server: its status and its parsed body (account-flow.ts's ApiAnswer). */
+/* One answer from the server: its status, its parsed body, and what it says of when to ask again (account-flow.ts's ApiAnswer). */
 export interface Answer {
   readonly status: number;
   readonly body: unknown;
+  readonly retryAfter?: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -189,7 +190,7 @@ export function proofText(connection: Connection): string | null {
  */
 export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
 export type Tone = (typeof TONES)[number];
-export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock'] as const);
+export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock', 'key'] as const);
 export type Glyph = (typeof GLYPH_NAMES)[number];
 export interface Look { readonly tone: Tone; readonly glyph: Glyph }
 

@@ -17,7 +17,7 @@ use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
 use sqlx::Row;
 
-use crate::advisories::{ahead, everybodys};
+use crate::advisories::{EVERY, ahead, everybodys};
 
 /// How many records are held in memory at once while they are read.
 const RECORDS_AT_ONCE: usize = 100;
@@ -168,7 +168,11 @@ async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
 /// this rests on that and on what the workspace was told, and on nothing that a
 /// feed had before: that one had an advisory since somebody here named a
 /// package of it.
-async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, sqlx::Error> {
+async fn lost(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    place: &Place,
+) -> Result<Vec<Lost>, sqlx::Error> {
     // A text that was dated ahead of the clock is no later one than what there is. Of one that was told before 060 only
     // the id may be known: then whichever source lost it may be the one that it was of.
     let (everybodys, ahead) = (everybodys(), ahead("a.modified"));
@@ -204,7 +208,7 @@ async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, 
         .collect();
     let packages = all.iter().flatten();
     let packages = packages.map(|(of, name)| (of.as_str(), name.as_str()));
-    let (_, has) = heard(c, workspace, &packages.collect()).await?;
+    let has = heard(c, place, &packages.collect()).await?;
     for ((id, source, about, ..), names) in back.into_iter().zip(&all) {
         let mut of = names
             .iter()
@@ -216,48 +220,117 @@ async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, 
     Ok(lost)
 }
 
-/// What the feed as it is now has of these packages for the workspace, and
-/// whether it says where it is from.
+/// Where the packages of a workspace stand in the list that the feed as it is
+/// now was made for, and from where on that had no room.
+struct Place {
+    /// Whether the feed says where it is from.
+    says: bool,
+    cut: Option<i32>,
+    /// The turn of each package, by its ecosystem and the key of its name.
+    turns: HashMap<String, HashMap<String, i32>>,
+}
+
+/// A part of a [`Place`]: the feed's own, and an ecosystem with the names and
+/// the turns that the workspace has of it.
+type PlaceRow = (
+    bool,
+    Option<i32>,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<Vec<i32>>,
+);
+
+impl Place {
+    /// The names are read whole and looked up here. A planner that was to join
+    /// them with what is asked about took them for two, and compared each of
+    /// thousands with each of thousands: nothing of a large workspace was judged
+    /// in time.
+    async fn of(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Self, sqlx::Error> {
+        let rows: Vec<PlaceRow> = sqlx::query_as(
+            "SELECT f.source IS NOT NULL, f.cut, l.ecosystem, l.names, l.turns
+               FROM nv_advisory_feed f LEFT JOIN nv_advisory_list_names l ON l.list_id = f.list_id AND l.workspace_id = $1::uuid WHERE f.seq > 0",
+        )
+        .bind(workspace)
+        .fetch_all(&mut *c)
+        .await?;
+        let mut place = Self {
+            says: false,
+            cut: None,
+            turns: HashMap::new(),
+        };
+        for (says, cut, ecosystem, names, turns) in rows {
+            (place.says, place.cut) = (says, cut);
+            if let (Some(ecosystem), Some(names), Some(turns)) = (ecosystem, names, turns) {
+                let turns = names.into_iter().zip(turns).collect();
+                place.turns.insert(ecosystem, turns);
+            }
+        }
+        Ok(place)
+    }
+
+    fn turn(&self, (ecosystem, name): (&str, &str)) -> Option<i32> {
+        self.turns.get(ecosystem)?.get(name).copied()
+    }
+
+    /// Whether the feed has a place for a package at its turn here, of which it
+    /// takes so much. That another workspace has it at an earlier turn is no
+    /// part of the answer.
+    fn holds(&self, turn: i32, shares: i32) -> bool {
+        let at = turn.saturating_add(shares);
+        self.cut.is_none_or(|cut| at < cut)
+    }
+}
+
+/// What covers a package: its ecosystem and name, [`EVERY`] for all of them; the
+/// source; whether with every advisory that it had of it; and how much of a
+/// feed it takes.
+type CoverRow = (String, String, String, bool, i32);
+
+/// What the feed as it is now has of these packages for the workspace that
+/// this is the place of: of one while its own turn had room, and of all of an
+/// ecosystem that a source has whole.
 async fn heard(
     c: &mut sqlx::PgConnection,
-    workspace: &str,
+    place: &Place,
     packages: &HashSet<(&str, &str)>,
-) -> Result<(bool, Has), sqlx::Error> {
-    let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
-    // Of what is not whole a package is in the feed for this workspace while its own turn had room. That another
-    // workspace has it at an earlier turn is no part of the answer. What covers a package is looked up by its name, one
-    // at a time (`OFFSET 0`): joined as a whole, each was compared with every package that anybody has.
-    let rows = sqlx::query(
-        "WITH f AS MATERIALIZED (SELECT source IS NOT NULL AS says, list_id, cut FROM nv_advisory_feed WHERE seq > 0),
-         mine AS MATERIALIZED (
-           SELECT l.ecosystem, n.name, n.turn FROM f JOIN nv_advisory_list_names l ON l.list_id = f.list_id AND l.workspace_id = $1::uuid AND l.ecosystem = ANY($2::text[])
-            CROSS JOIN LATERAL unnest(l.names, l.turns) AS n(name, turn))
-         SELECT f.says, heard.ecosystem, heard.name, heard.source, heard.complete
-           FROM f LEFT JOIN (
-             SELECT w.ecosystem, w.name, k.source, bool_or(k.complete) AS complete
-               FROM unnest($2::text[], $3::text[]) AS w(ecosystem, name) CROSS JOIN f LEFT JOIN mine m USING (ecosystem, name)
-              CROSS JOIN LATERAL (SELECT k.name, k.source, k.complete, k.shares FROM nv_advisory_coverage k
-                                   WHERE k.ecosystem = w.ecosystem AND k.name IN (w.name, '*') OFFSET 0) k
-              WHERE k.name = '*' OR m.turn + k.shares < COALESCE(f.cut, 2147483647)
-              GROUP BY w.ecosystem, w.name, k.source) heard ON true",
+) -> Result<Has, sqlx::Error> {
+    let listed = packages.iter().copied();
+    let listed = listed.filter(|one| place.turn(*one).is_some());
+    let whole = packages.iter().map(|(ecosystem, _)| (*ecosystem, EVERY));
+    let sought: HashSet<(&str, &str)> = listed.chain(whole).collect();
+    let (ecosystems, names): (Vec<&str>, Vec<&str>) = sought.into_iter().unzip();
+    // Each is looked up by its name, one at a time (`OFFSET 0`): joined as a whole, each was compared with every package
+    // that anybody has.
+    let rows: Vec<CoverRow> = sqlx::query_as(
+        "SELECT k.ecosystem, k.name, k.source, k.complete, k.shares
+           FROM unnest($1::text[], $2::text[]) AS w(ecosystem, name)
+          CROSS JOIN LATERAL (SELECT k.* FROM nv_advisory_coverage k WHERE k.ecosystem = w.ecosystem AND k.name = w.name OFFSET 0) k",
     )
-    .bind(workspace)
     .bind(ecosystems)
     .bind(names)
     .fetch_all(&mut *c)
     .await?;
-    let (mut says, mut has) = (false, Has::new());
+    let mut covers: HashMap<(&str, &str), Vec<&CoverRow>> = HashMap::new();
     for row in &rows {
-        says = row.try_get("says")?;
-        let package: (Option<String>, Option<String>) =
-            (row.try_get("ecosystem")?, row.try_get("name")?);
-        if let (Some(ecosystem), Some(name)) = package {
-            let of = has.entry(ecosystem).or_default();
-            let by = (row.try_get("source")?, row.try_get("complete")?);
-            of.entry(name).or_default().push(by);
+        covers.entry((&*row.0, &*row.1)).or_default().push(row);
+    }
+    let mut has = Has::new();
+    for package in packages {
+        let (ecosystem, name) = *package;
+        let turn = place.turn(*package);
+        let own = covers.get(package).into_iter().flatten();
+        let own = own.filter(|(.., shares)| turn.is_some_and(|turn| place.holds(turn, *shares)));
+        let whole = covers.get(&(ecosystem, EVERY)).into_iter().flatten();
+        for (_, _, source, complete, _) in own.chain(whole) {
+            let of = has.entry(ecosystem.to_owned()).or_default();
+            let of = of.entry(name.to_owned()).or_default();
+            match of.iter_mut().find(|(by, _)| by == source) {
+                Some((_, all)) => *all = *all || *complete,
+                None => of.push((source.clone(), *complete)),
+            }
         }
     }
-    Ok((says, has))
+    Ok(has)
 }
 
 /// What the feed as it is now may say to the workspace of these packages, each
@@ -267,16 +340,16 @@ pub(crate) async fn hears(
     workspace: &str,
     packages: &HashSet<(&str, &str)>,
 ) -> Result<Hears, sqlx::Error> {
-    let (says, by) = heard(c, workspace, packages).await?;
+    let place = Place::of(c, workspace).await?;
     let (copies, own) = dates(c).await?;
     let mut hears = Hears {
-        says,
-        by,
+        says: place.says,
+        by: heard(c, &place, packages).await?,
         dates: copies,
         dated: own,
         lost: HashSet::new(),
     };
-    hears.go_on_without(lost(c, workspace).await?);
+    hears.go_on_without(lost(c, workspace, &place).await?);
     Ok(hears)
 }
 

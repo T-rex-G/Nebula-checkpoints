@@ -38,17 +38,17 @@ const identityOf = root => {
 };
 
 /*
- * The candidate's own tree. The directory's real path is used: the digest leaves out what lies outside its root, and a
- * temporary directory reached through a link would look as if everything did.
+ * The candidate's own tree, or without a patch the one that it was made for. The directory's real path is used: the digest
+ * leaves out what lies outside its root, and a temporary directory reached through a link would look as if everything did.
  */
-function stage({ patch = PATCH } = {}) {
+function stage({ patch = PATCH, commit = 'HEAD' } = {}) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-candidate-')));
   const dispose = () => fs.rmSync(directory, { recursive: true, force: true });
   try {
     const root = path.join(directory, 'tree');
     if (fs.existsSync(path.join(ROOT, '.git'))) {
       const archive = path.join(directory, 'tree.tar');
-      execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', archive, 'HEAD']);
+      execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', archive, commit]);
       fs.mkdirSync(root);
       execFileSync('tar', ['-xf', archive, '-C', root]);
     } else {
@@ -60,7 +60,7 @@ function stage({ patch = PATCH } = {}) {
      * Applied to plain files: no repository is looked for above the directory, and none is made. A candidate's patch also
      * changes the engine's version in the test of the earlier application's report screens, which went with them (NX-9).
      */
-    execFileSync('git', ['apply', '--whitespace=nowarn', '--exclude=test/code-audit-ui.test.js', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
+    if (patch) execFileSync('git', ['apply', '--whitespace=nowarn', '--exclude=test/code-audit-ui.test.js', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
     return { root, digest: rulesetDigest({ root }), dispose };
   } catch (error) {
     dispose();
@@ -79,12 +79,23 @@ function writeRecord({ patch = PATCH, recordAt = RECORD } = {}) {
   } finally { tree.dispose(); }
 }
 
+/*
+ * The commit that a candidate was made for. Its evidence is of that one, and stands whatever the release changes later. A clone
+ * that was cut off before it has this commit alone to try.
+ */
+function baseOf({ base: { commit } }) {
+  try {
+    execFileSync('git', ['-C', ROOT, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore' });
+    return commit;
+  } catch { return 'HEAD'; }
+}
+
 /* A staged candidate that is the one recorded, or a refusal that says what differs. */
 function staged({ patch = PATCH, recordAt = RECORD } = {}) {
   const record = JSON.parse(fs.readFileSync(recordAt, 'utf8'));
   const found = sha256(fs.readFileSync(patch));
   if (found !== record.patchSha256) throw new Error(`The patch is not the one recorded: sha256 ${found}`);
-  const tree = stage({ patch });
+  const tree = stage({ patch, commit: baseOf(record) });
   const { version, ruleset } = identityOf(tree.root);
   if (tree.digest !== record.ruleset || ruleset !== record.ruleset || version !== record.version) {
     tree.dispose();
@@ -269,4 +280,4 @@ async function main([command, checkout, flag, ...extra]) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { stage, staged, writeRecord, identityOf, engineAt, compareFindings, compareTree, compareLabelled, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };
+module.exports = { stage, staged, baseOf, writeRecord, identityOf, engineAt, compareFindings, compareTree, compareLabelled, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };

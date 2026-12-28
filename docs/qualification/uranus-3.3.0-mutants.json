@@ -1,0 +1,1335 @@
+{
+ "engine": "3.3.0",
+ "ruleset": "42c184e38f1f28782cb8bf320c83cef0ad26c89236d94ee599352aa726288876",
+ "of320": {
+  "what": "the 77 changes to 3.2.0 that no test noticed, asked of 3.3.0",
+  "count": {
+   "not shown": 20,
+   "noticed": 41,
+   "gone: its line was written anew": 10,
+   "the same for every input": 6
+  },
+  "changes": [
+   {
+    "change": "uranus-trace:48 one more",
+    "was": "4",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:44 always",
+    "was": "found.size",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:82 one more",
+    "was": "0",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:52 if never",
+    "was": "first?.role !== 'entrypoint'",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:82 !== to ===",
+    "was": "!==",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-trace:23 if never",
+    "was": "plain",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:60 === to !==",
+    "was": "===",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-address:81 false to true",
+    "was": "false",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-address:20 never",
+    "was": "inner",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-address:66 no ^",
+    "was": "/^(?:redirect|fetch|axios|got|needle|ky|ofetch|request|get|post|put|patch|delete",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-address:56 > to >=",
+    "was": ">",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-apart:54 one more",
+    "was": "1",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-apart:84 + to -",
+    "was": "+",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-apart:48 if never",
+    "was": "place.budget.left < 0",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-apart:54 + to -",
+    "was": "+",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-changes:125 if never",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-changes:27 || to &&",
+    "was": "||",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-changes:192 && to ||",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-changes:38 true to false",
+    "was": "true",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:27 || to &&",
+    "was": "||",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-escape:17 no ^",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-escape:17 no ^",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-frameworks:228 no $",
+    "was": "/^(?:req|request|ctx)$/",
+    "verdict": "noticed",
+    "by": "uranus-programs"
+   },
+   {
+    "change": "uranus-ts-frameworks:228 no ^",
+    "was": "/^(?:req|request|ctx)$/",
+    "verdict": "noticed",
+    "by": "uranus-programs"
+   },
+   {
+    "change": "uranus-ts-frameworks:147 || to &&",
+    "was": "||",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-frameworks:67 === to !==",
+    "was": "===",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-frameworks:37 no !",
+    "was": "!",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-inline:58 never",
+    "was": "node && (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node))",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-inline:126 if never",
+    "was": "ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAss",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-inline:189 if never",
+    "was": "chain",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-inline:33 one more",
+    "was": "200",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-inline:41 if never",
+    "was": "!statement",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-modules:57 if never",
+    "was": "ts.isPropertyAssignment(one)",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-modules:161 === to !==",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-modules:235 no !",
+    "was": "!",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-modules:223 one more",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-plain:76 || to &&",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-plain:64 if always",
+    "was": "!this.modules",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-plain:141 <= to <",
+    "was": "<=",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-plain:76 || to &&",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-receivers:73 || to &&",
+    "was": "||",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-receivers:57 always",
+    "was": "only && ts.isPropertyAssignment(only) && only.name.getText() === '$match'",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-receivers:73 always",
+    "was": "method === 'aggregate' && (kind === 'collection' || isStore)",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-receivers:23 never",
+    "was": "call && ts.isCallExpression(call)",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-request:86 always",
+    "was": "reads.length",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-schemas:82 || to &&",
+    "was": "||",
+    "verdict": "the same for every input",
+    "because": "without a schema there is no handler, so both ways return"
+   },
+   {
+    "change": "uranus-ts-schemas:78 one more",
+    "was": "0",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-schemas:89 if never",
+    "was": "!ts.isPropertyAccessExpression(one) && !ts.isElementAccessExpression(one)",
+    "verdict": "the same for every input",
+    "because": "what is no field gives no chain"
+   },
+   {
+    "change": "uranus-ts-settle:91 one more",
+    "was": "1000",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-settle:133 one more",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-settle:77 always",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-settle:204 no $",
+    "was": "/^(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|execa|\\$)$/",
+    "verdict": "noticed",
+    "by": "uranus-programs"
+   },
+   {
+    "change": "uranus-ts-settle:180 ?? to &&",
+    "was": "??",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-shorten:79 never",
+    "was": "ts.isIdentifier(base) && !module.changed.has(base.text) && !module.touches.loose",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-shorten:123 if never",
+    "was": "!ts.isCallExpression(node)",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-shorten:69 if never",
+    "was": "before",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-text:110 never",
+    "was": "ts.isIdentifier(one) && ts.isShorthandPropertyAssignment(one.parent)",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   },
+   {
+    "change": "manifest-text:159 one more",
+    "was": "0",
+    "verdict": "not shown"
+   },
+   {
+    "change": "manifest-text:69 - to +",
+    "was": "-",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "package-locks:188 no ^",
+    "was": "/^ {2}\\S/",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "package-locks:189 ?? to &&",
+    "was": "??",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "package-locks:204 if always",
+    "was": "found && current && section === 'packages' && !byKey.has(current)",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "package-locks:82 one more",
+    "was": "0",
+    "verdict": "not shown"
+   },
+   {
+    "change": "package-locks:120 + to -",
+    "was": "+",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "toml:114 one more",
+    "was": "1",
+    "verdict": "the same for every input",
+    "because": "only how many values there are is used"
+   },
+   {
+    "change": "versions:26 one more",
+    "was": "1",
+    "verdict": "not shown"
+   },
+   {
+    "change": "ecosystems:179 never",
+    "was": "found === undefined || found.length > LONGEST_VALUE",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "ecosystems:199 > to >=",
+    "was": ">",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "ecosystems:372 true to false",
+    "was": "true",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "dependencies:348 if always",
+    "was": "floor",
+    "verdict": "the same for every input",
+    "because": "a row without a version is not listed"
+   },
+   {
+    "change": "dependencies:161 one more",
+    "was": "1",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "dependencies:476 one more",
+    "was": "1",
+    "verdict": "noticed",
+    "by": "uranus-inventory"
+   },
+   {
+    "change": "resolved-locks:125 false to true",
+    "was": "false",
+    "verdict": "the same for every input",
+    "because": "dev is written again afterwards"
+   },
+   {
+    "change": "resolved-locks:301 false to true",
+    "was": "false",
+    "verdict": "the same for every input",
+    "because": "dev is written again afterwards"
+   },
+   {
+    "change": "resolved-locks:33 one more",
+    "was": "256",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-text:29 never",
+    "was": "piece.at > at",
+    "verdict": "noticed",
+    "by": "uranus-programs or uranus-program-parts"
+   },
+   {
+    "change": "uranus-ts-text:80 || to &&",
+    "was": "||",
+    "verdict": "noticed",
+    "by": "uranus-program-parts"
+   }
+  ]
+ },
+ "fresh": {
+  "what": "a new sample over the lines that 3.3.0 changed",
+  "seed": 23,
+  "perFile": 14,
+  "possible": 2204,
+  "count": {
+   "not shown": 35,
+   "noticed": 135,
+   "gone: its line was written anew": 7
+  },
+  "changes": [
+   {
+    "change": "package-locks:222 one more",
+    "line": "if (dev === 'true') needed.set(current, (needed.get(current) ?? 0) - 1);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "package-locks:222 === to !==",
+    "line": "if (dev === 'true') needed.set(current, (needed.get(current) ?? 0) - 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 && to ||",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "package-locks:206 if never",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 one more",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:236 one more",
+    "line": "for (const [key, item] of byKey) item.dev = needed.get(key) === 0;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:222 ?? to &&",
+    "line": "if (dev === 'true') needed.set(current, (needed.get(current) ?? 0) - 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 ?? to &&",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 + to -",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:222 - to +",
+    "line": "if (dev === 'true') needed.set(current, (needed.get(current) ?? 0) - 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:222 if never",
+    "line": "if (dev === 'true') needed.set(current, (needed.get(current) ?? 0) - 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 === to !==",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "package-locks:206 if always",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "package-locks:206 one more",
+    "line": "if (current && section === 'packages') needed.set(current, (needed.get(current) ?? 0) + 1);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:898 if always",
+    "line": "if (allowList && this.mode === 'flow' && Array.isArray(this.ctx.settled)) this.ctx.settled.push({ name: token.v, from: token.line, to });",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1873 no !",
+    "line": "this.guard(1, colon, scope, isLeft && !tokens.slice(1, colon).some(one => isWord(one, 'not') || one.v === '!=') ? arm : null);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1083 one more",
+    "line": "const virtual: Token[] = [{ t: 'id', v: '#value', line: at(tokens, last).line, i: last }, ...tokens.slice(last + 1, this.chainEnd(last + 1, stop))];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:898 === to !==",
+    "line": "if (allowList && this.mode === 'flow' && Array.isArray(this.ctx.settled)) this.ctx.settled.push({ name: token.v, from: token.line, to });",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1377 never",
+    "line": "const undoing = any && !receiver ? this.undoes(segments, chainText, call) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1651 if always",
+    "line": "if (sink.undone) value = { ...value, cleared: A_TEXT, undone: true };",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1083 + to -",
+    "line": "const virtual: Token[] = [{ t: 'id', v: '#value', line: at(tokens, last).line, i: last }, ...tokens.slice(last + 1, this.chainEnd(last + 1, stop))];",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-flow:1081 + to -",
+    "line": "if (isPunc(tokens[last + 1], '.') || isPunc(tokens[last + 1], '?.')) {",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-flow:1640 true to false",
+    "line": "return { ...extend(value, this.ctx.path, line, 'decoded'), cleared: A_TEXT, whole: false, wholeInside: null, uncertainHtml: false, undone: true };",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1637 === to !==",
+    "line": "return how === false && segments.length === 1 ? true : how;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:874 ?? to &&",
+    "line": "return value && isWord(claim, SITE) ? { ...value, cleared: new Set<FlowSinkKind>([...value.cleared ?? [], 'ssrf', 'redirect']) } : value;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1845 + to -",
+    "line": "const body = this.lines.slice(cursor + 1, bodyEnd);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1633 no !",
+    "line": "const member = [...imported && !isWhole ? [imported.name] : [], ...segments.slice(imported ? 1 : 0)].join('.');",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-flow:1872 + to -",
+    "line": "const isLeft = arm?.isLeft === true || PY_LEAVES.test(tokens.slice(colon + 1).map(({ v }) => v).join(''));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:271 no $",
+    "line": "[/^(urldecode|rawurldecode|base64_decode|hex2bin|quoted_printable_decode|stripslashes|stripcslashes|html_entity_decode|htmlspecialchars_decode)$/, NOTHING_LEFT],",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:141 no ^",
+    "line": "const WRITTEN_SIGN = /^(?:&(?:lt|#0*60|#x0*3c);?\\??|%3c|&#?x?(?:\\[|\\((?!\\?!)|\\\\[wd])[^]*;\\??\\)?|%[([][^]*)$/i;",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-sanitise:222 never",
+    "line": "const [sought, by] = args.map(([only, ...more]) => (more.length ? undefined : only));",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-sanitise:223 no $",
+    "line": "const pattern = sought?.t === 're' ? /^\\/([^]*)\\/[a-z]*$/.exec(sought.src ?? '')?.[1] : undefined;",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-sanitise:214 || to &&",
+    "line": "const shape = left ? { built: value.built || left.built, sql: value.sql || left.sql, html: value.html || left.html, uncertainHtml: value.uncertainHtml || left.uncertainHtml, undone: value.undone || le",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:214 || to &&",
+    "line": "const shape = left ? { built: value.built || left.built, sql: value.sql || left.sql, html: value.html || left.html, uncertainHtml: value.uncertainHtml || left.uncertainHtml, undone: value.undone || le",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:221 !== to ===",
+    "line": "if (name !== 'replace' && name !== 'replaceAll') return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:225 always",
+    "line": "return text !== undefined && putsBack(text, by?.t === 'str' ? by.v : null);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:191 === to !==",
+    "line": "if (contract === NOTHING_LEFT) return { ...value, steps: steps.slice(0, limit), cleared: null, whole: false };",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:190 never",
+    "line": "const steps: Step[] = [...value.steps, { path, line, role: 'propagation', note: contract === NOTHING_LEFT ? 'decoded' : note }];",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-sanitise:214 || to &&",
+    "line": "const shape = left ? { built: value.built || left.built, sql: value.sql || left.sql, html: value.html || left.html, uncertainHtml: value.uncertainHtml || left.uncertainHtml, undone: value.undone || le",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-sanitise:225 never",
+    "line": "return text !== undefined && putsBack(text, by?.t === 'str' ? by.v : null);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:135 || to &&",
+    "line": "if (PAGE_LIBRARIES.get(module)?.undoes.has(member || 'default')) return true;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-sanitise:221 && to ||",
+    "line": "if (name !== 'replace' && name !== 'replaceAll') return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-scope:37 || to &&",
+    "line": "return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, clea",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-scope:37 || to &&",
+    "line": "return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, clea",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-scope:37 || to &&",
+    "line": "return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, clea",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-scope:37 || to &&",
+    "line": "return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, clea",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-scope:37 || to &&",
+    "line": "return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, clea",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-trace:88 && to ||",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:89 ?? to &&",
+    "line": "const reading = follow(files.map(file => ({ ...file, text: texts.get(file.path) ?? file.text, isDecided: isDecided(file) })), options);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:88 === to !==",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:88 no !",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:88 && to ||",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:88 && to ||",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-trace:88 no !",
+    "line": "const isDecided = ({ path, text }: FlowFile): boolean => decided.has(path) && typeof text === 'string' && !text.includes(OURS) && !text.includes(SITE);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:71 no !",
+    "line": "return !isRead || (ts.isPropertyAccessExpression(parent) && /^(?:href|origin|toString|toJSON)$/.test(parent.name.text));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:91 no $",
+    "line": "return /^(?:URL|Request)$/.test(chainOf(parent.expression)?.text ?? '') && isAddress(parent, isOne);",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-address:79 no !",
+    "line": "if (!isWhole(one)) return false;",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-address:70 && to ||",
+    "line": "const isRead = (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === use;",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-address:71 no ^",
+    "line": "return !isRead || (ts.isPropertyAccessExpression(parent) && /^(?:href|origin|toString|toJSON)$/.test(parent.name.text));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:91 no ^",
+    "line": "return /^(?:URL|Request)$/.test(chainOf(parent.expression)?.text ?? '') && isAddress(parent, isOne);",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-address:95 && to ||",
+    "line": "return ts.isIdentifier(parent.name) && isOne(parent.name.text);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:71 && to ||",
+    "line": "return !isRead || (ts.isPropertyAccessExpression(parent) && /^(?:href|origin|toString|toJSON)$/.test(parent.name.text));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:70 || to &&",
+    "line": "const isRead = (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === use;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:71 || to &&",
+    "line": "return !isRead || (ts.isPropertyAccessExpression(parent) && /^(?:href|origin|toString|toJSON)$/.test(parent.name.text));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:79 false to true",
+    "line": "if (!isWhole(one)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-address:79 if always",
+    "line": "if (!isWhole(one)) return false;",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-address:79 if never",
+    "line": "if (!isWhole(one)) return false;",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-address:91 ?? to &&",
+    "line": "return /^(?:URL|Request)$/.test(chainOf(parent.expression)?.text ?? '') && isAddress(parent, isOne);",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-changes:386 === to !==",
+    "line": "if (isGiven(access)) return this.put(putAt(access, this.how.kind, at.isPart === true));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:54 always",
+    "line": "export const nameOf = (name: ts.Node | undefined): string | null => (name && (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) ? name",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:310 if always",
+    "line": "if (isGiven(node)) {",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:356 || to &&",
+    "line": "if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== literal && this.isLeft(literal, parent, at, depth + 1);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:54 || to &&",
+    "line": "export const nameOf = (name: ts.Node | undefined): string | null => (name && (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) ? name",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:481 if always",
+    "line": "if (ts.isCallExpression(parent) && parent.expression === node) return [parent];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:80 if always",
+    "line": "if (!node) return undefined;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:355 one more",
+    "line": "if (ts.isVariableDeclaration(parent)) return this.staysIn(parent.name, null, at, depth + 1);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:482 || to &&",
+    "line": "return isExported(node) || ts.isTypeOfExpression(parent) ? [] : [null];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:108 if always",
+    "line": "if (key === undefined || key === ANY || key === CALLED) return this.uses.map(({ use }) => use);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:224 if never",
+    "line": "if (!ts.isObjectLiteralExpression(node)) return isWord(node) ? undefined : null;",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-changes:380 always",
+    "line": "const far = isAccess(up) && up.expression === access && ts.isCallExpression(up.parent) && up.parent.expression === up ? up.parent : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:431 if never",
+    "line": "if (!value) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-changes:191 && to ||",
+    "line": "return given !== undefined && ts.isVariableDeclaration(given) && given.initializer !== undefined && Boolean(ts.getCombinedNodeFlags(given) & ts.NodeFlags.Const) && again(given.initializer);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-escape:163 if never",
+    "line": "if (chain.text === 'atob' || (chain.text === 'Buffer.from' && by !== null && BYTES.has(by))) return first;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:212 !== to ===",
+    "line": "if (node.operatorToken.kind !== ts.SyntaxKind.EqualsToken && node.operatorToken.kind !== ts.SyntaxKind.PlusEqualsToken) return;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:224 if always",
+    "line": "if (ts.isBinaryExpression(node)) return here(node.left, node.right);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:177 if always",
+    "line": "if (ts.isFunctionLike(one)) return;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:248 if never",
+    "line": "if (!modules.has(UNDOES)) return found;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:27 no !",
+    "line": "if (more.length || (key !== undefined && !isWhole)) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:211 if never",
+    "line": "if (!ts.isBinaryExpression(node) || !ts.isIdentifier(node.left)) return;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:235 if always",
+    "line": "if (!ts.isCallExpression(node)) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:173 || to &&",
+    "line": "if (!(ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) || !node.body) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:230 if never",
+    "line": "if (at && ts.isVariableDeclaration(at)) return here(at.initializer, ...this.givenTo(node.text, module));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:193 no !",
+    "line": "if (!this.calls) {",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:158 one more",
+    "line": "const sought = ts.isStringLiteralLike(first) ? first.text : /^\\/([^]*)\\/[a-z]*$/.exec(first.getText())?.[1];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:264 if never",
+    "line": "if (!modules.has(/&lt;|&#60;|&#x3c;|['\"](?:escape-html|lodash[\\w./-]*|underscore|he|ent|validator|html-escaper|html-entities|entities|escape-goat)['\"]|replace(?:All)?\\([^)\\n]{0,40}</i)) return source.",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-escape:165 one more",
+    "line": "const how = (taken && undoesEscape(taken.from, taken.name)) ?? undoesEscape('', chain.keys.at(-1) ?? chain.root);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-inline:37 no !",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 === to !==",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:37 === to !==",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 no !",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 && to ||",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 && to ||",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:37 === to !==",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 if always",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:37 || to &&",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 if never",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:48 || to &&",
+    "line": "export const isThrown = (statement: ts.Statement): boolean => ts.isThrowStatement(statement) ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:37 || to &&",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:37 || to &&",
+    "line": "export const isNothing = (node: ts.Expression | null | undefined): boolean => !node || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-inline:236 || to &&",
+    "line": "if (text === null || (place && modules.mayChange(place.node) && !isOurs(one, helper.module))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:244 never",
+    "line": "const left = on && each && name === 'filter' ? this.tests.where(each.body, each.name, module) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:241 always",
+    "line": "if (first && (text === 'Object.keys' || text === 'Object.values' || text === 'Object.entries')) return this.whose(first, module, text === 'Object.keys' ? 'asked' : 'all');",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-lists:370 || to &&",
+    "line": "if (name === SELF || (declared && !isAtTop(declared))) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:485 if always",
+    "line": "if (ts.isBinaryExpression(node)) return again(node.left) ?? again(node.right);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:284 && to ||",
+    "line": "const given = from && ts.isVariableDeclaration(from) && (key !== null || !isPart) && from.initializer ? pathOf(from.initializer) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:95 never",
+    "line": "return part && ts.isPropertyAssignment(part) ? part.initializer : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:374 if never",
+    "line": "if (!from) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:517 if never",
+    "line": "if (!chain || !REQUEST_NAME.test(chain.root)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:517 no !",
+    "line": "if (!chain || !REQUEST_NAME.test(chain.root)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:284 && to ||",
+    "line": "const given = from && ts.isVariableDeclaration(from) && (key !== null || !isPart) && from.initializer ? pathOf(from.initializer) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:93 always",
+    "line": "const part = ts.isObjectLiteralExpression(node) ? node.properties.find(({ name }) => nameOf(name) === key) : undefined;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:317 === to !==",
+    "line": "return worst([...defaults, this.declaredAs(pattern.parent, key === null ? [] : [key, ...keys], module, key === null ? 'all' : of)]);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:77 never",
+    "line": "const base = key !== null && isAccess(node) ? pathOf(node.expression) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-lists:517 false to true",
+    "line": "if (!chain || !REQUEST_NAME.test(chain.root)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:160 if always",
+    "line": "if (others) others.push(value);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:248 || to &&",
+    "line": "return taken && (taken.name === '*' || taken.name === WHOLE) ? this.exported(module, taken.from, key, 0) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:258 if never",
+    "line": "if (place) put(named, place.node, { module, name, where: module.declared.get(name)?.find(isAtTop), path: [] });",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:260 one more",
+    "line": "module.exports.forEach((node, name) => { const place = this.follow(module, node, 0); if (place) put(exports, place.node, [module, name]); });",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-modules:260 if always",
+    "line": "module.exports.forEach((node, name) => { const place = this.follow(module, node, 0); if (place) put(exports, place.node, [module, name]); });",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-modules:75 if always",
+    "line": "else if (field && whole) imports.set(name.text, { from: whole, name: field.name.text });",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:70 && to ||",
+    "line": "const taken = initializer && unwrap(initializer);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-modules:235 if always",
+    "line": "if (depth > FARTHEST) return null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:189 && to ||",
+    "line": "const isFollowed = own !== undefined && this.byPath.has(by) && other && (name === '*' || other.exports.has(name));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:152 no !",
+    "line": "return to === undefined && (name === '*' || !from.startsWith('.')) ? [] : [{ at: to ?? null, name, isGiven, by, own }];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:248 === to !==",
+    "line": "return taken && (taken.name === '*' || taken.name === WHOLE) ? this.exported(module, taken.from, key, 0) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:72 && to ||",
+    "line": "const whole = field && requiredFrom(field.expression);",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:50 always",
+    "line": "return CHANGERS.has(text) && !putsWords(node, text) ? rootOf(node.expression.expression) : undefined;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-modules:243 one more",
+    "line": "return ts.isIdentifier(own) ? this.top(module, own.text, depth + 1) : { module, node: own };",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-plain:78 if always",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:78 > to >=",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-plain:78 && to ||",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:78 no !",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:80 never",
+    "line": "return isChanged ? [[path, now]] : [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:78 if never",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:78 || to &&",
+    "line": "if (isChanged && (now.length > LONGEST_TEXT || !this.module(path, now))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-plain:80 always",
+    "line": "return isChanged ? [[path, now]] : [];",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-plain:77 !== to ===",
+    "line": "const isChanged = now !== text;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-request:14 no ^",
+    "line": "export const REQUEST_NAME = /^(?:req|request|ctx|context)$/;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-request:14 no $",
+    "line": "export const REQUEST_NAME = /^(?:req|request|ctx|context)$/;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:171 if never",
+    "line": "if (!fixed && !(isAsked && isTaken(collection, module, modules))) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:415 never",
+    "line": "const taken = ts.isIdentifier(call.expression) ? module.imports.get(call.expression.text) : undefined;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:414 no !",
+    "line": "if (!call || !ts.isCallExpression(call)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:75 if never",
+    "line": "if (ts.isConditionalExpression(parent) && one !== parent.condition) return under(parent.condition, one === parent.whenTrue);",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-settle:446 some and every",
+    "line": "const found = (index.uses.get(name) ?? []).every(node => isAddress(node, isOne));",
+    "verdict": "gone: its line was written anew"
+   },
+   {
+    "change": "uranus-ts-settle:166 false to true",
+    "line": "const member = (value: ts.Expression | undefined, collection: ts.Expression | null | undefined, isAsked = false): Known[] => {",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-settle:461 if never",
+    "line": "if (except.includes('elsewhere') && !isRedirected(node)) return false;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:233 && to ||",
+    "line": "if (searched && each && ts.isBinaryExpression(each.body) && each.body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:207 && to ||",
+    "line": "return name && isEqual === isMet ? [{ value: name, text: NOTHING, except: [] }] : [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:194 never",
+    "line": "if (kind === ts.SyntaxKind.InKeyword) return isMet ? member(left, right, true) : [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:124 if always",
+    "line": "if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.PlusToken) return node.operand;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:129 no $",
+    "line": "const LISTS = /^[a-z]\\w{2,}$/i;",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-settle:503 no !",
+    "line": "const given = rest && !after && !elseStatement && unmet.length ? resetBy(thenStatement, module, modules) : null;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-settle:169 if always",
+    "line": "if (!collection || (name === null && !sites.length)) return [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:78 || to &&",
+    "line": "const isScope = (node: ts.Node): boolean => !node.parent || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCaseBlock(node) || ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInSta",
+    "verdict": "not shown"
+   },
+   {
+    "change": "uranus-ts-text:93 never",
+    "line": "const nearest = (node: ts.Node, scopes: Scopes): ts.Node | undefined => (scopes.has(node) || !node.parent ? scopes.get(node) : nearest(node.parent, scopes));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:75 !== to ===",
+    "line": "export const isLiteral = (node: ts.Node | undefined): node is ts.LiteralExpression => node !== undefined && (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:96 ?? to &&",
+    "line": "const all = declared.get(name) ?? [];",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:78 || to &&",
+    "line": "const isScope = (node: ts.Node): boolean => !node.parent || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCaseBlock(node) || ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInSta",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:79 always",
+    "line": "const scopeOf = ({ parent }: ts.Node): ts.Node => (isScope(parent) ? parent : scopeOf(parent));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:81 no !",
+    "line": "export const isAtTop = (node: ts.Node): boolean => !scopeOf(node).parent;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:98 if always",
+    "line": "if (!another) return only;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:93 always",
+    "line": "const nearest = (node: ts.Node, scopes: Scopes): ts.Node | undefined => (scopes.has(node) || !node.parent ? scopes.get(node) : nearest(node.parent, scopes));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:79 never",
+    "line": "const scopeOf = ({ parent }: ts.Node): ts.Node => (isScope(parent) ? parent : scopeOf(parent));",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:98 if never",
+    "line": "if (!another) return only;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:78 || to &&",
+    "line": "const isScope = (node: ts.Node): boolean => !node.parent || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCaseBlock(node) || ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInSta",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:87 if always",
+    "line": "if (before) return before;",
+    "verdict": "noticed"
+   },
+   {
+    "change": "uranus-ts-text:78 || to &&",
+    "line": "const isScope = (node: ts.Node): boolean => !node.parent || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCaseBlock(node) || ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInSta",
+    "verdict": "not shown"
+   }
+  ]
+ }
+}

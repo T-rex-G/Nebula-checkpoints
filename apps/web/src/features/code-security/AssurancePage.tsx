@@ -35,7 +35,7 @@ import { feedProblem } from './known-model.ts';
 import { namedRepository } from './ScanHistoryPage.tsx';
 import { ShareBar } from './ShareBar.tsx';
 
-const UNREADABLE = 'What still stands could not be read, so nothing is shown.';
+const UNREADABLE = 'Assurance unavailable: the answer could not be read.';
 const taken = (answer: Answer | null): Loaded<Assurance> => loaded(answer, readAssurance, UNREADABLE);
 /* While a result has not been asked about yet, or is being checked again, the page asks again by itself: this often at first, and seldom once it has asked this many times. */
 const ASK_MS = 2_500;
@@ -71,7 +71,7 @@ function useOwn(send: Send, assetId: string, wanted: boolean, told: unknown): Ow
 
 /* Why a read failed, with what is shown all the same, and the way to try again. Once it succeeds, the button that had the focus is gone, and `goOn` says where that goes. */
 function NotRead({ own: { held: { read, busy, failed }, again }, goOn }: { readonly own: Own; readonly goOn: () => void }): ReactElement | null {
-  const said = read.kind === 'failed' ? read.said : failed && `${failed} What is shown is from the read before, and may no longer be so.`;
+  const said = read.kind === 'failed' ? read.said : failed && `Refresh failed. ${failed} What is shown is as last updated.`;
   return said ? <LeavesFocus to={goOn}><Failed said={said} retry={again} busy={busy} /></LeavesFocus> : null;
 }
 
@@ -84,8 +84,8 @@ function OnOpening({ summary, detail, children }: { readonly summary: string; re
   return (
     <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) detail.want(); }}>
       <summary ref={opener}>{summary}</summary>
-      {read.kind === 'loading' ? <Reading what="Reading it…" /> : null}
-      {read.kind === 'ready' && busy ? <Reading what="Something has changed. This is as it was before, and is read again now." /> : null}
+      {read.kind === 'loading' ? <Reading what="Loading…" /> : null}
+      {read.kind === 'ready' && busy ? <Reading what="Something has changed. Refreshing…" /> : null}
       <NotRead own={detail.own} goOn={() => opener.current?.focus()} />
       {repository ? children(repository) : null}
     </details>
@@ -270,7 +270,7 @@ function OwnersSay({ repository, send, onDone, onGone }: {
     setRevoking(null);
     if (!answer || !succeeded(answer)) { setProblem(answer ? failureText(answer) : NO_ANSWER); return; }
     setReason('');
-    onDone(`Policy ${revoking.id} ${revoking.version} was taken back. Every result made under it is to be checked again.`);
+    onDone(`Policy ${revoking.id} ${revoking.version} was revoked. Every result made under it requires requalification.`);
   };
   const close = useCallback(() => setRevoking(null), []);
   const policies = policiesOf(repository.claims);
@@ -287,13 +287,13 @@ function OwnersSay({ repository, send, onDone, onGone }: {
         <div className="ws-actions">
           {policies.map(policy => (
             <LeavesFocus key={`${policy.id} ${policy.version}`} to={onGone}>
-              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setRevoking(policy)}>Take back policy {policy.id} {policy.version}</button>
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setRevoking(policy)}>Revoke policy {policy.id} {policy.version}</button>
             </LeavesFocus>
           ))}
         </div>
       ) : null}
       {problem ? <Callout tone="critical" alert>{problem}</Callout> : null}
-      <ConfirmDialog open={revoking !== null} title={`Take back policy ${revoking?.id ?? ''} ${revoking?.version ?? ''}?`} confirm="Take it back" busy={busy} incomplete={!reason.trim()}
+      <ConfirmDialog open={revoking !== null} title={`Revoke policy ${revoking?.id ?? ''} ${revoking?.version ?? ''}?`} confirm="Revoke policy" busy={busy} incomplete={!reason.trim()}
         onConfirm={() => { void revoke(); }} onCancel={close}>
         <p className="ws-text">Every result of this workspace that was made under it, in any repository, is then to be checked again. It cannot be undone: what is checked under another version stands.</p>
         <div className="ws-field">
@@ -483,7 +483,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
       <Outcome said={said} />
       <section className="ws-card" aria-labelledby="wsStandingTitle">
         <div className="ws-card-head">
-          <h2 className="ws-card-title" id="wsStandingTitle">What can be relied on now</h2>
+          <h2 className="ws-card-title" id="wsStandingTitle">Current assurance</h2>
           <div className="ws-viewbar-repository">
             <label className="ws-sr" htmlFor="wsAssuranceRepository">Repository</label>
             <select id="wsAssuranceRepository" className="ws-select" value={choice} onChange={event => setOnly(event.target.value)}>
@@ -493,13 +493,13 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
           </div>
         </div>
         <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : countedText(told, kind !== null)}</p>
-        {of.length ? <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
+        {of.length ? <ShareBar name="Results by standing" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
         <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.{' '}
           {value.feed?.takenAt
             ? <>The feed of advisories is {value.feed.name}{value.feed.asOf ? <>, as of <When at={value.feed.asOf} /></> : null}. What an earlier feed stated counts until it is taken back.</>
             : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
         {told.some(({ claims }) => claims.some(one => one.record?.signature)) ? <p className="ws-text ws-muted">{WHAT_SIGNED_SAYS}</p> : null}
-        <Freshness held={held} again={whole} what="which results still stand" />
+        <Freshness held={held} again={whole} what="assurance" />
       </section>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       {overview.kind === 'failed' ? <p className="ws-text ws-muted">Which repositories are selected could not be read, so one without a result may be missing here.</p> : null}

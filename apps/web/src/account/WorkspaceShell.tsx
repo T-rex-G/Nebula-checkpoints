@@ -31,7 +31,7 @@
  * above the page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { PRODUCT_NAME } from '../../../../packages/contracts/src/product.ts';
@@ -63,7 +63,7 @@ import { opensPalette } from '../features/shell/palette-model.ts';
 import { AccountTabs, AppearancePage, PrivacyPage, ProfilePage, SessionsPage, WorkspaceAdminPage } from '../features/shell/AccountPages.tsx';
 import { dressing, forgetPreferences, keepAppearance, keepMotion, keepRail, readPreferences } from '../features/shell/workspace-preferences.ts';
 import type { Preferences, Store } from '../features/shell/workspace-preferences.ts';
-import { attachSpotlight } from '../components/spotlight.ts';
+import { TitleEnd } from '../components/controls.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
@@ -87,7 +87,6 @@ const SIGNED_OUT = 401;
 const WIDE = '(min-width: 1024px)';
 const LIGHT = '(prefers-color-scheme: light)';
 const REDUCED = '(prefers-reduced-motion: reduce)';
-const FINE_POINTER = '(hover: hover) and (pointer: fine)';
 
 /* A link to a page of the workspace: the browser's own for a modified click, the shell's for a plain one. */
 function PageLink({ to, current, onGo, className, name, children }: {
@@ -210,7 +209,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   const { contract } = standing;
   const capability = capabilityOf(contract, target.capability);
   if (!capability || explanation(target, capability)) return <ClosedPage target={target} contract={contract} onGo={onGo} />;
-  const link = (to: string, text: string, name?: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link" name={name}>{text}</PageLink>;
+  const link = (to: string, text: ReactNode, name?: string, className = 'ws-link'): ReactElement => <PageLink to={to} onGo={onGo} className={className} name={name}>{text}</PageLink>;
   const available = (id: string): boolean => capabilityOf(contract, id)?.state === 'available';
   const pages: Readonly<Record<string, () => ReactElement>> = {
     '/workspace': () => <WorkspaceOverview contract={contract} deps={deps} link={link} />,
@@ -234,19 +233,6 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   };
   const draw = pages[target.path];
   return draw ? draw() : <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
-}
-
-/* Every card lit at its edge where a fine pointer is near it, as the legacy cards were (components/spotlight.ts). */
-function useSpotlight(host: RefObject<HTMLElement | null>): void {
-  useEffect(() => {
-    const root = host.current;
-    if (!root || !matches(FINE_POINTER)) return undefined;
-    const light = (): void => root.querySelectorAll<HTMLElement>('.ws-card').forEach(attachSpotlight);
-    light();
-    const watch = new MutationObserver(light);
-    watch.observe(root, { childList: true, subtree: true });
-    return () => watch.disconnect();
-  }, [host]);
 }
 
 /*
@@ -304,11 +290,10 @@ function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps
   const heading = useRef<HTMLHeadingElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
-  const frame = useRef<HTMLDivElement>(null);
+  const [titleEnd, setTitleEnd] = useState<HTMLElement | null>(null);
   const refused = useRef(false);
   const target = resolvePage(path);
   const confirmedUntil = state.body.session.verifiedUntil;
-  useSpotlight(frame);
 
   /* Back and forward. The account entry is not a page of the workspace: while it is open, it stands for the overview. */
   useEffect(() => {
@@ -423,7 +408,9 @@ function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps
   const personal = target?.group === 'personal';
   const collapsed = preferences.railCollapsed;
   const kind = state.body.workspace.kind === 'personal' ? 'Personal workspace' : 'Workspace';
-  const foot: RailFoot = { workspace: kind, role: state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role, state: FOOT_STATES[standing.kind] };
+  const foot: RailFoot = {
+    workspace: kind, role: state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role, email: state.email ?? 'your account', state: FOOT_STATES[standing.kind]
+  };
 
   const items = useMemo((): readonly PaletteItem[] => {
     const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
@@ -437,7 +424,7 @@ function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps
   }, [view, go, change, collapsed, deps.signOut, preferences.appearance]);
 
   return (
-    <div ref={frame} className="ws" data-menu={menu ? 'open' : 'closed'} data-rail={collapsed ? 'collapsed' : 'wide'}>
+    <div className="ws" data-menu={menu ? 'open' : 'closed'} data-rail={collapsed ? 'collapsed' : 'wide'}>
       <a className="ws-skip" href="#wsMain" onClick={toContent} inert={menu ? true : undefined}>Skip to content</a>
       <header className="ws-top" inert={menu ? true : undefined}>
         <button ref={menuButton} type="button" className="ws-menu" aria-expanded={menu} aria-controls="wsNav" onClick={() => setMenu(open => !open)}>
@@ -464,16 +451,19 @@ function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps
         onGo={go} foot={foot} navRef={nav} />
       <main id="wsMain" className="ws-main" inert={menu ? true : undefined}>
         <header className="ws-page-head">
-          {target ? <p className="ws-eyebrow">{GROUP_LABELS[target.group]}</p> : null}
           <h1 ref={heading} className="ws-title" tabIndex={-1}>{target ? target.label : 'Page not found'}</h1>
-          {target && !personal && standing.kind === 'ready' ? <p className="ws-lede">{target.purpose}</p> : null}
+          <div ref={setTitleEnd} className="ws-title-end" />
+          {/* The first page's figures say what it is for. */}
+          {target && !personal && target.path !== WORKSPACE_HOME && standing.kind === 'ready' ? <p className="ws-lede">{target.purpose}</p> : null}
         </header>
         {personal && target ? <AccountTabs current={target.path} onGo={go} /> : null}
         <AskedTooOften waiting={waiting} onNow={gate.askNow} onAnew={anew} toTitle={() => heading.current?.focus()} />
-        <div className="ws-page" key={`${path}#${visit}`}>
-          <PageBody target={target} standing={standing} state={state} deps={deps} onGo={go} retry={() => setAttempt(n => n + 1)}
-            preferences={preferences} change={change} forget={forget} />
-        </div>
+        <TitleEnd value={titleEnd}>
+          <div className="ws-page" key={`${path}#${visit}`}>
+            <PageBody target={target} standing={standing} state={state} deps={deps} onGo={go} retry={() => setAttempt(n => n + 1)}
+              preferences={preferences} change={change} forget={forget} />
+          </div>
+        </TitleEnd>
       </main>
       {/* What held focus may be gone when the palette closes (Ctrl+K pressed in the drawer): the menu's button, or the page's heading, takes it. */}
       <CommandPalette open={palette} items={items} onClose={() => setPalette(false)}

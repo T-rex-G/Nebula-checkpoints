@@ -80,7 +80,7 @@ check('the light theme says everything the dark theme says of colour, and nothin
 
 check('the lens is the dark theme wherever it stands', () => {
   /* .lens shares the dark scope, so every dark value is declared on it again; its own rule only turns the page's surfaces to its plate. */
-  assert.deepEqual(Object.keys(LENS).sort(), ['--border-default', '--shadow-raised', '--surface-canvas', '--surface-raised', '--surface-sunken']);
+  assert.deepEqual(Object.keys(LENS).sort(), ['--border-default', '--surface-canvas', '--surface-raised', '--surface-sunken']);
   assert.deepEqual([LENS['--surface-canvas'], LENS['--surface-raised'], LENS['--surface-sunken'], LENS['--border-default']], ['var(--lens)', 'var(--lens-raised)', 'var(--lens)', 'var(--lens-edge)']);
   /* One plate in either theme: the light theme says nothing of the lens, so what stands on it is drawn once. */
   assert.deepEqual(Object.keys(LIGHT).filter(name => name.startsWith('--lens')), [], 'the light theme re-declares the lens');

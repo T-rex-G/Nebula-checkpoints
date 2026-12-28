@@ -1,7 +1,7 @@
 # Metric contracts of the workspace's first page
 
 What each figure on the Overview is, what it is counted from, out of what, over which time, and what it does not say
-(ADR-128). The page explains each figure in short under "How these figures are counted"
+(ADR-128). The page explains each figure in short behind the "About" button beside it
 (`apps/web/src/features/overview/posture-model.ts`, `METRICS`). Those words stand here word for word, as the first
 paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
@@ -35,7 +35,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 **On the page:** Findings of each repository's latest result with no decision that still holds them aside.
 **Out of:** All findings of those results.
-**When:** As of the moment above, whatever days are chosen.
+**When:** As last updated, whatever period is chosen.
 **Does not say:** How likely a finding is to be used. Severity says how grave it would be, confirmed says how sure the engine is.
 
 | | |
@@ -48,11 +48,11 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | A result that read part of a repository counts for what it read. The row says how many of the eligible files that were, and that what it did not reach is not counted. |
 | Does not say | How likely it is that a finding is used. Severity is how grave it would be; confirmed or needing validation is how sure the engine is. |
 
-## Past due
+## Overdue
 
-**On the page:** Open findings first seen longer ago than their repository gives to act on their severity.
+**On the page:** Open findings first observed longer ago than their repository gives to act on their severity.
 **Out of:** Open findings whose repository names its days.
-**When:** As of the moment above.
+**When:** As last updated.
 **Does not say:** Anything of a finding whose days are not known. Those are counted apart.
 
 | | |
@@ -65,7 +65,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | Findings without known days are counted apart (`undated`), never as on time, and so are those whose history was too long to be looked through (see Bounds). One with no result old enough is on time without a search. Where the days of none are known the figure is "not known", not 0. |
 | Does not say | Whether anyone has started on a finding. |
 
-## Read in full
+## Repositories covered
 
 **On the page:** Selected repositories whose latest scan read every eligible file.
 **Out of:** Repositories that are selected and still listed.
@@ -82,12 +82,12 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | It is the coverage. |
 | Does not say | Anything of files that no rule reads. |
 
-## New, back and no longer found
+## Finding lifecycle
 
-**On the page:** Findings that one result has and the one before had not, or the other way round. One that comes and goes is counted each time.
-**Out of:** Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.
-**When:** In the days chosen, by the day in UTC on which the result was finished.
-**Does not say:** Why a finding went. A renamed file or a changed line gives a finding another name.
+**On the page:** New: in a result, and in none before it. Reappeared: found again after a result without it. Verified resolved: in one result, and not in the next that can be compared. One that comes and goes is counted each time.
+**Out of:** Results in the period that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.
+**When:** By the day on which the result was finished.
+**Does not say:** Why a finding went, or that anybody repaired it. A renamed file or a changed line gives a finding another name.
 
 | | |
 | --- | --- |
@@ -99,12 +99,12 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor no longer found. The repository's row says so, and its findings list it as not seen. |
 | Does not say | That a finding was repaired. A renamed file or a changed line gives a finding another id. Decisions are counted apart, and a decision is not a repair. |
 
-## Followed automatically
+## Monitored repositories
 
 **On the page:** Repositories whose owner turned automatic scans on, while that approval stands and is not paused.
 **Out of:** Repositories that are selected and still listed.
-**When:** As of the moment above; when each was last asked about is said beside it.
-**Does not say:** That a branch has not moved since it was last asked about.
+**When:** As last updated; when each was last observed is said beside it.
+**Does not say:** That a branch has not moved since it was last observed.
 
 | | |
 | --- | --- |
@@ -118,9 +118,9 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 ## Scan time
 
-**On the page:** How long scans took from when they were asked for to their result: half of them at the most so long, and 95 of 100.
-**Out of:** Scans that finished with a result in the days chosen, with how many there were.
-**When:** In the days chosen.
+**On the page:** How long scans waited before they began, and ran until their result: the median, which half of them did not exceed, and p95, which 95 of 100 did not.
+**Out of:** Scans that finished with a result in the period, with how many there were.
+**When:** In the period chosen.
 **Does not say:** Scans that failed or were stopped, which are counted beside it.
 
 | | |
@@ -133,7 +133,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | Failed and stopped scans are counted beside it and are not in the times. |
 | Does not say | How long the next scan will take. |
 
-## Known advisories
+## Advisory matches
 
 **On the page:** Advisories of this deployment's feed that name a version in use, each once, however many repositories it names. What an earlier feed stated counts until it is taken back.
 **Out of:** Packages listed by each repository's latest scan that the feed covers, and those of which an earlier feed stated an advisory.
@@ -150,12 +150,12 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan, and of how many of those not every package was: the feed does not cover it, or the inventory is not whole. Where no package is known to have been compared and none is named there is no figure. |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |
 
-## Results that stand
+## Current assurance
 
-**On the page:** The newest result of each check that passed, with nothing it rests on known to have changed.
+**On the page:** The newest result of each check that passed, with nothing it rests on known to have changed. One whose ground has changed requires requalification.
 **Out of:** The newest result of every check.
-**When:** As it was last decided. What was not asked about since something changed is counted as not known.
-**Does not say:** That a result of a record was checked here, whether somebody signed it or it is only stated.
+**When:** As it was last decided. What is pending reassessment is counted as unknown.
+**Does not say:** That a result of a record was checked here, whether a trusted builder signed it or it is only stated.
 
 | | |
 | --- | --- |

@@ -11,6 +11,8 @@
 import { useId } from 'react';
 import type { ReactElement } from 'react';
 
+import { Parts } from '../../components/charts/marks.tsx';
+import type { Part } from '../../components/charts/marks.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import { Meter, StatusMark, When, formatInstant } from '../assets/AssetPages.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
@@ -28,13 +30,19 @@ export function RepoName({ name }: { readonly name: string }): ReactElement {
 }
 
 const PART_WORDS: Readonly<Record<CoveragePart, string>> = Object.freeze({
-  complete: 'Read in full', partial: 'Read in part', unsuccessful: 'Last scan did not finish', running: 'Queued or scanning', never: 'Never scanned'
+  complete: 'Read in full', partial: 'Partial', unsuccessful: 'Last scan did not finish', running: 'Queued or scanning', never: 'Never scanned'
 });
-const PART_LOOKS: Readonly<Record<CoveragePart, Look>> = Object.freeze({
+export const PART_LOOKS: Readonly<Record<CoveragePart, Look>> = Object.freeze({
   complete: { tone: 'good', glyph: 'check' }, partial: { tone: 'serious', glyph: 'alert' }, unsuccessful: { tone: 'critical', glyph: 'cross' },
   running: { tone: 'info', glyph: 'dot' }, never: { tone: 'pending', glyph: 'ring' }
 });
 export const partWord = (part: CoveragePart): string => PART_WORDS[part];
+/* Drawn in ink and by texture: a repository that was read is no good news about what is in it, and has no colour that says so. */
+const PART_DRAWN: Readonly<Record<CoveragePart, Pick<Part, 'fill' | 'texture'>>> = Object.freeze({
+  complete: { fill: 'ink' }, partial: { fill: 'ink', texture: 'striped' }, unsuccessful: { fill: 'ended' }, running: { fill: 'ended', texture: 'striped' }, never: { fill: 'ink', texture: 'outline' }
+});
+export const CoverageBar = ({ counts }: { readonly counts: Readonly<Record<CoveragePart, number>> }): ReactElement =>
+  <Parts parts={COVERAGE_PARTS.map(key => ({ key, count: counts[key], ...PART_DRAWN[key] }))} />;
 
 /*
  * The selected repositories by where their latest scan left them: a bar to see the shares, and the legend that says
@@ -47,11 +55,7 @@ export function CoverageSplit({ rows }: { readonly rows: readonly RepositoryRow[
   return (
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>{rows.length} selected {rows.length === 1 ? 'repository' : 'repositories'}, by where the latest scan left {rows.length === 1 ? 'it' : 'them'}</p>
-      <div className="ws-cover-bar" aria-hidden="true">
-        {COVERAGE_PARTS.filter(part => split[part] > 0).map(part => (
-          <span key={part} className="ws-cover-part" data-tone={PART_LOOKS[part].tone} data-part={part} style={{ flexGrow: split[part] }} />
-        ))}
-      </div>
+      <CoverageBar counts={split} />
       <ul className="ws-cover-legend" aria-labelledby={caption}>
         {COVERAGE_PARTS.map(part => (
           <li key={part} data-zero={split[part] === 0 ? 'true' : undefined}>

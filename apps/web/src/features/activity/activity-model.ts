@@ -177,7 +177,7 @@ export type Following = 'live' | 'connecting' | 'off';
 const FOLLOWING: Readonly<Record<Following, { readonly label: string; readonly look: Look; readonly sentence: string }>> = Object.freeze({
   live: { label: 'Live', look: { tone: 'good', glyph: 'dot' }, sentence: 'New records appear here as they are written, within seconds.' },
   connecting: { label: 'Connecting', look: { tone: 'neutral', glyph: 'ring' }, sentence: 'New records do not appear just now. None is lost: they come once this page is connected again.' },
-  off: { label: 'Not live', look: { tone: 'neutral', glyph: 'dash' }, sentence: 'New records do not appear on their own. Read again to see them.' }
+  off: { label: 'Not live', look: { tone: 'neutral', glyph: 'dash' }, sentence: 'New records do not appear on their own. Refresh to see them.' }
 });
 export const followingView = (state: Following) => FOLLOWING[state];
 
@@ -201,15 +201,23 @@ export function withNewer(shown: Activity, came: readonly ActivityEvent[]): Acti
   return Object.freeze({ ...shown, events: Object.freeze(events) });
 }
 
-/* What a page asks for: older than a cursor the plane gave, and only events of a stage, a decision, a repository or a scan. */
+/* Days of the reader's own calendar, both included. */
+export interface Dates { readonly from: string; readonly to: string }
+const DAY_LENGTH = 'YYYY-MM-DD'.length;
+/* What a page asks for: older than a cursor the plane gave, and only events of a stage, a decision, a repository or a scan, from one instant to before another. */
 export interface ActivityQuery {
   readonly before?: string | null;
   readonly stage?: string | null;
   readonly decision?: Decision | null;
   readonly assetId?: string | null;
   readonly scanId?: string | null;
+  readonly from?: string | null;
+  readonly to?: string | null;
+  /* Who or what did it, and words: a part of a repository's or site's name, or the beginning of a commit, scan or finding. */
+  readonly source?: Actor | null;
+  readonly q?: string | null;
 }
-const QUERY_KEYS = Object.freeze(['before', 'stage', 'decision', 'assetId', 'scanId'] as const);
+const QUERY_KEYS = Object.freeze(['before', 'stage', 'decision', 'assetId', 'scanId', 'from', 'to', 'source', 'q'] as const);
 export function activityPath(query: ActivityQuery = {}): string {
   const params = new URLSearchParams();
   QUERY_KEYS.forEach(key => {
@@ -243,9 +251,9 @@ const STAGES: Readonly<Record<string, string>> = Object.freeze({
   scan: 'Scan',
   cancel: 'Scan cancellation',
   triage: 'Finding decision',
-  watch: 'Automatic scans',
+  watch: 'Continuous monitoring',
   advisory: 'Dependencies judged',
-  assurance: 'Earlier results',
+  assurance: 'Assurance',
   site: 'Domain or site'
 });
 /* The stages a filter offers, in the order a repository meets them. */
@@ -270,7 +278,7 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   watch_approver_not_owner: 'ended: whoever turned them on is no longer the owner',
   advisory_changed: 'the advisories changed',
   inventory_changed: 'a scan listed its packages',
-  claims_changed: 'asked about again',
+  claims_changed: 'results reassessed',
   record_taken: 'a record was added',
   record_signed: 'a signed record was added',
   policy_revoked: 'a policy was taken back',
@@ -469,9 +477,9 @@ export function arrivals(before: ReadonlySet<string> | null, keys: readonly stri
  * than it returned can more have arrived than were read; then that is said, not a figure that claims to be all of them.
  */
 export function arrivalsText(arrived: number, read: number, truncated: boolean, steps = 0): string {
-  if (arrived === 0 && steps) return `Nothing new is listed since the last read; ${steps} ${steps === 1 ? 'step' : 'steps'} on the way ${steps === 1 ? 'was' : 'were'} recorded.`;
-  if (arrived === 0) return 'Nothing new since the last read.';
-  return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last read.`;
+  if (arrived === 0 && steps) return `Nothing new is listed since the last refresh; ${steps} ${steps === 1 ? 'step' : 'steps'} on the way ${steps === 1 ? 'was' : 'were'} recorded.`;
+  if (arrived === 0) return 'Nothing new since the last refresh.';
+  return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last refresh.`;
 }
 
 /* How much of what was read a filter shows. Every record read is every record only when the plane did not cut its answer short. */
@@ -503,8 +511,19 @@ export const narrowed = <T extends ActivityEvent>(events: readonly T[], facets: 
  * it is read only as what it may be, and anything else is no narrowing. `everything` lists the steps on the way too, which
  * are otherwise counted and left out; of one scan they are always listed.
  */
-export interface ActivityView { readonly facets: Facets; readonly scanId: string | null; readonly everything: boolean }
+export interface ActivityView {
+  readonly facets: Facets; readonly scanId: string | null; readonly everything: boolean;
+  /* What the service itself narrows the records to, each not there where it does not: their days, who did it, and words. */
+  readonly dates?: Dates; readonly source?: Actor; readonly q?: string;
+}
+export const SOURCES: readonly Actor[] = Object.freeze(['you', 'member', 'service']);
+/* The service looks for no fewer letters than these, and no more. */
+const LEAST_LETTERS = 2;
+const MOST_LETTERS = 100;
+export const wordsOf = (typed: string): string | null => { const said = typed.trim().slice(0, MOST_LETTERS); return said.length < LEAST_LETTERS ? null : said; };
 export const EVERY_RECORD = 'all';
+/* A day of a calendar, as an address and a date field have it: "2026-12-09" matches; "2026-12-9" and "yesterday" do not. */
+export const isDay = (value: unknown): value is string => typeof value === 'string' && new Date(`${value}T00:00:00Z`).toJSON()?.slice(0, value.length) === value && value.length === DAY_LENGTH;
 export function viewNamed(search: string): ActivityView {
   const params = new URLSearchParams(search);
   const read = <T extends string>(name: string, is: (value: string) => value is T): T | null => {
@@ -512,18 +531,40 @@ export function viewNamed(search: string): ActivityView {
     return value !== null && is(value) ? value : null;
   };
   const isId = (value: string): value is string => RECORD_ID.test(value);
+  const [from, to, source, q] = [read('from', isDay), read('to', isDay), read('source', (value): value is Actor => SOURCES.some(one => one === value)), wordsOf(params.get('q') ?? '')];
   return {
     facets: {
       stage: read('stage', (value): value is string => ACTIVITY_STAGES.includes(value)), decision: read('decision', (value): value is Decision => Object.hasOwn(DECISION_LABELS, value)), assetId: read('repo', isId)
     },
-    scanId: read('scan', isId), everything: params.get('show') === EVERY_RECORD
+    scanId: read('scan', isId), everything: params.get('show') === EVERY_RECORD, ...(from && to && from <= to ? { dates: { from, to } } : {}), ...(source ? { source } : {}), ...(q ? { q } : {})
   };
 }
-export function viewAddress({ facets, scanId, everything }: ActivityView): string {
+export function viewAddress({ facets, scanId, everything, dates, source, q }: ActivityView): string {
   const params = new URLSearchParams();
-  const named = { stage: facets.stage, decision: facets.decision, repo: facets.assetId, scan: scanId, show: everything ? EVERY_RECORD : null };
+  const named = { stage: facets.stage, decision: facets.decision, repo: facets.assetId, scan: scanId, from: dates?.from, to: dates?.to, source, q, show: everything ? EVERY_RECORD : null };
   Object.entries(named).forEach(([name, value]) => { if (value) params.set(name, value); });
   return params.size ? `?${params.toString()}` : '';
+}
+/* What of a view the service is asked for: its days as the instants that they begin and end at where the reader is. */
+export function queryOf({ scanId, dates, source, q }: ActivityView): ActivityQuery {
+  const begins = (day: string, later = 0): string => { const at = new Date(`${day}T00:00:00`); at.setDate(at.getDate() + later); return `${at.toISOString().slice(0, 'YYYY-MM-DDTHH:MM:SS'.length)}Z`; };
+  return { scanId, ...(dates ? { from: begins(dates.from), to: begins(dates.to, 1) } : {}), ...(source ? { source } : {}), ...(q ? { q } : {}) };
+}
+/* How many records of each decision there were in each day or week, or none where there are more than one answer looks through. */
+export interface ActivityDays { readonly zone: string; readonly bucket: 'day' | 'week'; readonly buckets: readonly { readonly from: string; readonly to: string }[]; readonly counts: readonly Readonly<Record<Decision, number>>[] | null }
+export function activityDaysPath({ facets, scanId, source, q }: ActivityView, dates: Dates, zone: string): string {
+  const params = new URLSearchParams({ ...dates, zone });
+  Object.entries({ stage: facets.stage, decision: facets.decision, assetId: facets.assetId, scanId, source, q }).forEach(([name, value]) => { if (value) params.set(name, value); });
+  return `${ACTIVITY_PATH}/days?${params.toString()}`;
+}
+export function readActivityDays(body: unknown): ActivityDays | null {
+  if (!isRecord(body) || body.contract !== 'nv.activity-days/1' || typeof body.zone !== 'string' || (body.bucket !== 'day' && body.bucket !== 'week') || !Array.isArray(body.buckets)) return null;
+  const buckets = body.buckets.filter((one): one is { from: string; to: string } => isRecord(one) && [one.from, one.to].every(at => typeof at === 'string' && !Number.isNaN(Date.parse(at))));
+  if (!buckets.length || buckets.length !== body.buckets.length) return null;
+  const { zone, bucket, counts } = body;
+  if (counts === null) return { zone, bucket, buckets, counts };
+  const isCounted = (one: unknown): one is Record<Decision, number> => isRecord(one) && [one.allow, one.deny, one.record].every(isCount);
+  return Array.isArray(counts) && counts.length === buckets.length && counts.every(isCounted) ? { zone, bucket, buckets, counts } : null;
 }
 /* The records that the page lists, and how many steps on the way it leaves out of them. */
 export function listedOf<T extends ActivityEvent>(events: readonly T[], { scanId, everything }: ActivityView): { readonly listed: readonly T[]; readonly steps: number } {
@@ -531,7 +572,7 @@ export function listedOf<T extends ActivityEvent>(events: readonly T[], { scanId
   return { listed, steps: events.length - listed.length };
 }
 /* What is left out is always said, with where it is. */
-export const stepsText = (steps: number): string => `${steps} ${steps === 1 ? 'step on the way is' : 'steps on the way are'} not listed: Every record has ${steps === 1 ? 'it' : 'them'}.`;
+export const stepsText = (steps: number): string => `${steps} ${steps === 1 ? 'step on the way is' : 'steps on the way are'} not listed: All events has ${steps === 1 ? 'it' : 'them'}.`;
 
 /*
  * How many of the events read each value of one facet would show, the other facets kept: what choosing it would leave.
@@ -633,7 +674,7 @@ export function changeText({ findings, complete, since, added, gone, alike }: Re
   const before = shortCommit(since);
   const unlike = 'The two scans did not look at the same things';
   if (!added && !gone) return said([`${held}, the same as at ${before}.`, alike ? null : `${unlike}.`]);
-  const [came, went] = alike ? [`New since ${before}`, `No longer found since ${before}`] : [`Not in the result at ${before}`, `In the result at ${before}, and not here`];
+  const [came, went] = alike ? [`New since ${before}`, `Verified resolved since ${before}`] : [`Not in the result at ${before}`, `In the result at ${before}, and not here`];
   const why = alike ? null : `${unlike}, so this need not be a change in the code.`;
   return said([`${held}.`, added ? `${came}: ${added}.` : null, gone ? `${went}: ${gone}.` : null, since === commit ? 'It is the same commit, so this is no change in the code.' : why]);
 }

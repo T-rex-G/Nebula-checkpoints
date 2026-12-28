@@ -1,0 +1,513 @@
+// @ts-check
+'use strict';
+
+/*
+ * The first page of a workspace (NX-9, ADR-131) in a real browser, on a desktop and on a phone:
+ *
+ *   - each figure opens a list as long as it says, with what the page was narrowed to, and Back is the view that was left;
+ *   - each filter works by pointer and by keyboard, is in the address and survives a reload, and what a panel cannot be
+ *     narrowed to is said there; on a phone the filters are a sheet;
+ *   - a bucket of the chart opens its days, by pointer, by the arrow keys and by touch, which reads it first; the table
+ *     under it has the numbers that it draws, and its axis stays when a part of it is put out of sight;
+ *   - what is not known, was refused, lapsed or came back late is said as that, beside what is known, and no view's
+ *     figures are shown as another's;
+ *   - the page moves when something is recorded and asks by itself for what is about to be known, and whoever was at
+ *     something that is gone is at its panel's heading;
+ *   - it fits from 320 to 1440 pixels, with text at 200 %, without motion and in forced colours, with no grave violation.
+ */
+const { test, expect } = require('@playwright/test');
+const fixtures = require('./workspace-fixtures.js');
+const { workspace } = require('./workspace-dense.js');
+const { FOLLOWING, WORKSPACE_ID, followable, heading, isPhone, leave, noGraveViolation, noSidewaysScroll, openCounted, openPopulated, settled, shoot, streams, tell } = require('./workspace-page.js');
+
+test.use({ serviceWorkers: 'block' });
+
+const region = (page, name) => page.getByRole('region', { name, exact: typeof name === 'string' });
+const figure = (page, name) => page.getByRole('list', { name: 'Key figures' }).getByRole('listitem').filter({ has: page.getByRole('button', { name: `About ${name}` }) });
+const refresh = page => page.getByRole('button', { name: 'Refresh', exact: true });
+const period = page => page.getByRole('group', { name: 'Period' });
+const reposOf = page => region(page, 'Repositories');
+/* One repository's line: a row of the table, or two lines of the list on a narrow page. */
+const lineOf = (page, fullName) => reposOf(page).locator('tr, .ws-repo-item').filter({ hasText: fullName.split('/')[1] }).filter({ visible: true });
+const POSTURE = '/api/code-security/v1/posture';
+const TRENDS = '/api/code-security/v1/trends';
+const refused = { status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' }) };
+const answerWith = (page, path, make) => page.route(url => url.pathname === path, async route => {
+  const body = await make(new URL(route.request().url()));
+  return route.fulfill(body.status ? body : { status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+});
+/* The filters are in the bar, or in the sheet that a button of it opens. */
+async function choose(page, name, option, role = 'radio') {
+  const sheet = page.getByRole('button', { name: /^Filters/ });
+  if (await sheet.isVisible()) {
+    if (!await page.getByRole('dialog', { name: 'Filters' }).isVisible()) await sheet.click();
+    await page.getByRole('dialog', { name: 'Filters' }).getByRole(role, { name: option, exact: true }).check();
+    return;
+  }
+  await page.getByRole('group', { name: 'Filters' }).getByRole('button', { name: new RegExp(`^${name}`) }).click();
+  /* Where one is chosen the list closes with the press, so there is no box left to look at. */
+  await page.getByRole(role, { name: option, exact: true }).click();
+}
+async function closeFilters(page) {
+  const sheet = page.getByRole('dialog', { name: 'Filters' });
+  if (await sheet.isVisible()) await sheet.getByRole('button', { name: 'Done' }).click();
+  else await page.keyboard.press('Escape');
+}
+
+test('the overview says what is open, what changed and what to do first, and keeps identifiers and scores out of it', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  await expect(heading(page)).toHaveText('Overview');
+  await expect(figure(page, 'Critical & serious open')).toContainText(/32.*4 critical.*28 serious.*of 74 open/s);
+  await expect(figure(page, 'New in period')).toContainText(/46.*4 more vs previous 30 days.*7 reappeared/s);
+  await expect(figure(page, 'Overdue')).toContainText(/34.*2 due soon/s);
+  await expect(figure(page, 'Repositories covered')).toContainText(/8.*12.*4,820 of 4,907 files.*4 not current/s);
+  await expect(figure(page, 'Requalification required')).toContainText(/12.*8 recalled in 30 days.*of 45 results/s);
+  /* How grave and how sure are told apart, and the parts are the whole. */
+  const severity = region(page, 'Open by severity and validation').getByRole('listitem');
+  await expect(severity).toContainText([/Critical.*4/s, /Serious.*28/s, /Warning.*42/s, /Confirmed.*36/s, /Needs validation.*38/s, /Overdue.*34/s, /Due soon.*2/s, /Decided, not counted as open.*6/s]);
+  const actions = region(page, 'Priority actions');
+  await expect(actions.getByRole('listitem').first()).toContainText(/Critical, confirmed/);
+  const shown = await actions.getByRole('listitem').count();
+  await actions.getByRole('button', { name: /^View all/ }).click();
+  const all = page.getByRole('dialog', { name: /^Priority actions/ });
+  expect(await all.getByRole('listitem').count()).toBeGreaterThan(shown);
+  await page.keyboard.press('Escape');
+  await expect(actions.getByRole('button', { name: /^View all/ })).toBeFocused();
+  const main = page.locator('#wsMain');
+  await expect(main).not.toContainText(WORKSPACE_ID);
+  await expect(main).not.toContainText(/\bscore\b|exploitable|\bsafe\b|\bsecure\b|no findings/i);
+  /* What each figure is, is said beside it. */
+  await page.getByRole('button', { name: 'About New in period' }).click();
+  await expect(page.getByText('Does not say').filter({ visible: true }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'About New in period' })).toBeFocused();
+  await shoot(page, info, 'overview');
+});
+
+test('the overview\'s figures open lists as long as they say, and Back is the view that was left', async ({ page }) => {
+  const { answer } = workspace('dense');
+  const payments = answer(`${POSTURE}?days=30`).body.assets.find(one => one.fullName === 'octo-owner/payments-api');
+  for (const [address, name, count] of [
+    ['/workspace', 'Critical & serious open: 32. See these findings', 32], ['/workspace', 'Overdue: 34. See these findings', 34], ['/workspace', '38 open, need validation: see them', 38],
+    [`/workspace?days=7&repo=${payments.assetId}`, 'Critical & serious open: 7. See these findings', 7], ['/workspace?validation=confirmed', '4 open, critical: see them', null]
+  ]) {
+    await openCounted(page, address);
+    const link = page.getByRole('link', { name });
+    const figures = count === null ? page.getByRole('link', { name: /^\d+ open, critical: see them$/ }) : link;
+    const expected = count ?? Number((await figures.innerText()).trim());
+    await figures.click();
+    await expect(heading(page)).toHaveText('Findings');
+    await expect(page.locator('.ws-finding-row')).toHaveCount(expected);
+    await page.goBack();
+    await expect(page).toHaveURL(url => `${url.pathname}${url.search}` === address);
+    await expect(figures).toBeVisible();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+  /* What to do first opens the record it names, and a part of the assurance the results it counts. */
+  await openCounted(page, '/workspace');
+  const first = region(page, 'Priority actions').getByRole('link').first();
+  const title = (await first.innerText()).trim();
+  await first.click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await page.goBack();
+  await region(page, 'Assurance').getByRole('link', { name: '15 failed: see them' }).click();
+  await expect(page).toHaveURL(/\/assurance\?state=failed$/);
+  await expect(page.locator('.ws-claims > li')).toHaveCount(15);
+});
+
+test('the overview is narrowed by period, account, repository, severity and validation, in the address, and says what a panel cannot be narrowed to', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  await period(page).getByRole('button', { name: '7 days' }).click();
+  await expect(page).toHaveURL(/\/workspace\?days=7$/);
+  await expect(page.getByRole('slider', { name: /^New, reappeared and verified resolved findings in 7 days, by day/ })).toBeVisible();
+  await choose(page, 'Account', 'octo-platform');
+  await expect(page).toHaveURL(/days=7&account=octo-platform$/);
+  await closeFilters(page);
+  await expect(reposOf(page)).not.toContainText('payments-api');
+  /* A repository is of one account, so choosing it takes the account's place. */
+  await choose(page, 'Repository', 'octo-owner/payments-api');
+  await expect(page).toHaveURL(/days=7&repo=[0-9a-f-]{36}$/);
+  await choose(page, 'Severity', 'Critical', 'checkbox');
+  await closeFilters(page);
+  await choose(page, 'Validation', 'Confirmed');
+  await closeFilters(page);
+  await expect(page).toHaveURL(/severity=critical&validation=confirmed$/);
+  await expect(figure(page, 'Critical open')).toContainText('1');
+  const severity = region(page, 'Open by severity and validation');
+  await expect(severity).not.toContainText('Serious');
+  /* An advisory has no severity of ours and is not validated here: its panel says that it is of all of them. */
+  await expect(region(page, 'Advisory impact')).toContainText(/not narrowed by/i);
+  const address = page.url();
+  await page.reload();
+  await expect(figure(page, 'Critical open')).toContainText('1');
+  expect(page.url()).toBe(address);
+  await shoot(page, info, 'overview-narrowed');
+  if (isPhone(info)) await page.getByRole('button', { name: /^Filters/ }).click();
+  const reset = page.getByRole('button', { name: 'Reset' });
+  await reset.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(reset).toBeFocused();
+  await expect(reset).toHaveAttribute('aria-disabled', 'true');
+  await closeFilters(page);
+  await expect(figure(page, 'Critical & serious open')).toContainText('32');
+});
+
+test('days chosen by their dates are taken once they can be, and until then it is said why not', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  await page.getByRole('button', { name: isPhone(info) ? /^Filters/ : 'Custom' }).click();
+  const [from, to, apply] = [page.getByLabel('From', { exact: true }), page.getByLabel('To', { exact: true }), page.getByRole('button', { name: 'Apply' })];
+  await from.fill('2026-12-09');
+  await to.fill('2026-12-01');
+  await expect(page.getByText('The first day is after the last.')).toBeVisible();
+  /* It says why not, and is pressed to no effect. */
+  await apply.dispatchEvent('click');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await to.fill('2026-12-15');
+  await expect(page.getByText('7 days, both included')).toBeVisible();
+  await apply.click();
+  await expect(page).toHaveURL(/\?from=2026-12-09&to=2026-12-15$/);
+  await closeFilters(page);
+  await expect(page.getByRole('slider', { name: /Dec 9 – Dec 15, by day/ })).toBeVisible();
+  /* What the address may not say is not asked for. */
+  await page.goto('/workspace?days=31&repo=../../admin&from=2026-12-09');
+  await expect(period(page).getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a bucket of the chart opens its days and leads back, by the keyboard, by the pointer and by touch', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  const lifecycle = region(page, 'Finding lifecycle');
+  const chart = lifecycle.getByRole('slider');
+  await chart.focus();
+  await page.keyboard.press('Home');
+  await expect(chart).toHaveAttribute('aria-valuetext', /Nov 21: /);
+  await page.keyboard.press('End');
+  for (let nth = 0; nth < 11; nth += 1) await page.keyboard.press('ArrowLeft');
+  await expect(chart).toHaveAttribute('aria-valuetext', /Dec 9: /);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\?from=2026-12-09&to=2026-12-09$/);
+  const back = page.getByRole('button', { name: 'Back to 30 days' });
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(refresh(page)).toBeFocused();
+  /* A pointer reads what it is over, and its press opens it; a finger reads first, and opens what it reads by a second tap. The browser's own Back leaves the days too. */
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  const [x, y] = [box.x + box.width - 40, box.y + box.height / 2];
+  if (isPhone(info)) {
+    await page.touchscreen.tap(x, y);
+    await expect(lifecycle.locator('.ws-tip')).toContainText('Tap again to narrow the page');
+    await expect(page).toHaveURL(/\/workspace$/);
+    await page.touchscreen.tap(x, y);
+  } else {
+    await page.mouse.move(x, y);
+    await expect(lifecycle.locator('.ws-tip')).toContainText('Click to narrow the page');
+    await page.mouse.click(x, y);
+  }
+  await expect(page).toHaveURL(/\?from=2026-12-\d\d&to=2026-12-\d\d$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(chart).toHaveAccessibleName(/in 30 days/);
+});
+
+test('the chart and its table have the same numbers, a part put out of sight leaves the rest as tall, and quarters are told by the week', async ({ page }) => {
+  await openCounted(page, '/workspace');
+  const lifecycle = region(page, 'Finding lifecycle');
+  const { changes } = workspace('dense').answer(`${TRENDS}?from=2026-11-21&to=2026-12-20&tz=UTC`).body;
+  await lifecycle.getByText('Show as table').click();
+  const cells = await lifecycle.getByRole('row').evaluateAll(rows => rows.slice(1).map(one => [...one.querySelectorAll('td')].map(cell => cell.textContent)));
+  expect(cells.length).toBe(30);
+  const sum = at => cells.reduce((all, one) => all + (Number(one[at]) || 0), 0);
+  const moved = how => changes.flatMap(one => one.moved).filter(one => one.how === how).reduce((all, one) => all + one.count, 0);
+  expect([sum(0), sum(1), sum(2)]).toEqual([moved('new'), moved('back'), moved('gone')]);
+  /* A day of which nothing can be told is no day of nought. */
+  expect(cells.filter(one => one[0] === 'Unknown').length).toBe(changes.filter(one => !one.compared).length);
+  const tall = () => lifecycle.locator('svg [data-fill="appeared"][d]').first().evaluate(one => one.getBBox().height);
+  const before = await tall();
+  const gone = lifecycle.getByRole('button', { name: /^Verified resolved/ });
+  await gone.focus();
+  await page.keyboard.press('Space');
+  await expect(gone).toHaveAttribute('aria-pressed', 'false');
+  await expect(lifecycle.locator('svg [data-fill="resolved"][d]')).toHaveCount(0);
+  expect(await tall()).toBe(before);
+  await gone.click();
+  await period(page).getByRole('button', { name: '90 days' }).click();
+  await expect(lifecycle.getByRole('slider')).toHaveAccessibleName(/by week/);
+  await expect(lifecycle.getByRole('row')).toHaveCount(14);
+  /* The other two readings of the same period. */
+  await lifecycle.getByRole('button', { name: 'Open backlog' }).click();
+  await expect(lifecycle).toContainText(/Open at the end\s*74/);
+  await lifecycle.getByRole('button', { name: 'Time to resolution' }).click();
+  await expect(lifecycle).toContainText(/Critical.*Median.*p90.*resolved.*still open/s);
+});
+
+test('without a history the figures of now stand, and it is said what is missing and why', async ({ page }) => {
+  let isServed = false;
+  await openCounted(page, '/workspace');
+  await answerWith(page, TRENDS, url => (isServed ? workspace('dense').answer(url.href).body : refused));
+  await page.reload();
+  const lifecycle = region(page, 'Finding lifecycle');
+  await expect(lifecycle).toContainText('Connected assets are unavailable right now.');
+  await expect(lifecycle.getByRole('slider')).toHaveCount(0);
+  await expect(figure(page, 'Critical & serious open')).toContainText('32');
+  await expect(figure(page, 'New in period')).toContainText('46');
+  await expect(figure(page, 'New in period')).not.toContainText('previous');
+  isServed = true;
+  await lifecycle.getByRole('button', { name: /^Retry/ }).click();
+  await expect(lifecycle.getByRole('slider')).toBeVisible();
+});
+
+test('the overview never shows one view\'s figures as another\'s, and says when they could not be read', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const alert = page.getByRole('alert');
+  const open = figure(page, 'Critical & serious open');
+  await expect(open).toContainText(/4.*of 5 open/s);
+  let failing = true;
+  await page.route(url => url.pathname === POSTURE, route => (failing ? route.fulfill(refused) : route.fallback()));
+  /* Read again and refused: what is shown stays, and is said to be of the moment before. */
+  await refresh(page).click();
+  await expect(alert).toContainText('Refresh failed. Showing data of');
+  await expect(open).toContainText('of 5 open');
+  /* Other days, and no answer about them: what is open now is of no period, and what is new in the days before is not said of these. */
+  await expect(figure(page, 'New in period')).not.toContainText('Unknown');
+  await period(page).getByRole('button', { name: '7 days' }).click();
+  await expect(figure(page, 'New in period')).toContainText('Unknown');
+  await expect(open).toContainText('of 5 open');
+  failing = false;
+  await refresh(page).click();
+  await expect(figure(page, 'New in period')).not.toContainText('Unknown');
+  await expect(alert).toHaveCount(0);
+  /* Another repository, and no answer about it: nothing of all of them is shown as its own. */
+  failing = true;
+  await page.goto(`/workspace?repo=${fixtures.REPOSITORIES[0].assetId}`);
+  await expect(alert).toContainText('Findings');
+  await expect(page.getByRole('list', { name: 'Key figures' })).toHaveCount(0);
+  failing = false;
+  await alert.getByRole('button', { name: 'Try again' }).click();
+  await expect(open).toContainText('of 4 open');
+  /* A repository that is not this workspace's, or is no longer: refused as one that is not there, with the way back at hand. */
+  await page.goto('/workspace?repo=5a1b2c3d-0000-4000-8000-0000000000ff');
+  await expect(alert).toContainText('No such asset.');
+  await expect(page.getByRole('list', { name: 'Key figures' })).toHaveCount(0);
+});
+
+/* An answer about the first page after which nothing is to come that nobody tells of, so that the page asks for nothing by itself: the packages of each repository are compared with the feed as it is now. */
+const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', ...one.known, current: true, all: true } })) });
+const postureOf = url => structuredClone(fixtures.answer(url.href).body);
+
+test('the overview moves when a scan is published or an advisory changes, and says of which moment it is', async ({ page }) => {
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  await leave(page);
+  const [payments] = fixtures.REPOSITORIES;
+  const cursor = '1766226000123450_00000000-0000-0000-0000-000000000000';
+  let told = atRest;
+  let reads = 0;
+  await answerWith(page, '/api/assets/v1/activity', () => ({ ...fixtures.ACTIVITY, liveCursor: cursor }));
+  await answerWith(page, POSTURE, url => { reads += 1; return told(postureOf(url)); });
+  await page.goto('/workspace');
+  const open = figure(page, 'Critical & serious open');
+  await expect(open).toContainText('of 5 open');
+  await expect.poll(async () => (await streams(page)).at(-1)?.url, 'followed from where the activity left off').toBe(`${FOLLOWING}&after=${cursor}`);
+  expect(reads, 'following costs no second read').toBe(1);
+  await tell(page, 'open');
+  /* The scan's steps come in a burst: one read is of them all, and the critical finding is no longer found. */
+  const critical = one => one.severity === 'critical';
+  told = body => ({ ...atRest(body), asOf: '2026-12-20T10:21:00Z', open: body.open.filter(one => !critical(one)), first: body.first.filter(one => !critical(one)) });
+  const event = n => ({ at: '2026-12-20T10:20:58Z', stage: 'scan', decision: 'record', reason: n ? 'published' : 'tree_listed', actor: 'service', assetId: payments.assetId, fullName: payments.fullName,
+    scanId: '9c1b2c3d-0000-4000-8000-000000000012', eventId: `e0a1b2c3-0000-4000-8000-0000000000b${n}`, scanStage: null, findingId: null });
+  await tell(page, 'activity', { data: { events: [event(0)] } });
+  await tell(page, 'activity', { data: { events: [event(1)] } });
+  await expect(open).toContainText('of 4 open');
+  await expect(region(page, 'Priority actions')).not.toContainText('SQL query built from request input');
+  await expect(page.getByRole('status').locator('time')).toHaveAttribute('datetime', '2026-12-20T10:21:00Z');
+  expect(reads).toBe(2);
+  /* An advisory that names what is in use changes the figures, and no code was read for it. */
+  told = body => ({ ...body, advisories: { ...body.advisories, open: [{ severity: 'critical', affected: 3, possible: 0 }] } });
+  await tell(page, 'activity', { data: { events: [{ ...event(2), stage: 'advisory', reason: 'advisory_changed', scanId: null }] } });
+  await expect(figure(page, 'Advisory matches')).toContainText('3');
+  await expect(region(page, 'Priority actions')).toContainText('3 critical or high advisories match');
+});
+
+test('the overview tells what it does not know as that, access that lapsed, and what was cut as a part', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const [payments, website] = fixtures.REPOSITORIES;
+  let told = body => body;
+  await page.route(url => url.pathname === POSTURE, route => {
+    const { status, body } = fixtures.answer(route.request().url());
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200 ? told(structuredClone(body)) : body) });
+  });
+  /* No repository was ever compared with the feed, no result names its days, and earlier results of the first repository alone fit in. */
+  told = body => ({
+    ...body, looks: false, assuranceTruncated: true, assurance: body.assurance.filter(one => one.assetId === payments.assetId), followed: { ...body.followed, active: 2, lookedAt: '2026-12-01T09:00:00Z' },
+    advisories: { ...body.advisories, open: [], begun: 0, ended: [] }, assets: body.assets.map(one => ({ ...one, known: null })), open: body.open.map(one => ({ ...one, overdue: 0, soon: 0, undated: one.open }))
+  });
+  await page.goto('/workspace');
+  await expect(figure(page, 'Overdue')).toContainText('Unknown');
+  await expect(figure(page, 'Advisory matches')).toContainText('Unknown');
+  await expect(region(page, 'Advisory impact')).not.toContainText(/Critical\s*0/);
+  await expect(lineOf(page, website.fullName)).toContainText(/not known|advisories unknown/i);
+  await expect(region(page, 'Assurance')).toContainText('Of 1 repository alone');
+  await expect(region(page, 'Continuous monitoring')).toContainText(/None now.*Turned on for 2.*no automatic scans at present/s);
+  /* Access that lapsed: what is shown is what was read before, and that comes first of what keeps the figures from being of now. */
+  told = body => ({ ...body, assets: body.assets.map(one => (one.assetId === payments.assetId ? { ...one, authorityCurrent: false } : one)), first: [] });
+  await page.goto('/workspace');
+  await expect(region(page, 'Priority actions').getByRole('listitem').first()).toContainText(/Repository access lapsed.*What is shown of payments-api grows old/s);
+  await expect(figure(page, 'Repositories covered')).toContainText('not current');
+  /* Every repository with a result was given up: nothing is counted, and it is not said that nothing was ever read. */
+  told = body => ({ ...body, assets: body.assets.map(one => ({ ...one, selected: false })), open: [], first: [], assurance: [] });
+  await page.goto('/workspace');
+  await expect(region(page, 'Findings summary')).toContainText('No repository that is selected and listed now has a result, so there is no figure to show. Earlier results are kept and not counted.');
+});
+
+test('what the overview could not read again is said, and the focus goes on when it can', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  let failing = false;
+  for (const path of ['/api/assets/v1/activity', '/api/assets/v1/overview']) await page.route(url => url.pathname === path, route => (failing ? route.fulfill(refused) : route.fallback()));
+  const alert = page.getByRole('alert');
+  await expect(region(page, 'Recent activity')).toBeVisible();
+  /* The figures are of now, and two of the other parts are not: each is said by its name, and what is shown of them stays. */
+  failing = true;
+  await refresh(page).click();
+  await expect(alert).toContainText(/Connected assets.*Recent activity.*Connected assets are unavailable right now\./s);
+  await expect(region(page, 'Recent activity').getByRole('listitem').first()).toBeVisible();
+  failing = false;
+  await alert.getByRole('button', { name: /again|Refresh/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(alert).toHaveCount(0);
+  await expect(refresh(page)).toBeFocused();
+  /* One that was turned away asks once more by itself, and no more than that. */
+  let reads = 0;
+  await page.route(url => url.pathname === POSTURE, route => { reads += 1; return route.fulfill(refused); });
+  await refresh(page).click();
+  await expect(alert).toContainText('Refresh failed.');
+  expect(reads).toBe(1);
+  await expect.poll(() => reads, { timeout: 12_000 }).toBe(2);
+  await page.waitForTimeout(9000);
+  expect(reads).toBe(2);
+});
+
+test('what is about to be known is asked for again, and what had the focus and is gone leaves it at its panel', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  await leave(page);
+  const [payments, website] = fixtures.REPOSITORIES;
+  /* One repository's results wait to be asked about, and what came of another's is not written down yet. */
+  let told = body => ({ ...atRest(body), assurance: body.assurance.map(one => (one.assetId === payments.assetId ? { ...one, asked: false, holds: 0, stated: 0, unasked: 3, unknown: 0 }
+    : { ...one, asked: false, reviewedAt: null, holds: 0, stated: 0, failed: 0, again: 0, unasked: 0, unknown: 0 })) });
+  let reads = 0;
+  await answerWith(page, POSTURE, url => { reads += 1; return told(postureOf(url)); });
+  await page.clock.install();
+  await page.goto('/workspace');
+  await expect(region(page, 'Assurance')).toContainText(/3.*pending reassessment/is);
+  expect(reads).toBe(1);
+  /* Nothing is recorded where asking changed nothing: the page asks by itself, and no more once there is nothing to come. */
+  told = atRest;
+  await page.clock.runFor(6000);
+  await expect.poll(() => reads).toBe(2);
+  await expect(region(page, 'Assurance')).not.toContainText(/pending reassessment/i);
+  await page.clock.runFor(60_000);
+  await settled(page);
+  expect(reads, 'and no more').toBe(2);
+  /* A count that is none by the next answer leads nowhere any more: whoever was at it is at the heading of its panel, and not at the top of the page. */
+  const again = () => refresh(page).evaluate(button => button.click());
+  const severity = region(page, 'Open by severity and validation');
+  await severity.getByRole('link', { name: '1 open, critical: see them' }).focus();
+  told = body => ({ ...atRest(body), open: body.open.filter(one => one.severity !== 'critical'), first: body.first.filter(one => one.severity !== 'critical') });
+  await again();
+  await expect(severity.getByRole('listitem').first()).toContainText(/Critical\s*0/);
+  await expect(severity.getByRole('heading')).toBeFocused();
+  /* So is whoever was at a line of what to do first that was dealt with, also where the panel is out of view; and the page does not move. */
+  const actions = region(page, 'Priority actions');
+  await actions.getByRole('link').last().focus();
+  await page.evaluate(() => { document.activeElement.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); window.scrollTo(0, document.body.scrollHeight); });
+  const from = await page.evaluate(() => window.scrollY);
+  expect(from, 'the panel is out of view').toBeGreaterThan(200);
+  told = body => ({ ...atRest(body), first: [] });
+  await again();
+  await expect(actions.getByRole('heading')).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
+  /* And where no panel with figures is left, at the button that reads again. */
+  await region(page, 'Advisory impact').getByRole('link').first().focus();
+  told = body => ({ ...atRest(body), assets: body.assets.map(one => ({ ...one, selected: false })), open: [], first: [], assurance: [] });
+  await again();
+  await expect(region(page, 'Advisory impact')).toHaveCount(0);
+  await expect(refresh(page)).toBeFocused();
+  expect(website.fullName).toBeTruthy();
+});
+
+test('repositories are sorted by any figure, and a part of the coverage shows its own', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  const panel = reposOf(page);
+  const coverage = region(page, 'Coverage and freshness');
+  await coverage.getByRole('button', { name: '1 never scanned: show them below' }).click();
+  await expect(panel.getByRole('heading')).toBeFocused();
+  await expect(panel.locator('tbody tr, .ws-repo-item').filter({ visible: true })).toHaveCount(1);
+  await panel.getByRole('button', { name: /Show all \d+$/ }).click();
+  await expect(panel.locator('tbody tr, .ws-repo-item').filter({ visible: true })).not.toHaveCount(1);
+  if (isPhone(info)) return;
+  const names = () => panel.locator('tbody tr th').allInnerTexts();
+  const before = await names();
+  await panel.getByRole('button', { name: 'Overdue' }).click();
+  await expect(panel.getByRole('columnheader', { name: 'Overdue' })).toHaveAttribute('aria-sort', 'descending');
+  const overdue = (await panel.locator('tbody tr td:nth-child(5)').allInnerTexts()).map(Number).filter(Number.isFinite);
+  expect(overdue).toEqual([...overdue].sort((a, b) => b - a));
+  await panel.getByRole('button', { name: 'Repository' }).click();
+  const sorted = await names();
+  expect(sorted).toEqual([...sorted].sort((a, b) => a.localeCompare(b)));
+  expect(sorted).not.toEqual(before);
+});
+
+test('a workspace that has read nothing is told how to begin, one that is refused what was, and neither is called clean', async ({ page }) => {
+  await openCounted(page, '/workspace', 'empty');
+  const regions = page.locator('#wsMain').getByRole('region');
+  await expect(region(page, 'Findings summary')).toContainText('Nothing has been read here yet, so there is no figure to show. That is not a clean result.');
+  await expect(regions.first()).toHaveAccessibleName('Setup');
+  await expect(regions.first().locator('[aria-current="step"]')).toContainText('Connect GitHub');
+  for (const name of ['Finding lifecycle', 'Priority actions', 'Advisory impact', 'Assurance', 'Continuous monitoring', 'Repositories']) await expect(region(page, name)).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Filters' }), 'there is nothing to narrow').toHaveCount(0);
+  await noGraveViolation(page);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await openCounted(page, '/workspace', 'failing');
+  await expect(page.getByRole('alert')).toContainText('Connected assets are unavailable right now.');
+  await expect(page.getByRole('list', { name: 'Key figures' })).toHaveCount(0);
+  await expect(page.locator('#wsMain')).not.toContainText(/clean|no findings|0 open/i);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  /* A week of one repository: what there was before is not known, so nothing is compared with it. */
+  await openCounted(page, '/workspace', 'sparse');
+  await expect(figure(page, 'New in period')).not.toContainText(/more vs|fewer vs/);
+  await expect(region(page, 'Finding lifecycle').getByRole('slider')).toBeVisible();
+});
+
+test('the overview fits every width and either theme, without motion and in forced colours, with no grave violation', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const [width, height] of isPhone(info) ? [[320, 640], [390, 844]] : [[768, 1024], [1024, 768], [1440, 900]]) {
+    for (const colorScheme of ['dark', 'light']) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await openCounted(page, '/workspace');
+      await expect(region(page, 'Recent activity')).toBeVisible();
+      await page.evaluate(() => document.querySelectorAll('main details').forEach(one => { one.open = true; }));
+      await noSidewaysScroll(page);
+      expect(await page.evaluate(() => document.getAnimations().length), 'and nothing moves').toBe(0);
+      await noGraveViolation(page);
+      await shoot(page, info, `overview-${width}-${colorScheme}`);
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  }
+  /* The text twice as large: nothing runs past the page, and no figure is cut. */
+  await openCounted(page, '/workspace');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await noSidewaysScroll(page);
+  const cut = await page.evaluate(() => [...document.querySelectorAll('.ws-kpi b, .ws-kpi a, .ws-line-value')].filter(one => one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).overflow === 'hidden').map(one => one.textContent));
+  expect(cut).toEqual([]);
+  /* In forced colours the parts of the chart are still told apart: each is painted in a system colour or by its texture. */
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await page.emulateMedia({ forcedColors: 'active' });
+  const lifecycle = region(page, 'Finding lifecycle');
+  await expect(lifecycle.locator('svg path').first()).toBeVisible();
+  const fills = await lifecycle.getByRole('button', { name: /^(New|Reappeared|Verified resolved)/ }).locator('.ws-swatch-mark').evaluateAll(marks => marks.map(one => { const { backgroundColor, backgroundImage, borderColor } = getComputedStyle(one); return `${backgroundColor} ${backgroundImage} ${borderColor}`; }));
+  expect(new Set(fills).size, 'no two parts look alike').toBe(3);
+  await shoot(page, info, 'overview-forced');
+});

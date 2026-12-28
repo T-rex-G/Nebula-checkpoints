@@ -123,7 +123,7 @@ assert.deepEqual(answers.map(one => one.state), ['current', 'stale', 'current'],
 assert.equal(at(null).get(dependency.id).status, 'Advisory corrected', 'with no moment a match that is over says why');
 assert.equal(at(dependency.at).get(dependency.id).status, 'Affected', 'while it was so it says what it said');
 assert.ok(!at(dependency.until).has(dependency.id), 'at the moment it ended it is there no more');
-assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Holds', 'To check again', 'Holds'], 'a result is what the answer of then says');
+assert.deepEqual(answers.map(one => at(one.at).get(claim.id).status), ['Current', 'Requalification required', 'Current'], 'a result is what the answer of then says');
 const before = CORRECTED.nodes.filter(one => one.at).map(one => one.at).sort()[0];
 assert.ok(!at(before).has(claim.id), 'a result is not there before it was written down');
 /* The same answer with something else in it; and in it the records of a kind, or the one of an id. */
@@ -133,11 +133,11 @@ const statusOf = (told, id, moment) => graph.shownAt(told, moment).nodes.find(on
 /* While it is to be asked about again, what it is and since when are withheld: now that is said, and of before what was answered, or that it is not told. */
 const awaited = otherwise(CORRECTED, document => kindOf(document, 'claim').forEach(one => { one.state = 'unasked'; delete one.facts.since; }));
 const untouched = kindOf(CORRECTED, 'claim').find(one => one.facts.touched === 'never');
-assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Being asked about', 'its last answer is not said of it now');
-assert.equal(statusOf(awaited, claim.id, answers[1].at), 'To check again', 'an answer of before stays what it was');
+assert.equal(statusOf(awaited, claim.id, awaited.asOf), 'Pending reassessment', 'its last answer is not said of it now');
+assert.equal(statusOf(awaited, claim.id, answers[1].at), 'Requalification required', 'an answer of before stays what it was');
 assert.equal(statusOf(awaited, untouched.id, answers[1].at), 'Not told here', 'and it is not said that nobody had asked about it');
-for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Being asked about', 'nor does the last answer say by itself that the result holds');
-assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Holds', 'at its own moment it is what was answered');
+for (const moment of [null, awaited.asOf]) assert.equal(statusOf(awaited, answers[2].id, moment), 'Pending reassessment', 'nor does the last answer say by itself that the result holds');
+assert.equal(statusOf(awaited, answers[2].id, answers[2].at), 'Current', 'at its own moment it is what was answered');
 for (const { at: moment } of corrected.steps) {
   for (const edge of graph.shownAt(corrected, moment).edges) assert.ok((edge.at === null || edge.at <= moment) && (edge.until === null || edge.until > moment), 'a relation is there only while it was so');
 }
@@ -157,7 +157,7 @@ const signedAs = (signature, state, because) => otherwise(CORRECTED, document =>
 });
 const nowOf = (told, id) => graph.shownAt(told, null).nodes.find(one => one.id === id);
 const vouched = signedAs('trusted', 'current');
-assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Holds, signed by Release builder', { tone: 'info', glyph: 'key' }]);
+assert.deepEqual([nowOf(vouched, word.id).status, nowOf(vouched, word.id).look], ['Current, signed by Release builder', { tone: 'info', glyph: 'key' }]);
 assert.match(nowOf(vouched, word.id).detail, /^Passed, as a record says that Release builder signed/);
 /* What nobody signed is as a record states, and not as checked by anybody; so are the parts of a build, each in the layer that it was seen in. */
 assert.match(nowOf(corrected, word.id).detail, /^Passed, as a record states/);
@@ -171,12 +171,12 @@ assert.equal(nowOf(vouched, first(CORRECTED, 'record').id).status, 'Signed by Re
 assert.equal(nowOf(corrected, first(CORRECTED, 'record').id).status, 'Its author\'s word', 'one that nobody signed is only that');
 const uncounted = signedAs('revoked', 'unknown', 'signature_uncounted');
 assert.match(nowOf(uncounted, word.id).detail, /^Passed, as a record says that was signed with a key of Release builder/, 'by whom is not said where that is not known');
-assert.equal(nowOf(uncounted, word.id).status, 'Not known', 'a pass by a signature that counts no more does not hold, and is not called stated');
+assert.equal(nowOf(uncounted, word.id).status, 'Unknown', 'a pass by a signature that counts no more does not hold, and is not called stated');
 assert.equal(nowOf(uncounted, first(CORRECTED, 'record').id).status, 'Its signature does not count now');
 assert.match(nowOf(uncounted, standsNow.id).detail, /^Because the signature it was taken by does not count now/);
-assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Holds, signed by Release builder', 'what was said then is not said otherwise');
+assert.equal(statusOf(uncounted, word.id, stoodThen.at), 'Current, signed by Release builder', 'what was said then is not said otherwise');
 const wordStarts = graph.compared(vouched, before, vouched.asOf).nodes.find(one => one.id === word.id);
-assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Began: holds, signed by Release builder'], 'a name stays as it is written, wherever it stands');
+assert.deepEqual([wordStarts.change, wordStarts.status], ['began', 'Began: current, signed by Release builder'], 'a name stays as it is written, wherever it stands');
 /*
  * The advisory in the words that this workspace was told it in then, so far as they are kept, and never in those of now:
  * how it was rated, what it said, whether it was withdrawn. Which feed has it so is known of now alone.
@@ -221,7 +221,7 @@ const stale = answers[1];
 const doubted = graph.compared(corrected, before, stale.at);
 assert.equal(doubted.nodes.find(one => one.id === dependency.id).change, 'began');
 const changed = graph.compared(corrected, answers[0].at, stale.at).nodes.find(one => one.id === claim.id);
-assert.deepEqual([changed.change, changed.status], ['changed', 'Holds → To check again'], 'what changed says from what to what');
+assert.deepEqual([changed.change, changed.status], ['changed', 'Current → Requalification required'], 'what changed says from what to what');
 const over = graph.compared(corrected, stale.at, corrected.asOf);
 assert.equal(over.nodes.find(one => one.id === dependency.id).change, 'ended');
 assert.ok(over.nodes.every(one => one.what !== 'standing'), 'an answer is not compared for itself');
@@ -231,7 +231,7 @@ assert.match(graph.comparedText(round), /came and went in between/);
 const { changed: none, began, ended } = graph.compared(corrected, corrected.asOf, corrected.asOf).count;
 assert.deepEqual([none, began, ended], [0, 0, 0], 'a moment beside itself shows no change');
 const changeOf = (comparison, id) => { const { change, status } = comparison.nodes.find(one => one.id === id); return [change, status]; };
-assert.deepEqual(changeOf(round, claim.id), ['same', 'Holds'], 'a result that was answered anew and says the same is as it was');
+assert.deepEqual(changeOf(round, claim.id), ['same', 'Current'], 'a result that was answered anew and says the same is as it was');
 /* The list has a group for each record of a comparison, so what the map alone would hold is in it too. */
 for (const comparison of [doubted, over, round]) assert.ok(comparison.nodes.every(one => graph.CHANGE_COLUMNS.kinds.includes(one.change)), 'each is in a group of the list');
 assert.deepEqual(graph.CHANGE_COLUMNS.kinds.map(kind => graph.CHANGE_COLUMNS.label(kind)), ['Changed', 'Began since', 'Ended since', 'As it was', 'Not told here']);
@@ -242,7 +242,7 @@ const reasoned = otherwise(CORRECTED, document => {
   recordIn(document, answers[1].id).facts.because = 'advisory_affects revision_moved';
 });
 const reasons = graph.compared(reasoned, answers[0].at, answers[1].at);
-assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'To check again, for other reasons'], 'a further reason is a change, though the word is the same');
+assert.deepEqual(changeOf(reasons, claim.id), ['changed', 'Requalification required, for other reasons'], 'a further reason is a change, though the word is the same');
 /* Told since when it is as it is now alone: of two moments before that nothing is known, and it is not said to be as it was. */
 const later = otherwise(CORRECTED, document => { recordIn(document, untouched.id).facts.since = CORRECTED.asOf; });
 const unknown = graph.compared(later, answers[0].at, answers[1].at);
@@ -257,7 +257,7 @@ assert.deepEqual(changeOf(graph.compared(corrected, earlier.until, corrected.asO
 assert.deepEqual(changeOf(graph.compared(corrected, before, before), advised.id), ['same', 'Not told yet']);
 assert.deepEqual(changeOf(graph.compared(notWhole, before, before), advised.id), ['untold', 'Not told here'], 'of two moments of which nothing is kept it is not said to be as it was');
 /* Beside now, a result is what may be said of it now. */
-assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Holds → Being asked about']);
+assert.deepEqual(changeOf(graph.compared(awaited, answers[2].at, awaited.asOf), claim.id), ['changed', 'Current → Pending reassessment']);
 
 /* ---- What it comes to ---- */
 

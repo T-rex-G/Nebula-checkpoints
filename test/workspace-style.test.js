@@ -23,7 +23,8 @@
  *     quietly undo an earlier one;
  *   - the keyboard's ring reaches everything in the workspace, a selected or
  *     current row is ringed in the control edge, which holds 3:1, and the page
- *     in view is an ink pill in the rail.
+ *     in view has an ink mark at the rail's edge;
+ *   - the sheets of the controls, the charts and the Overview move nothing.
  */
 
 const assert = require('node:assert/strict');
@@ -112,6 +113,11 @@ check('nothing moves once the product\'s own motion switch is off', () => {
   assert.deepEqual(loose, [], 'a rule in the no-preference block applies whatever the product\'s motion switch says');
 });
 
+check('the controls, the charts and the Overview move nothing of their own', () => {
+  const still = ['controls.css', 'charts.css', 'overview.css'].flatMap(name => declarations(sheet(name)).filter(one => /^(transition|animation)/.test(one.prop)).map(one => `${name}: ${said(one)}`));
+  assert.deepEqual(still, [], 'what moves is not in the one block of workspace.css that waits for the reader');
+});
+
 check('nothing moves forever, and every animation names keyframes the file holds', () => {
   /* Example: "animation: ws-live 1s infinite". */
   assert.deepEqual(every.filter(one => /\binfinite\b/i.test(one.value)).map(said), [], 'something repeats for as long as the page is open');
@@ -167,21 +173,20 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   const offColour = topRules.filter(rule => rule.decl.outline && !NO_OUTLINE.test(rule.decl.outline.trim()) && !/var\(--focus-ring\)/.test(rule.decl.outline))
     .flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
   assert.deepEqual(offColour, [], 'a focus ring is drawn in another colour than the focus ring');
-  /* A rail list clips what slides, so it leaves room for the ring around an entry: the ring's width and its offset. */
+  /* A rail list clips what slides, so the ring of an entry stands inside it: as far in as it is wide. */
   const px = value => parseFloat(/(-?[\d.]+)px/.exec(value || '')?.[1] ?? 'NaN');
   const reach = px(ring.decl.outline) + px(topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-item:focus-visible'))?.decl['outline-offset']);
-  const clips = topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-fold>.ws-rail-list'));
-  assert.equal(clips.decl.overflow, 'hidden');
-  assert.ok(px(clips.decl.padding) >= reach && px(clips.decl.margin) === -px(clips.decl.padding), `the rail's ring (${reach}px out) is cut off by the list that clips it`);
+  assert.equal(topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-fold>.ws-rail-list')).decl.overflow, 'hidden');
+  assert.ok(reach <= 0, `the rail's ring (${reach}px out) is cut off by the list that clips it`);
   const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-account-item[aria-current="page"]'];
   SELECTED.forEach(selector => {
     const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));
     assert.ok(own.some(rule => /var\(--border-control\)/.test(rule.decl['box-shadow'] || '')), `${selector} is not ringed in the control edge`);
     assert.ok(own.every(rule => !Object.values(rule.decl).some(value => /--border-strong/.test(value))), `${selector} is edged in --border-strong, which is too faint to mark a state`);
   });
-  /* The page in view: the ink pill, ink on its ground at the highest contrast the two allow (design-tokens.test.js), its words in the ink's own contrast. */
-  const pill = topRules.filter(rule => rule.selectors.map(tidy).includes('.ws-rail-item[aria-current="page"]'));
-  assert.ok(pill.some(rule => (rule.decl.background || '').trim() === 'var(--ink)' && /var\(--ink-contrast\)/.test(rule.decl.color || '')), 'the page in view is not an ink pill in the rail');
+  /* The page in view: a mark in ink at the rail's edge, at the highest contrast the two allow (design-tokens.test.js), and its words in the first ink. */
+  const [inView, mark] = ['', '::before'].map(part => topRules.filter(rule => rule.selectors.map(tidy).includes(`.ws-rail-item[aria-current="page"]${part}`)));
+  assert.ok(mark.some(rule => (rule.decl.background || '').trim() === 'var(--ink)') && inView.some(rule => /var\(--text-primary\)/.test(rule.decl.color || '')), 'the page in view has no ink mark in the rail');
   /* And a high-contrast theme draws it in its own highlight, since it paints no ground. */
   const forced = rules(WORKSPACE).filter(rule => rule.within.some(at => /forced-colors:\s*active/.test(at)));
   ['.ws-rail-item[aria-current="page"]', '.ws-account-item[aria-current="page"]'].forEach(selector => {

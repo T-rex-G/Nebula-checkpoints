@@ -1,0 +1,97 @@
+/*
+ * The marks of a chart (NX-9, ADR-131; components/charts): what a fill stands for, how sure something is by its texture
+ * and never by a hue, the lines of an axis, and what is read of a bucket.
+ */
+
+/* -- Fills ----------------------------------------------------------------------------- */
+.ws [data-fill="ink"]{--fill:var(--series-1)}
+.ws [data-fill="track"]{--fill:var(--series-other)}
+.ws [data-fill="appeared"]{--fill:var(--change-appeared)}
+.ws [data-fill="ended"]{--fill:var(--change-ended)}
+.ws [data-fill="resolved"]{--fill:color-mix(in oklab,var(--change-resolved) 78%,var(--ws-ground))}
+.ws [data-fill="critical"]{--fill:var(--severity-critical)}
+.ws :is([data-fill="serious"],[data-fill="high"]){--fill:var(--severity-high)}
+.ws :is([data-fill="warning"],[data-fill="moderate"]){--fill:var(--severity-medium)}
+.ws [data-fill="low"]{--fill:var(--severity-low)}
+.ws [data-fill="none"]{--fill:var(--severity-none)}
+.ws-fill{fill:var(--fill)}
+/* A field of severities is large, so it is drawn quieter than a bar of one; still over 3:1. */
+.ws-chart-plot .ws-fill:is([data-fill="critical"],[data-fill="serious"],[data-fill="warning"]){fill-opacity:.8}
+.ws-fill-under{fill-opacity:.22}
+/* Whole is observed, striped is still to be validated, broken into bars is its author's signed word, dotted is that word alone, an outline is not known. */
+.ws-part,.ws-swatch-mark{background:var(--fill)}
+:is(.ws-part,.ws-swatch-mark)[data-texture="striped"]{background:repeating-linear-gradient(135deg,var(--fill) 0 2px,color-mix(in oklab,var(--fill) 22%,transparent) 2px 4.5px)}
+:is(.ws-part,.ws-swatch-mark)[data-texture="dashed"]{background:repeating-linear-gradient(90deg,var(--fill) 0 4px,transparent 4px 6px)}
+:is(.ws-part,.ws-swatch-mark)[data-texture="dotted"]{background:radial-gradient(circle,var(--fill) 1.1px,transparent 1.3px) 0 0/4px 4px,color-mix(in oklab,var(--fill) 18%,transparent)}
+:is(.ws-part,.ws-swatch-mark)[data-texture="outline"]{background:none;box-shadow:inset 0 0 0 1px var(--border-control)}
+.ws-swatch-mark{display:inline-block;width:10px;height:10px;flex:none;border-radius:var(--radius-2xs)}
+
+/* -- A whole in its parts, and a range --------------------------------------------------- */
+.ws-parts{display:flex;gap:2px;height:8px;min-width:0}
+.ws-part,.ws-part-rest{flex:0 1 0;min-width:2px;border-radius:var(--radius-2xs)}
+.ws-part-rest{min-width:0}
+/* While one of them is chosen, the others step back. */
+.ws-part[data-dim]{opacity:.3}
+/* From the median to nearly all of them. */
+.ws-range{position:relative;height:8px;min-width:0;border-radius:var(--radius-2xs);background:var(--chart-track)}
+.ws-range-bar{position:absolute;top:2px;bottom:2px;min-width:2px;border-radius:var(--radius-2xs);background:var(--change-ended)}
+.ws-range-half{position:absolute;top:0;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2px var(--ws-ground)}
+
+/* -- Small charts ---------------------------------------------------------------------------- */
+.ws-spark{display:block;flex:none}
+.ws-spark-line{fill:none;stroke:var(--text-secondary);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.ws-spark-end{fill:var(--ink)}
+.ws-spark-column{fill:var(--text-secondary)}
+.ws-spark-column[data-none]{fill:var(--border-control)}
+
+/* -- Columns ------------------------------------------------------------------------------------ */
+/* It fills the room it is given; what is drawn is taken out of the flow, so that it never makes that room. */
+.ws-chart{position:relative;min-width:0;min-height:0;border-radius:var(--radius-xs);cursor:default;touch-action:pan-y;-webkit-tap-highlight-color:transparent}
+.ws-chart-plot{position:absolute;inset:0;display:block;overflow:visible}
+.ws-gridline{stroke:var(--border-subtle);shape-rendering:crispEdges}
+.ws-gridline[data-nought]{stroke:var(--border-control)}
+.ws-axis{fill:var(--text-tertiary);font-family:var(--font-body);font-size:var(--font-size-2xs);font-variant-numeric:tabular-nums}
+.ws-cursor{fill:var(--surface-hover)}
+.ws-ring{fill:none;stroke:var(--text-secondary);stroke-width:1.25}
+.ws-tip{position:absolute;top:var(--space-2);z-index:2;display:grid;gap:2px;padding:var(--space-2) 10px;pointer-events:none;background:var(--surface-overlay);border:1px solid var(--border-default);border-radius:var(--radius-sm);
+  box-shadow:var(--shadow-overlay);font-size:var(--font-size-xs)}
+.ws-tip p{margin:0}
+.ws-tip-title{font-weight:var(--font-weight-medium)}
+.ws-tip-row{display:flex;align-items:center;gap:6px;color:var(--text-secondary)}
+.ws-tip-row b{margin-left:auto;color:var(--text-primary);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+.ws-tip-note{color:var(--text-tertiary)}
+/* What each fill stands for: a button that puts it out of sight, which is struck through and hollow while it is. */
+.ws-legend{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-1);margin-left:-6px}
+.ws-legend-one,.ws-legend-ring{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0 6px;border-radius:var(--radius-xs);color:var(--text-secondary);font-size:var(--font-size-xs)}
+.ws-legend-one{appearance:none;border:0;background:none;font-family:inherit;cursor:pointer}
+.ws-legend-one:hover{background:var(--surface-hover);color:var(--text-primary)}
+.ws-legend b{color:var(--text-primary);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+.ws-legend-one[aria-pressed="false"]{color:var(--text-tertiary);text-decoration:line-through}
+.ws-legend-one[aria-pressed="false"] .ws-swatch-mark{background:none;box-shadow:inset 0 0 0 1px var(--border-control)}
+.ws-legend-one[aria-pressed="false"] b{color:inherit}
+.ws-ring-mark{width:8px;height:8px;flex:none;border:1.25px solid var(--text-secondary);border-radius:50%}
+/* The same numbers in a table, on demand. */
+.ws-chart-foot{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 var(--space-3)}
+.ws-chart-table{flex:1 1 auto;min-width:0;max-width:100%;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-chart-table summary{min-height:24px}
+.ws-chart-rows{max-height:15rem;margin-top:var(--space-1);overflow:auto}
+.ws-chart-table thead th{top:0}
+.ws-keys{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:0;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-keys span{display:inline-flex;align-items:center;gap:6px}
+@media (pointer:coarse){.ws-legend-one{min-height:44px}}
+
+/* A high-contrast theme paints no ground of its own accord: marks are drawn in its colours, and told apart by their side, texture and words. */
+/* In the reader's own colours there are two that a fill can have: the words' one, and a quieter one for what is over. The rest is told by texture, by its side of the line and in words. */
+@media (forced-colors:active){
+  .ws :is([data-fill],.ws-range-bar,.ws-range-half){forced-color-adjust:none;--fill:CanvasText}
+  .ws :is([data-fill="ended"],[data-fill="resolved"],[data-fill="track"]){--fill:GrayText}
+  .ws-range-bar,.ws-range-half{background:CanvasText}
+  .ws-range{border:1px solid CanvasText}
+  .ws-chart-plot{forced-color-adjust:none}
+  .ws-chart-plot .ws-fill:not(.ws-fill-under){fill-opacity:1}
+  .ws-chart-plot .ws-axis{fill:CanvasText}
+  .ws-gridline,.ws-ring{stroke:CanvasText}
+  .ws-cursor{fill:none;stroke:Highlight}
+  .ws-spark-line{stroke:CanvasText}
+  .ws-spark-column,.ws-spark-end{fill:CanvasText}
+}

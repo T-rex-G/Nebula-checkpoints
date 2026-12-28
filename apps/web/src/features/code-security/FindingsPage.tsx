@@ -19,13 +19,15 @@ import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, motionAllowed, succeeded, useRecordAddress, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { Parts } from '../../components/charts/marks.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, repositoryChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
-  DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, waivedSentence, withAnswers
+  DUE_STATES, RESOLVED_STATES, SECRET_GONE, SEVERITY_CHOICES, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, severityChoiceLabel, shortAssets, stoodDays,
+  waivedSentence, withAnswers
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -176,9 +178,7 @@ function SeveritySplit({ summary, assessment }: { readonly summary: Summary; rea
   return (
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>Open findings by severity</p>
-      <div className="ws-split" aria-hidden="true">
-        {parts.map(part => <span key={part.severity} className="ws-split-part" data-severity={part.severity} style={{ flexGrow: part.count }} />)}
-      </div>
+      <Parts parts={parts.map(({ severity, count }) => ({ key: severity, count, fill: severity }))} />
       <ul className="ws-split-legend" aria-labelledby={caption}>
         {SEVERITIES.map(severity => {
           const count = summary.openBySeverity[severity];
@@ -219,15 +219,15 @@ const seeDueThrough = (link: PageLinkOf): SeeDue => (state, text) => link(`/work
 function PastDue({ standing, open, see }: { readonly standing: Standing; readonly open: number; readonly see: SeeDue }): ReactElement | null {
   if (!open) return null;
   const due = overdueOf(standing, new Date());
-  if (due.unknown === open) return <Stat label="Past due" detail="The days to act are not known">Not known</Stat>;
+  if (due.unknown === open) return <Stat label="Overdue" detail="The days to act are not known">Unknown</Stat>;
   const unknown = due.unknown ? `; ${due.unknown} more with no day known` : '';
   return (
-    <Stat label="Past due" detail={(
+    <Stat label="Overdue" detail={(
       <>
         of {open - due.unknown} open, {clocksText(due.sources)}{unknown}
         {due.overdue || due.soon ? (
           <span className="ws-stat-see">
-            {due.overdue ? see('overdue', `See ${due.overdue} past due`) : null}
+            {due.overdue ? see('overdue', `See ${due.overdue} overdue`) : null}
             {due.soon ? see('due_soon', `See ${due.soon} due soon`) : null}
           </span>
         ) : null}
@@ -261,7 +261,7 @@ export function Posture({ standing, link, see = seeDueThrough(link) }: { readonl
         <PastDue standing={standing} open={summary.open} see={see} />
         <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{least(summary.accepted, cut)}</Stat>
         <Stat label="False positive" detail={tracked}>{least(summary.falsePositive, cut)}</Stat>
-        <Stat label="No longer found" detail={notFixed || null}>{least(summary.resolved, standing.resolvedTruncated)}</Stat>
+        <Stat label="Verified resolved" detail={notFixed || null}>{least(summary.resolved, standing.resolvedTruncated)}</Stat>
       </dl>
       <SeveritySplit summary={summary} assessment={assessment} />
       <ConfidenceLine standing={standing} />
@@ -345,8 +345,8 @@ function FilterBar({ filters, setFilters, standing }: {
       <Select label="Status" value={filters.status} onChange={set('status')}
         options={[{ value: 'all', label: 'Any status' }, ...DISPOSITIONS.map(state => ({ value: state, label: statusLabel(state) }))]} />
       <Select label="Severity" value={filters.severity} onChange={set('severity')}
-        options={[{ value: 'all', label: 'Any severity' }, ...SEVERITIES.map(severity => ({ value: severity, label: severityLabel(severity) }))]} />
-      <Select label="Confidence" value={filters.verdict} onChange={set('verdict')}
+        options={[{ value: 'all', label: 'Any severity' }, ...SEVERITY_CHOICES.map(choice => ({ value: choice, label: severityChoiceLabel(choice) }))]} />
+      <Select label="Validation" value={filters.verdict} onChange={set('verdict')}
         options={[{ value: 'all', label: 'Any' }, ...VERDICTS.map(verdict => ({ value: verdict, label: verdictLabel(verdict) }))]} />
       <Select label="Since" value={filters.trend} onChange={set('trend')}
         options={[{ value: 'all', label: 'Any' }, ...TRENDS.map(trend => ({ value: trend, label: trendLabel(trend) }))]} />
@@ -626,7 +626,7 @@ function Detail({ finding, standing, send, link, onDecided, onBack }: {
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
         {status === 'open' ? (
           <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={dueDetail(clock, due)}>
-            {due ? <When at={due.dueAt} /> : 'Not known'}
+            {due ? <When at={due.dueAt} /> : 'Unknown'}
           </Stat>
         ) : null}
         <Stat label="Found in">{finding.occurrences} {finding.occurrences === 1 ? 'scan' : 'scans'}</Stat>
@@ -840,7 +840,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   return (
     <div className="ws-findings" data-open={current ? 'true' : 'false'}>
       <section className="ws-card" aria-labelledby="wsPostureTitle">
-        <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
+        <h2 className="ws-card-title" id="wsPostureTitle">Findings summary</h2>
         {scope ? <ScopeSummary standing={value} scope={scope} see={seeDue} /> : <Posture standing={value} link={link} see={seeDue} />}
       </section>
       {scope ? null : <AssetCoverage standing={value} link={link} headingId="wsFindingsCoverageTitle" />}

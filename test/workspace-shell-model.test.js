@@ -9,15 +9,13 @@
  *     written into nv_settings without touching what an older page kept there, a store that refuses reported, and
  *     forgotten on request; the document is dressed as theme-boot.js dresses it (workspace-preferences.ts);
  *   - the appearance is the system's, light or dark, and the arrow keys move a choice (appearance.ts);
- *   - a rail narrowed to marks says what each is, and a drag closes the drawer only when it is meant to (rail.ts);
- *   - the light on a card follows the pointer in the card's own box, and rests when it leaves (components/spotlight.ts).
+ *   - a rail narrowed to marks says what each is, and a drag closes the drawer only when it is meant to (rail.ts).
  */
 const assert = require('node:assert/strict');
 const { rankEntries, entryScore, opensPalette, PALETTE_LIMIT } = require('../apps/web/src/features/shell/palette-model.ts');
 const prefs = require('../apps/web/src/features/shell/workspace-preferences.ts');
 const { APPEARANCES, APPEARANCE_LABELS, appearanceFrom, radioStep, resolveTheme, themeColor } = require('../apps/web/src/features/shell/appearance.ts');
 const { dragAxis, dragCloses, dragOffset, entryTitle } = require('../apps/web/src/features/shell/rail.ts');
-const { attachSpotlight, spotlightAt } = require('../apps/web/src/components/spotlight.ts');
 
 /* ---- The palette ------------------------------------------------------------------- */
 const entries = [
@@ -96,21 +94,6 @@ assert.deepEqual([dragOffset(30), dragOffset(-30)], [0, -30], 'the drawer follow
 assert.deepEqual([dragCloses(-101, 2000, 300), dragCloses(-99, 2000, 300)], [true, false], 'past a third of its width it closes');
 assert.deepEqual([dragCloses(-30, 40, 300), dragCloses(-20, 10, 300), dragCloses(-30, 0, 300)], [true, false, true], 'or with a flick, which is more than a twitch');
 
-/* ---- The light on a card ------------------------------------------------------------------------- */
-const box = { left: 100, top: 50, width: 200, height: 100 };
-assert.deepEqual(spotlightAt(box, 150, 75), ['25.0%', '25.0%']);
-assert.deepEqual(spotlightAt({ left: 0, top: 0, width: 0, height: 0 }, 1, 2), ['50%', '0%'], 'a card with no size rests');
-const heard = [];
-const drawn = {};
-const card = { dataset: {}, style: { setProperty: (name, value) => { drawn[name] = value; } }, getBoundingClientRect: () => box, addEventListener: (type, listener) => heard.push([type, listener]) };
-attachSpotlight(card);
-attachSpotlight(card);
-assert.deepEqual(heard.map(([type]) => type), ['mousemove', 'mouseleave'], 'a card already lit is left as it is');
-const [[, move], [, leave]] = heard;
-move({ clientX: 300, clientY: 100 });
-assert.deepEqual(drawn, { '--mx': '100.0%', '--my': '50.0%' });
-leave();
-assert.deepEqual(drawn, { '--mx': '50%', '--my': '0%' }, 'left, it rests at the top');
 
 /* That Privacy names the sign-in exchange's record (nv-account-last-mint) is held in the browser: test/e2e/account-workspace.spec.js. */
 console.log('workspace shell model tests passed');

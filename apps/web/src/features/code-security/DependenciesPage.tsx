@@ -301,7 +301,7 @@ function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
       {state.kind === 'failed' ? <Failed said={state.said} retry={reload} takesFocus={state.isGone} /> : null}
       {state.kind === 'ready' ? (
         <>
-          {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}
+          {stale ? <Failed said={`Refresh failed. ${stale} What is shown below is as last updated.`} retry={reload} /> : null}
           <KnownAdvisories known={state.value.known} assetId={row.assetId} fullName={row.fullName} link={link} />
           <Inventory send={send} d={state.value} isOpen={isOpen} sought={sought} />
           <details className="ws-ids">

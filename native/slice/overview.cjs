@@ -42,7 +42,7 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
     assert.deepEqual(['added', 'gone'].map(key => total(posture.changes.days, key)), ['added', 'gone'].map(key => total(changed, key)), `${what}: what changed is what the activity says`);
     const claims = assets.filter(one => counted.has(one.assetId)).flatMap(one => one.claims.filter(({ state }) => state !== 'replaced'));
     assert.equal(total(posture.assurance, 'holds'), claims.filter(one => one.state === 'current' && one.outcome === 'pass').length, `${what}: as many results stand as on the Assurance page`);
-    if (counted.size) await says('Security posture', new RegExp(`^${open.length} open findings? in `));
+    if (counted.size) await says('Open by severity and validation', new RegExp(`^${open.length} open$`));
     return posture;
   };
 
@@ -60,16 +60,17 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
     /* In words that only a page which has read again can say: as many are open as before. */
     const [compared, results] = ['compared', 'results'].map(key => total(now.changes.days, key));
     assert(results > total(before.changes.days, 'results'));
-    await says(/^What changed in 30 days$/, `${compared} of ${results} results were compared`);
+    assert(compared > 0);
+    await region('Finding lifecycle').getByRole('button', { name: `Verified resolved ${total(now.changes.days, 'gone')}`, exact: true }).waitFor();
     await accessible(page, 'Overview, after a push');
     await shoot(page, 'overview-pushed');
-    const figure = region('Security posture').getByRole('link', { name: /^\d+ open, (critical|serious|warning): see them$/ }).first();
+    const figure = region('Open by severity and validation').getByRole('link', { name: /^\d+ open, (critical|serious|warning): see them$/ }).first();
     const count = Number.parseInt(await figure.getAttribute('aria-label'), 10);
     await figure.click();
     await page.locator('.ws-finding-row').first().waitFor();
     assert.equal(await page.locator('.ws-finding-row').count(), count, 'a figure leads to as many findings as it says');
     await page.goBack();
-    await says('Security posture', /open findings? in /);
+    await says('Open by severity and validation', /^\d+ open$/);
   };
 
   /* An advisory names what is in use, and is taken back: the figures follow, and no code is read for it. */
@@ -78,15 +79,13 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
     const named = record('GHSA-made-0010', ago(9), 'minimist', '0', '1.2.9');
     const put = putInPlace(file, feed(ago(8), [named]));
     await agrees('after an advisory', one => total(one.advisories.open, 'affected') === 1);
-    await says('Known advisories', '1 rated critical or high');
-    await says('Look at first', '1 advisory rated critical or high names a package in use');
+    await says('Priority actions', '1 critical or high advisory matches');
     const seenMs = Date.now() - put;
     await accessible(page, 'Overview, after an advisory');
     await shoot(page, 'overview-advisory');
     putInPlace(file, feed(ago(6), [{ ...named, modified: ago(7), withdrawn: ago(7) }]));
     await agrees('after it was taken back', one => total(one.advisories.open, 'affected') === 0);
-    await says('Known advisories', '0 rated critical or high');
-    await region('Look at first').getByText('names a package in use').waitFor({ state: 'detached' });
+    await region('Priority actions').getByText('critical or high advisory matches').waitFor({ state: 'detached' });
     assert.deepEqual(await scans(), made, 'no scan was made for either');
     return { seenMs };
   };
@@ -95,7 +94,7 @@ async function watchOverview({ ask, cookie, stranger, asset, page, eventually, a
   const ended = async () => {
     const now = await agrees('after the access ended', one => !one.open.length);
     assert(now.changes.leftOut > 0, 'what it had in these days is said to be left out');
-    await says('Security posture', 'No repository that is selected and listed now has a result, so there is no figure to show. Earlier results are kept and not counted.');
+    await says('Findings summary', 'No repository that is selected and listed now has a result, so there is no figure to show. Earlier results are kept and not counted.');
     await accessible(page, 'Overview, after the access ended');
   };
   return { pushed, advised, ended };

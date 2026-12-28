@@ -68,6 +68,7 @@ pub(crate) fn and_of_others(from: &mut Provenance) {
         snapshots: vec![snapshot("npm", "2020-03-01T00:00:00Z", false)],
         covers: BTreeMap::from([has("npm", "node", false)]),
         advisories: Vec::new(),
+        lost: BTreeMap::new(),
     });
 }
 
@@ -262,7 +263,7 @@ impl Lived {
         let left = 1010_u32.saturating_sub(passed);
         tokio::time::sleep(Duration::from_millis(left.into())).await;
         let store = &self.world.store;
-        for asset in store.to_judge(100).await.map_err(fail)? {
+        for asset in store.to_judge(Vec::new(), 100).await.map_err(fail)? {
             store.judge(&asset, CORRELATION).await.map_err(fail)?;
         }
         for asset in store.to_review(Vec::new(), 100).await.map_err(fail)? {

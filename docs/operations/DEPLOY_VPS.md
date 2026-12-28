@@ -419,20 +419,29 @@ every database, or the terms of the host that serves the export.
    nothing of what is used here. The archive lies in the volume while it is read. It ends
    with 0, or with 1 and the old feed as it was.
 
+   Each ecosystem that you name is fetched whole in every run, also one that nobody here uses
+   by now: a record may be about packages of two of them, and read for some alone it would
+   tell one workspace what another uses. An archive that is not right ends the run for all.
+   So name those that the repositories use, and no more.
+
    **A 0 does not say that everything is covered. Read what the program prints.** It says of
    each archive whether that has all that its list has. One that lacks records of long ago is
    refused. One without a list, or with records that its list does not have, covers nothing:
    what it has is told, and its packages are told as not compared. The program names what else
    it left out and why: a record that it cannot read, an ecosystem that you did not ask for,
-   or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
+   or no room. One that does not say which packages it is about leaves its whole ecosystem not
+   compared. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
    taken in turns, one of each workspace at a time, and the last ones are left out. A package
    that three workspaces use counts three times, with its advisories: so a feed is full sooner
    than its size says.
 
    The list has when a record was changed last, and not whether it is new. So the program
    also says of how many records that are listed there is nothing at all. One of them that the
-   last feed had was lost: what that feed had of it goes on standing, and its packages are told
-   as not compared. Where a folder is given and the latest change in its list is more than a
+   last feed had was lost, and so was one of which the archive has only an earlier text than
+   that feed had. Whoever was told of it by then is told of it still, and that what it names is
+   not compared. To everybody else the archive is all that there is. The program says how many
+   were lost. Of more than about 180 a feed cannot say it, and then it makes none.
+   Where a folder is given and the latest change in its list is more than a
    week older than `--as-of`, the program says so too: then look whether the copy stood still.
 
    Each workspace is told of its own packages alone, as they were when the feed was made. What
@@ -453,7 +462,8 @@ every database, or the terms of the host that serves the export.
    - Leave the last feed where it is. Each archive is compared with the one that it was made
      from. One that is older is refused, and so is one with fewer records by more than one in a
      hundred: what an archive and its list lost alike would read as taken back. Where you know
-     that so few are right, say `--fewer npm` in that run.
+     that so few are right, say `--fewer npm` in that run. The copy of Node's list is held to
+     the same. None of them may be dated ahead of the clock.
    - A feed is as old as the oldest of its archives that is whole, and none that is older than
      the last one is taken. Each owner is told the date of what their own repositories were
      compared with, and only results that rest on an old archive are held back by it. A new ecosystem is taken once its archive is later than the
@@ -723,7 +733,9 @@ order, and what is lost. Its steps that are this machine's own:
      `secrets/env/`.
 
    `docker image inspect nebulavisory-genesis:<previous commit>` must find its image. If
-   it does not, `docker compose build app` makes it, from that checkout and no other.
+   it does not, `docker compose build app` makes it, from that checkout and no other. Where
+   the deployment has a feed of advisories, keep its `feed.json` from before the upgrade and
+   put it back here: the release before may not read the one that this release made.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
 5. Save the failed release's log (§7), which says why it failed. Then

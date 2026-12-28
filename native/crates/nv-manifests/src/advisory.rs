@@ -433,6 +433,19 @@ pub fn named(record: &Value) -> Option<Vec<(&'static str, String)>> {
     Some(named)
 }
 
+/// Whether a record that [`named`] has no package of leaves open which it is
+/// about: it has no entry at all, or one for a package of an ecosystem that is
+/// not known here. One about a repository's commits alone leaves nothing open.
+#[must_use]
+pub fn leaves_open(record: &Value) -> bool {
+    let unknown = |entry: &Value| {
+        let of = entry.pointer("/package/ecosystem").and_then(Value::as_str);
+        of.is_some_and(|of| ecosystem_of(of).is_none())
+    };
+    let affected = record.get("affected").and_then(Value::as_array);
+    affected.is_none_or(|all| all.is_empty() || all.iter().any(unknown))
+}
+
 /// An instant as the schema writes it: `2026-12-24T14:00:00Z`, with or without a fraction.
 #[must_use]
 pub fn instant(text: &str) -> Option<&str> {

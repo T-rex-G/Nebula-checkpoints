@@ -42,14 +42,13 @@ What it leaves for later:
   say how long a repair takes.
 - 43 tests that the engine's candidate lacks, and two faults that both engines
   have. Its record names them.
-- A page that was refused for asking too often says so and waits for its reader.
-  It should ask again by itself.
 - The native tests leave no report that the record of a build can read, and no
   workflow makes such a record.
 - No archive of the public source of advisories was imported: its terms wait for
-  the owner. That source has only some of Node.js's own advisories, so by it
-  alone no result that rests on the runtime is known to hold, a build's own two
-  among them. A feed has to hold those that Node.js publishes as well.
+  the owner. No source that this service can be given has all of Node.js's own
+  advisories: the public one has some, and the project's list of its releases
+  does not mark each that mended something. So no result that rests on the
+  runtime is known to hold, a build's own two among them.
 - One advisory in a very large workspace is looked up without an index of its
   own.
 - A real phone, VoiceOver and another screen reader, and WebKit beyond what CI

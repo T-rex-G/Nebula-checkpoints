@@ -425,10 +425,19 @@ every database, or the terms of the host that serves the export.
    what it has is told, and its packages are told as not compared. The program names what else
    it left out and why: a record that it cannot read, an ecosystem that you did not ask for,
    or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
-   taken in turns, one of each workspace at a time, and the last ones are left out.
+   taken in turns, one of each workspace at a time, and the last ones are left out. A package
+   that three workspaces use counts three times, with its advisories: so a feed is full sooner
+   than its size says.
+
+   The list has when a record was changed last, and not whether it is new. So the program
+   also says of how many records that are listed there is nothing at all. One of them that the
+   last feed had was lost: what that feed had of it goes on standing, and its packages are told
+   as not compared. Where a folder is given and the latest change in its list is more than a
+   week older than `--as-of`, the program says so too: then look whether the copy stood still.
 
    Each workspace is told of its own packages alone, as they were when the feed was made. What
-   it names later waits for the next feed. How much there is in all, only you see.
+   it names later waits for the next feed. Where a feed had no room for all, an owner can tell
+   from where it ends how much is named here in all, and not what or by whom.
 
    Node.js itself is never covered, since this source has some of its advisories and not all.
    So by this feed no result holds that rests on the runtime. To have it told which security
@@ -445,8 +454,9 @@ every database, or the terms of the host that serves the export.
      from. One that is older is refused, and so is one with fewer records by more than one in a
      hundred: what an archive and its list lost alike would read as taken back. Where you know
      that so few are right, say `--fewer npm` in that run.
-   - A feed is as old as the oldest of its archives that is whole. One that is not made any
-     more makes the whole feed old. A new ecosystem is taken once its archive is later than the
+   - A feed is as old as the oldest of its archives that is whole, and none that is older than
+     the last one is taken. Each owner is told the date of what their own repositories were
+     compared with, and only results that rest on an old archive are held back by it. A new ecosystem is taken once its archive is later than the
      feed that is there, so where the program says that it is not, wait for the next one.
    - A feed that was made before migration 060 is of an earlier form, and is not read any more:
      nothing is covered until you make a new one, with `--first`.

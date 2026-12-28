@@ -26,10 +26,11 @@ use crate::assets::{AssetStore, Outcome, Refused, Scope};
 pub(crate) const TRUSTED: &str = "trusted";
 /// Whether the record of the row `o` has one.
 pub(crate) const COUNTS: &str = "EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'trusted')";
-/// Whether the row `o` is only what somebody stated: nobody signed its record,
-/// or only by keys that the file does not name for it. What a key that is taken
-/// back signed may be a thief's, and is nobody's word.
-pub(crate) const STATED: &str = "(NOT o.signed OR NOT EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing <> 'unlisted'))";
+/// Whether the row `o` is heard as what somebody stated: nobody signed its
+/// record, or somebody did whose key the file only names no more. What a key
+/// that is taken back signed may be a thief's, and is nobody's word; and a thief
+/// who signs somebody else's record too takes nothing from it.
+pub(crate) const STATED: &str = "(NOT o.signed OR EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'unlisted'))";
 
 /// The signature that is told of a record: one that counts where there is any,
 /// and of those the one that was received first.
@@ -351,13 +352,19 @@ async fn take(c: &mut sqlx::PgConnection, trust: Trust) -> Result<Took, sqlx::Er
     if now == before {
         return Ok(took);
     }
-    // What was signed for a repository is asked about again where its own signers are others, and nowhere else: two planes
-    // with two files would else have everything asked again at each look of either.
+    // What was signed for a repository is asked about again where its own signers are others, or where a key signed for it
+    // that is taken back now, and nowhere else: two planes with two files would else have everything asked again at each
+    // look of either.
+    let was = |one: &Signer| before.iter().any(|(was, _)| was == one);
+    let taken_back = now.iter().map(|(one, _)| one);
+    let taken_back = taken_back.filter(|one| one.term.revoked_since.is_some() && !was(one));
     sqlx::query(
         "UPDATE nv_assurance_reviews v SET facts = '' FROM nv_asset_repositories r
-          WHERE r.asset_id = v.asset_id AND r.provider_repository_id = ANY($1) AND EXISTS (SELECT 1 FROM nv_assurance_signatures g WHERE g.asset_id = r.asset_id)",
+          WHERE r.asset_id = v.asset_id AND EXISTS (SELECT 1 FROM nv_assurance_signatures g WHERE g.asset_id = r.asset_id
+                                                       AND (r.provider_repository_id = ANY($1) OR g.key_id = ANY($2)))",
     )
     .bind(others(&before, &now))
+    .bind(taken_back.map(|one| one.key_id.as_str()).collect::<Vec<_>>())
     .execute(&mut *c)
     .await?;
     sqlx::query("DELETE FROM nv_provenance_signers")
@@ -428,14 +435,16 @@ const fn standing(worth: Option<Worth>) -> &'static str {
 }
 
 /// Looks again at what every signature on the records of a repository is
-/// worth, by the signers as they are now, and writes what is another.
+/// worth, by the signers as they are now, and writes what is another. A key
+/// counts for the repositories that the file names it for; one that is taken
+/// back is that for each that it ever signed for.
 pub(crate) async fn weigh(c: &mut sqlx::PgConnection, asset: &str) -> Result<(), sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT g.record_id::text AS record_id, g.key_id, s.standing, {TERM},
+        "SELECT g.record_id::text AS record_id, g.key_id, s.standing, {TERM}, COALESCE(r.provider_repository_id = ANY(k.repositories), false) AS named,
                 (extract(epoch FROM g.received_at) * 1000000)::int8 AS received_at, (extract(epoch FROM p.observed_at) * 1000000)::int8 AS observed_at
            FROM nv_assurance_signatures g JOIN nv_assurance_signature_standings s USING (record_id, key_id) JOIN nv_assurance_records p USING (record_id)
            JOIN nv_asset_repositories r ON r.asset_id = g.asset_id
-           LEFT JOIN nv_provenance_signers k ON k.key_id = g.key_id AND r.provider_repository_id = ANY(k.repositories)
+           LEFT JOIN nv_provenance_signers k ON k.key_id = g.key_id
           WHERE g.asset_id = $1::uuid"
     )))
     .bind(asset)
@@ -445,7 +454,11 @@ pub(crate) async fn weigh(c: &mut sqlx::PgConnection, asset: &str) -> Result<(),
     for row in &rows {
         let term = term_of(row)?;
         let (received_at, observed_at) = (row.try_get("received_at")?, row.try_get("observed_at")?);
-        let now = standing(term.map(|term| term.of(received_at, observed_at)));
+        let (worth, named): (_, bool) = (
+            term.map(|term| term.of(received_at, observed_at)),
+            row.try_get("named")?,
+        );
+        let now = standing(worth.filter(|worth| named || *worth == Worth::TakenBack));
         let revoked = term.filter(|_| now == "revoked");
         // Of one that is taken back since when, and why, may be another by now.
         if revoked.is_some() || row.try_get::<&str, _>("standing")? != now {

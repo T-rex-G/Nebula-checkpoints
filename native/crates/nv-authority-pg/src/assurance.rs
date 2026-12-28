@@ -122,8 +122,9 @@ fn worse(at: &str, outcome: &str) -> String {
 /// `newest` with its repository and key: the first with a signature that counts,
 /// or the first that is only [`STATED`] of those that are [`worse`]; and where
 /// there is no signature that counts, the first of all. But a pass whose
-/// signature does not count takes the place of no failure: a thief would else
-/// hide one for good, also once the key is taken back. It is found in the index,
+/// signature does not count takes the place of no failure, and neither does an
+/// unknown by a key that is taken back: a thief, who chooses the word, would
+/// else hide one for good. It is found in the index,
 /// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
@@ -133,10 +134,10 @@ pub(crate) fn newest_claims(assets: &str) -> String {
         let first = first(check, such);
         format!("(SELECT one.claim_id FROM ({first}) one{and})")
     };
-    let failed = id(
-        " AND NOT (o.signed AND o.outcome = 'pass')",
-        " WHERE one.good = 0",
+    let heard = format!(
+        " AND (o.outcome = 'fail' OR NOT o.signed OR (o.outcome = 'unknown' AND {STATED}))"
     );
+    let failed = id(&heard, " WHERE one.good = 0");
     let (vouched, worse, any) = (vouched(check), id(&stated, ""), id("", ""));
     format!(
         "WITH RECURSIVE each AS (

@@ -1552,44 +1552,145 @@ async fn a_failure_is_heard_also_when_its_signer_is_named_no_more() -> Outcome {
     world.end().await
 }
 
-/// An owner stated that a check failed, and a thief signs after it that it
-/// passed. Once the key is taken back, or named no more, the failure is heard
-/// again, and so is one that is stated only then, though it is of before the
-/// thief's word.
+/// A failure that a builder signed is their word still when a thief has signed
+/// the same text too, and the thief's key is taken back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pass_that_does_not_count_hides_no_failure() -> Outcome {
-    for is_taken_back in [true, false] {
-        let (mut world, alice, assets) = begun(1).await?;
-        let a = one(&assets)?;
-        let mut named = world.named(a, &[1]).await?;
-        world.trust(&named).await?;
-        let of = |outcome, key| [(key, outcome)];
-        let failed = build(&world.ago(9).await?, "26.15.1", &of("fail", "server.tests"));
-        world.stated(&alice, a, &failed).await?.map_err(fail)?;
-        let checks = [("server.tests", "pass"), ("web.pages", "pass")];
-        let passed = build(&world.ago(5).await?, "26.15.1", &checks);
+async fn who_signs_a_failure_too_does_not_silence_it() -> Outcome {
+    let (mut world, alice, assets) = begun(1).await?;
+    let a = one(&assets)?;
+    let mut named = world.named(a, &[1, 2, 3]).await?;
+    world.trust(&named).await?;
+    let of = |at: &str, outcome| build(at, "26.15.1", &[("server.tests", outcome)]);
+    let passed = of(&world.ago(9).await?, "pass");
+    let failed = of(&world.ago(5).await?, "fail");
+    for (record, by) in [(&passed, 1), (&failed, 2), (&failed, 3)] {
         world
-            .signed(&alice, a, &passed, &[1])
+            .signed(&alice, a, record, &[by])
             .await?
             .map_err(fail)?;
-        let thief = [
-            "server.tests pass current by Builder 1 trusted",
-            "web.pages pass current by Builder 1 trusted",
-        ];
-        assert_eq!(world.stands(&alice, a).await?, thief);
-        if is_taken_back {
-            take_back(&mut named, 0, true)?;
-            world.trust(&named).await?;
-        } else {
-            world.trust(&[]).await?;
+    }
+    let fails = ["server.tests fail current by Builder 2 trusted"];
+    assert_eq!(world.stands(&alice, a).await?, fails);
+    take_back(&mut named, 2, true)?;
+    named.remove(1);
+    world.trust(&named).await?;
+    let fails = ["server.tests fail current by Builder 2 unlisted"];
+    assert_eq!(world.stands(&alice, a).await?, fails);
+    world.end().await
+}
+
+/// What a key that is taken back signed is nobody's word, wherever that was:
+/// also in a repository that the file does not name it for by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_taken_back_wherever_it_signed() -> Outcome {
+    let (mut world, alice, assets) = begun(2).await?;
+    let [a, b] = assets.as_slice() else {
+        return Err("two repositories".into());
+    };
+    let mut named = [world.named(a, &[1]).await?, world.named(b, &[2]).await?].concat();
+    let (first, second) = (world.number(a).await?, world.number(b).await?);
+    let of = |at: &str, outcome| build(at, "26.15.1", &[("server.tests", outcome)]);
+    let passed = of(&world.ago(9).await?, "pass");
+    let failed = of(&world.ago(5).await?, "fail");
+    // The thief's failure, by a key that was for both.
+    let thief = |named: &mut Vec<Named>, repositories: &[i64]| -> Outcome {
+        named.get_mut(0).ok_or("it")?.repositories = repositories.to_vec();
+        Ok(())
+    };
+    thief(&mut named, &[first, second])?;
+    world.trust(&named).await?;
+    for (record, by) in [(&passed, 2), (&failed, 1)] {
+        world
+            .signed(&alice, b, record, &[by])
+            .await?
+            .map_err(fail)?;
+    }
+    thief(&mut named, &[first])?;
+    world.trust(&named).await?;
+    let heard = ["server.tests fail current by Builder 1 unlisted"];
+    assert_eq!(world.stands(&alice, b).await?, heard);
+    take_back(&mut named, 0, true)?;
+    world.trust(&named).await?;
+    assert_eq!(world.due().await?, std::slice::from_ref(b));
+    let good = ["server.tests pass current by Builder 2 trusted"];
+    assert_eq!(world.stands(&alice, b).await?, good);
+    for repositories in [&[first, second][..], &[first]] {
+        thief(&mut named, repositories)?;
+        world.trust(&named).await?;
+        assert_eq!(world.stands(&alice, b).await?, good);
+    }
+    world.end().await
+}
+
+/// An owner stated that a check failed, and a thief signs after it that it
+/// passed, or that nobody knows. Once the key is taken back the failure is heard
+/// again, and so is one that is stated only then, though it is of before the
+/// thief's word. A pass by a key that is only named no more hides none either,
+/// and an unknown by one is its author's word as any other. Nothing but a
+/// failure comes back so: what was stated as passed is as old as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_does_not_count_hides_no_failure() -> Outcome {
+    for (word, is_taken_back) in [
+        ("pass", true),
+        ("pass", false),
+        ("unknown", true),
+        ("unknown", false),
+    ] {
+        let when = format!("{word}, taken back: {is_taken_back}");
+        let (mut world, alice, assets) = begun(1).await?;
+        let a = one(&assets)?;
+        let mut named = world.named(a, &[1, 2]).await?;
+        world.trust(&named).await?;
+        let first = [("native.tests", "pass"), ("server.tests", "fail")];
+        let first = build(&world.ago(9).await?, "26.15.1", &first);
+        world.stated(&alice, a, &first).await?.map_err(fail)?;
+        let theirs = build(&world.ago(8).await?, "26.15.1", &[("e2e.tests", "fail")]);
+        let keys = ["e2e.tests", "native.tests", "server.tests", "web.pages"];
+        let thief = build(
+            &world.ago(5).await?,
+            "26.15.1",
+            &keys.map(|key| (key, word)),
+        );
+        for (record, by) in [(&theirs, 2), (&thief, 1)] {
+            world
+                .signed(&alice, a, record, &[by])
+                .await?
+                .map_err(fail)?;
         }
-        let stands = world.stands(&alice, a).await?;
-        assert_eq!(nth(&stands, 0)?, "server.tests fail current by nobody");
-        assert!(nth(&stands, 1)?.contains("web.pages pass unknown signature_uncounted"));
-        let late = build(&world.ago(7).await?, "26.15.1", &of("fail", "web.pages"));
+        let of = keys.map(|key| format!("{key} {word} current by Builder 1 trusted"));
+        assert_eq!(world.stands(&alice, a).await?, of, "{when}");
+        for n in [0, 1] {
+            take_back(&mut named, n, is_taken_back)?;
+        }
+        let gone = if is_taken_back { "revoked" } else { "unlisted" };
+        let file = if is_taken_back { &named[..] } else { &[] };
+        world.trust(file).await?;
+        let of_the_thief = |key: &str| match word {
+            "pass" => format!(
+                "{key} pass unknown signature_uncounted(Builder 1, {gone}) by Builder 1 {gone}"
+            ),
+            _ => format!("{key} unknown current by Builder 1 {gone}"),
+        };
+        let is_heard = word == "pass" || is_taken_back;
+        let failed = |key: &str, by: &str| {
+            if is_heard {
+                format!("{key} fail current by {by}")
+            } else {
+                of_the_thief(key)
+            }
+        };
+        let mut told = vec![
+            failed("e2e.tests", &format!("Builder 2 {gone}")),
+            of_the_thief("native.tests"),
+            failed("server.tests", "nobody"),
+            of_the_thief("web.pages"),
+        ];
+        assert_eq!(world.stands(&alice, a).await?, told, "{when}");
+        let late = build(&world.ago(7).await?, "26.15.1", &[("web.pages", "fail")]);
         world.stated(&alice, a, &late).await?.map_err(fail)?;
-        let stands = world.stands(&alice, a).await?;
-        assert_eq!(nth(&stands, 1)?, "web.pages fail current by nobody");
+        told.pop();
+        told.push(failed("web.pages", "nobody"));
+        assert_eq!(world.stands(&alice, a).await?, told, "{when}, stated late");
         world.end().await?;
     }
     Ok(())

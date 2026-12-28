@@ -53,7 +53,7 @@ One JSON object, 4 KiB at the most. What is larger is an artifact, and a message
 | `causation` | The message that this one answers. Without one it begins a chain, which only the owner may |
 | `idempotencyKey` | One intent. A key means one content for as long as the task is kept |
 | `expiresAt` | After it the message is refused, also while it waits for its turn |
-| `body` | One of six: `tell`, `do`, `lend`, `transfer`, `open`, `summarise` |
+| `body` | One of eight: `tell`, `do`, `lend`, `transfer`, `open`, `summarise`, `post`, `look` |
 | `text` | The sender's words, for another agent, for a reader or to be kept. No rule looks at them |
 
 All of it is the sender's word. What the store knows it derives, and an envelope that brings any of it cannot be read:
@@ -138,6 +138,13 @@ that, and a word to another agent. Beside it the store keeps the list of the tex
 writer had opened, and what those who spoke to the writer had been given by then. Whoever is given a text is given its
 origin and that list with it.
 
+**The board** is what the agents of one task share (NX-9). A name on it points to one of the task's texts, by its id and
+its digest, and has a version. `post` puts a text there if the name is still at the version that the writer read; 0
+means that nothing is there. Of two who write at once one is told `moved_on`, and has to look again. `look` opens what
+is there. It counts for the reader's origin as `open` does, so a board makes no text better. Who may post is the
+person's to allow, in the task's operations, and the owner's to lend; who has given the task away posts no more. A board
+is of one task: another task of the same person sees nothing of it.
+
 ### 3.6 Budgets and loops
 
 A task has so many messages and each chain so many answers. An answer has one hop less than what it answers, and than
@@ -166,6 +173,10 @@ Transport, envelope, message and the pattern in which agents work together are f
 third. A protocol between agents, or between an agent and a tool, is an adapter at the edge: it can bring an envelope
 in, and grants nothing. PostgreSQL is the queue. No broker is needed for this, and none was added.
 
+Read again on 28 December 2026: A2A 1.0.0 (a2a-protocol.org), MCP of 2026-07-28 (modelcontextprotocol.io), OWASP's Top 10
+for agentic applications of 2026 and its Agent Control Standard 0.1.0 (`config/standards.json`). None of them is followed
+or claimed here. Each says how a message, a tool or a control is described. That one is described so holds nobody to it.
+
 ## 4. The threats
 
 | Threat | What stops it here | Shown by | What does not, and what that needs |
@@ -178,8 +189,30 @@ in, and grants nothing. PostgreSQL is the queue. No broker is needed for this, a
 | A forged or old credential | Only the digest of a token finds a seat, for its own task, in its epoch, until its end | the same, `each_clock_ends_what_is_its_own`, `of_two_transfers_one_counts_and_the_old_owner_is_late` | A live token that is stolen works. That needs a token bound to one process |
 | Something sent again | One content for a key; the same bytes once; a call once, however often it reaches the tool | `a_message_counts_once_and_calls_keep_their_order`, `a_crash_after_the_tool_is_found_out_and_not_repeated` | The memory is as long as the task's. A rule for keeping tasks must be longer than any message lives |
 | A process that wakes up late | The epoch at the store, the fence at the tool, and the state of the call | `of_two_transfers_one_counts_and_the_old_owner_is_late`, `a_crash_after_the_tool_is_found_out_and_not_repeated` | A tool that is not in this database (section 5) |
+| A message that can never be taken in, and comes again and again | The same bytes are told that they were refused, and nothing is written or charged. A call that cannot be finished halts the calls after it, where everybody sees it, and is never made again by itself | `an_unknown_or_repeated_field_is_refused`, `a_message_counts_once_and_calls_keep_their_order`, `a_crash_after_the_tool_is_found_out_and_not_repeated` | A person who settles the call that halts the rest: there is no page for it |
+| Two agents that overwrite each other | A name on the board moves from the version that was read, or not at all | `a_board_moves_only_from_what_its_writer_read` | Two names that belong together: each moves alone |
+| A link that is itself the right | No address is followed, and none is a field. A seat's token stands in no address | `an_unknown_or_repeated_field_is_refused` | Section 4.1 |
 | Agents that never stop | Hops, messages, the deadline, the person's stop | `an_exchange_ends_when_its_hops_run_out`, `each_clock_ends_what_is_its_own`, `a_stop_waits_for_the_call_that_has_begun` | What a model costs: nothing here has a cost |
 | What agents are made of: models, prompts, tools, packages | Nothing is loaded: no model, no plug-in, no new dependency, and none of this is in a program | the composition test | Everything. Each needs a pin, a digest, its origin and its own permission |
+
+### 4.1 Links that carry a right, and requests that only seem to read
+
+Some ways for agents to work together put the right into the address. The Pirate Context Protocol says so of itself:
+"Anyone holding an active link has the permissions attached to it. A write link can change data when opened", and
+"everything is only a GET request away" (pcp.cx, read on 28 December 2026). Nothing of it is used here, and nothing here
+speaks it. It is written down because an agent of ours could be handed such a link in a text.
+
+| What can happen | Why | What a real egress would have to do |
+|---|---|---|
+| Something is done by whoever only looks | A GET with an effect is made by a preview in a chat, a scanner of mail, a browser that loads ahead, a crawler, or a retry | Treat every address in a text as a call and not as a read. It is made only as an operation that the seat holds, after the judgement, once, under a key |
+| The right leaks | An address stands in histories, logs, `Referer` headers, screenshots and the texts of other agents. Whoever reads it there has the right | Put no credential into an address that we make. Keep none that comes in a text in a log or a trace |
+| The right outlives the task | A link has its own end, or none, and knows nothing of an epoch or a revocation here | Never take a link for an authority. What it permits is outside text's word |
+| An inner address is opened | A name that points into the machine's own network, or does so only at the second lookup | A list of destinations for each purpose; the address that was checked is the one that is connected to, as the site prober does it (ADR-121) |
+| A harmless address leads to another | A redirect is followed with what was meant for the first | Follow none, or judge each as a call of its own, and never send a credential on |
+| One address does a whole piece of work | A batch in a query string | Refuse what has no single operation that a person could allow |
+
+What the mock shows of this is little, and all of it is refusal: an address is no id of a text, no name on the board,
+and no field of an envelope, and the one tool there is reads one row.
 
 ## 5. What this does not show
 
@@ -243,4 +276,5 @@ running an agent is a separate decision of the owner, made after it was tried on
 | `an_exchange_ends_when_its_hops_run_out` | Section 3.6: a chain, an older message named as the cause, and chains begun anew |
 | `bytes_that_do_not_match_their_digest_are_not_given` | Section 3.5: other bytes, also with their own digest beside them; and a text past its time |
 | `a_summary_keeps_the_least_trusted_origin` | Section 3.5: a summary, and what another agent makes of having been told of it, each with the texts it may be made of |
-| `an_unknown_or_repeated_field_is_refused` | Section 3.1 |
+| `a_board_moves_only_from_what_its_writer_read` | Section 3.5: who may post; two at once, one counts; an older version; outside text through the board, and what is made of it; other bytes; and an owner who has given the task away |
+| `an_unknown_or_repeated_field_is_refused` | Sections 3.1, 4.1: also an address in the place of an id |

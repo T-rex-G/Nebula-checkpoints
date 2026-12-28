@@ -112,7 +112,7 @@ const NEUTRAL: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
 const GOOD: Look = Object.freeze({ tone: 'good', glyph: 'check' });
 const ADVISED: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
 const SEVERITY_LOOKS: Readonly<Record<Severity, Look>> = Object.freeze({
-  critical: { tone: 'critical', glyph: 'cross' }, serious: { tone: 'serious', glyph: 'alert' }, warning: { tone: 'warning', glyph: 'alert' }
+  critical: { tone: 'critical', glyph: 'cross', severity: 'critical' }, serious: { tone: 'serious', glyph: 'alert', severity: 'serious' }, warning: { tone: 'warning', glyph: 'alert', severity: 'warning' }
 });
 const repositoryId = (assetId: string): string => `repository:${assetId}`;
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);

@@ -119,7 +119,7 @@ function OpenSplit({ figures }: { readonly figures: OpenFigures }): ReactElement
   return (
     <div className="ws-split-block">
       <div className="ws-split" aria-hidden="true">
-        {parts.map(one => <span key={`${one.severity} ${String(one.isSure)}`} className="ws-split-part" data-tone={one.severity} data-sure={String(one.isSure)} style={{ flexGrow: one.count }} />)}
+        {parts.map(one => <span key={`${one.severity} ${String(one.isSure)}`} className="ws-split-part" data-severity={one.severity} data-sure={String(one.isSure)} style={{ flexGrow: one.count }} />)}
       </div>
       <p className="ws-row-meta ws-keys">
         <span><span className="ws-key-mark" data-key="sure" aria-hidden="true" />{figures.confirmed} confirmed</span>

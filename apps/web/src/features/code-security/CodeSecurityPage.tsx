@@ -52,7 +52,7 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
 /* `to` is where the finding is looked into and decided about; none where the scan shown is not the one that its repository's findings are counted from. */
 function FindingItem({ finding, to, link }: { readonly finding: Finding; readonly to: string | null; readonly link: PageLinkOf }): ReactElement {
   return (
-    <li className="ws-finding" data-tone={finding.severity}>
+    <li className="ws-finding" data-severity={finding.severity}>
       <p className="ws-row-title">{to ? link(to, finding.title) : finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>

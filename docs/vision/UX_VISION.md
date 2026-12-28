@@ -7,9 +7,12 @@ state is not a claim that the current successor has qualified it.
 ## Identity
 
 Keep the technical look, and Neural, the map of relations. The interface is
-black and white, in a dark and a light appearance. Colour is kept for meaning: a
-state, where the keyboard is, danger, and a repository that is public
-([ADR-099](../architecture/ARCHITECTURE_DECISIONS.md)). Improve clarity and
+graphite and ink, in a dark and a light appearance. Colour is kept for meaning,
+on scales that never stand for one another: how grave a thing would be, how it
+works, what changed, which series of a chart is meant, where the keyboard is,
+and danger. How sure something is has no colour: a whole, a striped, a dotted or
+an empty shape tells it. Nothing is told by colour alone
+([ADR-131](../architecture/ARCHITECTURE_DECISIONS.md)). Improve clarity and
 confidence without replacing the product with a generic administration template.
 
 ## Information hierarchy

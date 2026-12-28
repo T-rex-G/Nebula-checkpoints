@@ -150,9 +150,9 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-rail-foot-text{display:grid;min-width:0}
 .ws-rail-foot-text .ws-rail-t,.ws-rail-foot-text .ws-rail-d{grid-column:auto;grid-row:auto}
 /* The workspace's state: a filled dot once the contract is read, a hollow ring while it is read, the serious tone when it could not be. */
-.ws-rail-dot{width:8px;height:8px;margin:0 7px;flex:none;border-radius:50%;background:var(--status-good-solid);box-shadow:0 0 0 3px color-mix(in oklab,var(--status-good-solid) 18%,transparent)}
+.ws-rail-dot{width:8px;height:8px;margin:0 7px;flex:none;border-radius:50%;background:var(--state-good);box-shadow:0 0 0 3px color-mix(in oklab,var(--state-good) 18%,transparent)}
 .ws-rail-state[data-state="reading"] .ws-rail-dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-tertiary)}
-.ws-rail-state[data-state="failed"] .ws-rail-dot{background:var(--status-serious-solid);box-shadow:0 0 0 3px color-mix(in oklab,var(--status-serious-solid) 18%,transparent)}
+.ws-rail-state[data-state="failed"] .ws-rail-dot{background:var(--state-attention);box-shadow:0 0 0 3px color-mix(in oklab,var(--state-attention) 18%,transparent)}
 /* On a laptop's shorter screen the rail's rhythm tightens, so its foot stays in the frame; each entry stays a 40px target. */
 @media (min-width:1024px) and (max-height:900px){
   .ws-rail{gap:var(--space-3);padding-top:var(--space-3)}
@@ -243,26 +243,32 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-btn-danger:hover{background:var(--danger-hover);border-color:var(--danger-hover)}
 
 /* -- Status ---------------------------------------------------------------------- */
-/* The one map from a status to its tone. A severity's name is a tone's name, so a severity mark reads the same map. */
-.ws [data-tone="critical"]{--tone:var(--status-critical)}
-.ws [data-tone="serious"]{--tone:var(--status-serious)}
-.ws [data-tone="warning"]{--tone:var(--status-warning)}
-.ws [data-tone="good"]{--tone:var(--status-good)}
-.ws [data-tone="info"]{--tone:var(--status-info)}
-.ws [data-tone="pending"]{--tone:var(--status-pending)}
+/* The one map from a state to its tone: how a thing works, not how grave it is. */
+.ws [data-tone="critical"]{--tone:var(--state-failed)}
+.ws [data-tone="serious"]{--tone:var(--state-attention)}
+.ws [data-tone="warning"]{--tone:var(--state-attention)}
+.ws [data-tone="good"]{--tone:var(--state-good)}
+.ws [data-tone="info"]{--tone:var(--state-info)}
+.ws [data-tone="pending"]{--tone:var(--state-unknown)}
 /* Neutral is a state with nothing to warn of: ink, and a fainter edge and wash than a status. */
-.ws [data-tone="neutral"]{--tone:var(--text-primary);--status-edge:16%;--status-wash:3%}
+.ws [data-tone="neutral"]{--tone:var(--text-primary);--state-edge:16%;--state-wash:3%}
+/* And from how grave a thing would be, in the words of whoever says so: the engine's three, an advisory's four, a site check's three. After the states, since what has a severity is drawn by it. */
+.ws [data-severity="critical"]{--tone:var(--severity-critical)}
+.ws :is([data-severity="serious"],[data-severity="high"]){--tone:var(--severity-high)}
+.ws :is([data-severity="warning"],[data-severity="moderate"],[data-severity="medium"]){--tone:var(--severity-medium)}
+.ws [data-severity="low"]{--tone:var(--severity-low)}
+.ws [data-severity="none"]{--tone:var(--severity-none)}
 /* A state in a chip: its word in ink, its glyph, edge and wash in its tone. Pending is also dashed, so it holds in greyscale and forced colours. */
 .ws-chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;max-width:100%;padding:2px var(--space-2) 2px 6px;
-  border:1px solid color-mix(in oklab,var(--tone) var(--status-edge),transparent);border-radius:var(--radius-full);
-  background:color-mix(in oklab,var(--tone) var(--status-wash),transparent);color:var(--text-primary);font-size:var(--font-size-xs);
+  border:1px solid color-mix(in oklab,var(--tone) var(--state-edge),transparent);border-radius:var(--radius-full);
+  background:color-mix(in oklab,var(--tone) var(--state-wash),transparent);color:var(--text-primary);font-size:var(--font-size-xs);
   font-weight:var(--font-weight-medium);line-height:1.2;overflow-wrap:anywhere}
 .ws-chip[data-tone="pending"]{border-style:dashed}
 /* A glyph is stroked in its tone, which holds 3:1 against the ground in both themes; it is never read. */
 .ws-tone-icon{width:13px;height:13px;flex:none;fill:none;stroke:var(--tone,currentColor);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 /* Something to act on: edged and washed in its tone, its glyph beside the words. A plain notice is an outcome, in ink. */
-.ws-notice[data-tone]{display:flex;gap:var(--space-2);align-items:flex-start;border-color:color-mix(in oklab,var(--tone) var(--status-edge),transparent);
-  border-left:2px solid var(--tone);background:color-mix(in oklab,var(--tone) var(--status-wash),transparent)}
+.ws-notice[data-tone]{display:flex;gap:var(--space-2);align-items:flex-start;border-color:color-mix(in oklab,var(--tone) var(--state-edge),transparent);
+  border-left:2px solid var(--tone);background:color-mix(in oklab,var(--tone) var(--state-wash),transparent)}
 .ws-notice>.ws-tone-icon{margin-top:var(--space-1)}
 .ws-notice-body{display:grid;gap:var(--space-2);min-width:0}
 
@@ -369,7 +375,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 }
 /* How much of a whole a part is, under its numbers and never instead of them; not drawn when there is no whole. */
 .ws-meter{display:block;height:6px;margin-top:var(--space-1);border-radius:var(--radius-full);background:var(--chart-track);overflow:hidden}
-.ws-meter-fill{display:block;height:100%;background:var(--chart-series);transform-origin:left}
+.ws-meter-fill{display:block;height:100%;background:var(--series-1);transform-origin:left}
 .ws-summary{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
 .ws-subtitle{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
 .ws-group{display:grid;gap:var(--space-2)}
@@ -447,7 +453,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* Words set apart under a caption: the fix on a tile's wash, never green; what would settle a lead dashed in the pending tone, not yet settled. */
 .ws-panel{display:grid;gap:var(--space-1);align-content:start;min-width:0;padding:var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-wash)}
-.ws-panel-pending{border-style:dashed;border-color:color-mix(in oklab,var(--status-pending) 42%,transparent);background:transparent}
+.ws-panel-pending{border-style:dashed;border-color:color-mix(in oklab,var(--state-unknown) 42%,transparent);background:transparent}
 .ws-panels{display:grid;gap:var(--space-3)}
 @media (min-width:640px){.ws-panels{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}}
 .ws-evidence{display:grid;gap:var(--space-3);min-width:0}
@@ -549,11 +555,11 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-split-part[data-dim="true"]{opacity:.3}
 .ws-split-part[data-sure="false"]{background:repeating-linear-gradient(135deg,var(--tone) 0 3px,color-mix(in oklab,var(--tone) 30%,var(--ws-ground)) 3px 6px)}
 /* What a mark of a chart or a bar stands for, beside its word. */
-.ws-key-mark{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:var(--radius-2xs);vertical-align:-1px;background:var(--chart-series)}
-.ws-key-mark[data-key="unsure"]{background:repeating-linear-gradient(135deg,var(--chart-series) 0 2px,var(--chart-track) 2px 4px)}
-.ws-key-mark[data-key="gone"]{background:var(--chart-series-lo)}
+.ws-key-mark{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:var(--radius-2xs);vertical-align:-1px;background:var(--change-appeared)}
+.ws-key-mark[data-key="unsure"]{background:repeating-linear-gradient(135deg,var(--change-appeared) 0 2px,var(--chart-track) 2px 4px)}
+.ws-key-mark[data-key="gone"]{background:var(--change-ended)}
 .ws-key-mark[data-key="still"]{width:4px;height:4px;border-radius:50%;vertical-align:2px}
-.ws-key-mark[data-key="uncompared"]{width:7px;height:7px;border:1.5px solid var(--chart-series-lo);border-radius:50%;vertical-align:0;background:transparent}
+.ws-key-mark[data-key="uncompared"]{width:7px;height:7px;border:1.5px solid var(--change-ended);border-radius:50%;vertical-align:0;background:transparent}
 /* What to look at first: its mark, what it is, and why it stands where it does. */
 .ws-looks{list-style:none;margin:0;padding:0;display:grid}
 .ws-look-item{display:grid;grid-template-columns:16px minmax(0,1fr);gap:var(--space-2);padding:var(--space-3) 0;border-top:1px solid var(--border-subtle)}
@@ -572,11 +578,11 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-day-added{grid-area:1/1;align-items:flex-end;border-bottom:1px solid var(--border-control)}
 .ws-day-gone{grid-area:2/1}
 .ws-day-added>span,.ws-day-gone>span{width:min(14px,72%);min-width:2px}
-.ws-day-added>span{background:var(--chart-series);border-radius:var(--radius-2xs) var(--radius-2xs) 0 0}
-.ws-day-gone>span{background:var(--chart-series-lo);border-radius:0 0 var(--radius-2xs) var(--radius-2xs)}
+.ws-day-added>span{background:var(--change-appeared);border-radius:var(--radius-2xs) var(--radius-2xs) 0 0}
+.ws-day-gone>span{background:var(--change-ended);border-radius:0 0 var(--radius-2xs) var(--radius-2xs)}
 .ws-day[data-mark]::after{content:"";grid-area:1/1;align-self:end;justify-self:center;border-radius:50%}
-.ws-day[data-mark="still"]::after{width:4px;height:4px;background:var(--chart-series);transform:translateY(2px)}
-.ws-day[data-mark="uncompared"]::after{width:7px;height:7px;border:1.5px solid var(--chart-series-lo);background:var(--ws-ground);transform:translateY(3px)}
+.ws-day[data-mark="still"]::after{width:4px;height:4px;background:var(--change-appeared);transform:translateY(2px)}
+.ws-day[data-mark="uncompared"]::after{width:7px;height:7px;border:1.5px solid var(--change-ended);background:var(--ws-ground);transform:translateY(3px)}
 .ws-days-ends{grid-column:2;display:flex;justify-content:space-between;gap:var(--space-3)}
 .ws-days-key{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);font-size:var(--font-size-xs);color:var(--text-secondary)}
 .ws-days-most{flex:1 1 100%}
@@ -612,7 +618,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-stepper-mark svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .ws-stepper-step[data-state="done"] .ws-stepper-mark{background:var(--ink);border-color:var(--ink);color:var(--ink-contrast)}
 .ws-stepper-step[data-state="current"] .ws-stepper-mark{border:2px solid var(--ink);color:var(--text-primary)}
-.ws-stepper-step[data-state="attention"] .ws-stepper-mark{border-color:var(--status-serious-solid);color:var(--status-serious);background:color-mix(in oklab,var(--status-serious-solid) 12%,var(--ws-ground))}
+.ws-stepper-step[data-state="attention"] .ws-stepper-mark{border-color:var(--state-attention);color:var(--state-attention);background:color-mix(in oklab,var(--state-attention) 12%,var(--ws-ground))}
 .ws-stepper-step[data-state="upcoming"] .ws-stepper-mark,.ws-stepper-step[data-state="unavailable"] .ws-stepper-mark{border-style:dashed}
 .ws-stepper-body{display:grid;gap:2px;min-width:0;padding-top:3px}
 .ws-stepper-title{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-semibold)}
@@ -769,7 +775,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-scan-body{display:grid;gap:var(--space-3);padding:0 0 var(--space-4) var(--space-5);min-width:0}
 .ws-scan-times{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-8)}
 .ws-scan-times .ws-fact{display:grid;grid-template-columns:none;gap:2px}
-.ws-recovery{padding:var(--space-2) var(--space-3);border-left:2px solid var(--status-serious);background:color-mix(in oklab,var(--status-serious) 5%,transparent);
+.ws-recovery{padding:var(--space-2) var(--space-3);border-left:2px solid var(--state-attention);background:color-mix(in oklab,var(--state-attention) 5%,transparent);
   border-radius:0 var(--radius-sm) var(--radius-sm) 0}
 .ws-history-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4)}
 /* A scan's stages in order: done filled, the one it is at ringed, where it stopped in its state's tone, what it never reached dashed. */
@@ -780,8 +786,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-timeline-step:last-child::after{display:none}
 .ws-timeline-dot{width:10px;height:10px;margin-left:3px;border-radius:50%;border:1.5px solid var(--border-strong);background:var(--surface-raised);align-self:center}
 .ws-timeline-step[data-state="done"] .ws-timeline-dot{background:var(--text-secondary);border-color:var(--text-secondary)}
-.ws-timeline-step[data-state="current"] .ws-timeline-dot{border-color:var(--status-info);box-shadow:0 0 0 3px color-mix(in oklab,var(--status-info) 22%,transparent)}
-.ws-timeline-step[data-state="stopped"] .ws-timeline-dot{background:var(--tone,var(--status-critical));border-color:var(--tone,var(--status-critical))}
+.ws-timeline-step[data-state="current"] .ws-timeline-dot{border-color:var(--state-info);box-shadow:0 0 0 3px color-mix(in oklab,var(--state-info) 22%,transparent)}
+.ws-timeline-step[data-state="stopped"] .ws-timeline-dot{background:var(--tone,var(--state-failed));border-color:var(--tone,var(--state-failed))}
 .ws-timeline-step:is([data-state="skipped"],[data-state="unrecorded"],[data-state="next"]) .ws-timeline-dot{border-style:dashed}
 .ws-timeline-step:is([data-state="skipped"],[data-state="unrecorded"],[data-state="next"]) .ws-timeline-name{color:var(--text-secondary)}
 .ws-timeline-when{font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
@@ -931,7 +937,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-head-count{font-weight:400}
 .ws-neural-rule{stroke:var(--border-subtle);stroke-width:1}
 .ws-neural-status{font-size:11px;fill:var(--text-secondary)}
-.ws-neural-verdict{fill:color-mix(in oklab,var(--tone) var(--status-wash),transparent);stroke:color-mix(in oklab,var(--tone) var(--status-edge),transparent)}
+.ws-neural-verdict{fill:color-mix(in oklab,var(--tone) var(--state-wash),transparent);stroke:color-mix(in oklab,var(--tone) var(--state-edge),transparent)}
 .ws-neural-verdict~.ws-neural-status{fill:var(--text-primary);font-weight:500}
 
 /* -- Forced colours ------------------------------------------------------------------ */

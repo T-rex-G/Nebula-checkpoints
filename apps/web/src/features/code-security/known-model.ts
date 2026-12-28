@@ -259,12 +259,12 @@ export function sourcesOf({ judged, found, ended }: Known): Sources {
 export const JUDGED_WHAT = 'What is judged is each version that a lockfile resolves or a manifest requires exactly, and otherwise the release that a declared range starts at. A range whose start the scan does not read is not judged: one that starts nowhere (* or <2.0), after a version (>1.0), or in more than one place (^3.0 || ^4.0), and any range of Maven, Gradle or NuGet. None of them is seen installed or deployed.';
 
 const SEVERITY_VIEW: Readonly<Record<Severity, { readonly label: string; readonly look: Look }>> = Object.freeze({
-  critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross' } },
-  high: { label: 'High', look: { tone: 'serious', glyph: 'alert' } },
-  moderate: { label: 'Moderate', look: { tone: 'warning', glyph: 'alert' } },
-  low: { label: 'Low', look: { tone: 'neutral', glyph: 'dot' } }
+  critical: { label: 'Critical', look: { tone: 'critical', glyph: 'cross', severity: 'critical' } },
+  high: { label: 'High', look: { tone: 'serious', glyph: 'alert', severity: 'high' } },
+  moderate: { label: 'Moderate', look: { tone: 'warning', glyph: 'alert', severity: 'moderate' } },
+  low: { label: 'Low', look: { tone: 'neutral', glyph: 'dot', severity: 'low' } }
 });
-const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring' }) satisfies Look });
+const UNRATED = Object.freeze({ label: 'No severity given', look: Object.freeze({ tone: 'neutral', glyph: 'ring', severity: 'none' }) satisfies Look });
 export const advisorySeverity = (one: Pick<KnownAdvisory, 'severity'>): { readonly label: string; readonly look: Look } => (one.severity ? SEVERITY_VIEW[one.severity] : UNRATED);
 
 /* Each advisory once, with every version of the repository that it names, in the order the service lists them: the gravest first. */

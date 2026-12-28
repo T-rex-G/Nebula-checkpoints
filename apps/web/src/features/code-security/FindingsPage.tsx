@@ -65,7 +65,7 @@ export const SeverityIcon = ({ severity }: { readonly severity: Severity }): Rea
   <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>;
 /* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). A count of none recedes. */
 export function SeverityMark({ severity, zero = false, children }: { readonly severity: Severity; readonly zero?: boolean; readonly children?: ReactNode }): ReactElement {
-  return <span className="ws-sev" data-tone={severity} data-zero={zero ? 'true' : undefined}><SeverityIcon severity={severity} />{children ?? severityLabel(severity)}</span>;
+  return <span className="ws-sev" data-severity={severity} data-zero={zero ? 'true' : undefined}><SeverityIcon severity={severity} />{children ?? severityLabel(severity)}</span>;
 }
 
 export function download(name: string, type: string, text: string): void {
@@ -177,7 +177,7 @@ function SeveritySplit({ summary, assessment }: { readonly summary: Summary; rea
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>Open findings by severity</p>
       <div className="ws-split" aria-hidden="true">
-        {parts.map(part => <span key={part.severity} className="ws-split-part" data-tone={part.severity} style={{ flexGrow: part.count }} />)}
+        {parts.map(part => <span key={part.severity} className="ws-split-part" data-severity={part.severity} style={{ flexGrow: part.count }} />)}
       </div>
       <ul className="ws-split-legend" aria-labelledby={caption}>
         {SEVERITIES.map(severity => {
@@ -421,7 +421,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
       <p className="ws-text">{kindSentence(evidence.kind)}{evidence.origin ? ` Input: ${evidence.origin}.` : ''}</p>
       {evidence.waived ? <p className="ws-text">{waivedSentence(evidence.waived)}</p> : null}
       {evidence.trace.length ? (
-        <ol className="ws-trace" data-tone={finding.severity} aria-label={`Flow in ${evidence.trace.length} steps, from where input enters to where it is used`}>
+        <ol className="ws-trace" data-severity={finding.severity} aria-label={`Flow in ${evidence.trace.length} steps, from where input enters to where it is used`}>
           {evidence.trace.map((step, at) => (
             <li key={`${step.path}:${step.line}:${at}`} className={`ws-trace-step ws-trace-${step.role}`}>
               <span className="ws-trace-role">{roleLabel(step.role)}<span className="ws-sr">{`, step ${at + 1} of ${evidence.trace.length}`}</span></span>
@@ -668,7 +668,7 @@ function FindingRow({ finding, due, selected, onSelect }: {
   const status = statusOf(finding);
   return (
     <li>
-      <button type="button" className="ws-row-button ws-finding-row" data-tone={finding.severity} aria-pressed={selected} onClick={onSelect}
+      <button type="button" className="ws-row-button ws-finding-row" data-severity={finding.severity} aria-pressed={selected} onClick={onSelect}
         data-finding={`${finding.assetId}/${finding.findingId}`}>
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />

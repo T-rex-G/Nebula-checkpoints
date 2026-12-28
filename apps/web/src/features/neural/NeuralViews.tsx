@@ -251,7 +251,7 @@ function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges
         return <path key={edge.id} className="ws-neural-edge" data-basis={edge.basis} data-dim={on ? undefined : 'true'} data-lit={lines?.get(edge.id)} d={isFixed ? stemLine(from, to, grid) : edgeLine(from, to)} />;
       })}
       {layout.placed.map(({ node, x, y }) => (
-        <g key={node.id} className="ws-neural-node" data-node={node.id} data-tone={graveOf(node) ?? node.look.tone} data-selected={node.id === selected ? 'true' : undefined}
+        <g key={node.id} className="ws-neural-node" data-node={node.id} data-tone={node.look.tone} data-severity={graveOf(node) ?? node.look.severity} data-selected={node.id === selected ? 'true' : undefined}
           data-dim={lit && !lit.has(node.id) ? 'true' : undefined} data-match={first.has(node.id) ? 'true' : undefined} transform={`translate(${x} ${y})`}>
           <title>{[node.label, node.status, node.detail].filter(Boolean).join('\n')}</title>
           {isFixed ? <StatusCard node={node} grid={grid} /> : (
@@ -310,7 +310,7 @@ export function RecordRow<K extends string>({ node, kind, selected, when, onSele
   const time = when === undefined ? dated : when;
   return (
     <li>
-      <button type="button" className="ws-row-button ws-neural-row" data-tone={severity ?? node.look.tone} data-record={node.id} aria-pressed={selected} onClick={() => onSelect(node.id)}>
+      <button type="button" className="ws-row-button ws-neural-row" data-tone={node.look.tone} data-severity={severity ?? node.look.severity} data-record={node.id} aria-pressed={selected} onClick={() => onSelect(node.id)}>
         <span className="ws-finding-line">
           {severity ? <SeverityMark severity={severity}>{node.label}</SeverityMark> : <StatusMark look={node.look}>{node.label}</StatusMark>}
           {node.isConclusion ? <StatusChip look={node.look}>{node.status}</StatusChip> : null}

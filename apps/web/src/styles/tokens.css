@@ -10,15 +10,17 @@
  *
  * What the tokens hold to:
  *
- *  - Black and white. The interface is drawn in ink on its ground at the
- *    highest contrast the two allow, with a ramp of greys between them. Its
- *    accent is its own ink: a primary action is a solid ink control, and a
- *    selected thing is marked in ink.
- *  - Hue is reserved for meaning: the state of something (the status tones),
- *    and where the keyboard is (the focus ring).
- *  - Depth is material. A surface has a fill, an edge, a highlight where the
- *    light meets it and a shadow where it leaves the page. These are named
- *    once, as materials, and a component takes one.
+ *  - Graphite. The interface is drawn in ink on a near-black page and graphite
+ *    surfaces, with a ramp of greys between them. Its accent is its own ink: a
+ *    primary action is a solid ink control, and a selected thing is marked in
+ *    ink.
+ *  - Hue is reserved for meaning, on scales that never stand for one another
+ *    (ADR-131): how grave a thing is, how a thing works, what changed, which
+ *    series of a chart is meant, and where the keyboard is. How sure something
+ *    is has no hue: it is told by a line and a fill. Nothing is told by hue
+ *    alone: each has a word beside it, and a shape or a line of its own.
+ *  - Depth is material. A surface has a fill and an edge; a shadow is for what
+ *    leaves the page.
  *  - The lens. The product's mark stands on a black plate in both
  *    appearances: the black of the dark page, and a black plate set into the
  *    light one.
@@ -32,9 +34,9 @@
 
   /* -- Surfaces: where things sit, from the page up ----------------------- */
   --surface-canvas:#0A0A0A;            /* the page */
-  --surface-raised:#121212;            /* cards, panels */
-  --surface-overlay:#1A1A1A;           /* menus, dialogs, sheets */
-  --surface-sunken:#000000;            /* wells: code, tracks, insets */
+  --surface-raised:#171717;            /* cards, panels */
+  --surface-overlay:#1F1F1F;           /* menus, dialogs, sheets */
+  --surface-sunken:#0F0F0F;            /* wells: the map's canvas, code, tracks */
   --surface-field:rgba(255,255,255,.04);
   --surface-wash:rgba(255,255,255,.04);       /* a tile inside a surface */
   --surface-hover:rgba(255,255,255,.07);
@@ -54,14 +56,14 @@
 
   /* -- Borders ------------------------------------------------------------ */
   --border-subtle:rgba(255,255,255,.08);      /* dividers inside a surface */
-  --border-default:rgba(255,255,255,.12);     /* the edge of a surface */
+  --border-default:rgba(255,255,255,.11);     /* the edge of a surface */
   --border-strong:rgba(255,255,255,.22);      /* an edge under the pointer */
   --border-control:rgba(255,255,255,.38);     /* what alone outlines a control: 3:1 */
 
   /* -- Text --------------------------------------------------------------- */
   --text-primary:#EDEDED;
-  --text-secondary:#A1A1A1;
-  --text-tertiary:#8F8F8F;
+  --text-secondary:#A8A8A8;
+  --text-tertiary:#949494;
   --text-faint:#6E6E6E;                       /* large, decorative or disabled only */
 
   /* -- Ink: the one accent ------------------------------------------------ */
@@ -70,30 +72,43 @@
   --ink-contrast:#0A0A0A;                     /* text and glyphs on ink */
 
   /* -- Focus -------------------------------------------------------------- */
-  --focus-ring:#52A8FF;
-  --focus-halo:rgba(82,168,255,.3);
+  --focus-ring:#6CB6FF;
+  --focus-halo:rgba(108,182,255,.3);
 
-  /* -- Status: text tones, and the solid marks beside them ---------------- */
-  /* On the dark ground rose, amber, sky and mint, each 6.4:1 or more on every surface. */
-  --status-critical:#FB7185;
-  --status-serious:#FBBF24;
-  --status-warning:#7DD3FC;
-  --status-good:#6EE7B7;
-  --status-info:#D4D4D4;
-  --status-pending:#A1A1A1;
-  --status-critical-solid:#FB7185;
-  --status-serious-solid:#FBBF24;
-  --status-good-solid:#6EE7B7;
-  --status-wash:6%;                           /* how much of a tone tints its ground */
-  --status-edge:36%;                          /* and its border */
-  --danger:#F87171;                           /* a destructive action's ground */
+  /* -- Severity: how grave a thing would be. A filled shape or a bar, 3:1 on every surface, its word beside it in ink. */
+  --severity-critical:#F0555F;
+  --severity-high:#F2934A;                    /* the engine's serious */
+  --severity-medium:#F7DA5E;                  /* the engine's warning, an advisory's moderate */
+  --severity-low:#6FAEE6;
+  --severity-none:#8C8C8C;                    /* none was given */
+
+  /* -- State: how a thing works. A line glyph in a chip, never the fill of a bar, so that it is not taken for a severity. */
+  --state-failed:#F0624F;
+  --state-attention:#EBCB82;                  /* stale, partial, asks for somebody */
+  --state-good:#7FDFDB;
+  --state-info:#5B9FEF;
+  --state-unknown:#A3A3A3;
+  --state-wash:6%;                            /* how much of a tone tints its ground */
+  --state-edge:36%;                           /* and its border */
+
+  /* -- Change: what came, what is other than it was, what is not there any more, and what a later check proved gone. */
+  --change-appeared:#EDEDED;
+  --change-changed:#4C9CF5;
+  --change-ended:#8B8B8B;
+  --change-resolved:#80DAD6;
+
+  /* -- Series: which repository, provider or layer a line of a chart is. Four and the rest: never a severity or a state. */
+  --series-1:#EDEDED;
+  --series-2:#3F9AF5;
+  --series-3:#E3B34F;
+  --series-4:#79CCC8;
+  --series-other:#7A7A7A;
+  --chart-track:rgba(255,255,255,.09);        /* what a bar is a part of */
+
+  /* -- Danger: a destructive action's ground ------------------------------ */
+  --danger:#F87171;
   --danger-hover:#FCA5A5;
   --danger-contrast:#0A0A0A;
-
-  /* -- Charts ------------------------------------------------------------- */
-  --chart-series:#EDEDED;
-  --chart-series-lo:#8F8F8F;
-  --chart-track:rgba(255,255,255,.09);
 
   /* -- Materials: the light on a surface, and the shadow under it --------- */
   --edge-highlight:rgba(255,255,255,.16);     /* the hairline of light along a top edge */
@@ -180,34 +195,45 @@
 
   --text-primary:#0A0A0A;
   --text-secondary:#4D4D4D;
-  --text-tertiary:#666666;
+  --text-tertiary:#5E5E5E;
   --text-faint:#808080;
 
   --ink:#0A0A0A;
   --ink-hover:#303030;
   --ink-contrast:#FFFFFF;
 
-  --focus-ring:#0068D6;
-  --focus-halo:rgba(0,104,214,.24);
+  --focus-ring:#0059C2;
+  --focus-halo:rgba(0,89,194,.24);
 
-  --status-critical:#9F1239;
-  --status-serious:#8A5A12;
-  --status-warning:#1E4E7A;
-  --status-good:#276749;
-  --status-info:#262626;
-  --status-pending:#525252;
-  --status-critical-solid:#DC2626;
-  --status-serious-solid:#B45309;
-  --status-good-solid:#059669;
-  --status-wash:5%;
-  --status-edge:30%;
+  --severity-critical:#8A0F18;
+  --severity-high:#B14510;
+  --severity-medium:#A87D00;
+  --severity-low:#1D5C9C;
+  --severity-none:#6E6E6E;
+
+  --state-failed:#8F1113;
+  --state-attention:#825D00;
+  --state-good:#175854;
+  --state-info:#1763BE;
+  --state-unknown:#6A6A6A;
+  --state-wash:5%;
+  --state-edge:30%;
+
+  --change-appeared:#171717;
+  --change-changed:#1F68BF;
+  --change-ended:#757575;
+  --change-resolved:#0E5F5C;
+
+  --series-1:#171717;
+  --series-2:#1F68BF;
+  --series-3:#A67613;
+  --series-4:#1B92A2;
+  --series-other:#6E6E6E;
+  --chart-track:rgba(10,10,10,.08);
+
   --danger:#C81E1E;
   --danger-hover:#A51616;
   --danger-contrast:#FFFFFF;
-
-  --chart-series:#0A0A0A;
-  --chart-series-lo:#666666;
-  --chart-track:rgba(10,10,10,.08);
 
   --edge-highlight:#FFFFFF;
   --sheen-1:rgba(10,10,10,.5);

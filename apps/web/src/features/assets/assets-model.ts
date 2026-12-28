@@ -185,14 +185,17 @@ export function proofText(connection: Connection): string | null {
 
 /*
  * How a status is drawn beside its word: a tone, as the workspace's stylesheet
- * names its tones (a severity's name is a tone's name), and a glyph, so that
- * two states differ without their tone. The word is always said as well.
+ * names its tones, and a glyph, so that two states differ without their tone.
+ * The word is always said as well. What says how grave a thing would be, and
+ * not how something works, names that: it is drawn on the scale of severities.
  */
 export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
 export type Tone = (typeof TONES)[number];
 export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock', 'key'] as const);
 export type Glyph = (typeof GLYPH_NAMES)[number];
-export interface Look { readonly tone: Tone; readonly glyph: Glyph }
+export const GRAVITIES = Object.freeze(['critical', 'serious', 'warning', 'high', 'moderate', 'medium', 'low', 'none'] as const);
+export type Gravity = (typeof GRAVITIES)[number];
+export interface Look { readonly tone: Tone; readonly glyph: Glyph; readonly severity?: Gravity }
 
 const CONNECTION_LOOKS: Readonly<Record<ConnectionState, Look>> = Object.freeze({
   pending: { tone: 'pending', glyph: 'ring' },

@@ -318,12 +318,12 @@ export function ToneIcon({ glyph }: { readonly glyph: Glyph }): ReactElement {
 
 /* A state in a chip: its glyph, its word, an edge and a wash in its tone. `live` marks a state that is still changing. */
 export function StatusChip({ look, live = false, children }: { readonly look: Look; readonly live?: boolean; readonly children: ReactNode }): ReactElement {
-  return <span className="ws-chip" data-tone={look.tone} data-live={live ? 'true' : undefined}><ToneIcon glyph={look.glyph} />{children}</span>;
+  return <span className="ws-chip" data-tone={look.tone} data-severity={look.severity} data-live={live ? 'true' : undefined}><ToneIcon glyph={look.glyph} />{children}</span>;
 }
 
 /* A state inline, without a chip: its glyph in its tone, its word in ink. */
 export function StatusMark({ look, children }: { readonly look: Look; readonly children: ReactNode }): ReactElement {
-  return <span className="ws-sev" data-tone={look.tone}><ToneIcon glyph={look.glyph} />{children}</span>;
+  return <span className="ws-sev" data-tone={look.tone} data-severity={look.severity}><ToneIcon glyph={look.glyph} />{children}</span>;
 }
 
 /*

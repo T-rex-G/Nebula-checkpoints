@@ -199,6 +199,20 @@ check('a finger reaches every control that stands alone: 44px each way', () => {
 
 /* A tone map entry. Example: ".ws [data-tone="critical"]" reads "critical"; ".ws-chip[data-tone="pending"]" is not one. */
 const TONE_RULE = /^\.ws \[data-tone="([a-z]+)"\]$/;
+/* And of how grave a thing would be. Example: ".ws :is([data-severity="serious"],[data-severity="high"])" reads both. */
+const SEVERITY_RULE = /^\.ws (?:\[data-severity="[a-z]+"\]|:is\((?:\[data-severity="[a-z]+"\],?)+\))$/;
+check('every severity somebody can give has its place in the map of severities, after the tones, so that it is drawn by that', () => {
+  const { GRAVITIES } = require('../apps/web/src/features/assets/assets-model.ts');
+  const maps = topRules.filter(rule => rule.decl['--tone']).map(rule => ({ selector: tidy(rule.selector), tone: rule.decl['--tone'] }));
+  const severities = maps.filter(one => SEVERITY_RULE.test(one.selector));
+  const named = severities.flatMap(one => [...one.selector.matchAll(/data-severity="([a-z]+)"/g)].map(match => match[1]));
+  assert.deepEqual([...named].sort(), [...GRAVITIES].sort(), 'a severity has no colour in the stylesheet, or has two');
+  assert.ok(severities.every(one => /^var\(--severity-[a-z]+\)$/.test(one.tone)), 'a severity is drawn in a colour of another scale');
+  const states = maps.filter(one => TONE_RULE.test(one.selector));
+  assert.ok(states.every(one => !one.tone.includes('--severity-')), 'a state is drawn as a severity');
+  assert.ok(maps.indexOf(severities[0]) > maps.indexOf(states.at(-1)), 'a thing with a severity is drawn by its state');
+});
+
 check('every tone a status can be drawn in has its place in the one tone map', () => {
   const { TONES } = require('../apps/web/src/features/assets/assets-model.ts');
   const mapped = new Set(topRules.filter(rule => rule.decl['--tone']).flatMap(rule => rule.selectors.map(tidy).map(one => TONE_RULE.exec(one)?.[1]).filter(Boolean)));

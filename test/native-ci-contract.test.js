@@ -70,14 +70,14 @@ function problems(workflow, install, gates = GATES) {
   const gate = jobText(workflow, 'ci-gate') || '';
   const needs = /^ {4}needs: \[([^\]]*)\]$/m.exec(gate);
   if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native')) found.push('ci-gate does not wait for the native job');
-  if (!gates.ci.jobs.native || gates.ci.jobs.native.when !== 'always') found.push('the aggregate gate does not require the native job to succeed');
+  if (!gates.ci.jobs.includes('native')) found.push('the aggregate gate does not require the native job to succeed');
 
   /* The local vertical slice (native/slice/vertical-slice.cjs): built for release, run, waited for, and never excused. */
   const slice = jobText(workflow, 'native-slice');
   if (!slice) found.push('the workflow has no native-slice job');
   else {
     if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native-slice')) found.push('ci-gate does not wait for the native slice');
-    if (!gates.ci.jobs['native-slice'] || gates.ci.jobs['native-slice'].when !== 'always') found.push('the aggregate gate does not require the native slice to succeed');
+    if (!gates.ci.jobs.includes('native-slice')) found.push('the aggregate gate does not require the native slice to succeed');
     if (/^ {4}(if|continue-on-error|permissions):/m.test(slice)) found.push('the native slice can be skipped, excused or widened as a whole');
     if (!/^ {4}services:\n {6}postgres:\n {8}image: postgres:17\n/m.test(slice)) found.push('the native slice has no PostgreSQL service');
     const sliceSteps = stepsOf(slice);
@@ -186,13 +186,11 @@ for (const [name, mutate] of Object.entries(installMutations)) {
   assert(problems(WORKFLOW, mutate(INSTALL)).length > 0, `the contract misses: ${name}`);
 }
 {
-  const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
-  delete gates.ci.jobs.native;
+  const gates = { ci: { jobs: GATES.ci.jobs.filter(job => job !== 'native') } };
   assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: native dropped from the aggregate gate');
 }
 {
-  const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
-  delete gates.ci.jobs['native-slice'];
+  const gates = { ci: { jobs: GATES.ci.jobs.filter(job => job !== 'native-slice') } };
   assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: the native slice dropped from the aggregate gate');
 }
 
@@ -200,7 +198,7 @@ for (const [name, mutate] of Object.entries(installMutations)) {
 {
   const { main } = require('../ci/aggregate-gate');
   const run = (native, event) => {
-    const needs = Object.fromEntries(Object.keys(GATES.ci.jobs).map(job => [job, { result: job === 'native' ? native : 'success' }]));
+    const needs = Object.fromEntries(GATES.ci.jobs.map(job => [job, { result: job === 'native' ? native : 'success' }]));
     return main(['ci'], { NV_GATE_NEEDS: JSON.stringify(needs), NV_GATE_EVENT: event }, () => {});
   };
   for (const event of GATES.ci.events) {

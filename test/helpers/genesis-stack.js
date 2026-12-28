@@ -114,8 +114,8 @@ async function genesisLab({ work, simulator }) {
     const given = {
       NV_SCAN_WORKER_NAME: 'recovery-worker', NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient', ...files,
       NV_GITHUB_API_BASE: github, NV_GITHUB_WEB_BASE: github, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: origin,
-      NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: sessionSecret, NV_DB_INSECURE: '1', NV_ALPHA_ACCESS_MODE: 'off',
-      NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
+      NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: sessionSecret, NV_DB_INSECURE: '1',
+      NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local',
       NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: origin, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE,
       NV_CLERK_JWKS: JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), kid: 'ins_recovery', alg: 'RS256', use: 'sig' }] })
     };

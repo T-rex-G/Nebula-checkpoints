@@ -20,7 +20,7 @@
  *
  *  - the page and the server never wait for a code that nothing produces (a
  *    branch for such a code is dead, and the reader gets the generic answer);
- *  - a code built from parts is declared, with every code it can become;
+ *  - no code is built from parts, so the list can name every one;
  *  - the browser suite's mocks speak codes the server really sends, so no
  *    test passes against an answer production cannot give.
  *
@@ -37,24 +37,9 @@ const root = path.resolve(__dirname, '..');
 const rel = file => path.relative(root, file).split(path.sep).join('/');
 const CATALOGUE = path.join(root, 'packages/contracts/src/codes.ts');
 
-/* Codes composed from parts: each with every code it can become, or the family it belongs to. */
-const COMPOSED = Object.freeze({
-  'apps/api/src/platform/authorization/security-foundation.ts `${codePrefix}_INVALID`': { codes: ['CSRF_INVALID', 'STEP_UP_INVALID'] },
-  'apps/api/src/platform/authorization/security-foundation.ts `${codePrefix}_EXPIRED`': { codes: ['CSRF_EXPIRED', 'STEP_UP_EXPIRED'] },
-  /* The status a webhook destination answered with, when it was not a success. */
-  'apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts `WEBHOOK_HTTP_${statusCode}`': { family: 'WEBHOOK_HTTP', pattern: '^WEBHOOK_HTTP_[1-5][0-9]{2}$' }
-});
-const FAMILIES = Object.fromEntries(Object.values(COMPOSED).filter(entry => entry.family).map(entry => [entry.family, entry.pattern]));
-
 /* The platform's own codes: compared against, never sent. */
 /* The resolver's answers for a name with no record (ENODATA, ENOTFOUND, NXDOMAIN) are among them. */
-const PLATFORM_CODES = Object.freeze(['ABORT_ERR', 'ECONNREFUSED', 'ENODATA', 'ENOENT', 'ENOTFOUND', 'ERR_BUFFER_TOO_LARGE', 'ERR_WORKER_OUT_OF_MEMORY', 'ETIMEDOUT', 'MODULE_NOT_FOUND', 'NXDOMAIN']);
-
-/* Codes only a browser mock sends, each with its reason. */
-const MOCK_ONLY_CODES = Object.freeze({
-  /* The fixture's own answer to a request it has no fixture for: it fails the test loudly instead of passing it on to nothing. */
-  FIXTURE_ROUTE_UNMATCHED: 'test/e2e/public-alpha-fixtures.js'
-});
+const PLATFORM_CODES = Object.freeze(['ABORT_ERR', 'ENODATA', 'ENOENT', 'ENOTFOUND', 'ERR_BUFFER_TOO_LARGE', 'ERR_WORKER_OUT_OF_MEMORY', 'ETIMEDOUT', 'MODULE_NOT_FOUND', 'NXDOMAIN']);
 
 const CODE_NAME = /^code$|Code$|CODES?$|Codes$/;
 const FOREIGN_REFUSAL = /^(?:fail|refuse|reject)$|Error$/;
@@ -194,11 +179,7 @@ const sources = [...new Set([...serverFiles(root).map(file => path.join(root, fi
   ...walk(path.join(root, 'packages', 'contracts', 'src')).filter(file => file !== CATALOGUE)])];
 const system = gather(sources);
 
-/* Composed codes are declared, and declared ones still exist. */
-assert.deepEqual([...system.composed].sort(), Object.keys(COMPOSED).sort(),
-  'a code built from parts must be declared in COMPOSED with every code it can become');
-for (const entry of Object.values(COMPOSED)) for (const code of entry.codes || []) system.produced.set(code, new Set(['composed']));
-const inFamily = code => Object.values(FAMILIES).some(pattern => new RegExp(pattern).test(code));
+assert.deepEqual([...system.composed].sort(), [], 'a code is written out whole, so the catalogue can name it');
 
 const platform = new Set(PLATFORM_CODES);
 const spoken = new Set([...system.produced.keys()].filter(code => !platform.has(code)));
@@ -223,41 +204,25 @@ export const CODES = Object.freeze([
 ${list.map(code => `  '${code}'`).join(',\n')}
 ] as const);
 
-/* Codes made from a value, one per value: matched by pattern rather than listed. */
-export const CODE_FAMILIES: Readonly<Record<string, RegExp>> = Object.freeze({
-${Object.entries(FAMILIES).map(([family, pattern]) => `  ${family}: /${pattern}/`).join(',\n')}
-});
-
 export type Code = (typeof CODES)[number];
 
 const KNOWN: ReadonlySet<string> = new Set(CODES);
 
-export const isCode = (value: unknown): value is Code | string =>
-  typeof value === 'string' && (KNOWN.has(value) || Object.values(CODE_FAMILIES).some(pattern => pattern.test(value)));
+export const isCode = (value: unknown): value is Code => typeof value === 'string' && KNOWN.has(value);
 `);
   console.log(`wrote ${list.length} codes to ${rel(CATALOGUE)}`);
 }
 
-const { CODES, CODE_FAMILIES, isCode } = require('../packages/contracts/src/codes.ts');
+const { CODES, isCode } = require('../packages/contracts/src/codes.ts');
 const catalogue = new Set(CODES);
-assert.deepEqual(Object.fromEntries(Object.entries(CODE_FAMILIES).map(([family, pattern]) => [family, pattern.source])), FAMILIES,
-  'the catalogue names exactly the families declared in COMPOSED');
-for (const code of catalogue) assert(!inFamily(code), `${code} belongs to a family; it is not listed on its own`);
 assert.deepEqual([...CODES], [...CODES].sort(), 'the catalogue is kept sorted');
 assert.equal(catalogue.size, CODES.length, 'the catalogue names each code once');
 assert.deepEqual({ missing: [...spoken].filter(code => !catalogue.has(code)).sort(), unused: [...catalogue].filter(code => !spoken.has(code)).sort() },
   { missing: [], unused: [] }, 'the catalogue must hold exactly the codes the source writes');
 
-/* A code the page or the server waits for has a producer. */
-const waitedFor = [...system.consumed.entries()]
-  .filter(([code]) => !platform.has(code) && !spoken.has(code) && !inFamily(code))
-  .map(([code, where]) => `${code} (${[...where].join(', ')})`);
-assert.deepEqual(waitedFor, [], 'nothing sends these codes, so the branches that wait for them never run');
-
 /*
- * The browser suite's mocks speak the server's codes. The native control plane is part of the server: the bridge
- * relays its answers unchanged, so a code it refuses with (a literal written after the answer's status) is one the
- * server sends.
+ * The native control plane is part of the server: the relay passes its answers on unchanged, so a code it refuses with
+ * (a literal written after the answer's status) is one the server sends.
  */
 const PLANE = path.join(root, 'native', 'apps', 'nv-control-plane', 'src');
 /* `StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"`, across a line break. */
@@ -265,14 +230,18 @@ const PLANE_CODE = /StatusCode::[A-Z_]+,\s*"([A-Z][A-Z0-9_]+)"/g;
 const planeCodes = new Set(fs.readdirSync(PLANE).filter(name => name.endsWith('.rs'))
   .flatMap(name => [...fs.readFileSync(path.join(PLANE, name), 'utf8').matchAll(PLANE_CODE)].map(match => match[1])));
 assert(planeCodes.has('ASSET_NOT_FOUND') && planeCodes.has('SCAN_LEASE_LAPSED'), 'the plane\'s refusal codes are read');
+
+/* A code the page or the server waits for has a producer. */
+const waitedFor = [...system.consumed.entries()]
+  .filter(([code]) => !platform.has(code) && !spoken.has(code) && !planeCodes.has(code))
+  .map(([code, where]) => `${code} (${[...where].join(', ')})`);
+assert.deepEqual(waitedFor, [], 'nothing sends these codes, so the branches that wait for them never run');
+
+/* The browser suite's mocks speak the server's codes. */
 const mocks = gather(walk(path.join(root, 'test', 'e2e')));
 const invented = [...mocks.produced.entries()]
-  .filter(([code, where]) => !isCode(code) && !planeCodes.has(code) && !(Object.hasOwn(MOCK_ONLY_CODES, code) && [...where].every(file => file === MOCK_ONLY_CODES[code])))
+  .filter(([code]) => !isCode(code) && !planeCodes.has(code))
   .map(([code, where]) => `${code} (${[...where].join(', ')})`);
 assert.deepEqual(invented, [], 'a mock that answers with a code the server never sends tests an answer production cannot give');
-for (const code of Object.keys(MOCK_ONLY_CODES)) {
-  assert(!catalogue.has(code), `${code} is a real code now; take it off MOCK_ONLY_CODES`);
-  assert(mocks.produced.has(code), `${code} is no longer sent by any mock; take it off MOCK_ONLY_CODES`);
-}
 
 console.log(`code catalogue tests passed (${CODES.length} codes)`);

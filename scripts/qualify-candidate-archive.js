@@ -5,14 +5,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const registry = require('../config/public-alpha-capabilities.json');
 const { stableJson } = require('../packages/contracts/src/canonical-json.ts');
-const { qualificationCatalog } = require('../src/public-alpha-qualification');
 const { run: runSecretScan } = require('./check-secrets');
-const {
-  EVIDENCE_SCHEMA_VERSION,
-  validateEvidenceEnvelope
-} = require('../src/qualification-evidence');
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -90,110 +84,6 @@ function assertLoopbackTestDatabase(value) {
     fail('NV_TEST_DATABASE_URL must name a loopback test server, never a real database');
   }
 }
-const AUTOMATED_CLAIM_REQUIREMENTS = Object.freeze({
-  'node22-clean-install': Object.freeze({ direct: Object.freeze(['nodePinned', 'cleanInstall']) }),
-  'node22-runtime-matrix': Object.freeze({
-    direct: Object.freeze(['nodePinned']),
-    matrix: Object.freeze(['test/test-matrix.test.js'])
-  }),
-  syntax: Object.freeze({ direct: Object.freeze(['syntax']) }),
-  'secret-scan': Object.freeze({ direct: Object.freeze(['secretScan']) }),
-  'deterministic-double-package': Object.freeze({ direct: Object.freeze(['deterministicArchives']) }),
-  'fresh-extraction-clean-install': Object.freeze({ direct: Object.freeze(['freshExtraction', 'cleanInstall']) }),
-  'production-audit': Object.freeze({ direct: Object.freeze(['productionAudit']) }),
-  'development-audit-classification': Object.freeze({ direct: Object.freeze(['developmentAudit']) }),
-  'desktop-golden-path': Object.freeze({ browser: Object.freeze([Object.freeze({
-    file: 'public-alpha-golden-path.spec.js',
-    title: 'invited tester completes the GitHub sandbox golden path and cleanup',
-    project: 'desktop'
-  })]) }),
-  'mobile-golden-path': Object.freeze({ browser: Object.freeze([Object.freeze({
-    file: 'public-alpha-golden-path.spec.js',
-    title: 'invited tester completes the GitHub sandbox golden path and cleanup',
-    project: 'mobile'
-  })]) }),
-  'capability-ui-server-consistency': Object.freeze({ matrix: Object.freeze([
-    'test/capability-registry-server-contract.test.js',
-    'test/capability-ui-behavior.test.js',
-    'test/capability-ui-contract.test.js'
-  ]) }),
-  'invite-security': Object.freeze({ matrix: Object.freeze([
-    'test/alpha-access-persistence-contract.test.js',
-    'test/alpha-access-server-contract.test.js',
-    'test/alpha-access-store.test.js',
-    'test/alpha-access.test.js'
-  ]) }),
-  'repository-allowlist': Object.freeze({ matrix: Object.freeze(['test/alpha-repository-boundary.test.js']) }),
-  'credential-browser-purge': Object.freeze({
-    matrix: Object.freeze(['test/alpha-browser-purge.test.js']),
-    browser: Object.freeze([Object.freeze({
-      file: 'pwa.spec.js',
-      title: 'offline repository access is opt-in and account switching purges scoped caches first',
-      project: 'desktop'
-    })])
-  }),
-  cleanup: Object.freeze({ matrix: Object.freeze([
-    'test/provider-disconnect.test.js',
-    'test/alpha-privacy-store.test.js'
-  ]) }),
-  'retention-purge': Object.freeze({ matrix: Object.freeze([
-    'test/alpha-privacy-persistence-contract.test.js',
-    'test/alpha-privacy-store.test.js'
-  ]) }),
-  'cold-start-degraded-ui': Object.freeze({ browser: Object.freeze([
-    Object.freeze({
-      file: 'public-alpha-states.spec.js',
-      title: 'cold start shows a waking state and a safe access action',
-      project: 'desktop'
-    }),
-    Object.freeze({
-      file: 'public-alpha-states.spec.js',
-      title: 'cold start shows a waking state and a safe access action',
-      project: 'mobile'
-    })
-  ]) }),
-  'backup-format': Object.freeze({ matrix: Object.freeze(['test/backup-format.test.js']) }),
-  'rate-abuse': Object.freeze({ matrix: Object.freeze([
-    'test/alpha-load.test.js',
-    'test/alpha-access-store.test.js'
-  ]) }),
-  'accessibility-axe': Object.freeze({ browser: Object.freeze([
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'required alpha screens have no critical or serious axe violations',
-      project: 'desktop'
-    }),
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'required alpha screens have no critical or serious axe violations',
-      project: 'mobile'
-    })
-  ]) }),
-  'accessibility-keyboard': Object.freeze({ browser: Object.freeze([
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'keyboard-only tester path exposes visible focus and status announcements',
-      project: 'desktop'
-    }),
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'keyboard-only tester path exposes visible focus and status announcements',
-      project: 'mobile'
-    })
-  ]) }),
-  'accessibility-reflow': Object.freeze({ browser: Object.freeze([
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'reduced motion, 320 CSS-pixel reflow, and mobile navigation remain usable',
-      project: 'desktop'
-    }),
-    Object.freeze({
-      file: 'public-alpha-accessibility.spec.js',
-      title: 'reduced motion, 320 CSS-pixel reflow, and mobile navigation remain usable',
-      project: 'mobile'
-    })
-  ]) })
-});
 
 function fail(message) {
   throw new TypeError(message);
@@ -666,8 +556,8 @@ function qualificationProgramClosure(trustedRoot, entries) {
 
 /*
  * Directories whose every file is a qualification program: the tests, and
- * the CI harnesses the integration drills drive. What they load from the
- * product is the product under test, and is not part of the comparison.
+ * what CI judges a run by. What they load from the product is the product
+ * under test, and is not part of the comparison.
  */
 const TRUSTED_PROGRAM_DIRECTORIES = Object.freeze(['test', 'ci']);
 
@@ -683,7 +573,6 @@ const DEFAULT_TRUSTED_PROGRAM_PATHS = Object.freeze([
   'package.json',
   'package-lock.json',
   'playwright.config.js',
-  'playwright.integration.config.js',
   'scripts/test-matrix.js',
   'scripts/check-secrets.js',
   /*
@@ -895,10 +784,7 @@ function validateBrowserReport(reportPath, minimumTests = MINIMUM_BROWSER_TESTS)
    *
    * The minimum now applies to the tests that ACTUALLY EXECUTED rather than to
    * the size of the tree, which is stricter than what it replaced: a candidate
-   * can no longer reach the floor by declaring skips. And the named proofs the
-   * capability contract depends on are pinned separately, by
-   * browserProofInventory, which counts a test only when it genuinely passed --
-   * so a skipped proof still fails the contract that requires it.
+   * can no longer reach the floor by declaring skips.
    */
   const executed = [];
   const skipped = [];
@@ -935,85 +821,6 @@ function validateBrowserReport(reportPath, minimumTests = MINIMUM_BROWSER_TESTS)
   return report;
 }
 
-function browserProofKey(proof) {
-  return `${proof.file}\u0000${proof.title}\u0000${proof.project}`;
-}
-
-function browserProofInventory(report) {
-  const proofs = new Set();
-  const visit = (suites, inheritedFile = '') => {
-    for (const suite of suites || []) {
-      const file = String(suite.file || inheritedFile || '');
-      for (const spec of suite.specs || []) {
-        for (const test of spec.tests || []) {
-          if (
-            spec.ok === true &&
-            test.expectedStatus === 'passed' &&
-            test.status === 'expected' &&
-            Array.isArray(test.results) &&
-            test.results.length > 0 &&
-            test.results.every(result => result && result.status === 'passed')
-          ) {
-            proofs.add(browserProofKey({
-              file: path.posix.basename(file),
-              title: String(spec.title || ''),
-              project: String(test.projectName || '')
-            }));
-          }
-        }
-      }
-      visit(suite.suites, file);
-    }
-  };
-  visit(report.suites);
-  return proofs;
-}
-
-function deriveTrustedAutomatedClaims(options) {
-  const catalog = qualificationCatalog(registry).automated;
-  const requirements = options.requirements || AUTOMATED_CLAIM_REQUIREMENTS;
-  if (
-    !requirements || typeof requirements !== 'object' || Array.isArray(requirements) ||
-    JSON.stringify(Object.keys(requirements).sort()) !== JSON.stringify([...catalog].sort())
-  ) fail('automated claim requirements do not match the qualification catalog');
-  const direct = options.directOutcomes || {};
-  const matrixPasses = new Set(
-    options.matrixReport.tests
-      .filter(test => test && test.status === 'pass')
-      .map(test => String(test.path || ''))
-  );
-  const browserPasses = browserProofInventory(options.browserReport);
-  const claims = {};
-  for (const key of catalog) {
-    const requirement = requirements[key];
-    if (!requirement || typeof requirement !== 'object' || Array.isArray(requirement)) {
-      fail(`automated claim ${key} has no trusted requirement`);
-    }
-    const directKeys = requirement.direct || [];
-    const matrixPaths = requirement.matrix || [];
-    const browserProofs = requirement.browser || [];
-    if (![directKeys, matrixPaths, browserProofs].every(Array.isArray) ||
-        directKeys.length + matrixPaths.length + browserProofs.length === 0) {
-      fail(`automated claim ${key} has an invalid trusted requirement`);
-    }
-    if (directKeys.some(outcome => direct[outcome] !== true)) {
-      fail(`automated claim ${key} is missing a trusted runner outcome`);
-    }
-    if (matrixPaths.some(testPath => !matrixPasses.has(testPath))) {
-      fail(`automated claim ${key} is missing an exact matrix proof`);
-    }
-    if (browserProofs.some(proof => !proof || !browserPasses.has(browserProofKey(proof)))) {
-      fail(`automated claim ${key} is missing an exact browser proof`);
-    }
-    claims[`automated.${key}`] = {
-      status: 'pass',
-      cleanupVerified: true,
-      completedAt: options.completedAt
-    };
-  }
-  return Object.freeze(claims);
-}
-
 function validateDevelopmentAudit(output) {
   let report;
   try {
@@ -1031,25 +838,15 @@ function validateDevelopmentAudit(output) {
   return counts;
 }
 
+/* What the run proved of the archive, and by which reports. Written last, so a run that stopped earlier leaves none. */
 function writeAutomatedEvidence(options) {
-  const completedAt = options.completedAt || new Date().toISOString();
-  const expectedClaims = qualificationCatalog(registry).automated.map(key => `automated.${key}`).sort();
-  if (
-    !options.claims || typeof options.claims !== 'object' || Array.isArray(options.claims) ||
-    JSON.stringify(Object.keys(options.claims).sort()) !== JSON.stringify(expectedClaims) ||
-    Object.values(options.claims).some(claim =>
-      !claim || claim.status !== 'pass' || claim.cleanupVerified !== true || claim.completedAt !== completedAt
-    )
-  ) fail('automated evidence requires independently derived passing claims');
-  const evidence = validateEvidenceEnvelope({
-    schemaVersion: EVIDENCE_SCHEMA_VERSION,
+  const evidence = {
+    schemaVersion: '2.0.0',
     artifactType: 'automated',
     subjectSha256: options.subjectSha256,
     sourceCommit: options.sourceCommit,
     originId: options.originId,
-    completedAt,
-    cleanupVerified: true,
-    claims: options.claims,
+    completedAt: new Date().toISOString(),
     proof: {
       nodeVersion: process.version,
       deterministicArchives: true,
@@ -1058,14 +855,11 @@ function writeAutomatedEvidence(options) {
       matrixReportFileSha256: options.matrixReportFileSha256,
       browserReportFileSha256: options.browserReportFileSha256,
       trustedProgramsSha256: options.trustedProgramsSha256,
-      claimRequirementsSha256: crypto.createHash('sha256')
-        .update(stableJson(options.claimRequirements || AUTOMATED_CLAIM_REQUIREMENTS), 'utf8')
-        .digest('hex'),
       matrixTests: options.matrixReport.counts.total,
       browserTests: options.browserReport.stats.expected,
       developmentAudit: options.developmentAudit
     }
-  });
+  };
   if (fs.existsSync(options.evidencePath)) fail('automated evidence output must not already exist');
   fs.mkdirSync(path.dirname(options.evidencePath), { recursive: true, mode: 0o700 });
   const descriptor = fs.openSync(options.evidencePath, 'wx', 0o600);
@@ -1265,9 +1059,7 @@ function qualifyCandidateArchive(options) {
     fail('candidate browser matrix modified the program matrix report');
   }
   const browserReportFileSha256 = hashFile(parsed.browserReportPath);
-  // Run the narrow cross-layer and fault gates from the same extracted bytes
-  // as the broad fixture matrix. Separate reports preserve the boundary: the
-  // upstream here is a disposable provider adapter, not live provider evidence.
+  // The database's own gates, from the same extracted bytes as the matrix.
   if (options.useFixtureCommands !== true) {
     runCommand(process.execPath, ['test/integration/database-resilience.js'], {
       cwd: candidateRoot, env: environment, label: 'candidate database resilience',
@@ -1277,46 +1069,7 @@ function qualifyCandidateArchive(options) {
       cwd: candidateRoot, env: environment, label: 'candidate encrypted database restore',
       timeoutMs: COMMAND_TIMEOUTS_MS.gate
     });
-    const integrationReportPath = path.join(path.dirname(parsed.browserReportPath), 'integration.json');
-    runCommand(process.execPath, [
-      path.join(candidateRoot, 'node_modules', '@playwright', 'test', 'cli.js'),
-      'test', '--config', path.join(candidateRoot, 'playwright.integration.config.js'), '--reporter=json'
-    ], {
-      cwd: candidateRoot,
-      env: { ...environment, PLAYWRIGHT_JSON_OUTPUT_FILE: integrationReportPath },
-      label: 'candidate real browser integration', timeoutMs: COMMAND_TIMEOUTS_MS.browser
-    });
-    const integration = validateBrowserReport(integrationReportPath, 2);
-    const integrationProofs = browserProofInventory(integration);
-    if (integration.stats.skipped !== 0 || !['integration-chromium', 'integration-webkit'].every(project =>
-      integrationProofs.has(browserProofKey({ file: 'real-provider-journey.spec.js',
-        title: 'browser login, a refused repository edit and sign-out cross the real server and PostgreSQL', project })))) {
-      fail('candidate integration must execute Chromium and WebKit without skips');
-    }
-    fs.writeFileSync(path.join(path.dirname(parsed.browserReportPath), 'integration-subject.json'), JSON.stringify({
-      subjectSha256: parsed.expectedSha256, sourceCommit: parsed.sourceCommit,
-      reportSha256: hashFile(integrationReportPath), databaseResilience: 'passed', encryptedDatabaseRestore: 'passed',
-      liveProviderQualification: false
-    }, null, 2) + '\n');
   }
-  const completedAt = new Date().toISOString();
-  const claimRequirements = options.claimRequirements || AUTOMATED_CLAIM_REQUIREMENTS;
-  const claims = deriveTrustedAutomatedClaims({
-    requirements: claimRequirements,
-    directOutcomes: {
-      nodePinned: true,
-      cleanInstall: true,
-      syntax: true,
-      secretScan: true,
-      deterministicArchives: true,
-      freshExtraction: true,
-      productionAudit: true,
-      developmentAudit: true
-    },
-    matrixReport: report,
-    browserReport,
-    completedAt
-  });
   writeAutomatedEvidence({
     subjectSha256: parsed.expectedSha256,
     sourceCommit: parsed.sourceCommit,
@@ -1327,10 +1080,7 @@ function qualifyCandidateArchive(options) {
     browserReport,
     browserReportFileSha256,
     developmentAudit,
-    trustedProgramsSha256,
-    claimRequirements,
-    claims,
-    completedAt
+    trustedProgramsSha256
   });
   return Object.freeze({
     ok: true,
@@ -1378,11 +1128,9 @@ module.exports = Object.freeze({
   validateMatrixReport,
   validateBrowserReport,
   validateDevelopmentAudit,
-  AUTOMATED_CLAIM_REQUIREMENTS,
   assertTrustedQualificationPrograms,
   qualificationProgramClosure,
   trustedSyntaxTargets,
-  deriveTrustedAutomatedClaims,
   buildQualificationEnvironment,
   buildPackageManagerEnvironment,
   writeAutomatedEvidence,

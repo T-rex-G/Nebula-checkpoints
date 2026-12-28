@@ -9,7 +9,6 @@ const { execFileSync, spawnSync } = require('child_process');
 const {
   assertPinnedNodeVersion,
   assertTrustedQualificationPrograms,
-  AUTOMATED_CLAIM_REQUIREMENTS,
   browserSliceFailureDetail,
   BROWSER_TESTS_PER_SLICE,
   buildPackageManagerEnvironment,
@@ -17,7 +16,6 @@ const {
   listCandidateSuite,
   listedBrowserTests,
   buildQualificationEnvironment,
-  deriveTrustedAutomatedClaims,
   MINIMUM_MATRIX_TESTS,
   parseArgs,
   qualifyCandidateArchive,
@@ -29,9 +27,6 @@ const {
   qualificationProgramClosure
 } = require('../scripts/qualify-candidate-archive');
 const leakProbe = ['must-not', 'reach-candidate'].join('-');
-const registry = require('../config/public-alpha-capabilities.json');
-const { qualificationCatalog } = require('../src/public-alpha-qualification');
-const { validateEvidenceEnvelope } = require('../src/qualification-evidence');
 const repositoryRoot = path.join(__dirname, '..');
 
 assert.doesNotThrow(() => assertPinnedNodeVersion('v26.15.1'));
@@ -318,12 +313,6 @@ const fixtureTrustedProgramPaths = Object.freeze([
   'scripts/audit-production.js'
 ]);
 
-function fixtureClaimRequirements() {
-  return Object.fromEntries(
-    qualificationCatalog(registry).automated.map(key => [key, { direct: ['cleanInstall'] }])
-  );
-}
-
 {
   const trustedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-trusted-programs-'));
   const candidateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-candidate-programs-'));
@@ -331,7 +320,6 @@ function fixtureClaimRequirements() {
     'package.json',
     'package-lock.json',
     'playwright.config.js',
-    'playwright.integration.config.js',
     'scripts/test-matrix.js',
     'scripts/check-secrets.js',
     'scripts/audit-production.js',
@@ -458,96 +446,6 @@ function fixtureClaimRequirements() {
     assert(closure.includes(relative), `the qualification closure must include ${relative}`);
   }
   assert.match(assertTrustedQualificationPrograms(repositoryRoot, repositoryRoot), /^[0-9a-f]{64}$/);
-}
-
-{
-  const matrixPaths = [...new Set(Object.values(AUTOMATED_CLAIM_REQUIREMENTS)
-    .flatMap(requirement => requirement.matrix || []))];
-  const browserProofs = Object.values(AUTOMATED_CLAIM_REQUIREMENTS)
-    .flatMap(requirement => requirement.browser || []);
-  for (const matrixPath of matrixPaths) {
-    const resolvedMatrixPath = path.join(repositoryRoot, matrixPath);
-    assert(fs.existsSync(resolvedMatrixPath) && fs.lstatSync(resolvedMatrixPath).isFile(),
-      `automated matrix proof must name a repository file: ${matrixPath}`);
-  }
-  const playwrightList = JSON.parse(execFileSync(
-    process.execPath,
-    [require.resolve('@playwright/test/cli'), 'test', '--list', '--reporter=json'],
-    { cwd: repositoryRoot, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 5 * 60 * 1000 }
-  ));
-  const listedBrowserProofs = new Set();
-  const collectListedBrowserProofs = (suites, inheritedFile = '') => {
-    for (const suite of suites || []) {
-      const file = path.posix.basename(String(suite.file || inheritedFile || '').replaceAll('\\', '/'));
-      for (const spec of suite.specs || []) {
-        for (const test of spec.tests || []) {
-          listedBrowserProofs.add(`${file}\u0000${String(spec.title || '')}\u0000${String(test.projectName || '')}`);
-        }
-      }
-      collectListedBrowserProofs(suite.suites, file);
-    }
-  };
-  collectListedBrowserProofs(playwrightList.suites);
-  for (const proof of browserProofs) {
-    const browserPath = path.join(repositoryRoot, 'test', 'e2e', proof.file);
-    assert(fs.existsSync(browserPath) && fs.lstatSync(browserPath).isFile(),
-      `automated browser proof must name a repository spec: ${proof.file}`);
-    assert(listedBrowserProofs.has(`${proof.file}\u0000${proof.title}\u0000${proof.project}`),
-      `automated browser proof must match Playwright's exact file, title, and project: ${JSON.stringify(proof)}`);
-  }
-  const directOutcomes = Object.fromEntries(
-    [...new Set(Object.values(AUTOMATED_CLAIM_REQUIREMENTS)
-      .flatMap(requirement => requirement.direct || []))].map(key => [key, true])
-  );
-  const matrixReport = { tests: matrixPaths.map(testPath => ({ path: testPath, status: 'pass' })) };
-  const browserReport = {
-    suites: browserProofs.map(proof => ({
-      file: proof.file,
-      specs: [{
-        title: proof.title,
-        ok: true,
-        tests: [{
-          projectName: proof.project,
-          expectedStatus: 'passed',
-          status: 'expected',
-          results: [{ status: 'passed' }]
-        }]
-      }]
-    }))
-  };
-  const completedAt = '2026-08-13T00:00:00.000Z';
-  const claims = deriveTrustedAutomatedClaims({
-    directOutcomes,
-    matrixReport,
-    browserReport,
-    completedAt
-  });
-  assert.deepStrictEqual(
-    Object.keys(claims).sort(),
-    qualificationCatalog(registry).automated.map(key => `automated.${key}`).sort()
-  );
-  assert.throws(
-    () => deriveTrustedAutomatedClaims({
-      directOutcomes,
-      matrixReport: {
-        tests: matrixReport.tests.filter(test => test.path !== 'test/alpha-repository-boundary.test.js')
-      },
-      browserReport,
-      completedAt
-    }),
-    /repository-allowlist is missing an exact matrix proof/,
-    'a passing aggregate report must not imply a missing claim-specific proof'
-  );
-  assert.throws(
-    () => deriveTrustedAutomatedClaims({
-      directOutcomes: { ...directOutcomes, syntax: false },
-      matrixReport,
-      browserReport,
-      completedAt
-    }),
-    /syntax is missing a trusted runner outcome/,
-    'a candidate cannot blanket-pass a failed trusted runner outcome'
-  );
 }
 
 assert.deepStrictEqual(parseArgs([
@@ -723,7 +621,6 @@ try {
     minimumBrowserTests: 2,
     trustedRoot: path.join(fixtureParent, 'candidate-fixture'),
     trustedProgramPaths: fixtureTrustedProgramPaths,
-    claimRequirements: fixtureClaimRequirements(),
     useFixtureCommands: true,
     env: {
       ...process.env,
@@ -763,15 +660,12 @@ try {
     /does not prove the exact subject/,
     'a syntactically valid but forged matrix core hash must be rejected'
   );
-  const automatedEvidence = validateEvidenceEnvelope(JSON.parse(fs.readFileSync(evidencePath, 'utf8')));
+  const automatedEvidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
   assert.strictEqual(automatedEvidence.artifactType, 'automated');
   assert.strictEqual(automatedEvidence.subjectSha256, expectedSha256);
   assert.strictEqual(automatedEvidence.sourceCommit, 'b'.repeat(40));
   assert.strictEqual(automatedEvidence.originId, 'workflow-2048-automated');
-  assert.deepStrictEqual(
-    Object.keys(automatedEvidence.claims).sort(),
-    qualificationCatalog(registry).automated.map(key => `automated.${key}`).sort()
-  );
+  assert(Math.abs(Date.now() - Date.parse(automatedEvidence.completedAt)) < 10 * 60 * 1000, 'the evidence says when the run ended');
   assert.strictEqual(automatedEvidence.proof.matrixTests, 1);
   assert.strictEqual(automatedEvidence.proof.browserTests, 2);
   assert.strictEqual(automatedEvidence.proof.matrixReportCoreSha256, report.reportHash);
@@ -824,7 +718,6 @@ try {
       minimumBrowserTests: 2,
       trustedRoot: path.join(tamperedFixtureParent, 'candidate-fixture'),
       trustedProgramPaths: fixtureTrustedProgramPaths,
-      claimRequirements: fixtureClaimRequirements(),
       useFixtureCommands: true,
       env: { ...process.env, NV_FAKE_SECRET: leakProbe }
     }),
@@ -857,7 +750,6 @@ try {
       minimumBrowserTests: 2,
       trustedRoot: path.join(forgedFixtureParent, 'candidate-fixture'),
       trustedProgramPaths: fixtureTrustedProgramPaths,
-      claimRequirements: fixtureClaimRequirements(),
       useFixtureCommands: true,
       env: process.env
     }),

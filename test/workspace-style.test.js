@@ -4,9 +4,8 @@
  * The workspace's stylesheet, asked directly (apps/web/src/styles/workspace.css).
  *
  * The signed-in workspace is ink on its ground, with hue only for a state, and
- * still unless something real happens. The page's own stylesheet has a
- * backstop for motion; this one has its rules written so it needs none, and
- * what is held here keeps them so:
+ * still unless something real happens. No rule stills what the others move:
+ * they are written so that none is needed, and what is held here keeps them so:
  *
  *   - motion is opt-in: every transition and animation stands inside the one
  *     (prefers-reduced-motion:no-preference) block at the end of the file,

@@ -5,7 +5,8 @@
  * as the runtime role, with two synthetic accounts and an identity provider
  * whose keys are generated here. Nothing reaches a real provider.
  *
- *   - Without NV_IDENTITY_PROVIDER the routes do not exist.
+ *   - A server whose settings name no identity provider, or another, does not
+ *     start: it says which setting it needs, and asks the database nothing.
  *   - A token is verified against the configured keys, for the deployment's
  *     own origin, and exchanged once for an HTTP-only, same-site Strict
  *     session cookie.
@@ -13,27 +14,22 @@
  *   - A session whose provider session was not shown alive within the window
  *     asks for a fresh token, and one confirms it in place. Suspension ends
  *     it and refuses the next sign-in; signing out ends it.
- *   - An account session is not a GitHub session, and the API pipeline's
- *     same-origin rule stands in front of the routes.
- *   - Where accounts sign in, GitHub sign-in is closed on the server: no
- *     GitHub session is begun, by a token, GitHub's OAuth app or the GitHub
- *     App, and GitHub is not asked; a GitHub session begun where GitHub
- *     sign-in is the deployment's own opens nothing.
+ *   - The API pipeline's same-origin rule stands in front of the routes.
+ *   - GitHub signs nobody in: its addresses are gone, though the deployment
+ *     still names GitHub credentials; a cookie the earlier sign-in left opens
+ *     nothing and is told to go, and GitHub is not asked.
  *   - A value a confirmation replaced opens nothing, and its answer does not
  *     make the browser forget the value that replaced it.
  */
 const assert = require('node:assert/strict');
-const { NOT_CONNECTED } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { Client, Pool } = require('pg');
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
-const { loadRelease, loadSettings } = require('../apps/api/src/composition/configuration.ts');
-const { composeCore } = require('../apps/api/src/composition/core.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 
 const root = path.join(__dirname, '..');
@@ -53,8 +49,8 @@ const KEYS = JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jw
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 /* A session cookie as the server sets it: the logical session's lineage, then the value's own secret. */
 const SESSION_COOKIE = /^nv_account=[0-9a-f]{64}\.[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=(\d+)$/;
-/* The GitHub session's secret, shared by the two deployments below as they share the database. */
-const SHARED_SECRET = crypto.randomBytes(40).toString('hex');
+/* A cookie of the earlier GitHub sign-in, as a browser may still hold one: nothing here can open it, whatever it says. */
+const G = `nv_session=${crypto.randomBytes(96).toString('base64url')}`;
 let children = [];
 let logs = '';
 
@@ -65,7 +61,7 @@ async function startServer(port, env, preload = []) {
     cwd: root,
     env: {
       ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn', ...env
+      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', ...env
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -109,37 +105,38 @@ async function main() {
     for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
     const operator = createIdentityDirectory({ pool: () => owner });
 
-    /* 1. Without a provider named, none of the routes exists, and GitHub sign-in is the deployment's own. */
-    const plain = await startServer(await freePort(), { DATABASE_URL: urlAs(RUNTIME, runtimePassword), SESSION_SECRET: SHARED_SECRET }, ['./test/fixtures/identity-isolation-fetch.js']);
-    for (const [method, route] of [['POST', '/api/account/session'], ['GET', '/api/account'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current'], ['GET', '/api/account/keys']]) {
-      assert.equal((await plain(route, { method, body: method === 'POST' ? { token: 'x' } : undefined })).status, 404, `${method} ${route} does not exist without a provider`);
+    /*
+     * 1. Without Clerk named there is no server: it exits with one sentence that names the setting, wherever it runs and
+     * whatever else is configured -- the earlier product's own settings among them -- and never reaches the database.
+     */
+    for (const [what, env] of [
+      ['no provider', {}], ['an empty one', { NV_IDENTITY_PROVIDER: ' ' }], ['another', { NV_IDENTITY_PROVIDER: 'github' }],
+      ['no provider, on a hosted deployment', { NODE_ENV: 'production', NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_ALPHA_ACCESS_MODE: 'invite' }]
+    ]) {
+      const refused = spawnSync(process.execPath, [serverEntry()], {
+        cwd: root, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL',
+        env: {
+          PATH: process.env.PATH, NODE_ENV: 'test', PORT: String(freePort()), DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_DB_INSECURE: '1',
+          SESSION_SECRET: crypto.randomBytes(40).toString('hex'), GITHUB_CLIENT_ID: 'fixture-oauth-client', GITHUB_CLIENT_SECRET: 'fixture-oauth-secret', ...env
+        }
+      });
+      assert.equal(refused.status, 1, `${what}: the server does not start`);
+      assert.match(refused.stderr, /^Error: NV_IDENTITY_PROVIDER must be clerk: this server runs the account workspace, and an account signs in with Clerk\.$/m, what);
+      assert.equal(refused.stdout, '', `${what}: nothing was read, built or asked first`);
     }
-    /* Nor does its page: /account is the application's own route there, under the application's policy, and the built file is not served by its name. */
-    const plainPage = await plain('/account');
-    assert.equal(plainPage.status, 200);
-    assert.doesNotMatch(String(plainPage.body), /nv-clerk-publishable-key/, 'without a provider, /account is the application, not the account page');
-    assert.doesNotMatch(plainPage.headers.get('content-security-policy'), /clerk/);
-    assert.equal((await plain('/account.html')).status, 404);
-    assert.doesNotMatch(String((await plain('/sw.js')).body), /registration\.unregister\(\)/, 'without a provider, /sw.js is the application\'s own worker');
-    const github = await plain('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
-    assert.equal(github.status, 200, JSON.stringify(github.body));
-    assert.match(github.cookie, /^nv_session=/);
-    const G = github.cookie;
-    assert.equal((await plain('/api/me', { cookie: G })).body.login, 'isolation-third', 'a GitHub session, begun where GitHub sign-in is the deployment\'s own');
-    children[0].kill('SIGTERM');
-    /* What that profile leaves to be sent: a webhook, and a delivery that is due. Section 9 finds it untouched. */
+    /* What the earlier product left to be sent: a webhook, and a delivery that is due. Section 9 finds it untouched. */
     await owner.query(`INSERT INTO nv_governance_webhooks(webhook_id, scope_key, provider, authority, owner, repo, name, endpoint_url, event_types, secret_salt, created_by_identity_key, created_by_login)
       VALUES (gen_random_uuid(), 'github:github.com:acme/demo', 'github', 'github.com', 'acme', 'demo', 'left behind', 'https://hooks.fixture.invalid/in', '["policy.created"]', repeat('a', 64), repeat('b', 64), 'isolation-third')`);
     await owner.query(`INSERT INTO nv_governance_event_outbox(source_kind, source_seq, source_id, scope_key, event_type, occurred_at)
       VALUES ('lifecycle', 1, gen_random_uuid(), 'github:github.com:acme/demo', 'policy.created', now())`);
 
-    /* 2. With Clerk named, as the runtime role. */
+    /* 2. With Clerk named, as the runtime role; the earlier product's GitHub credentials are still set, and nothing reads them. */
     const port = await freePort();
     const ORIGIN = `http://127.0.0.1:${port}`;
     const ask = await startServer(port, {
       DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER,
       NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE,
-      SESSION_SECRET: SHARED_SECRET, GITHUB_CLIENT_ID: 'fixture-oauth-client', GITHUB_CLIENT_SECRET: 'fixture-oauth-secret', NV_FIXTURE_RECORD_PROVIDER: '1'
+      GITHUB_CLIENT_ID: 'fixture-oauth-client', GITHUB_CLIENT_SECRET: 'fixture-oauth-secret', NV_FIXTURE_RECORD_PROVIDER: '1'
     }, ['./test/fixtures/identity-isolation-fetch.js']);
 
     /* How the server's connection reached the database is said once it is ready, with no address, role or secret: here plain, as the test service is. */
@@ -265,71 +262,34 @@ async function main() {
     for (const answer of [alpha, me, unsigned, replay, await ask('/api/workspaces/current', { cookie: A }), await ask(`/api/workspaces/${alpha.body.workspace.id}`, { cookie: A })]) {
       assert.equal(answer.headers.get('cache-control'), 'no-store', `${answer.status} ${JSON.stringify(answer.body).slice(0, 80)}`);
     }
-    assert.equal((await ask('/api/me', { cookie: A })).status, 401, 'an account session is not a GitHub session');
 
     /*
-     * The two sign-ins are two surfaces, and here only the account's is open. GitHub sign-in is closed on the server: no GitHub
-     * session is begun -- by a token, GitHub's OAuth app or the GitHub App, though the deployment names an OAuth client -- and
-     * GitHub is not asked. A GitHub session begun where GitHub sign-in is the deployment's own, on the same database with the
-     * same secret, opens nothing here. An account session opens nothing of GitHub's; each surface reads its own cookie only,
-     * with both sent at once, or with one's value under the other's name; and an account sign-out leaves the GitHub cookie alone.
+     * GitHub signs nobody in: a token, its OAuth app and the GitHub App are gone, though the deployment names an OAuth
+     * client, and GitHub is not asked. A cookie the earlier sign-in left opens nothing of an account, alone or beside the
+     * account's own or under its name; it is told to go, and the account's session goes on.
      */
     {
-      for (const body of [{ provider: 'github', token: 'fixture-third' }, { provider: 'github', token: 'fixture-first-holder' }, {}, { provider: 'gitlab', token: 'x' }]) {
-        const login = await ask('/api/login', { method: 'POST', body });
-        assert.deepEqual([login.status, login.body.code, login.setCookie], [403, 'LEGACY_SIGN_IN_CLOSED', ''], `GitHub sign-in begins nothing here: ${JSON.stringify(body)}`);
-        assert.deepEqual([login.body.providerChanged, login.body.nextAction], ['no', 'Sign in with your account at /account.'], 'and says so, with the way forward');
+      const forgotten = answer => answer.headers.getSetCookie().map(line => line.replace(/; Expires=.*/, ''));
+      for (const [method, route, body] of [
+        ['POST', '/api/login', { provider: 'github', token: 'fixture-third' }], ['GET', '/api/oauth/login'], ['GET', '/api/oauth/callback?code=fixture&state=fixture'],
+        ['GET', '/api/github-app/setup?installation_id=1&state=fixture'], ['GET', '/api/github-app/oauth/callback?code=fixture&state=fixture'], ['GET', '/api/me']
+      ]) {
+        const answer = await ask(route, { method, body, cookie: 'nv_oauth=fixture' });
+        assert.deepEqual([answer.status, answer.body.code, forgotten(answer)], [410, 'ROUTE_RETIRED', ['nv_oauth=; Path=/']], `${method} ${route} signs nobody in`);
       }
-      for (const route of ['/api/oauth/login', '/api/github-app/setup?installation_id=1&state=fixture', '/api/github-app/oauth/callback?code=fixture&state=fixture']) {
-        const answer = await ask(route, { cookie: 'nv_oauth=fixture' });
-        assert.deepEqual([answer.status, answer.setCookie], [404, ''], `${route}: GitHub's OAuth app and the GitHub App sign nobody in here`);
-      }
-      /* An OAuth callback whose state matches returns to the application saying sign-in is unavailable, and exchanges nothing. */
-      const callback = await ask('/api/oauth/callback?code=fixture&state=fixture', { cookie: 'nv_oauth=fixture' });
-      assert.deepEqual([callback.status, callback.headers.get('location')], [302, '/?oauth=sign_in_unavailable']);
-      assert.match(callback.setCookie, /^nv_oauth=; /, 'and forgets the state');
-      assert.doesNotMatch(callback.setCookie, /nv_session=/);
       assert.doesNotMatch(logs, /"event":"fixture.provider.request"/, 'and GitHub was not asked');
-      const config = (await ask('/api/config')).body;
-      assert.deepEqual([config.oauth, config.githubApp], [false, { enabled: false, webhookConfigured: false }], 'as the configuration says');
-      /* The capability document anyone, or an older page, asks for: every GitHub feature withdrawn, none offered (NX-2 closure). */
-      const capabilities = await ask('/api/capabilities');
-      const described = Object.values(capabilities.body.features);
-      assert(described.length >= 30, 'every feature is still described');
-      assert(described.every(feature => feature.status === 'Unavailable' && feature.evidenceState === 'Unavailable' && feature.reason === NOT_CONNECTED),
-        'and none is offered where accounts sign in');
-      for (const route of ['/api/me', '/api/accounts', '/api/repos', '/api/notifications', '/api/safety', '/api/security/sessions', '/api/security/csrf',
-        '/api/rate', '/api/workspace/posture', '/api/workspace/findings', '/api/github-app/status']) {
+      assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_sessions')).rows[0].n, 0, 'nor a GitHub session begun');
+      for (const route of ['/api/account', '/api/workspaces/current', `/api/workspaces/${alpha.body.workspace.id}`]) {
         const answer = await ask(route, { cookie: G });
-        /* A retired route answers as retired to everyone (NX-2); every other GitHub route, as signed out. */
-        const expected = route === '/api/notifications' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
-        assert.deepEqual([answer.status, answer.body.code], expected, `a GitHub session begun elsewhere opens nothing here: ${route}`);
-      }
-      for (const [method, route] of [['POST', '/api/logout'], ['POST', '/api/accounts/switch'], ['POST', '/api/security/step-up'], ['POST', '/api/repos']]) {
-        const answer = await ask(route, { method, cookie: G, body: {} });
-        const expected = route === '/api/repos' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
-        assert.deepEqual([answer.status, answer.body.code], expected, `nor changes anything: ${method} ${route}`);
-      }
-      assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions`)).rows[0].n, 1, 'and no GitHub session was begun here');
-      for (const [method, route] of [['GET', '/api/account'], ['GET', '/api/workspaces/current'], ['GET', `/api/workspaces/${alpha.body.workspace.id}`]]) {
-        const answer = await ask(route, { method, cookie: G });
-        assert.deepEqual([answer.status, answer.body.code], [401, 'ACCOUNT_SIGNED_OUT'], `a GitHub session opens nothing of an account: ${route}`);
+        assert.deepEqual([answer.status, answer.body.code, forgotten(answer)], [401, 'ACCOUNT_SIGNED_OUT', ['nv_session=; Path=/']], `a cookie of the earlier sign-in opens nothing: ${route}`);
       }
       const noToken = await ask('/api/account/session', { method: 'POST', cookie: G, body: {} });
-      assert.deepEqual([noToken.status, noToken.setCookie], [400, ''], 'nor signs one in without a token');
-      for (const route of ['/api/me', '/api/safety', '/api/security/sessions', '/api/security/csrf']) {
-        assert.equal((await ask(route, { cookie: A })).status, 401, `an account session opens nothing of GitHub's: ${route}`);
-      }
-      const both = `${G}; ${A}`;
-      assert.equal((await ask('/api/me', { cookie: both })).status, 401, 'each surface reads its own cookie, with both sent');
-      assert.equal((await ask('/api/account', { cookie: both })).body.account.subject, 'user_fixtureAlpha');
-      const valueOf = cookie => cookie.slice(cookie.indexOf('=') + 1);
-      assert.equal((await ask('/api/me', { cookie: `nv_session=${valueOf(A)}` })).status, 401, 'an account value under the GitHub cookie\'s name opens nothing');
-      assert.equal((await ask('/api/account', { cookie: `nv_account=${valueOf(G)}` })).status, 401, 'a GitHub value under the account cookie\'s name opens nothing');
-      const accountOut = await ask('/api/account/session', { method: 'DELETE', cookie: G });
-      assert.equal(accountOut.status, 204);
-      assert.doesNotMatch(accountOut.setCookie, /nv_session=/, 'an account sign-out does not touch the GitHub cookie');
-      assert.equal((await ask('/api/account', { cookie: A })).status, 200, 'and the account session goes on');
+      assert.deepEqual([noToken.status, forgotten(noToken)], [400, ['nv_session=; Path=/']], 'nor signs one in without a token');
+      const both = await ask('/api/account', { cookie: `${G}; ${A}` });
+      assert.deepEqual([both.status, both.body.account.subject, forgotten(both)], [200, 'user_fixtureAlpha', ['nv_session=; Path=/']], 'beside the account\'s own, the account\'s is read');
+      assert.equal((await ask('/api/account', { cookie: `nv_account=${G.slice(G.indexOf('=') + 1)}` })).status, 401, 'and under the account cookie\'s name it opens nothing');
+      assert.equal((await ask('/api/account/session', { method: 'DELETE', cookie: G })).status, 204);
+      assert.equal((await ask('/api/account', { cookie: A })).status, 200, 'the account session goes on');
     }
 
     /*
@@ -432,17 +392,8 @@ async function main() {
       assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gammaPrincipal])).rows[0].n, 0, 'nothing of the session is left');
     }
 
-    /*
-     * 9. What the earlier profile left is not taken up where accounts sign in: its webhook deliveries are not claimed,
-     * and its queued scans, which would read GitHub with a session it stored, have no worker to claim them.
-     */
+    /* 9. What the earlier product left is not taken up: a webhook delivery that is due stays as it was, for the export that comes before its tables go. */
     assert.deepEqual((await owner.query('SELECT status, attempt_count FROM nv_governance_webhook_deliveries')).rows, [{ status: 'pending', attempt_count: 0 }]);
-    const scans = env => {
-      const given = { DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_DB_INSECURE: '1', SESSION_SECRET: SHARED_SECRET, ...env };
-      return composeCore(loadRelease(root, given), loadSettings(given), { parallaxJobs: () => null, httpServer: () => null }).exposure.exposureScanningAvailable();
-    };
-    const accounts = { NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS };
-    assert.deepEqual([scans({}), scans(accounts)], [true, false], 'a worker where GitHub signs people in, and none where accounts do');
 
     console.log('account session server regressions passed');
   } finally {

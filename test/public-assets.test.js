@@ -71,13 +71,30 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
 
   assert.strictEqual(stripHtmlComments('<a>\n  <!-- one -->\n<b><!-- two --></b> <!-- three --> <i>\n'), '<a>\n<b></b>  <i>\n');
   assert.strictEqual(stripHtmlComments('<!-- a --> <p>kept</p>\n<!-- b -->\n'), ' <p>kept</p>\n', 'a comment never swallows the markup up to the next one');
-  const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'apps', 'web', 'account.html'), 'utf8');
   const htmlOut = stripHtmlComments(html);
   assert(!htmlOut.includes('<!--'), 'the page ships no comment');
   assert.strictEqual(htmlOut.replace(/\s+/g, ''), html.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ''), 'only comments and the whitespace around them were removed');
 }
 
 /* ---- What the server serves ---------------------------------------------------------------- */
+/*
+ * One page and what it loads: no page beside it, no service worker and no
+ * manifest of an installable application, all of which the retired page had.
+ * The server answers /sw.js itself (test/retiring-service-worker.test.js).
+ */
+assert.deepStrictEqual(fs.readdirSync(built).sort(), ['account.html', 'assets', 'build', 'licenses.txt', 'theme-boot.js']);
+assert.deepStrictEqual(fs.readdirSync(path.join(built, 'assets')).sort(), ['apple-touch-icon.png', 'icon.svg']);
+
+/* A file named by its content never changes under that name, so a browser keeps it for a year; any other is asked for again. */
+{
+  const { webCacheControl } = require('../apps/api/src/platform/release/web-build.ts');
+  const hashed = fs.readdirSync(path.join(built, 'build'));
+  assert.deepStrictEqual(hashed.filter(name => !/-[A-Za-z0-9_-]{8}\.(?:js|css|woff2)$/.test(name)), [], 'every file of build/ is named by its content');
+  for (const name of hashed) assert.strictEqual(webCacheControl(built, path.join(built, 'build', name)), 'public, max-age=31536000, immutable', name);
+  for (const name of ['account.html', 'theme-boot.js', 'licenses.txt', 'assets/icon.svg']) assert.strictEqual(webCacheControl(built, path.join(built, name)), 'no-cache', name);
+}
+
 /*
  * What the build ships carries no source commentary: not the page, not the
  * classic script, not a module or the stylesheet. The one kind of comment kept
@@ -86,7 +103,7 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
  */
 {
   const legal = text => /^!|@license|@preserve/.test(text.trim());
-  assert(!fs.readFileSync(path.join(built, 'index.html'), 'utf8').includes('<!--'), 'the built page ships no comment');
+  assert(!fs.readFileSync(path.join(built, 'account.html'), 'utf8').includes('<!--'), 'the built page ships no comment');
   assert.deepStrictEqual(commentsIn(fs.readFileSync(path.join(built, 'theme-boot.js'), 'utf8'), 'script'), [],
     'the classic script ships no comment');
   const files = fs.readdirSync(path.join(built, 'build'));
@@ -100,39 +117,22 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
     const comments = [...css.matchAll(/\/\*([\s\S]*?)\*\//g)].map(match => match[1]);
     assert.deepStrictEqual(comments.filter(comment => !legal(comment)), [], `${file} ships source commentary`);
   }
-  const worker = fs.readFileSync(path.join(built, 'sw.js'), 'utf8');
-  assert.deepStrictEqual(commentsIn(worker, 'script').filter(comment => !legal(comment.value)), [], 'the service worker ships no comment');
 }
 
 /*
- * The stylesheet a browser receives is the one that was written: every sheet
- * the entry imports, in import order, less its comments, and nothing
+ * The stylesheet a browser receives is the one that was written: account.css
+ * with the sheets it takes in, in their order, less its comments, and nothing
  * rewritten. A CSS minifier once kept only the prefixed copy of
  * `backdrop-filter:none; -webkit-backdrop-filter:none`, and the blur of an
  * earlier rule came back on every phone. Only asset URLs differ, because the
  * build gives fonts hashed names.
  */
 {
-  const ts = require('typescript');
   const postcss = require('postcss');
-  /* The sheets the entry imports, in order, read from its syntax tree. */
-  const entry = path.join(root, 'apps', 'web', 'src', 'main.tsx');
-  const program = ts.createSourceFile(entry, fs.readFileSync(entry, 'utf8'), ts.ScriptTarget.Latest);
-  const sheets = program.statements.filter(ts.isImportDeclaration).map(node => node.moduleSpecifier.text).filter(name => name.endsWith('.css'))
-    .map(name => (name.startsWith('.') ? path.resolve(path.dirname(entry), name) : require.resolve(name)));
-  assert(sheets.length >= 2, 'the entry imports its stylesheets');
-  /* Each page links its own one sheet, and every built sheet is one a page links: the application's, and the account page's (ADR-102). */
-  const linked = page => [...fs.readFileSync(path.join(built, page), 'utf8').matchAll(/<link rel="stylesheet"[^>]*href="\/build\/([^"]+\.css)"/g)].map(match => match[1]);
-  const builtSheets = linked('index.html');
-  assert.strictEqual(builtSheets.length, 1, 'the page loads one stylesheet');
-  const accountSheets = linked('account.html');
-  assert.strictEqual(accountSheets.length, 1, 'the account page loads one stylesheet');
-  assert.deepStrictEqual(fs.readdirSync(path.join(built, 'build')).filter(name => name.endsWith('.css')).sort(), [...builtSheets, ...accountSheets].sort(),
-    'every built stylesheet is one a page loads');
-  const accountComments = [];
-  postcss.parse(fs.readFileSync(path.join(built, 'build', accountSheets[0]), 'utf8'))
-    .walkComments(comment => { if (!/^!|@license|@preserve/.test(comment.text.trim())) accountComments.push(comment.text.slice(0, 60)); });
-  assert.deepStrictEqual(accountComments, [], 'the account page\'s stylesheet ships no comment');
+  const { PAGE_SHEETS, sheet } = require('./helpers/stylesheet');
+  const linked = [...fs.readFileSync(path.join(built, 'account.html'), 'utf8').matchAll(/<link rel="stylesheet"[^>]*href="\/build\/([^"]+\.css)"/g)].map(match => match[1]);
+  assert.strictEqual(linked.length, 1, 'the page loads one stylesheet');
+  assert.deepStrictEqual(fs.readdirSync(path.join(built, 'build')).filter(name => name.endsWith('.css')), linked, 'and no other is built');
   /* Each rule, declaration and at-rule in order, comments aside; asset URLs differ, as the build hashes fonts. */
   const nodes = tree => {
     const out = [];
@@ -143,12 +143,8 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
     });
     return out;
   };
-  const shipped = postcss.parse(fs.readFileSync(path.join(built, 'build', builtSheets[0]), 'utf8'));
-  const kept = [];
-  /* A licence notice may ship; nothing else written as a comment does. */
-  shipped.walkComments(comment => { if (!/^!|@license|@preserve/.test(comment.text.trim())) kept.push(comment.text.slice(0, 60)); });
-  assert.deepStrictEqual(kept, [], 'the stylesheet ships no comment');
-  assert.deepStrictEqual(nodes(shipped), sheets.flatMap(sheet => nodes(postcss.parse(fs.readFileSync(sheet, 'utf8')))),
+  const shipped = postcss.parse(fs.readFileSync(path.join(built, 'build', linked[0]), 'utf8'));
+  assert.deepStrictEqual(nodes(shipped), PAGE_SHEETS.flatMap(name => nodes(sheet(name))).filter(node => !node.startsWith('@import ')),
     'the built stylesheet is the written cascade, in order, less comments');
 }
 

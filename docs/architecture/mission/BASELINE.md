@@ -37,8 +37,8 @@ Recorded from this tree before anything moved, and compared at every later check
 | Oracle | File | What it holds | Reproduced |
 |---|---|---|---|
 | Route policy | [`test/oracles/route-policy.json`](../../../test/oracles/route-policy.json) | 195 routes and 14 pipeline steps in registration order; each route's guard chain as written; which routes sit in front of the alpha access boundary | Read twice from source; identical |
-| Negative-request matrix | [`test/oracles/negative-matrix.json`](../../../test/oracles/negative-matrix.json) | 1,011 status-and-code answers across 8 caller contexts: anonymous, missing app header, cross-site, foreign origin, forged session, reader without CSRF, reader, administrator without step-up | Two runs, 0 differences |
-| DOM contract | [`test/oracles/dom-contract/`](../../../test/oracles/dom-contract/) | Visible IDs, classes, roles, data attributes and accessible labels for 19 views (7 pages, 13 workbench tabs) on desktop and mobile | Recorded with 3 workers, re-read in compare mode, 38 of 38 equal |
+| Negative-request matrix | `test/oracles/negative-matrix.json` (deleted in NX-9) | 1,011 status-and-code answers across 8 caller contexts: anonymous, missing app header, cross-site, foreign origin, forged session, reader without CSRF, reader, administrator without step-up | Two runs, 0 differences |
+| DOM contract | `test/oracles/dom-contract/` (deleted in NX-9) | Visible IDs, classes, roles, data attributes and accessible labels for 19 views (7 pages, 13 workbench tabs) on desktop and mobile | Recorded with 3 workers, re-read in compare mode, 38 of 38 equal |
 
 The route policy and the matrix are held by `test/architecture-oracles.test.js`; the DOM contract by `test/e2e/dom-contract.spec.js`.
 

@@ -37,7 +37,8 @@ import { IDENTITY_KEY } from '../../../../../../packages/contracts/src/ids.ts';
 import type { PoolClient, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
 import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import { read } from '../../../platform/values/fields.ts';
-import { PRINCIPAL_ID, type ProviderSubject, type ScopeStanding } from '../domain/account-identity.ts';
+import { ACCOUNT_PROVIDER } from '../domain/account-binding.ts';
+import { PRINCIPAL_ID, type ProviderSubject } from '../domain/account-identity.ts';
 
 export interface IdentityDirectoryDeps {
   readonly pool: () => TransactionalPool;
@@ -129,7 +130,7 @@ export interface PrincipalDescription {
   readonly statusChangedAt: string;
   readonly identities: readonly ShownIdentity[];
   readonly scopes: readonly { readonly scopeKey: string; readonly origin: string; readonly basis: string; readonly connection: string | null }[];
-  /* Standard sessions that carry a scope it owns. */
+  /* Its account sessions that have not ended. */
   readonly sessions: number;
   /* Its latest refused sign-ins, newest first. */
   readonly refusals: readonly { readonly at: string; readonly code: string; readonly scopeKey: string | null }[];
@@ -315,24 +316,6 @@ export function createIdentityDirectory(deps: IdentityDirectoryDeps) {
     return outcome;
   }
 
-  /* What the directory says of each scope key given: only scopes an active principal owns are answered. */
-  async function standing(scopeKeys: readonly string[]): Promise<Map<string, ScopeStanding>> {
-    const keys = [...new Set(scopeKeys.filter(key => IDENTITY_KEY.test(key)))];
-    const answer = new Map<string, ScopeStanding>();
-    if (!keys.length) return answer;
-    const found = await deps.pool().query(
-      `SELECT scope.scope_key,scope.principal_id,principal.session_epoch
-         FROM nv_identity_scopes scope
-         JOIN nv_identity_principals principal ON principal.principal_id=scope.principal_id
-        WHERE scope.scope_key=ANY($1::text[]) AND scope.state='owned' AND principal.status='active'`,
-      [keys]
-    );
-    for (const row of rowsOf(found)) {
-      answer.set(text(row, 'scope_key'), { principalId: text(row, 'principal_id'), sessionEpoch: Number(read(row, 'session_epoch')) });
-    }
-    return answer;
-  }
-
   const summary = (row: Row): ScopeSummary => ({
     scopeKey: text(row, 'scope_key'),
     state: text(row, 'state'),
@@ -428,9 +411,8 @@ export function createIdentityDirectory(deps: IdentityDirectoryDeps) {
       `SELECT principal.principal_id,principal.status,principal.session_epoch,principal.created_at,principal.status_changed_at,${identitiesOf('principal.principal_id')},
               coalesce((SELECT jsonb_agg(jsonb_build_object('scopeKey',scope.scope_key,'origin',scope.origin,'basis',scope.basis,'connection',scope.connection) ORDER BY scope.connection,scope.scope_key)
                           FROM nv_identity_scopes scope WHERE scope.principal_id=principal.principal_id AND scope.state='owned'), '[]'::jsonb) AS scopes,
-              (SELECT count(*)::int FROM nv_sessions session
-                WHERE session.session_key_hash IS NULL
-                  AND session.identity_keys && ARRAY(SELECT scope.scope_key FROM nv_identity_scopes scope WHERE scope.principal_id=principal.principal_id AND scope.state='owned')) AS sessions,
+              (SELECT count(*)::int FROM nv_account_sessions session
+                WHERE session.principal_id=principal.principal_id AND session.expires_at>now()) AS sessions,
               coalesce((SELECT jsonb_agg(jsonb_build_object('at',recent.at,'code',recent.detail->>'code','scopeKey',recent.scope_key) ORDER BY recent.seq DESC)
                           FROM (SELECT seq,at,detail,scope_key FROM nv_identity_events event
                                  WHERE event.principal_id=principal.principal_id AND event.kind='sign-in.refused' ORDER BY event.seq DESC LIMIT 10) recent), '[]'::jsonb) AS refusals
@@ -441,7 +423,7 @@ export function createIdentityDirectory(deps: IdentityDirectoryDeps) {
            OR ($3::text <> '' AND EXISTS (SELECT 1 FROM nv_external_identities bound
                                            WHERE bound.principal_id=principal.principal_id AND bound.provider=$4 AND lower(bound.login)=lower($3)))
         ORDER BY principal.created_at,principal.principal_id LIMIT 50`,
-      [principalId || null, subject, login, String(query.provider || 'github')]
+      [principalId || null, subject, login, String(query.provider || ACCOUNT_PROVIDER)]
     );
     return rowsOf(found).map(row => {
       const scopes = read(row, 'scopes');
@@ -578,7 +560,7 @@ export function createIdentityDirectory(deps: IdentityDirectoryDeps) {
     });
   }
 
-  return { admit, standing, listScopes, describeScope, findPrincipals, releaseScope, settleScope, purgeScope, setPrincipalStatus, revokeSessions };
+  return { admit, listScopes, describeScope, findPrincipals, releaseScope, settleScope, purgeScope, setPrincipalStatus, revokeSessions };
 }
 
 export type IdentityDirectory = ReturnType<typeof createIdentityDirectory>;

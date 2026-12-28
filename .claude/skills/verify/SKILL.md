@@ -39,8 +39,8 @@ Cheap ones first. Stop at the first that fails. "Alone" means one program of `np
 
 Before a commit, always: `npm run check:secrets`. It reads what git tracks, so add a new file first.
 
-The database groups: `npm run test:database-resilience`, `npm run test:multi-instance`, `npm run test:exposure-store`,
-`npm run test:code-audit-history`, `npm run test:governance-lifecycle` and `npm run test:composition-postgres`.
+The database groups: `npm run test:database-resilience`, `npm run test:multi-instance` and
+`npm run test:composition-postgres`.
 
 `npm run ci:local -- --list` prints every step that CI runs, and why it leaves some out. Without `-- --list` it runs the
 rest, and that includes the steps that install the Rust toolchain and nftables on this machine. It installs no packages:
@@ -63,7 +63,6 @@ there by hand either.
 | `npm run test:restore-integration` | A backup comes back into an empty database, row by row, and the way back across a migration. It needs `pg_dump` and `pg_restore` of the server's version | A restore at a provider |
 | The database groups | What only a database decides: races, constraints, roles, two servers on one database | The hosted database |
 | `npm run test:e2e` | Pages in Chromium at desktop and phone size, on answers that the test makes up | That the server gives those answers; other browsers; a person with a screen reader |
-| `npm run test:integration` | The server and PostgreSQL behind real pages, in Chromium and WebKit | GitHub: the provider is made up |
 | `cargo test --locked --workspace` | The decisions, the store on PostgreSQL, the plane over HTTP | The server in front of it |
 | `node native/differential/authority.cjs`, `node native/differential/contracts.cjs`, `node native/differential/codeowners.cjs` | Native code answers as the TypeScript it stands beside | That both are right |
 | `node native/slice/vertical-slice.cjs` | A user's whole way through the processes that a deployment runs: sign in, connect, scan, a push, an advisory, disconnect | GitHub and the identity provider, which are made up here, and a host |
@@ -86,7 +85,7 @@ one.
 | A decision | The next number, and `ADR_COUNT` in `test/continuity-contract.test.js` |
 | A migration | `SCHEMA` and `SCHEMA_DIGESTS` in `native/crates/nv-authority-pg/src/schema.rs`, `test/migrations.test.js` and `test/integration/vps-compose.js` |
 | A table that the plane writes | `ASSET_WRITER` in `native/crates/nv-authority-pg/src/assets.rs`, and `NATIVE_WRITER_TABLES` in `apps/api/src/platform/persistence/role-grants.ts` |
-| A route for signed-in accounts | `apps/api/src/composition/account-route-table.ts`, in the order the server registers it |
+| A route under `/api` | `apps/api/src/composition/account-route-table.ts` |
 | A crate | `CRATES` in `ci/native-dependency-policy.js`, and the ownership map |
 | An environment variable | `src/config-registry.js` |
 | A test program that needs a database | `RUN_ELSEWHERE` in `scripts/run-unit-tests.js`, and the script in `package.json` that runs it |

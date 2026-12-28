@@ -144,9 +144,6 @@ services:
       # user, and stops when it reaches more than the plane (after a reboot too).
       NV_HOST_REQUIRE_WORKER_EGRESS: "1"
       NV_DATABASE_MIGRATION_MODE: verify
-      # The server stages an upload in /tmp (the tmpfs below) and wants 32 MB
-      # spare beyond it, so the largest upload fits the tmpfs: 200 + 32 <= 256.
-      NV_UPLOAD_MAX_MB: "200"
       NV_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github/client-secret
       NV_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github/private-key.pem
       NV_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github/webhook-secret
@@ -164,8 +161,6 @@ services:
         target: /run/secrets/env/NV_NATIVE_ASSETS_DATABASE_URL
       - source: session_secret
         target: /run/secrets/env/SESSION_SECRET
-      - source: snapshot_signing_secret
-        target: /run/secrets/env/NV_SNAPSHOT_SIGNING_SECRET
       - source: github_client_secret
         target: /run/secrets/github/client-secret
       - source: github_private_key
@@ -190,8 +185,8 @@ services:
       retries: 3
       start_period: 60s
     read_only: true
-    # Upload staging and the host's secret copies. Its pages count against the
-    # app's memory limit below.
+    # The host's secret copies. Its pages count against the app's memory limit
+    # below.
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     cap_drop:
@@ -325,8 +320,6 @@ secrets:
     file: ./secrets/env/NV_NATIVE_ASSETS_DATABASE_URL
   session_secret:
     file: ./secrets/env/SESSION_SECRET
-  snapshot_signing_secret:
-    file: ./secrets/env/NV_SNAPSHOT_SIGNING_SECRET
   github_client_secret:
     file: ./secrets/github/client-secret
   github_private_key:

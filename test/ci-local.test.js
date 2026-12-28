@@ -76,7 +76,7 @@ assert.strictEqual(steps.filter(step => /aggregate-gate/.test(step)).length, 1, 
  * failing test attached, not a silent loss of coverage.
  */
 for (const required of [/run docs:check/, /run check:syntax/, /run lint/, /^npm test$/,
-  /run test:migrations/, /run test:database-resilience/, /run test:restore-integration/, /run test:integration/, /audit-production/, /run check:secrets/,
+  /run test:migrations/, /run test:multi-instance/, /run test:composition-postgres/, /run test:database-resilience/, /run test:restore-integration/, /audit-production/, /run check:secrets/,
   /run test:e2e/, /run package:release/, /run build:server:check/, /run test:server-compiled/]) {
   assert(steps.some(step => required.test(step)),
     `the workflow no longer runs ${required}; the local runner would stop covering it`);

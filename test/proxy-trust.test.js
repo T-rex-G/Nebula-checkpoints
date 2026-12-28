@@ -2,33 +2,35 @@
 
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
+const { accountSettings } = require('./helpers/account-settings');
+const { disposableDatabase } = require('./helpers/disposable-database');
 const assert = require('assert');
 const path = require('path');
 const { spawn } = require('child_process');
 const express = require('express');
 const { loadTrustedProxies } = require('../apps/api/src/platform/config/config.ts');
 const port = freePort();
-const child = spawn(process.execPath, [serverEntry()], {
-  cwd: path.join(__dirname, '..'),
-  env: { ...process.env, PORT: String(port), NODE_ENV: 'test', DATABASE_URL: '',
-    NV_ALPHA_ACCESS_MODE: 'off', NV_DEPLOYMENT_PROFILE: 'local', NV_TRUSTED_PROXIES: '', RENDER: '' },
-  stdio: ['ignore', 'pipe', 'pipe']
-});
 let logs = '';
-child.stdout.on('data', value => { logs += value; });
-child.stderr.on('data', value => { logs += value; });
 
 async function main() {
+  const database = await disposableDatabase('proxy_trust');
+  const child = spawn(process.execPath, [serverEntry()], {
+    cwd: path.join(__dirname, '..'),
+    env: { ...process.env, ...accountSettings({ port, databaseUrl: database.url }), NV_DEPLOYMENT_PROFILE: 'local', NV_TRUSTED_PROXIES: '', RENDER: '' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stdout.on('data', value => { logs += value; });
+  child.stderr.on('data', value => { logs += value; });
   let proxyServer;
   try {
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       if (child.exitCode !== null) throw new Error(`Server exited: ${logs}`);
-      if (await fetch(`http://127.0.0.1:${port}/healthz`).then(r => r.ok, () => false)) break;
+      if (await fetch(`http://127.0.0.1:${port}/readyz`).then(r => r.ok, () => false)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     for (let i = 0; i <= 300; i++) {
-      const response = await fetch(`http://127.0.0.1:${port}/api/accounts`, {
+      const response = await fetch(`http://127.0.0.1:${port}/api/account`, {
         headers: { 'x-forwarded-for': `203.0.${Math.floor(i / 250)}.${i % 250 + 1}` }
       });
       await response.body.cancel();
@@ -66,6 +68,7 @@ async function main() {
     if (proxyServer) await new Promise(resolve => proxyServer.close(resolve));
     child.kill('SIGTERM');
     await new Promise(resolve => { if (child.exitCode !== null) resolve(); else child.once('exit', resolve); });
+    await database.drop();
   }
 }
 main().catch(error => { console.error(error.stack); process.exitCode = 1; });

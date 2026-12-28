@@ -16,7 +16,7 @@ import type { ReactElement, ReactNode } from 'react';
 
 import {
   ACCOUNT_LIMIT, INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionLook, connectionPath, failureText,
-  groupByConnection, noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel,
+  groupByConnection, isNothingHere, noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel,
   stateSentence, toggleOf, togglePath
 } from './assets-model.ts';
 import type { Answer, Connection, Glyph, Look, Overview, Repository, Tone } from './assets-model.ts';
@@ -67,7 +67,8 @@ export function useInTurn(send: Send): Send {
 export type Loaded<T> =
   | { readonly kind: 'loading' }
   | { readonly kind: 'ready'; readonly value: T }
-  | { readonly kind: 'failed'; readonly said: string };
+  /* `isGone` where the answer took away what was shown before it. */
+  | { readonly kind: 'failed'; readonly said: string; readonly isGone?: boolean };
 
 /* An answer read into a value, or why it could not be. */
 export function loaded<T>(answer: Answer | null, read: (body: unknown) => T | null, unreadable: string): Loaded<T> {
@@ -75,6 +76,15 @@ export function loaded<T>(answer: Answer | null, read: (body: unknown) => T | nu
   if (!succeeded(answer)) return { kind: 'failed', said: failureText(answer) };
   const value = read(answer.body);
   return value === null ? { kind: 'failed', said: unreadable } : { kind: 'ready', value };
+}
+
+/*
+ * What is shown once it was read again. A read that failed takes nothing from it: `now` itself is given back. One
+ * answered that there is nothing here for the reader any more takes all of it away, and is said in its place.
+ */
+export function afterAgain<T>(now: Loaded<T>, next: Loaded<T>, answer: Answer | null): Loaded<T> {
+  if (next.kind !== 'failed' || now.kind !== 'ready') return next;
+  return isNothingHere(answer) ? { ...next, said: `${next.said} What was shown before is not kept here.`, isGone: true } : now;
 }
 
 /* Whether the page is in view, so that nothing is asked for one that is not. */
@@ -90,7 +100,7 @@ export function useVisible(): boolean {
 
 /* A page seen again this long after its read is read again on its own; until then, only when asked. */
 const REVISIT_MS = 300_000;
-/* A read kept with when it was made. One made again that fails takes nothing from what is shown: it is said beside it. */
+/* A read kept with when it was made. One made again that fails is said beside what is shown. */
 export interface Held<T> {
   readonly read: Loaded<T>;
   /* When the value shown was read; null until one was. */
@@ -101,8 +111,11 @@ export interface Held<T> {
 }
 const UNREAD: Held<never> = Object.freeze({ read: Object.freeze({ kind: 'loading' as const }), at: null, failed: null, busy: true });
 /* What a read's answer makes of what is held. */
-export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.kind === 'failed' && now.read.kind === 'ready'
-  ? { ...now, failed: next.said, busy: false } : { read: next, at: next.kind === 'ready' ? new Date().toISOString() : null, failed: null, busy: false });
+export function heldNext<T>(now: Held<T>, next: Loaded<T>, answer: Answer | null): Held<T> {
+  const read = afterAgain(now.read, next, answer);
+  if (next.kind === 'failed' && read === now.read) return { ...now, failed: next.said, busy: false };
+  return { read, at: read.kind === 'ready' ? new Date().toISOString() : null, failed: null, busy: false };
+}
 /* What is held while it is read again: what is shown stays, and so does why nothing could be, with the button that was pressed. */
 export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now && now.read.kind !== 'loading' ? { ...now, busy: true } : UNREAD);
 
@@ -175,9 +188,10 @@ export function useHeld<T>(send: Send, path: string | null, take: (answer: Answe
     const readOn = async (mine: { readonly path: string | null }): Promise<void> => {
       isReading.current = mine.path !== null;
       if (mine.path === null) return;
-      const next = take(await send('GET', mine.path));
+      const answer = await send('GET', mine.path);
+      const next = take(answer);
       const now = wanted.current;
-      if (now.path === mine.path) setHeld(before => ({ ...heldNext(before, next), busy: now !== mine }));
+      if (now.path === mine.path) setHeld(before => ({ ...heldNext(before, next, answer), busy: now !== mine }));
       if (now === mine) isReading.current = false;
       else await readOn(now);
     };
@@ -222,8 +236,9 @@ export function useOverview(send: Send, keep = false): { readonly standing: Load
   useEffect(() => {
     let live = true;
     void (async () => {
-      const next = loaded(await send('GET', OVERVIEW_PATH), readOverview, 'The answer about connected assets could not be read, so nothing is shown.');
-      if (live) setStanding(now => (keep && next.kind === 'failed' && now.kind === 'ready' ? now : next));
+      const answer = await send('GET', OVERVIEW_PATH);
+      const next = loaded(answer, readOverview, 'The answer about connected assets could not be read, so nothing is shown.');
+      if (live) setStanding(now => (keep ? afterAgain(now, next, answer) : next));
     })();
     return () => { live = false; };
   }, [send, attempt, keep]);
@@ -343,13 +358,15 @@ export function Reading({ what }: { readonly what: string }): ReactElement {
   return <p className="ws-text ws-status" role="status">{what}</p>;
 }
 
-/* `busy` while it is tried again where it stands, so the button pressed keeps its focus. */
-export function Failed({ said, retry, busy = false }: { readonly said: string; readonly retry: () => void; readonly busy?: boolean }): ReactElement {
+/* `busy` while it is tried again where it stands, so the button pressed keeps its focus. `takesFocus` where it stands instead of what was shown: the focus that went with that goes on here. */
+export function Failed({ said, retry, busy = false, takesFocus = false }: { readonly said: string; readonly retry: () => void; readonly busy?: boolean; readonly takesFocus?: boolean }): ReactElement {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (takesFocus && document.activeElement === document.body) button.current?.focus(); }, [takesFocus]);
   return (
     <Callout tone="critical" alert>
       <p className="ws-text">{said}</p>
       <div className="ws-actions">
-        <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) retry(); }}>{busy ? 'Trying again…' : 'Try again'}</button>
+        <button ref={button} type="button" className="ws-btn ws-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) retry(); }}>{busy ? 'Trying again…' : 'Try again'}</button>
       </div>
     </Callout>
   );

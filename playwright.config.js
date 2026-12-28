@@ -5,8 +5,6 @@ const launchOptions = localChromium ? {
   executablePath: localChromium,
   args: ['--no-sandbox', '--disable-dev-shm-usage']
 } : undefined;
-const playwrightSessionSecret = ['playwright', '0123456789abcdef', '0123456789abcdef'].join('-');
-const playwrightSnapshotSecret = ['playwright-snapshot', 'fedcba9876543210', 'fedcba9876543210'].join('-');
 /*
  * CI runs the suite as parallel jobs, each naming its slice (NV_E2E_SHARD=2/4).
  * Unset, the whole suite runs, which is what a local run wants. A malformed
@@ -32,7 +30,8 @@ module.exports = defineConfig({
    * worker files beside it -- cannot be written.
    */
   build: { external: ['**/apps/**', '**/packages/**'] },
-  fullyParallel: false,
+  /* One test at a time, but a slice is made of tests and not of files: nearly all of them stand in one file. */
+  fullyParallel: true,
   workers: 1,
   shard: shardFrom(process.env.NV_E2E_SHARD),
   /*
@@ -61,10 +60,15 @@ module.exports = defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'], launchOptions } },
     { name: 'mobile', use: { ...devices['Pixel 5'], launchOptions } }
   ],
+  /*
+   * The built files alone, at the addresses the server gives them. The page and every answer of the API are the
+   * tests' own, under the policy the server sends; the server itself starts only with a database and an identity
+   * provider, and is asked by the programs in test/.
+   */
   webServer: {
-    command: `node scripts/build-web.js && PORT=21852 NODE_ENV=production SESSION_SECRET=${playwrightSessionSecret} NV_SNAPSHOT_SIGNING_KEY_ID=playwright-snapshot-key NV_SNAPSHOT_SIGNING_SECRET=${playwrightSnapshotSecret} DATABASE_URL= node apps/api/src/main.ts`,
-    url: 'http://127.0.0.1:21852/healthz',
-    timeout: 30000,
+    command: 'node scripts/build-web.js && node node_modules/vite/bin/vite.js preview apps/web --host 127.0.0.1 --port 21852 --strictPort',
+    url: 'http://127.0.0.1:21852/theme-boot.js',
+    timeout: 60000,
     reuseExistingServer: false
   }
 });

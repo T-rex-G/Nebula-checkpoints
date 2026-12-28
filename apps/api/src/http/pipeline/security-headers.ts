@@ -21,7 +21,7 @@ export function contentSecurityPolicy(production: boolean): string {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    "img-src 'self' data: https://*.githubusercontent.com https://*.gravatar.com",
+    "img-src 'self' data:",
     "media-src 'self'",
     "connect-src 'self'",
     "worker-src 'self'",

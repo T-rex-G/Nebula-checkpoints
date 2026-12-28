@@ -21,29 +21,29 @@
  *     each measured as a contrast ratio after its transparency is laid over
  *     the surface beneath it;
  *   - the scales are scales: each step larger than the last, spacing on a grid;
- *   - glass has a solid to fall back on, where it cannot be drawn or is not
- *     wanted;
+ *   - a surface is solid, and what stands behind a dialog dims the page and
+ *     does not hide it;
  *   - hue is the tokens' alone: no rule of the page and no mark in its markup
  *     names a colour that is not a grey;
- *   - nothing of the preset the product once had is left to read or to say.
+ *   - every name a rule reads is declared, every token is read, and nothing the
+ *     product once had, its glass among them, is left to read or to say.
  */
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('typescript');
-const { sheet, rules, declarations, varCalls, literals } = require('./helpers/stylesheet');
+const { pageFiles, parse: parseModule, walk, ts } = require('./helpers/page-syntax');
+const { sheet, rules, declarations, atRules, varCalls, literals, PAGE_SHEETS } = require('./helpers/stylesheet');
 
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
 const squash = text => text.replace(/\s+/g, '');
+/* What the page is dressed with beside the tokens. */
+const PAGE_RULES = PAGE_SHEETS.filter(name => name !== 'tokens.css').flatMap(name => declarations(sheet(name)));
 
 /* ---- The file ------------------------------------------------------------------------------ */
 
-const everyTokenRule = rules(sheet('tokens.css'));
-/* The scopes stand at the top of the file; what stands under a condition is a fallback, held further down. */
-const tokenRules = everyTokenRule.filter(rule => !rule.within.length);
-const fallbackRules = everyTokenRule.filter(rule => rule.within.length);
+const tokenRules = rules(sheet('tokens.css'));
 const scope = selector => Object.fromEntries(tokenRules.filter(rule => squash(rule.selector) === selector).flatMap(rule => rule.declarations.filter(d => d.prop.startsWith('--')).map(d => [d.prop, d.value])));
 const DARK = scope(':root,.lens');
 const LIGHT = scope(':root[data-theme="light"]');
@@ -54,6 +54,7 @@ const THEMES = { dark: DARK, light: { ...DARK, ...LIGHT } };
 check('the file is the dark theme and the scales, the light theme, and the lens', () => {
   assert.deepEqual(tokenRules.map(rule => squash(rule.selector)), [':root,.lens', ':root[data-theme="light"]', '.lens'],
     'tokens.css holds a rule that is not one of its three scopes');
+  assert.deepEqual(tokenRules.flatMap(rule => rule.within), [], 'a token is declared under a condition');
   for (const rule of tokenRules) {
     for (const declaration of rule.declarations) {
       assert.ok(declaration.prop.startsWith('--') || ['color-scheme', 'color'].includes(declaration.prop), `${rule.selector} sets ${declaration.prop}, which is not a token`);
@@ -62,17 +63,15 @@ check('the file is the dark theme and the scales, the light theme, and the lens'
   }
   assert.equal(DARK['color-scheme'] ?? tokenRules[0].decl['color-scheme'], 'dark');
   assert.equal(tokenRules[1].decl['color-scheme'], 'light', 'the light theme does not tell the browser its own controls are light');
-  /* The page loads the tokens before the rules that read them. */
-  const entry = ts.createSourceFile('main.tsx', fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'main.tsx'), 'utf8'), ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
-  const imports = entry.statements.filter(ts.isImportDeclaration).map(statement => statement.moduleSpecifier.text)
-    .filter(specifier => /^\.\/styles\/[a-z-]+\.css$/.test(specifier)).map(specifier => specifier.slice('./styles/'.length));
-  assert.deepEqual(imports.slice(0, 2), ['tokens.css', 'style.css'], 'the page does not load the tokens first');
+  /* The page loads account.css, which takes the others in before its own rules, the tokens first. */
+  const taken = atRules('import', sheet('account.css')).map(({ params }) => params.replace(/^['"]\.\/|['"]$/g, ''));
+  assert.deepEqual([...taken, 'account.css'], [...PAGE_SHEETS], 'the page does not load the tokens first, or loads a sheet these checks do not read');
 });
 
 check('the light theme says everything the dark theme says of colour, and nothing else', () => {
   assert.deepEqual(Object.keys(LIGHT).filter(name => !(name in DARK)), [], 'a token exists only in the light theme');
-  /* What the dark scope alone declares is the same in either theme: the scales, the lens's own always-dark values, and what a material is made with. */
-  const shared = /^--(radius-|font-|space-|ease|duration-|topbar-h$|bnav-h$|fab-|ed-|lens(-|$)|glass-filter$|rail-art$|art-(aura|blend)$)/;
+  /* What the dark scope alone declares is the same in either theme: the scales, and the lens's own always-dark values. */
+  const shared = /^--(radius-|font-|space-|ease|duration-|lens(-|$))/;
   assert.deepEqual(Object.keys(DARK).filter(name => !(name in LIGHT) && !shared.test(name)), [], 'a colour of the dark theme has no light counterpart');
   assert.deepEqual(Object.keys(LIGHT).filter(name => shared.test(name)), [], 'a scale is re-declared for the light theme');
 });
@@ -126,11 +125,11 @@ check('the measure is right before anything is measured with it', () => {
 
 /* The names that are a single colour: everything a rule can put on a background, a border, text or a stroke. */
 const COLOURS = Object.keys(LIGHT).filter(name => parse(LIGHT[name]) && parse(DARK[name]));
-/* The hues the interface keeps, each for one meaning: where focus is, what state a thing is in, what destroys, and who can see a repository. */
-const HUED = /^--(focus-|status-(?!beam$|info$|pending$)|danger|vis-public$)/;
+/* The hues the interface keeps, each for one meaning: where focus is, what state a thing is in, and what destroys. */
+const HUED = /^--(focus-|status-(?!info$|pending$)|danger)/;
 
 check('the identity is black and white: what is not a hue kept for meaning is a grey', () => {
-  assert.ok(COLOURS.length >= 60, `only ${COLOURS.length} tokens were read as colours; the check has lost sight of the file`);
+  assert.ok(COLOURS.length >= 40, `only ${COLOURS.length} tokens were read as colours; the check has lost sight of the file`);
   for (const [themeName, theme] of Object.entries(THEMES)) {
     for (const name of COLOURS) {
       const colour = parse(theme[name]);
@@ -142,7 +141,7 @@ check('the identity is black and white: what is not a hue kept for meaning is a 
   for (const name of ['--focus-ring', '--status-critical', '--status-serious', '--status-warning', '--status-good', '--status-critical-solid', '--status-serious-solid', '--status-good-solid', '--danger']) {
     for (const [themeName, theme] of Object.entries(THEMES)) assert.ok(!isGrey(parse(theme[name])), `${themeName} ${name} is a grey`);
   }
-  /* No gradient, shadow or glass of the tokens carries one either. */
+  /* No gradient or shadow of the tokens carries one either. */
   for (const [themeName, theme] of Object.entries(THEMES)) {
     for (const [name, value] of Object.entries(theme)) {
       if (HUED.test(name) || !name.startsWith('--')) continue;
@@ -228,29 +227,13 @@ check('each scale is a scale', () => {
   assert.ok(durations.every((value, index) => value > 0 && value <= 0.5 && (index === 0 || value > durations[index - 1])), `the durations are ${durations.join(', ')}`);
 });
 
-/* ---- Glass, where there is none ---------------------------------------------------------------- */
+/* ---- What is solid, and what is not ------------------------------------------------------------- */
 
-check('where glass cannot be drawn or is not wanted, it is the solid overlay', () => {
-  const conditions = [...new Set(fallbackRules.map(rule => squash(rule.within.join(' | '))))];
-  assert.deepEqual(conditions.sort(), ['media(prefers-reduced-transparency:reduce)', 'supportsnot((backdrop-filter:blur(1px))or(-webkit-backdrop-filter:blur(1px)))'],
-    'a token is declared under a condition that is not one of the two glass fallbacks');
-  for (const condition of conditions) {
-    const under = fallbackRules.filter(rule => squash(rule.within.join(' | ')) === condition);
-    /* Both appearances, and the lens: the light theme re-declares the fill, so it is turned there as well. */
-    assert.deepEqual(under.map(rule => squash(rule.selector)), [':root,.lens', ':root[data-theme="light"]'], `${condition} does not reach both appearances`);
-    for (const rule of under) {
-      assert.equal(rule.decl['--glass-fill'], 'var(--surface-overlay)', `${rule.selector} under ${condition} leaves the glass see-through`);
-      assert.deepEqual(Object.keys(rule.decl).filter(name => !['--glass-fill', '--glass-filter'].includes(name)), [], 'a fallback turns something that is not the glass');
-    }
-  }
-  const reduced = fallbackRules.find(rule => /prefers-reduced-transparency/.test(rule.within.join(' ')) && squash(rule.selector) === ':root,.lens');
-  assert.equal(reduced.decl['--glass-filter'], 'none', 'a reader who asked for less transparency still gets the blur');
-  /* What the fallback stands on is opaque in both appearances. */
-  for (const theme of ['dark', 'light']) assert.equal(colourOf(THEMES[theme], '--surface-overlay')[3], 1, `${theme}: the overlay surface is itself see-through`);
-  /* The veil behind a floating layer dims the page and hides none of it. */
-  for (const theme of ['dark', 'light']) {
-    const veil = colourOf(THEMES[theme], '--surface-veil');
-    assert.ok(isGrey(veil) && veil[3] >= 0.2 && veil[3] <= 0.6, `${theme}: the veil is ${THEMES[theme]['--surface-veil']}`);
+check('a surface is solid, and what stands behind a dialog dims the page and does not hide it', () => {
+  for (const [themeName, theme] of Object.entries(THEMES)) {
+    for (const surface of SURFACES) assert.equal(colourOf(theme, surface)[3], 1, `${themeName}: what lies under ${surface} shows through it`);
+    const scrim = colourOf(theme, '--surface-scrim');
+    assert.ok(isGrey(scrim) && scrim[3] >= 0.2 && scrim[3] <= 0.7, `${themeName}: the scrim is ${theme['--surface-scrim']}`);
   }
 });
 
@@ -258,60 +241,63 @@ check('where glass cannot be drawn or is not wanted, it is the solid overlay', (
 
 check('the reading of a written colour is right before anything is read with it', () => {
   assert.deepEqual(literals('a #FFF b #0a0B0c c rgba(1, 2,3,.5) d rgb(9,9,9) e #12345678').map(found => found.colour), [[255, 255, 255], [10, 11, 12], [1, 2, 3], [9, 9, 9], [18, 52, 86]]);
-  assert.deepEqual(literals('url(#lpOrbV) #fabMenu #deed-box var(--a)'), [], 'a name that begins with hex digits is not a colour');
+  assert.deepEqual(literals('url(#nvMark) #fabric #deed-box var(--a)'), [], 'a name that begins with hex digits is not a colour');
   assert.deepEqual(literals("url(\"data:image/svg+xml,%3Csvg stroke='%2394a3b8'%3E\")").map(found => found.colour), [[148, 163, 184]], 'a colour inside a data URI is read');
   assert.ok(isGrey([18, 18, 18]) && !isGrey([18, 18, 19]));
 });
 
 check('no rule of the page names a hue: every colour it writes out is a grey', () => {
-  const tinted = declarations(sheet('style.css')).flatMap(declaration => literals(declaration.value).filter(found => !isGrey(found.colour))
+  const tinted = PAGE_RULES.flatMap(declaration => literals(declaration.value).filter(found => !isGrey(found.colour))
     .map(found => `${squash(declaration.selector)} { ${declaration.prop}: ${found.text} }`));
   assert.deepEqual(tinted, [], 'a rule writes out a colour that is not a grey: a hue is a token, kept for a meaning');
 });
 
 check('no mark in the page\'s markup names a hue', () => {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'account.html'), 'utf8');
   const painted = [...html.matchAll(/\s(style|fill|stroke|stop-color|flood-color|color)="([^"]*)"/g)];
-  assert.ok(painted.length > 50, 'the markup\'s painted attributes were not found');
+  assert.ok(painted.length >= 8, 'the mark\'s painted attributes were not found');
   const tinted = painted.flatMap(match => literals(match[2]).filter(found => !isGrey(found.colour)).map(found => `${match[1]}="${found.text}"`));
   assert.deepEqual([...new Set(tinted)], [], 'the markup writes out a colour that is not a grey');
-  /* The landing's map says which of its groups mean risk by naming the status, and names no colour for the rest. */
-  const groups = [...html.matchAll(/--c:([^;"]+)/g)].map(match => match[1]);
-  assert.ok(groups.length > 20, 'the landing map\'s groups were not found');
-  assert.deepEqual([...new Set(groups)].sort(), ['var(--status-critical-solid)', 'var(--status-serious-solid)']);
 });
 
 /* ---- The rules read the tokens, and say none of them again --------------------------------------- */
 
 check('no rule of the page re-declares a token, but for a part that turns one for itself', () => {
   const names = new Set(Object.keys(DARK).filter(name => name.startsWith('--')));
-  const again = declarations(sheet('style.css')).filter(declaration => names.has(declaration.prop)).map(declaration => `${squash(declaration.selector)} { ${declaration.prop} }`);
-  /* A neutral chip has no state to tint itself with: it turns the tint off for itself alone. */
-  assert.deepEqual(again.sort(), ['.nv-chip[data-tone="neutral"] { --status-edge }', '.nv-chip[data-tone="neutral"] { --status-wash }'].sort());
+  const again = PAGE_RULES.filter(declaration => names.has(declaration.prop)).map(declaration => `${squash(declaration.selector)} { ${declaration.prop} }`);
+  /* What is neutral has no state to tint itself with: it turns the tint down for itself alone. */
+  assert.deepEqual(again.sort(), ['.ws[data-tone="neutral"] { --status-edge }', '.ws[data-tone="neutral"] { --status-wash }']);
 });
 
-check('every token is read, and nothing reads a name the preset left behind', () => {
-  const read = new Set(declarations().flatMap(declaration => varCalls(declaration.value).map(call => call.name)));
+check('every name a rule reads is declared, every token is read, and none is a name the product left behind', () => {
+  /* What the page's modules name is read too: the sign-in form is handed its colours by token (account/account-main.ts). */
+  const handed = pageFiles().flatMap(file => {
+    const texts = [];
+    walk(parseModule(file), node => { if (ts.isStringLiteralLike(node)) texts.push(node.text); });
+    return texts.flatMap(varCalls);
+  });
+  assert.ok(handed.length > 0, 'no module of the page names a token: the sign-in form is dressed by something else');
+  const calls = [...declarations().flatMap(declaration => varCalls(declaration.value)), ...handed];
+  const read = new Set(calls.map(call => call.name));
+  /* A declaration that reads an undeclared name with no fallback is dropped whole, and nothing says so. */
+  const declared = new Set(declarations().map(declaration => declaration.prop));
+  assert.deepEqual([...new Set(calls.filter(call => !call.fallback && !declared.has(call.name)).map(call => call.name))], [], 'a rule reads a name nothing declares');
   /* A scale is whole whether or not every step of it is in use; everything else that is declared is read. */
   const scale = /^--(radius-|font-(size|weight)-|space-|duration-)/;
   const unread = Object.keys(DARK).filter(name => name.startsWith('--') && !scale.test(name) && !read.has(name));
   assert.deepEqual(unread, [], 'these tokens are declared and read by nothing');
-  const RETIRED = /^--(wp-|accent|violet|brand|fg\d?$|bg\d?$|page$|bloom$|shell$|shellSolid$|glass(?!-)|glass-blur-|material-blur$|stroke\d?$|muted$|surface-card$|c-)/;
-  const stale = [...read].filter(name => RETIRED.test(name));
-  assert.deepEqual(stale, [], 'a rule still reads a name from before the tokens');
+  /* The names from before the tokens, and those only the retired page had: its glass, its editor, its charts' steps, its bars. */
+  const RETIRED = /^--(wp-|accent|violet|brand|fg\d?$|bg\d?$|page$|bloom$|shell$|shellSolid$|glass|material-|stroke\d?$|muted$|surface-(card|veil)$|c-|ed-|fab-|topbar-h$|bnav-h$|vis-|rail-art$|art-)/;
+  assert.deepEqual([...read, ...declared].filter(name => RETIRED.test(name)), [], 'a rule still has a name the product left behind');
+  assert.deepEqual(PAGE_RULES.filter(({ prop }) => /backdrop-filter$/.test(prop)).map(({ selector }) => selector), [], 'glass is back');
   /* A comment that explains a rule by a name that no longer exists explains nothing. */
   const said = [];
-  for (const name of ['tokens.css', 'style.css']) {
+  for (const name of PAGE_SHEETS) {
     sheet(name).walkComments(comment => {
       for (const token of comment.text.match(/--[a-zA-Z][a-zA-Z0-9-]*/g) || []) if (RETIRED.test(token)) said.push(`${name}: ${token}`);
     });
   }
-  assert.deepEqual([...new Set(said)], [], 'a comment still names a token from before the tokens');
-  const selectors = rules().filter(rule => /data-design|design-(choice|swatch|name|note)/.test(rule.selector)).map(rule => rule.selector);
-  assert.deepEqual(selectors, [], 'a rule is still written for a design preset');
-  for (const file of ['apps/web/index.html', 'apps/web/public/theme-boot.js']) {
-    assert.ok(!/data-design|dataset\.design/.test(fs.readFileSync(path.join(__dirname, '..', file), 'utf8')), `${file} still names a design preset`);
-  }
+  assert.deepEqual([...new Set(said)], [], 'a comment still names a token the product left behind');
 });
 
 process.exitCode = 1;

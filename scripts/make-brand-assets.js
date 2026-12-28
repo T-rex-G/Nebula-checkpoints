@@ -19,8 +19,7 @@ const { chromium } = require('@playwright/test');
 const OUT = path.join(__dirname, '..', 'apps', 'web', 'public', 'assets');
 
 /* The mark, in the plate proportions each target expects. `pad` is the share
-   of the tile left clear around the mark; maskable icons need a wide margin
-   because the platform may crop to a circle. */
+   of the tile left clear around the mark. */
 function markup({ size, pad, radius, background }) {
   const inner = size * (1 - pad * 2);
   const offset = size * pad;
@@ -48,9 +47,6 @@ function markup({ size, pad, radius, background }) {
 }
 
 const TARGETS = [
-  { file: 'icon-192.png', size: 192, pad: 0.16, radius: 42, background: true },
-  { file: 'icon-512.png', size: 512, pad: 0.16, radius: 112, background: true },
-  { file: 'icon-maskable-512.png', size: 512, pad: 0.26, radius: 0, background: true },
   { file: 'apple-touch-icon.png', size: 180, pad: 0.16, radius: 0, background: true }
 ];
 

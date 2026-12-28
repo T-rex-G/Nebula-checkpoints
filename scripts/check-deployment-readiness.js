@@ -2,26 +2,41 @@
 'use strict';
 
 const path = require('path');
-const { validateBaseUrl } = require('./alpha-smoke');
 const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { identityMismatches, isCandidateIdentity } = require('../apps/api/src/platform/release/deployment-identity.ts');
 
-// This read-only gate is run from the frozen candidate, before admitting a
-// cohort. Process liveness alone deliberately stays green during maintenance.
+// This read-only gate is run from the frozen candidate against a deployment
+// of it. Process liveness alone deliberately stays green during maintenance.
 // The candidate is named whole (deployment-identity.ts): its release
 // fingerprint, the served-assets digest its build gives and, for a deployment
 // that runs the compiled server, that server's digest.
 //
-// The purpose `maintenance` is the check made behind the switch, before it is
-// lifted: the deployment is the candidate, and it serves no account. It asks
-// the same identity of /api/version, the one read of the API that maintenance
-// leaves open, and requires health to say maintenance, readiness to say
-// not-ready for that reason, and the routes a cohort would use to be closed.
-// It cannot pass on a deployment that is open, and the other purposes cannot
-// pass on one that is closed.
-const PURPOSES = Object.freeze(['cohort', 'operator-verification', 'maintenance']);
-const closedForMaintenance = body => body.error === 'SERVICE_IN_MAINTENANCE';
-async function checkDeployment({ baseUrl, expected, purpose = 'cohort', timeoutMs = 10000 }) {
+// `open` is a deployment that serves accounts: it is the candidate, its
+// database answers and holds the candidate's last migration, and it asks who
+// has no session to sign in. `maintenance` is the check made behind the
+// switch, before it is lifted: the deployment is the candidate, and it serves
+// no account. It asks the same identity of /api/version, the one read of the
+// API that maintenance leaves open, and requires health to say maintenance,
+// readiness to say not-ready for that reason, and the account to be closed.
+// Neither can pass on a deployment the other passes on.
+const PURPOSES = Object.freeze(['open', 'maintenance']);
+
+function validateBaseUrl(raw) {
+  let url;
+  try { url = new URL(String(raw || '').trim()); }
+  catch { throw new TypeError('NV_ALPHA_BASE_URL must be an absolute URL'); }
+  if (url.username || url.password) throw new TypeError('NV_ALPHA_BASE_URL must not contain credentials');
+  if (url.hash || url.search || !['', '/'].includes(url.pathname)) {
+    throw new TypeError('NV_ALPHA_BASE_URL must be an origin without a path, query, or fragment');
+  }
+  const loopback = ['127.0.0.1', 'localhost'].includes(url.hostname.toLowerCase());
+  if (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) {
+    throw new TypeError('NV_ALPHA_BASE_URL must use HTTPS except for localhost or 127.0.0.1');
+  }
+  return url;
+}
+
+async function checkDeployment({ baseUrl, expected, purpose = 'open', timeoutMs = 10000 }) {
   const base = validateBaseUrl(baseUrl);
   if (!isCandidateIdentity(expected)) throw new Error('An exact candidate fingerprint and served-assets digest are required');
   if (!PURPOSES.includes(purpose)) throw new Error('Invalid deployment purpose');
@@ -54,23 +69,17 @@ async function checkDeployment({ baseUrl, expected, purpose = 'cohort', timeoutM
     finally { clearTimeout(timer); }
     checks.push({ route, ok, reason });
   }
-  if (purpose === 'maintenance') {
-    await request('/healthz', body => body.ok === true && body.maintenance === true);
-    await request('/readyz', body => body.ok === false && body.maintenance === true, 503);
-    await request('/api/version', body => identityMismatches(body, expected).length === 0);
-    await request('/api/alpha/status', closedForMaintenance, 503);
-    await request('/api/config', closedForMaintenance, 503);
-    return { ok: checks.every(check => check.ok), purpose, expected, migration, migrationChecked: false,
-      cohortAdmissionChecked: false, releaseQualification: 'requires separate live and manual evidence', checks };
-  }
-  await request('/healthz', body => body.ok === true && body.maintenance === false);
-  await request('/readyz', body => body.ok === true && body.database === 'connected' && body.migration === migration);
+  const closed = purpose === 'maintenance';
+  await request('/healthz', body => body.ok === true && body.maintenance === closed);
+  await (closed
+    ? request('/readyz', body => body.ok === false && body.maintenance === true, 503)
+    : request('/readyz', body => body.ok === true && body.database === 'connected' && body.migration === migration));
   await request('/api/version', body => identityMismatches(body, expected).length === 0);
-  await request('/api/alpha/status', body => purpose === 'cohort' ? body.mode === 'invite' : ['off', 'invite'].includes(body.mode));
-  /* A deployment serving capabilities ahead of their proof is a qualification target, never a cohort's. */
-  await request('/api/config', body => purpose !== 'cohort' || !(body.qualification && Array.isArray(body.qualification.capabilities) && body.qualification.capabilities.length));
-  return { ok: checks.every(check => check.ok), purpose, expected, migration, migrationChecked: true,
-    cohortAdmissionChecked: purpose === 'cohort', releaseQualification: 'requires separate live and manual evidence', checks };
+  await (closed
+    ? request('/api/account', body => body.error === 'SERVICE_IN_MAINTENANCE', 503)
+    : request('/api/account', body => body.code === 'ACCOUNT_SIGNED_OUT', 401));
+  return { ok: checks.every(check => check.ok), purpose, expected, migration, migrationChecked: !closed,
+    releaseQualification: 'requires separate live and manual evidence', checks };
 }
 
 async function main(env = process.env) {
@@ -80,7 +89,7 @@ async function main(env = process.env) {
       servedAssetsSha256: env.NV_EXPECTED_SERVED_ASSETS_SHA256,
       serverBuildSha256: env.NV_EXPECTED_SERVER_BUILD_SHA256 || null
     },
-    purpose: env.NV_DEPLOYMENT_CHECK_PURPOSE || 'cohort' });
+    purpose: env.NV_DEPLOYMENT_CHECK_PURPOSE || 'open' });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;
 }

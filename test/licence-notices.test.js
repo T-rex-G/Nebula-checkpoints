@@ -1,23 +1,21 @@
 'use strict';
 
 /*
- * The notices licenses.txt adds to what the bundled packages say of
- * themselves (apps/web/licence-notices.mjs), held to their sources:
+ * What the page ships of others' work, and what it says of it (licenses.txt,
+ * written by apps/web/vite.config.js):
  *
  *   - No font file the stylesheets serve names a Reserved Font Name, in its
  *     own name table or in its package's licence: a served file is a
  *     Fontsource subset under the font's name, which the OFL does not allow
  *     for a reserved name without the holder's permission (OFL FAQ 2.6), so
  *     such a font is not served. Source Code Pro was removed for this.
- *   - DOMPurify's note names one of the licences its package offers.
- *   - Every adapted file keeps its author's notice in a leading legal
- *     comment, and the notice copied is that comment, as written.
+ *   - licenses.txt names each package the page is built from, with the licence
+ *     as the package carries it, and no package that is not shipped.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { ADAPTED_CODE, PACKAGE_NOTES, legalNotice } = require('../apps/web/licence-notices.mjs');
 
 const root = path.join(__dirname, '..');
 
@@ -74,7 +72,7 @@ function woff2Copyright(file) {
       served.add(file[1]);
     }
   }
-  assert(served.size >= 5, `the stylesheets serve their faces (${served.size})`);
+  assert.deepEqual([...served].map(file => path.basename(file)).sort(), ['geist-latin-wght-normal.woff2', 'geist-mono-latin-wght-normal.woff2'], 'the page has its two faces');
   const packages = new Set();
   for (const file of served) {
     const copyright = woff2Copyright(require.resolve(file));
@@ -96,32 +94,19 @@ function woff2Copyright(file) {
     assert(!manifest.dependencies[name] && !(manifest.devDependencies || {})[name], `${face} is no longer a dependency`);
     assert(!lock.packages[`node_modules/${name}`], `nor is it locked`);
     assert(![...served].some(entry => entry.includes(file)), `and no stylesheet serves ${face}`);
-    assert(!PACKAGE_NOTES[name], `nor does licenses.txt carry a note for ${face}`);
   }
 }
 
-/* 2. DOMPurify: the note names a licence its package offers. */
+/* 2. licenses.txt names what is shipped, each with its version and the licence its package carries, and nothing else. */
+const SHIPPED = ['@fontsource-variable/geist', '@fontsource-variable/geist-mono', 'react', 'react-dom', 'scheduler'];
 {
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/dompurify/package.json'), 'utf8'));
-  assert.equal(manifest.license, '(MPL-2.0 OR Apache-2.0)');
-  assert.match(PACKAGE_NOTES.dompurify, /Apache License, Version 2\.0/);
-  assert.match(PACKAGE_NOTES.dompurify, /\(MPL-2\.0 OR Apache-2\.0\)/);
+  const notices = fs.readFileSync(path.join(root, 'dist', 'web', 'licenses.txt'), 'utf8');
+  const expected = SHIPPED.map(name => {
+    const directory = path.join(root, 'node_modules', name);
+    const { version, license } = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    return `${name} ${version} (${license})\n\n${fs.readFileSync(path.join(directory, 'LICENSE'), 'utf8').trim()}`;
+  });
+  assert.equal(notices, `Nebulavisory bundles the following packages.\n\n${expected.join(`\n\n${'-'.repeat(72)}\n\n`)}\n`);
 }
 
-/* 3. Every note names a package the lock file installs. */
-{
-  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  for (const name of Object.keys(PACKAGE_NOTES)) assert(lock.packages[`node_modules/${name}`], `${name} is a locked package`);
-}
-
-/* 4. Adapted code: the notice copied is the file's own leading legal comment, its author's licence included. */
-for (const entry of ADAPTED_CODE) {
-  const source = fs.readFileSync(path.join(root, 'apps/web', entry.file), 'utf8');
-  const notice = legalNotice(source);
-  assert.match(notice, /The MIT License \(MIT\)/, `${entry.file} keeps its licence`);
-  assert.match(notice, /Copyright \(c\) \d{4} Sabo Sugi/, `${entry.file} keeps its author's copyright`);
-  assert(source.includes(notice.split('\n')[0]), 'the notice is the comment as written');
-}
-assert.throws(() => legalNotice('export const x = 1;'), /no leading legal comment/, 'a file without its notice is refused');
-
-console.log(`licence notice tests passed (${Object.keys(PACKAGE_NOTES).length} package notes, ${ADAPTED_CODE.length} adapted file)`);
+console.log(`licence notice tests passed (${SHIPPED.length} packages shipped)`);

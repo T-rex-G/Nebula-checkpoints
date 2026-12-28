@@ -85,39 +85,11 @@ jobs:
       - run: npm run test:multi-instance
         env:
           NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      # Exposure storage, against the same service. Nearly every property this
-      # store depends on belongs to the database rather than to JavaScript:
-      # idempotency is a unique index, one-live-scan-per-repository is a partial
-      # unique index, the fencing token is a conditional UPDATE matching zero
-      # rows, and the guarantee that no row can carry a credential is a set of
-      # CHECK constraints and two integer arrays. A fake that decides a conflict
-      # atomically does so because it was written to.
-      - run: npm run test:exposure-store
-        env:
-          NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      # The audit history, against the same service: that no column can take a
-      # line of code is a set of CHECK constraints, that an account's audits
-      # leave with it is a cascade, and retention is a DELETE ordered by date.
-      - run: npm run test:code-audit-history
-        env:
-          NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      # The governance lifecycle, against the same service. Switching a policy
-      # off, archiving it, reusing its key and resetting a repository each rest
-      # on a CHECK, a partial unique index, an append-only trigger or the outbox
-      # constraint -- properties of the database that no fake can settle.
-      - run: npm run test:governance-lifecycle
-        env:
-          NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      # The composed server, on a database of its own: where a session lives,
-      # the protections an identity sets, what a webhook delivery leaves
-      # behind, and the snapshots and restores Corona keeps; the same server
-      # invite-only; a repository's governance, asked as its administrator, a
-      # maintainer and a reader; exposure scanning end to end, its findings
-      # fingerprinted with the key the composition derived and verified with
-      # the credential's provider; and the server's own life -- the work it
-      # takes up when it starts, and waits for when it stops. Built in the
-      # test's process, as test/composition.test.js builds it without one,
-      # and started as a deployment starts it.
+      # The composed server, on a database of its own: made ready with nobody
+      # asking, an account signed in, a route of the native plane's relayed and
+      # its activity followed, and stopped clean; the same server as production
+      # runs it; in maintenance; and what it does with a body, a forwarded
+      # address and its own log. Started as a deployment starts it.
       - run: npm run test:composition-postgres
         env:
           NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
@@ -204,8 +176,7 @@ jobs:
         timeout-minutes: 18
         env:
           NV_E2E_SHARD: ${{ matrix.shard }}/12
-      # This job uses synthetic browser credentials. Keep only its diagnostics;
-      # live-provider and hosted jobs must not upload browser session material.
+      # The browser's accounts are synthetic: what is kept is diagnostics alone.
       - name: Retain browser failure evidence
         if: failure()
         timeout-minutes: 3
@@ -244,8 +215,8 @@ jobs:
             ${{ runner.temp }}/release/*.sha256
           if-no-files-found: error
 
-  # The browser install is bounded on its own, as in the browser job, and the
-  # job is bounded with room for it.
+  # A backup taken, carried through its encryption and restored, and an upgrade
+  # rehearsed and abandoned, with the clients of the hosted database's version.
   integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -272,53 +243,17 @@ jobs:
           node-version: '26.15.1'
           cache: npm
       - run: npm ci
-      - name: Restore the browsers' system packages
-        id: browser-packages
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/browser-packages
-          key: browser-packages-ubuntu-24.04-chromium-webkit.
-          restore-keys: browser-packages-ubuntu-24.04-chromium-webkit.
-      - name: Return them to apt's archive
-        continue-on-error: true
-        run: bash ci/browser-packages.sh restore "${RUNNER_TEMP}/browser-packages"
-      - run: bash ci/install-browser.sh chromium webkit
-        timeout-minutes: 15
-      - name: Collect the browsers' system packages
-        id: browser-packages-kept
-        if: always()
-        continue-on-error: true
-        run: bash ci/browser-packages.sh collect "${RUNNER_TEMP}/browser-packages" browser-packages-ubuntu-24.04-chromium-webkit.
-      - name: Keep them for the next run
-        if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/browser-packages
-          key: ${{ steps.browser-packages-kept.outputs.key }}
       - run: bash ci/install-postgres-client.sh
       - run: npm run build:web
       - run: npm run test:restore-integration
-      - run: npm run test:integration
-      - name: Retain real browser integration evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: real-browser-integration-${{ github.event_name }}-${{ github.run_attempt }}
-          path: test-results/integration/
-          retention-days: 3
-          if-no-files-found: error
 
   # The fallback runtime of ADR-088, proven on every commit rather than on the
   # day it is needed. The server is compiled into dist/server twice from the
   # same tree (the digest it reports as serverBuildSha256 must name the same
   # bytes both times) and every test that starts the server -- boot, health
-  # and readiness on PostgreSQL, the route surface and the negative-request
-  # matrix, the worker and child-process entries, the multi-instance programs
-  # and the release smoke -- runs again against the compiled tree. `verify`
+  # and readiness on PostgreSQL, the route policy, the worker's entry, the
+  # multi-instance programs and the release smoke -- runs again against the
+  # compiled tree. `verify`
   # runs the same programs against the source, so the two runtimes answer the
   # same questions the same way or this job is red.
   server-compiled:

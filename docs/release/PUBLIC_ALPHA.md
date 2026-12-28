@@ -2,6 +2,12 @@
 
 Public alpha: **NO-GO**
 
+> **What this describes was deleted.** This is the contract that alpha.17 was to
+> open under: an invited cohort of the earlier product. It is kept as it was
+> written. NX-9 deleted that product with its invitations, its live qualification
+> and the commands named below. What a public alpha of the workspace needs is not
+> written yet, and is the owner's to decide.
+
 The recorded `3995a81e64ced1011f7e5c0662307f270c67e2b8` alpha.17 baseline
 passed automated exact-archive
 qualification, but independent review failed with 16 actionable findings and 8

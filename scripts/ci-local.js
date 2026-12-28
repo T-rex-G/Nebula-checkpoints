@@ -61,7 +61,7 @@ function localise(step, tempDir) {
 }
 
 function environmentFor(step, base) {
-  if (!/test:(migrations|database-resilience|restore-integration|integration|multi-instance|exposure-store|code-audit-history|governance-lifecycle)/.test(step)) return base;
+  if (!/test:(migrations|database-resilience|restore-integration|multi-instance|composition-postgres|server-compiled)/.test(step)) return base;
   /*
    * The workflow points this at its own PostgreSQL service. Locally the URL has
    * to come from the caller, and running the gate without one would report a

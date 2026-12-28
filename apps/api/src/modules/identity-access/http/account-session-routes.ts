@@ -1,11 +1,9 @@
 /*
  * An account's sign-in, its session and its workspace, over HTTP (G1a).
  *
- * Registered only when the deployment signs accounts in with an identity
- * provider (NV_IDENTITY_PROVIDER=clerk); otherwise none of these routes
- * exists. They stand behind the API pipeline like every other: same-origin,
- * rate admission, the account route policy and the JSON body limit apply
- * before any of them runs.
+ * They stand behind the API pipeline like every other: same-origin, rate
+ * admission, the account route policy and the JSON body limit apply before
+ * any of them runs.
  *
  *   POST   /api/account/session         a provider session token for a session
  *   GET    /api/account                 who the session is, and its workspace

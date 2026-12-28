@@ -6,6 +6,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { createDatabasePool, DATABASE_BUDGETS } = require('../../apps/api/src/platform/persistence/database-pool.ts');
+const { accountSettings } = require('../helpers/account-settings');
 const { freePort } = require('../helpers/free-port');
 const { serverEntry } = require('../helpers/server-entry');
 const root = path.join(__dirname, '../..');
@@ -45,9 +46,7 @@ async function main() {
     scratch = new Client({ connectionString: url.toString() });
     await scratch.connect();
     child = spawn(process.execPath, [serverEntry(root)], { cwd: root,
-      env: { ...process.env, NODE_ENV: 'test', PORT: String(port), DATABASE_URL: url.toString(),
-        NV_DB_INSECURE: '1', NV_ALPHA_ACCESS_MODE: 'off', NV_DEPLOYMENT_PROFILE: 'local',
-        NV_DATABASE_MIGRATION_MODE: 'apply', SESSION_SECRET: crypto.randomBytes(40).toString('hex') },
+      env: { PATH: process.env.PATH, ...accountSettings({ port, databaseUrl: url.toString() }) },
       stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', chunk => { logs += chunk; });
     child.stderr.on('data', chunk => { logs += chunk; });

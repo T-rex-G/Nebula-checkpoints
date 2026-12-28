@@ -9,10 +9,10 @@
  * boundary either: it is a probe the platform may or may not consult, and it
  * sees one instance at one moment.
  *
- * So the boundary is here. Where a database is configured, every /api
- * request waits for the database lifecycle's readiness -- a connection made,
- * and the migration state verified equal to this release's -- for at most
- * eight seconds, and is refused with 503 if it is not ready:
+ * So the boundary is here. Every /api request waits for the database
+ * lifecycle's readiness -- a connection made, and the migration state verified
+ * equal to this release's -- for at most eight seconds, and is refused with
+ * 503 if it is not ready:
  *   - DATABASE_SCHEMA_MISMATCH when the verification found the database's
  *     migrations differ from this release's. Not retryable by the caller;
  *     the lifecycle checks again every fifteen seconds, so applying the
@@ -39,7 +39,6 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 export const DATABASE_READY_WAIT_MS = 8000;
 
 export interface DatabaseReadinessOptions {
-  readonly configured: boolean;
   readonly ready: () => Promise<boolean>;
   readonly state: () => string;
   readonly waitMs?: number;
@@ -56,7 +55,6 @@ function within(ready: Promise<boolean>, ms: number): Promise<boolean> {
 export function apiDatabaseReadiness(options: DatabaseReadinessOptions): RequestHandler {
   const waitMs = options.waitMs ?? DATABASE_READY_WAIT_MS;
   return function apiDatabaseReadinessStep(req: Request, res: Response, next: NextFunction): void {
-    if (!options.configured) return next();
     if ((req.method === 'GET' || req.method === 'HEAD') && OPEN_READS.has(req.path)) return next();
     within(options.ready(), waitMs).then(ok => {
       if (ok) { next(); return; }

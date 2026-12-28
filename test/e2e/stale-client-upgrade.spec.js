@@ -1,13 +1,13 @@
 'use strict';
 
 /*
- * A browser that kept the application's service worker, upgraded for real
- * (NX-2 closure, A4). No stand-in for the browser's own worker update: a local
- * server serves the built application and its worker, then, as a deployment
- * where accounts sign in does, the worker that retires it at the same address.
+ * A browser that kept the retired application's service worker, upgraded for
+ * real (NX-2 closure, A4). No stand-in for the browser's own worker update: a
+ * local server serves a worker that does what the application's did, then, as
+ * the product does, the worker that retires it at the same address.
  *
- *   - the page is controlled by the application's own worker, with what that
- *     worker and the page keep: caches, a commit queued in IndexedDB, a draft
+ *   - the page is controlled by the application's worker, with what that
+ *     worker and the page kept: caches, a commit queued in IndexedDB, a draft
  *     and an offline list in storage -- synthetic, every one;
  *   - when the browser asks for the worker again it is given the retiring
  *     one, which takes over, deletes the application's caches, unregisters and
@@ -17,15 +17,18 @@
  *     they were: kept, unread and unsent. Nothing but GET was asked of the
  *     server, so nothing was replayed.
  */
-const fs = require('node:fs');
 const http = require('node:http');
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { RETIRING_SERVICE_WORKER } = require('../../apps/api/src/http/routes/retiring-service-worker.ts');
 
-const WEB = path.join(__dirname, '..', '..', 'dist', 'web');
-const TYPES = Object.freeze({ '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain' });
+/* The application's worker in what matters here: it kept the shell under a name of its own, took over the pages already open and answered what they asked. */
+const APPLICATION_WORKER = `
+self.addEventListener('install', event => event.waitUntil(caches.open('nv-static-0123456789abcdef').then(cache => cache.add('/stale.html')).then(() => self.skipWaiting())));
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', event => {
+  if (event.request.method === 'GET') event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
+});
+`;
 /* A page of the application's origin that registers its worker only when asked, as the application page did. */
 const FIXTURE_PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>stale client</title></head><body><main>stale client</main></body></html>';
 
@@ -37,14 +40,11 @@ function serve() {
     asked.push(`${req.method} ${pathname}`);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     if (pathname === '/sw.js') {
-      const body = state.worker === 'application' ? fs.readFileSync(path.join(WEB, 'sw.js')) : RETIRING_SERVICE_WORKER;
-      res.writeHead(200, { 'content-type': 'application/javascript', 'cache-control': 'no-store' }).end(body);
+      res.writeHead(200, { 'content-type': 'application/javascript', 'cache-control': 'no-store' }).end(state.worker === 'application' ? APPLICATION_WORKER : RETIRING_SERVICE_WORKER);
       return;
     }
     if (pathname === '/stale.html') { res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(FIXTURE_PAGE); return; }
-    const file = path.join(WEB, pathname === '/' ? 'index.html' : pathname);
-    if (!file.startsWith(WEB + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
-    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }).end(fs.readFileSync(file));
+    res.writeHead(404).end();
   });
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({
     origin: `http://127.0.0.1:${server.address().port}`, asked, state, close: () => new Promise(done => server.close(done))

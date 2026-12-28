@@ -1,13 +1,9 @@
 'use strict';
 
 /*
- * NV_MAINTENANCE_MODE has to actually take the service out of use.
- *
- * render.yaml has set NV_MAINTENANCE_MODE=0 since the blueprint was written,
- * and test/render-public-alpha-contract.test.js asserts it is set -- but no
- * application code ever read it. Turning it on did nothing at all. An operator
- * flipping it to 1 during an incident would have watched a passing test, a
- * documented switch and a fully serving application.
+ * NV_MAINTENANCE_MODE has to actually take the service out of use. For a while
+ * no code read it: an operator flipping it to 1 during an incident would have
+ * watched a passing test, a documented switch and a fully serving application.
  *
  * What maintenance has to mean:
  *   - the application answers 503 and says so, in a form both a person and a
@@ -19,11 +15,14 @@
  *   - readiness reports not-ready, because the service is deliberately not;
  *   - which build is answering stays readable, so a release deployed behind
  *     the switch is held to its candidate before the switch is lifted
- *     (scripts/check-deployment-readiness.js, purpose `maintenance`);
- *   - nothing arriving from outside changes data: the provider's webhook
- *     deliveries, which are taken outside /api, are refused as well.
+ *     (scripts/check-deployment-readiness.js, purpose `maintenance`).
+ *
+ * GitHub's deliveries for the native control plane go on: the plane checks each
+ * one's signature and decides it, and it has no switch of its own.
  */
 
+const { accountSettings } = require('./helpers/account-settings');
+const { disposableDatabase } = require('./helpers/disposable-database');
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const { checkDeployment } = require('../scripts/check-deployment-readiness');
@@ -34,28 +33,8 @@ const { spawn } = require('child_process');
 
 const root = path.resolve(__dirname, '..');
 const port = freePort();
-const secret = ['maintenance-test', '0123456789abcdef', '0123456789abcdef'].join('-');
-/* Distinct from the session secret: the server refuses to reuse one for both. */
-const snapshotSecret = ['maintenance-snapshot', 'fedcba9876543210', 'fedcba9876543210'].join('-');
-
-const child = spawn(process.execPath, [serverEntry()], {
-  cwd: root,
-  env: {
-    ...process.env,
-    PORT: String(port),
-    NODE_ENV: 'production',
-    SESSION_SECRET: secret,
-    NV_SNAPSHOT_SIGNING_KEY_ID: 'maintenance-key',
-    NV_SNAPSHOT_SIGNING_SECRET: snapshotSecret,
-    NV_MAINTENANCE_MODE: '1',
-    DATABASE_URL: ''
-  },
-  stdio: ['ignore', 'pipe', 'pipe']
-});
-
+let child;
 let logs = '';
-child.stdout.on('data', chunk => { logs += chunk.toString(); });
-child.stderr.on('data', chunk => { logs += chunk.toString(); });
 
 const get = (pathname, options) => fetch(`http://127.0.0.1:${port}${pathname}`, options);
 
@@ -71,8 +50,16 @@ async function waitForBoot() {
 }
 
 (async () => {
+  const database = await disposableDatabase('maintenance');
   try {
+    child = spawn(process.execPath, [serverEntry()], {
+      cwd: root, env: { ...process.env, ...accountSettings({ port, databaseUrl: database.url }), NV_MAINTENANCE_MODE: '1' }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    child.stdout.on('data', chunk => { logs += chunk.toString(); });
+    child.stderr.on('data', chunk => { logs += chunk.toString(); });
     await waitForBoot();
+    /* The store is made ready behind the switch, as it is without it: what counts a request is there before one is let in. */
+    for (let attempt = 0; attempt < 200 && !logs.includes('store ready'); attempt += 1) await new Promise(resolve => setTimeout(resolve, 100));
 
     /* The health check stays green: the host must not recycle the instance. */
     const health = await get('/healthz');
@@ -85,7 +72,7 @@ async function waitForBoot() {
     assert.strictEqual(ready.status, 503, 'readiness must report not-ready during maintenance');
 
     /* The API is closed, and says why in a form a script can act on. */
-    const api = await get('/api/capabilities');
+    const api = await get('/api/account');
     assert.strictEqual(api.status, 503, 'API must be closed during maintenance');
     assert.strictEqual(api.headers.get('retry-after'), '120', 'a closed API must say when to retry');
     const apiBody = await api.json();
@@ -96,15 +83,20 @@ async function waitForBoot() {
     /*
      * The whole API surface, not one lucky route.
      *
-     * Asserted with reads. A bare PUT never reaches maintenance at all: the
-     * cross-site origin guard refuses it first with 403, which is the correct
-     * order -- the security boundary belongs ahead of an operational switch,
-     * and a maintenance window is no reason to start accepting cross-site
-     * writes. So the coverage claim is made where it can be made honestly.
+     * A bare POST never reaches maintenance at all: the cross-site origin guard
+     * refuses it first with 403, which is the correct order -- the security
+     * boundary belongs ahead of an operational switch, and a maintenance window
+     * is no reason to start accepting cross-site writes. Nor does what is gone,
+     * or never was: its answer is the same whatever the switch says.
      */
-    for (const route of ['/api/capabilities', '/api/safety', '/api/repos', '/api/github-app/status']) {
-      const response = await get(route);
-      assert.strictEqual(response.status, 503, `${route} must be closed during maintenance`);
+    const signIn = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' };
+    for (const [route, options, status] of [
+      ['/api/account/keys', undefined, 503], ['/api/workspaces/current', undefined, 503], ['/api/workspaces/current/contract', undefined, 503],
+      ['/api/account/session', { ...signIn, headers: { ...signIn.headers, 'x-nv': '1' } }, 503], ['/api/account/session', signIn, 403],
+      ['/api/repos', undefined, 410], ['/api/never/registered', undefined, 404]
+    ]) {
+      const response = await get(route, options);
+      assert.strictEqual(response.status, status, `${route} answers ${status} during maintenance`);
     }
 
     /*
@@ -124,43 +116,30 @@ async function waitForBoot() {
     const baseUrl = `http://127.0.0.1:${port}`;
     const held = await checkDeployment({ baseUrl, expected, purpose: 'maintenance' });
     assert.deepStrictEqual([held.ok, held.checks.filter(check => !check.ok)], [true, []], 'the check made behind the switch');
-    for (const purpose of ['cohort', 'operator-verification']) {
-      assert.strictEqual((await checkDeployment({ baseUrl, expected, purpose })).ok, false, `${purpose} must not pass on a closed deployment`);
-    }
+    assert.strictEqual((await checkDeployment({ baseUrl, expected, purpose: 'open' })).ok, false, 'an open deployment\'s check must not pass on a closed one');
     const another = await checkDeployment({ baseUrl, expected: { ...expected, releaseTreeSha256: 'e'.repeat(64) }, purpose: 'maintenance' });
     assert.strictEqual(another.ok, false, 'another build behind the switch is refused');
     /* Only that read: another method on it, or a path beneath it, is closed like the rest. */
-    assert.strictEqual((await get('/api/version/x')).status, 503);
+    assert.strictEqual((await get('/api/version/x')).status, 404);
     assert.strictEqual((await get('/api/version', { method: 'HEAD' })).status, 503);
 
-    /*
-     * A webhook delivery is taken outside /api and stored under the scope its
-     * hook belongs to. During maintenance it is refused before anything is
-     * read or looked up, whatever it carries.
-     */
-    for (const hookId of ['0123456789abcdef0123456789abcdef', 'not-a-hook']) {
-      const delivery = await get(`/hooks/github/${hookId}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-      assert.strictEqual(delivery.status, 503, 'a webhook delivery must be refused during maintenance');
-      assert.strictEqual(delivery.headers.get('retry-after'), '120');
-      assert.strictEqual((await delivery.json()).error, 'SERVICE_IN_MAINTENANCE');
-    }
-
-    /* Static assets still load, so the page can render the notice. */
-    const shell = await (await get('/')).text();
+    /* Static assets still load, so the page can say why nothing answers. */
+    const shell = await (await get('/account')).text();
     const stylesheet = (/<link rel="stylesheet" crossorigin href="([^"]+)">/.exec(shell) || [])[1];
     assert(stylesheet, 'the page must name its built stylesheet');
     const asset = await get(stylesheet);
     assert.strictEqual(asset.status, 200, 'static assets must survive maintenance');
 
     /* And the document itself is served, carrying the notice rather than an error. */
-    const page = await get('/');
-    assert.strictEqual(page.status, 200, 'the application shell must still be served');
+    const page = await get('/account');
+    assert.strictEqual(page.status, 200, 'the account page must still be served');
 
     console.log('maintenance mode tests passed');
   } catch (error) {
     process.stderr.write(`${error.stack || error}\n${logs}\n`);
     process.exitCode = 1;
   } finally {
-    child.kill('SIGTERM');
+    if (child && child.exitCode === null) { child.kill('SIGTERM'); await new Promise(resolve => child.once('exit', resolve)); }
+    await database.drop();
   }
 })();

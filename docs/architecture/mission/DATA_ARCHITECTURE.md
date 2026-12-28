@@ -25,8 +25,9 @@ speculative schema and no new infrastructure whose need is not shown.
   | Medium | 5,005 | 962 | 300,300 | 12.0 million | 5.4 million | 9.5 GB |
 
   One tenant in each holds 200 repositories; every other holds five.
-- **Reproduced by** the programs in `test/data-architecture/`. Section 7 names the program behind
-  each number.
+- **Reproduced by** the programs in `test/data-architecture/` at 7635a76f. They wrote and read
+  through the earlier product's stores and were deleted with them (NX-9). Section 7 names the
+  program behind each number.
 
 **What the numbers are, and are not.** They were taken on one machine: four cores, a local
 disk, every table in memory, PostgreSQL 16. The hosted databases run PostgreSQL 17 on a small
@@ -532,7 +533,7 @@ Nothing here is started without that word.
 
 ## 7. Evidence
 
-Every program is in `test/data-architecture/` and runs against a local PostgreSQL named by
+Every program is in `test/data-architecture/` at 7635a76f and runs against a local PostgreSQL named by
 `NV_TEST_DATABASE_URL`. Each refuses a server that is not on this machine, and creates and drops
 only databases named `nv_da_*`. The programs that count statements need the server started
 with `pg_stat_statements`; the shell programs need `psql`, `pg_dump`, `pg_restore` and `bc`.

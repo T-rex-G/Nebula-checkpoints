@@ -11,6 +11,7 @@
  * address (neural-address.ts), so a reload, Back or a link from a finding, a scan, a repository or a site opens it.
  *
  * Every read says when it was made and can be made again; one that fails takes nothing from what is shown, and says so.
+ * One answered that there is nothing here for the reader any more takes away what it held, and says that.
  *
  * An address that asks one question, from an advisory or a finding, opens that alone (Investigation.tsx); an advisory's
  * id can be typed here to ask it.
@@ -127,8 +128,10 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   const send = useSend(deps);
   const [start] = useState(() => neuralAddress(window.location.search));
   const overview = useHeld(send, OVERVIEW_PATH, takeOverview);
-  /* Each repository opened, read once, and again only when the reader asks. */
+  /* Each repository opened, read once, and again only when the reader asks. What was read of them goes with the workspace's own list. */
   const [documents, setDocuments] = useState<ReadonlyMap<string, Held<Relationships>>>(new Map());
+  const isListGone = overview.read.kind === 'failed' && overview.read.isGone === true;
+  useEffect(() => { if (isListGone) setDocuments(new Map()); }, [isListGone]);
   /* Those the address names, opened once the overview says the workspace lists them. */
   const [waiting, setWaiting] = useState<readonly string[]>(() => [...new Set([...start.opened, ...(start.filters.assetId === ALL ? [] : [start.filters.assetId])])]);
   const [filters, setFilters] = useState<GraphFilters>(start.filters);
@@ -175,9 +178,10 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     if (now && (now.busy || !again)) return;
     setDocuments(held => new Map(held).set(assetId, heldBusy(held.get(assetId))));
     void (async () => {
-      const next = takeRelationships(await send('GET', relationshipsPath(assetId)));
+      const answer = await send('GET', relationshipsPath(assetId));
+      const next = takeRelationships(answer);
       const here = card.current?.contains(document.activeElement) ?? false;
-      flushSync(() => setDocuments(held => new Map(held).set(assetId, heldNext(held.get(assetId) ?? heldBusy<Relationships>(undefined), next))));
+      flushSync(() => setDocuments(held => new Map(held).set(assetId, heldNext(held.get(assetId) ?? heldBusy<Relationships>(undefined), next, answer))));
       /* What had the focus may be gone with what was read before: the detail's name takes it, or the card's, and not nothing. */
       if (here && document.activeElement === document.body) (card.current?.querySelector<HTMLElement>('.ws-neural-detail h3') ?? title.current)?.focus();
     })();
@@ -217,12 +221,14 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     setToward(null);
     setSaid(`${node.label} is not in what these filters show, so it is no longer in focus.`);
   };
-  /* The record in focus is not in what was read again, as a package of an earlier scan is not once a newer one is read: said to a screen reader too. */
-  const inFocus = useRef<string | null>(null);
+  /* The record in focus is not in what was read again, as a package of an earlier scan is not once a newer one is read: said to a screen reader too, and by its name only where what it was read from is still kept. */
+  const inFocus = useRef<{ readonly label: string; readonly assetId: string | null } | null>(null);
   useEffect(() => {
-    if (selected && !node && inFocus.current) setSaid(`${inFocus.current} is not in what was just read, so it is no longer in focus.`);
-    inFocus.current = node?.label ?? null;
-  }, [node, selected]);
+    const was = inFocus.current;
+    const isKept = hub !== null && (!was?.assetId || documents.get(was.assetId)?.read.kind === 'ready');
+    if (selected && !node && was) setSaid(`${isKept ? was.label : 'The record that was in focus'} is not in what was just read, so it is no longer in focus.`);
+    inFocus.current = node;
+  }, [node, selected, hub, documents]);
   const { again: overviewAgain } = overview;
   const readAgain = useCallback(() => { overviewAgain(); [...documents.keys()].forEach(one => open(one, true)); }, [overviewAgain, documents, open]);
   /* What is shown is as old as the oldest read in it, and coming back to it long after reads all of it again. */
@@ -232,7 +238,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
 
   if (overview.read.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   /* A read that failed is said with a way to ask again; what it would have held is not known, so nothing is called empty. */
-  if (overview.read.kind === 'failed') return <Failed said={overview.read.said} retry={overview.again} busy={overview.busy} />;
+  if (overview.read.kind === 'failed') return <Failed said={overview.read.said} retry={overview.again} busy={overview.busy} takesFocus={isListGone} />;
   if (!graph.nodes.length) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby={ids.title}>
@@ -368,7 +374,7 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   };
 
   if (list.read.kind === 'loading') return <Reading what="Reading this workspace's sites…" />;
-  if (list.read.kind === 'failed') return <Failed said={list.read.said} retry={list.again} busy={list.busy} />;
+  if (list.read.kind === 'failed') return <Failed said={list.read.said} retry={list.again} busy={list.busy} takesFocus={list.read.isGone} />;
   const off = sites?.checks === 'off';
   if (!graph.nodes.length) {
     return (

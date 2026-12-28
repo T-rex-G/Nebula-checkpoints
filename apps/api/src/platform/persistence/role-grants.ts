@@ -45,7 +45,14 @@ export const RUNTIME_TABLE_PRIVILEGES: readonly string[] = Object.freeze(['SELEC
 /* What no table gives it. MAINTAIN is PostgreSQL 17's: a lock, a rewrite and a refresh, none of them the service's. */
 export const RUNTIME_REFUSED_PRIVILEGES: readonly string[] = Object.freeze(['TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']);
 
-/* The tables of apps/api/src the service reads and changes freely. */
+/*
+ * The tables the runtime role reads and changes freely. Most are the earlier
+ * product's and nothing in apps/api/src names them any more. The role keeps
+ * them until the migration that drops them, in one release with that
+ * migration and never before it: an account's first sign-in counts the rows
+ * kept under its key in 26 of them, as the role that signs it in
+ * (nv_identity_scope_rows, 034), and is refused where it may not read one.
+ */
 const SERVICE_TABLES = [
   'nv_account_sessions',
   'nv_alpha_audit_purge_authorizations', 'nv_alpha_cleanup_manifest', 'nv_alpha_cleanup_tasks', 'nv_alpha_cohort_retention', 'nv_alpha_deletion_blocks',

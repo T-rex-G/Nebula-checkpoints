@@ -328,7 +328,7 @@ async function main() {
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
       NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN,
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
+      NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
       NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published,
       NV_ADVISORY_FEED_FILE: advisories

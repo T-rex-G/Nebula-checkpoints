@@ -1,12 +1,12 @@
-# Controlled alpha shutdown
+# The service ended
 
 ## Trigger
 
-Use this runbook at the approved end of the cohort or when risk requires permanent shutdown.
+Use this runbook when the owner ends the service, or when a risk requires it for good.
 
 ## Containment
 
-Stop invitations and mutations, revoke every tester and provider credential, end sessions, and complete provider hook/branch cleanup before closing infrastructure. Create and verify the final encrypted backup before closing the cohort. Stop immediately if backup verification fails; do not run `cohort-close` and do not decommission Render or Neon.
+Tell the people who have an account first, and give them time to export what they want to keep. Then set `NV_MAINTENANCE_MODE=1`, and create and verify the final encrypted backup. Stop immediately if backup verification fails: close nothing.
 
 ```bash
 set -euo pipefail
@@ -15,27 +15,19 @@ NV_BACKUP_FILE="$(node -e 'const r=JSON.parse(process.argv[1]); if(typeof r.back
 NV_BACKUP_MANIFEST="$(node -e 'const r=JSON.parse(process.argv[1]); if(typeof r.manifestPath!=="string"||!r.manifestPath)process.exit(2); process.stdout.write(r.manifestPath)' "$NV_BACKUP_RESULT")"
 readonly NV_BACKUP_FILE NV_BACKUP_MANIFEST
 node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKUP_MANIFEST"
-node scripts/alpha-privacy.js cleanup-status
-node scripts/alpha-privacy.js cohort-close --confirm CLOSE-ALPHA
 ```
 
 ## Verification
 
-Verify zero pending cleanup, cohort closure, final retention/purge reports, encrypted backup integrity, and absence of provider resources. Keep Render/Neon available until these checks finish.
-
-```bash
-set -euo pipefail
-node scripts/alpha-privacy.js cleanup-status
-node scripts/alpha-privacy.js retention
-```
+Delete the GitHub App in its settings at GitHub, which ends every installation of it, and see that none is left. Webhooks that a release before NX-9 made in people's own repositories are not the App's: only somebody with rights on each repository can remove them there. Keep the service and the database until these checks finish.
 
 ## Recovery
 
-After evidence is complete, disable/delete the dedicated Render service and dedicated Neon project through their consoles. Preserve only the approved encrypted backup and non-secret evidence. Reopening requires a new cohort and new secrets.
+After evidence is complete, disable/delete the dedicated Render service and dedicated Neon project through their consoles. Preserve only the approved encrypted backup and non-secret evidence. Opening it again takes new secrets.
 
 ## Evidence
 
-Record closure authorization, tester/provider revocation counts, cleanup and purge digests, final backup digests, service/database closure timestamps, and evidence retention location.
+Record who ended it, the final backup digests, service/database closure timestamps, and evidence retention location.
 
 ```bash
 set -euo pipefail

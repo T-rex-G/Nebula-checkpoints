@@ -1,91 +1,8 @@
 'use strict';
-const { serverEntry } = require('./helpers/server-entry');
-const { freePort } = require('./helpers/free-port');
-const { withLifetime } = require('./fixtures/local-session');
-
-/*
- * The API rate limiter keyed its buckets on the raw session cookie:
- *
- *   const key = (getCookie(req, 'nv_session') || req.ip || '').slice(0, 40);
- *
- * These are the two properties that line did not hold. A caller must not be
- * able to mint bucket identities by varying a cookie it controls, and a
- * session whose cookie is re-sealed must keep the counter it had.
- */
 
 const assert = require('assert');
-const crypto = require('crypto');
-const path = require('path');
-const { spawn } = require('child_process');
-const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
 
-const root = path.resolve(__dirname, '..');
-const port = freePort();
-const secret = 'rate-limit-server-test-secret-0123456789abcdef-0123456789abcdef';
-const key = deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT);
 const LIMIT = 300;
-
-function seal(value) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(JSON.stringify(withLifetime(value)), 'utf8'), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
-}
-
-function session(sessionNonce, login = 'rate-fixture-user') {
-  return {
-    accounts: [{ provider: 'github', authMethod: 'token', login, token: 'fixture-token' }],
-    active: 0,
-    security: { sessionNonce, stepUp: null }
-  };
-}
-
-const child = spawn(process.execPath, [serverEntry()], {
-  cwd: root,
-  env: {
-    ...process.env,
-    PORT: String(port),
-    NODE_ENV: 'test',
-    SESSION_SECRET: secret,
-    DATABASE_URL: '',
-    NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn'
-  },
-  stdio: ['ignore', 'pipe', 'pipe']
-});
-let logs = '';
-child.stdout.on('data', chunk => { logs += chunk.toString(); });
-child.stderr.on('data', chunk => { logs += chunk.toString(); });
-
-/* CSRF issuance exercises authenticated rate limits without an upstream request. */
-async function call(cookie) {
-  const headers = cookie ? { cookie } : {};
-  const response = await fetch(`http://127.0.0.1:${port}/api/security/csrf`, { headers });
-  if (response.body) await response.body.cancel();
-  return response.status;
-}
-
-async function waitForServer() {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Server exited early\n${logs}`);
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/healthz`);
-      if (response.body) await response.body.cancel();
-      if (response.ok) return;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  throw new Error(`Server did not become ready\n${logs}`);
-}
-
-/* Spends one bucket to its ceiling and reports where the 429 first appeared. */
-async function exhaust(cookieFor) {
-  for (let sent = 1; sent <= LIMIT + 1; sent += 1) {
-    const status = await cookieFor(sent);
-    if (status === 429) return sent;
-  }
-  return null;
-}
 
 /*
  * The shared counter is what makes a limit mean the same on every instance,
@@ -97,9 +14,8 @@ async function exhaust(cookieFor) {
  * are consulted first. Once the shared counter has refused a caller, or a
  * network, this process must answer from memory until the window closes, so
  * the caller sending the most requests is the one costing no queries at all.
- * That ordering is the design (ADR-105). No behavioural test against a server
- * without a database can see it, so the step is driven here with a counter
- * that records every question.
+ * That ordering is the design (ADR-105). A request sent to a server cannot see
+ * it, so the step is driven here with a counter that records every question.
  */
 async function admissionProperties() {
   const {
@@ -127,19 +43,17 @@ async function admissionProperties() {
       remember: [`credential:${req.caller}`]
     };
   };
-  const step = apiRateAdmission({ classify: claimOf, counter: () => shared, distributed: true, now: () => now });
-  const localOnly = apiRateAdmission({ classify: claimOf, counter: () => null, distributed: false, now: () => now });
+  const step = apiRateAdmission({ classify: claimOf, counter: () => shared, now: () => now });
   const responder = resolve => ({
     code: 200, headers: {}, headersSent: false,
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
     status(code) { this.code = code; return this; },
     json(body) { this.headersSent = true; resolve({ status: this.code, body, retryAfter: this.headers['retry-after'] }); return this; }
   });
-  const admitWith = (handler, caller, extra = {}) => new Promise(resolve => {
+  const admit = (caller, extra = {}) => new Promise(resolve => {
     const req = { caller, ...extra };
-    handler(req, responder(resolve), () => resolve({ status: 'next', req }));
+    step(req, responder(resolve), () => resolve({ status: 'next', req }));
   });
-  const admit = (caller, extra) => admitWith(step, caller, extra);
 
   /* Within the limit the shared counter decides, the caller and its network in one question, on the API's own window. */
   assert.deepStrictEqual(await admit('a'), { status: 'next', req: { caller: 'a' } });
@@ -187,7 +101,7 @@ async function admissionProperties() {
   assert.strictEqual((await admit('d')).status, 'next');
   /* Nor can a request whose caller cannot be validated, or classified, be admitted. */
   assert.deepStrictEqual([(await admit('v?')).status, (await admit('!')).status], [503, 503]);
-  /* Where the deployment counts in a shared counter, a missing one refuses: nothing is ever counted only here instead. */
+  /* A missing counter refuses: nothing is ever counted only here instead. */
   shared = null;
   assert.strictEqual((await admit('w')).body.code, 'RATE_LIMIT_UNAVAILABLE', 'no silent fallback to a per-process limit');
   shared = counter;
@@ -244,71 +158,7 @@ async function admissionProperties() {
   const answeredAlready = { headersSent: true, setHeader() { throw new Error('answered'); }, status() { throw new Error('answered'); }, json() { throw new Error('answered'); } };
   assert.strictEqual(await admitDeferred({ caller: 'answered' }, answeredAlready, 'id:subject'), false, 'refused without writing to a response already begun');
 
-  /* Without a database this process is the only counter, and its own buckets are the limit: the caller's, then the network's. */
-  now += API_RATE_WINDOW_MS + 1;
-  let localRefusal = null;
-  for (let sent = 1; sent <= LIMIT + 5 && localRefusal === null; sent += 1) {
-    if ((await admitWith(localOnly, 'f')).status === 429) localRefusal = sent;
-  }
-  assert.strictEqual(localRefusal, LIMIT + 1);
-  now += API_RATE_WINDOW_MS + 1;
-  let networkRefusal = null;
-  for (let sent = 1; sent <= NETWORK_RATE_LIMIT + 5 && networkRefusal === null; sent += 1) {
-    if ((await admitWith(localOnly, `many-${sent % 20}`, { network: 'nat' })).status === 429) networkRefusal = sent;
-  }
-  assert.strictEqual(networkRefusal, NETWORK_RATE_LIMIT + 1, 'twenty callers of one network share its three thousand');
-  /* The webhook window keeps its own rule, reopening once sixty seconds have passed: test/pulsar-webhook-intake.test.js's. */
+  /* The webhook window keeps its own rule, reopening once sixty seconds have passed: test/webhook-limiter.test.js's. */
 }
 
-(async () => {
-  await admissionProperties();
-  await waitForServer();
-
-  /* A forged cookie is not a session, so it must not buy its own bucket. */
-  const forgedFirst429 = await exhaust(sent => call(`nv_session=forged-${sent}-${'x'.repeat(64)}`));
-  assert.strictEqual(
-    forgedFirst429, LIMIT + 1,
-    `rotating an unsealable cookie must share one bucket: expected a 429 on request ${LIMIT + 1}, got ${forgedFirst429 === null ? 'none in ' + (LIMIT + 1) + ' requests' : 'one on ' + forgedFirst429}`
-  );
-
-  /* That bucket is the address, so a second forged shape is already spent. */
-  assert.strictEqual(
-    await call(`nv_session=${'z'.repeat(80)}`), 429,
-    'an unsealable cookie must be counted against the caller address, not its own key'
-  );
-
-  /*
-   * A sealed session re-issued mid-window keeps its counter. seal() draws a
-   * fresh IV and authentication tag every call, so identity has to come from
-   * the payload, not the ciphertext.
-   */
-  const nonce = 'a'.repeat(48);
-  let spent = 0;
-  for (let i = 0; i < 12; i += 1) {
-    const status = await call(`nv_session=${seal(session(nonce))}`);
-    assert.strictEqual(status !== 429, true, `a fresh session must not be limited after ${i} requests`);
-    spent += 1;
-  }
-  const resealedFirst429 = await exhaust(() => call(`nv_session=${seal(session(nonce))}`));
-  assert.strictEqual(
-    resealedFirst429, LIMIT + 1 - spent,
-    `re-sealing an unchanged session must not reset its bucket: ${spent} requests were already spent, so the 429 belongs on request ${LIMIT + 1 - spent} of the remainder, not ${resealedFirst429}`
-  );
-
-  /*
-   * Distinct sessions stay independent: the limit is per session, not global.
-   * A distinct session must reach CSRF issuance with its own bucket.
-   */
-  const otherSession = await call(`nv_session=${seal(session('b'.repeat(48)))}`);
-  assert.notStrictEqual(
-    otherSession, 429,
-    `a different session must have its own bucket, got ${otherSession}`
-  );
-
-  console.log('rate-limit-server-contract: ok');
-  child.kill('SIGTERM');
-})().catch(error => {
-  child.kill('SIGTERM');
-  console.error(error.message);
-  process.exitCode = 1;
-});
+admissionProperties().then(() => console.log('rate-limit-server-contract: ok')).catch(error => { console.error(error); process.exitCode = 1; });

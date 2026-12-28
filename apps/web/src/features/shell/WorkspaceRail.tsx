@@ -1,14 +1,14 @@
 /*
- * The workspace's rail (NX-6): the legacy rail of index.html, drawn in React for the workspace shell.
+ * The workspace's rail (NX-6).
  *
  * Each entry is its mark, its name and the one line under it; the page in view is an ink pill. Groups past the
  * first fold like a menu, and folded say how many pages they hold. What is not open here is one fold at the end,
  * each page with what it needs. The brand and its subtitle are at the head, the workspace and its state at the foot.
  *
  * Wide, the rail stands beside the page and may be narrowed to its marks (72px); the choice is kept in this browser
- * under the legacy rail's own key. Narrowed, every name is still the entry's name for a screen reader, and its title
- * for a pointer. Narrow, it is a modal drawer: the shell makes the page behind it inert, and the drawer closes with
- * its close control, Escape, the scrim, or a swipe to the left (features/shell/rail.ts decides a drag).
+ * under the key that the earlier product's rail had. Narrowed, every name is still the entry's name for a screen
+ * reader, and its title for a pointer. Narrow, it is a modal drawer: the shell makes the page behind it inert, and the
+ * drawer closes with its close control, Escape, the scrim, or a swipe to the left (features/shell/rail.ts decides a drag).
  */
 import { useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement, RefObject } from 'react';
@@ -17,7 +17,7 @@ import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 import type { NavGroup, NavigationView, PageIcon, WorkspacePage } from '../../account/workspace-routes.ts';
 import { dragAxis, dragCloses, dragOffset, entryTitle } from './rail.ts';
 
-/* Each mark on a 24-unit square, stroked; first-party, most of them the legacy rail's own (apps/web/index.html). */
+/* Each mark on a 24-unit square, stroked; all of them this product's own. */
 const ICONS: Readonly<Record<PageIcon, string>> = Object.freeze({
   overview: 'M4.6 3h4.8A1.6 1.6 0 0 1 11 4.6v4.8A1.6 1.6 0 0 1 9.4 11H4.6A1.6 1.6 0 0 1 3 9.4V4.6A1.6 1.6 0 0 1 4.6 3zM14.6 3h4.8A1.6 1.6 0 0 1 21 4.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8A1.6 1.6 0 0 1 13 9.4V4.6A1.6 1.6 0 0 1 14.6 3zM4.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8A1.6 1.6 0 0 1 9.4 21H4.6A1.6 1.6 0 0 1 3 19.4v-4.8A1.6 1.6 0 0 1 4.6 13zM14.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8a1.6 1.6 0 0 1-1.6-1.6v-4.8a1.6 1.6 0 0 1 1.6-1.6z',
   assets: 'M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM3.7 16.4c-1.2-2.4 2.3-6.5 7.7-9.2s10.6-3.1 11.8-.7-2.3 6.5-7.7 9.2-10.6 3.1-11.8.7z',

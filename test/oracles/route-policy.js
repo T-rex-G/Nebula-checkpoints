@@ -3,13 +3,12 @@
  * The HTTP surface as policy: every global middleware and every route, in the
  * order Express runs them, with the guard chain each route declares.
  *
- * Captured from the monolith's source before the architecture mission moved
- * anything, so the decomposed server can be held to it. The chain is read as
- * written -- `capabilityAccess('governance')`, `governanceAccess('reader')` --
- * because the closures those calls return carry no name at runtime; the words
- * in the source are the policy. Position is policy too: a route registered
- * above the alpha access boundary is public because of where it sits, so the
- * snapshot keeps every route's place relative to every middleware.
+ * Read from the server's source: the composition root, apps/api/src/main.ts,
+ * and the registration functions it calls. A chain is read as written, because
+ * the closures its calls return carry no name at runtime; the words in the
+ * source are the policy. Position is policy too: a route registered above the
+ * static files answers before them because of where it sits, so the record
+ * keeps every route's place relative to every middleware.
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,40 +18,22 @@ const ROUTE_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all']);
 const SETTINGS = new Set(['set', 'disable', 'enable']);
 
 /*
- * The global middlewares had no names in the monolith, so each is named by
- * what it does: the first signature its source matches. These are the names
- * the decomposed pipeline must give them. A middleware no signature matches
- * fails the capture rather than being guessed at.
- *
- * Since D11 each step is built by a factory in apps/api/src/http/pipeline and
- * installed where it always was; the factory's name is the second signature.
- * The baseline's inline form is the first, so the record still reads.
+ * Each global middleware is named by the factory in apps/api/src/http/pipeline
+ * that builds it. One this list does not hold fails the reading rather than
+ * being guessed at.
  */
-const MIDDLEWARE_SIGNATURES = Object.freeze([
-  ['retire-legacy-cookies', /nv_workspace_session|^retireLegacyCookies\(/],
-  ['correlation-id', /x-nebulaverse-correlation-id|^correlationId\(/],
-  ['structured-logging', /res\.on\('finish'|^structuredLogging\(/],
-  ['security-headers', /Content-Security-Policy|^securityHeaders\(/],
-  ['api-no-store', /writeOfflineCacheHeaders|^apiNoStore\(/],
-  ['api-same-origin', /APP_HEADER_REQUIRED|^apiSameOrigin\(/],
-  ['api-rate-admission', /rateLimitIdentity|^apiRateAdmission\(/],
-  ['account-route-policy', /^accountRoutePolicy\(/],
-  ['retired-hook-intake', /^retiredHookIntake\(/],
-  ['json-body', /^express\.json\(|^jsonBody\(/],
-  ['api-maintenance', /SERVICE_IN_MAINTENANCE|^apiMaintenance\(/],
-  ['staging-access', /^stagingAccess\(/],
-  ['api-database-readiness', /^apiDatabaseReadiness\(/],
-  ['stripped-public-assets', /PUBLIC_ASSETS/],
-  ['static-files', /^express\.static\(|^staticFiles\(/],
-  ['alpha-access-boundary', /^alphaAccessBoundary$/],
-  ['failed-request', /^failedRequest\(/]
-]);
-const MIDDLEWARE_LABELS = Object.freeze(MIDDLEWARE_SIGNATURES.map(([label]) => label));
+const MIDDLEWARE = Object.freeze({
+  __proto__: null,
+  retireLegacyCookies: 'retire-legacy-cookies', correlationId: 'correlation-id', structuredLogging: 'structured-logging',
+  securityHeaders: 'security-headers', stagingAccess: 'staging-access', apiNoStore: 'api-no-store', apiSameOrigin: 'api-same-origin',
+  retiredRoute: 'retired-route', apiRateAdmission: 'api-rate-admission', accountRoutePolicy: 'account-route-policy', jsonBody: 'json-body',
+  apiMaintenance: 'api-maintenance', apiDatabaseReadiness: 'api-database-readiness', staticFiles: 'static-files', failedRequest: 'failed-request'
+});
 
-function middlewareLabel(source, at) {
-  const match = MIDDLEWARE_SIGNATURES.find(([, pattern]) => pattern.test(source));
-  if (!match) throw new Error(`${at}: a global middleware the policy cannot name`);
-  return match[0];
+function middlewareLabel(node, at) {
+  const label = ts.isCallExpression(node) && ts.isIdentifier(node.expression) ? MIDDLEWARE[node.expression.text] : undefined;
+  if (!label) throw new Error(`${at}: a global middleware the policy cannot name`);
+  return label;
 }
 
 function text(node, source) {
@@ -114,15 +95,13 @@ function spreadBindings(scope, source) {
 }
 
 /*
- * Since D12 the routes leave server.js for registration functions in the
- * modules: `register...(app, deps)` in an `http` folder under apps/api/src
- * (and, until it moved, src/routes). Since D13 the composition root that
- * calls them is apps/api/src/main.ts, and its own segments are registration
- * functions in apps/api/src/composition. A call to one is read in place --
- * the routes its body registers, in that order, and the registration
- * functions it calls in turn -- so a route keeps its place in the policy
- * wherever its code lives. A name defined twice is resolved within the
- * calling file, and refused when the server calls it, rather than guessed at.
+ * The routes are registered by functions: `register...(app, deps)` in an
+ * `http` folder of a module or the platform, and the root's own segments in
+ * apps/api/src/composition. A call to one is read in place -- the routes its
+ * body registers, in that order, and the registration functions it calls in
+ * turn -- so a route keeps its place in the policy wherever its code lives. A
+ * name defined twice is resolved within the calling file, and refused when the
+ * server calls it, rather than guessed at.
  */
 function registrationFiles(root) {
   const files = [];
@@ -135,7 +114,6 @@ function registrationFiles(root) {
     }
   };
   visit(path.join(root, 'apps', 'api', 'src'));
-  visit(path.join(root, 'src', 'routes'));
   return files.sort();
 }
 
@@ -209,12 +187,9 @@ function registrationsIn(scope, source, spreads, file, root, expand) {
         return true;
       }
       if (method === 'use') {
-        const mount = args.length > 1 ? literalPath(args[0], source) : null;
-        entries.push({
-          kind: 'use', mount: mount || '/',
-          label: middlewareLabel(args[args.length - 1].getText(source), at),
-          at
-        });
+        /* A mount that is no literal -- a list the composition hands over by name -- is recorded as written. */
+        const mount = args.length > 1 ? literalPath(args[0], source) ?? text(args[0], source) : '/';
+        entries.push({ kind: 'use', mount, label: middlewareLabel(args[args.length - 1], at), at });
         return true;
       }
       if (SETTINGS.has(method)) {
@@ -236,43 +211,21 @@ function registrationsIn(scope, source, spreads, file, root, expand) {
   return entries;
 }
 
-/* The composition root -- server.js while it existed, apps/api/src/main.ts since -- with every registration function it calls read in place. */
-function serverRegistrations(root) {
-  const monolith = path.join(root, 'server.js');
-  const serverFile = fs.existsSync(monolith) ? monolith : path.join(root, 'apps', 'api', 'src', 'main.ts');
-  const server = parse(serverFile);
-  return registrationsIn(server, server, new Map(), serverFile, root, expander(root));
-}
-
-function extractMonolithPolicy(root) {
-  return canonicalPolicy(serverRegistrations(root));
-}
-
-function canonicalPolicy(entries) {
-  let beforeBoundary = true;
-  const sequence = [];
-  for (const entry of entries) {
-    if (entry.kind === 'use') {
-      if (entry.label === 'alpha-access-boundary') beforeBoundary = false;
-      sequence.push({ kind: 'middleware', label: entry.label, mount: entry.mount });
-    } else if (entry.kind === 'setting') {
-      sequence.push({ kind: 'setting', call: entry.call });
-    } else {
-      sequence.push({
-        kind: 'route', method: entry.method, path: entry.path,
-        guards: entry.guards, publicByPosition: beforeBoundary
-      });
-    }
-  }
-  return {
-    schemaVersion: 1,
-    routes: sequence.filter(entry => entry.kind === 'route').length,
-    sequence
-  };
-}
-
+/* Everything the composition root registers, in order, each with where it is written: every registration function it calls read in place. */
 function locations(root) {
-  return serverRegistrations(root);
+  const main = path.join(root, 'apps', 'api', 'src', 'main.ts');
+  const source = parse(main);
+  return registrationsIn(source, source, new Map(), main, root, expander(root));
 }
 
-module.exports = { MIDDLEWARE_LABELS, extractMonolithPolicy, canonicalPolicy, locations };
+/* The same without where it is written: what test/oracles/route-policy.json records. */
+function routePolicy(root) {
+  const sequence = locations(root).map(entry => {
+    if (entry.kind === 'use') return { kind: 'middleware', label: entry.label, mount: entry.mount };
+    if (entry.kind === 'setting') return { kind: 'setting', call: entry.call };
+    return { kind: 'route', method: entry.method, path: entry.path, guards: entry.guards };
+  });
+  return { schemaVersion: 2, routes: sequence.filter(entry => entry.kind === 'route').length, sequence };
+}
+
+module.exports = { locations, routePolicy };

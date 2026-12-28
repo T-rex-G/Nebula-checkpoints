@@ -56,8 +56,11 @@ function stage({ patch = PATCH } = {}) {
       fs.cpSync(ROOT, root, { recursive: true, filter: from => path.relative(ROOT, from) !== 'node_modules' });
     }
     fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'));
-    /* Applied to plain files: no repository is looked for above the directory, and none is made. */
-    execFileSync('git', ['apply', '--whitespace=nowarn', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
+    /*
+     * Applied to plain files: no repository is looked for above the directory, and none is made. A candidate's patch also
+     * changes the engine's version in the test of the earlier application's report screens, which went with them (NX-9).
+     */
+    execFileSync('git', ['apply', '--whitespace=nowarn', '--exclude=test/code-audit-ui.test.js', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
     return { root, digest: rulesetDigest({ root }), dispose };
   } catch (error) {
     dispose();

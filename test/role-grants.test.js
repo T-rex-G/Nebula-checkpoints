@@ -42,12 +42,15 @@ const server = [];
 })(path.join(root, 'apps', 'api', 'src'));
 const serverSql = server.join('\n');
 const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
+/* The earlier product's tables, by their families: no code names them any more, and the role keeps them until the migration that drops them (role-grants.ts). */
+const EARLIER = /^nv_(?:alpha_|code_audit|exposure_|github_app_|governance_|evidence_chain$|recovery_snapshots$|security_state$|webhooks$)/;
 
 (async () => {
   /*
    * The list is the schema's, exactly: every relation the migrations leave
    * is the service's or the native store's and never both, the service's
-   * are each read or written by apps/api/src, and nothing stale is named.
+   * are each read or written by apps/api/src or the earlier product's, and
+   * nothing stale is named.
    */
   assert.equal(NATIVE.length, 41, 'the asset store writes 41 tables');
   for (const table of live) {
@@ -55,8 +58,9 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   }
   for (const table of OPERATORS) assert.match(writer, new RegExp(`table: "${table}",\\s*writes: READ,`), `the asset store reads ${table} and writes nothing of it`);
   for (const table of [...Object.keys(RUNTIME_TABLES), ...NATIVE]) assert(live.has(table), `${table} is no relation of the schema`);
-  for (const table of Object.keys(RUNTIME_TABLES).filter(name => name !== 'nv_identity_actor_keys')) assert(new RegExp(`\\b${table}\\b`).test(serverSql), `the server never names ${table}`);
-  assert.match(serverSql, /nv_identity_same_actor\(/, 'the server calls the function that reads the view');
+  const unnamed = Object.keys(RUNTIME_TABLES).filter(table => !new RegExp(`\\b${table}\\b`).test(serverSql));
+  assert.deepEqual(unnamed.filter(table => !EARLIER.test(table)), ['nv_identity_actor_keys'], 'the server names every table of its own; the view is read by the schema\'s own function');
+  assert.equal(unnamed.filter(table => EARLIER.test(table)).length, 54, 'the earlier product\'s tables that wait for their migration');
   assert.match(read('db/migrations/034_identity_directory.sql'), /CREATE FUNCTION nv_identity_same_actor[^$]*\$\$\n[^$]*FROM nv_identity_actor_keys/, 'which reads it as its caller');
 
   /* The statements: in order, quoted, the role's privileges taken away whole before they are given, and nothing else. */

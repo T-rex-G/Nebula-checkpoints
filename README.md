@@ -29,9 +29,9 @@ It never writes to a provider, never runs or installs the code it reads, and
 never probes a target. A finding is a reading of the code. It does not say that
 a weakness can be reached or was used.
 
-The earlier product, a GitHub workbench with token sign-in, is still in the
-repository and is not offered. Its settings, history and limits are in
-[the earlier profile](docs/reference/EARLIER_PROFILE.md).
+The earlier product, a GitHub workbench with token sign-in, was deleted in NX-9.
+`7635a76f` is the last commit that holds it. The tables it wrote are still made
+by the migrations, and nothing here reads them.
 
 ## Run it
 
@@ -41,13 +41,16 @@ Node is pinned in `package.json` (`engines.node`), and Rust in
 ```bash
 npm ci
 npm run build
-export SESSION_SECRET="$(node -e "process.stdout.write(require('crypto').randomBytes(48).toString('base64url'))")"
+npm run doctor   # names what the settings still lack
 npm start
 ```
 
-This starts the Node server alone, on port `10000`, in the earlier profile, and
-it needs no database. The server serves the build in `dist/web` and refuses to
-start without it: build again after a change under `apps/web`.
+This starts the Node server alone, on port `10000`. It refuses to start until its
+settings name a PostgreSQL (`DATABASE_URL`) and the identity provider that
+accounts sign in with: `NV_IDENTITY_PROVIDER=clerk`, `NV_CLERK_ISSUER`,
+`NV_CLERK_AUTHORIZED_PARTIES` and `NV_CLERK_JWKS`. It serves the build in
+`dist/web` and refuses to start without it: build again after a change under
+`apps/web`.
 
 The whole product is a server, a native control plane, a scan worker and
 PostgreSQL. One command makes a database for itself on a local PostgreSQL 17,
@@ -80,8 +83,7 @@ Which checks belong to which change, and what each does not show, is in
 [the verify skill](.claude/skills/verify/SKILL.md).
 
 `main` takes a pull request with two required checks: `ci-gate`, the tests, and
-`alpha17-gate`, the release from its own archive. The live and hosted jobs of
-the second are skipped unless the owner starts them, and skipped is not passed.
+`alpha17-gate`, the release from its own archive.
 
 ## Where things are
 

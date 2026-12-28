@@ -22,10 +22,8 @@ import { Fact, StatusChip, StatusMark, ToneIcon, When } from '../assets/AssetPag
 import { CopyText, SeverityIcon, SeverityMark } from '../code-security/FindingsPage.tsx';
 import { SEVERITIES, oneOf } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
-import { ZOOM, zoomAround, zoomStep } from './graph-camera.ts';
-import type { CameraTarget } from './graph-camera.ts';
-import { short } from './graph-model.ts';
-import type { GraphPath } from './graph-path.ts';
+import { ZOOM, short, zoomAround, zoomStep } from './map-geometry.ts';
+import type { CameraTarget, GraphPath } from './map-geometry.ts';
 import { VIEWS } from './neural-address.ts';
 import type { View } from './neural-address.ts';
 import { recordWords, relationWords } from './relationships-model.ts';
@@ -80,7 +78,7 @@ function useCamera(stage: React.RefObject<HTMLDivElement | null>, size: Size | n
   const about = useCallback((point: Point, factor: number) => {
     const rect = stage.current?.getBoundingClientRect();
     if (!rect || !size) return;
-    setCamera(now => zoomAround({ ...size, dpr: 1, ...now }, point.x - rect.left, point.y - rect.top, now.zoom * factor));
+    setCamera(now => zoomAround({ ...size, ...now }, point.x - rect.left, point.y - rect.top, now.zoom * factor));
   }, [stage, size]);
   /* Ctrl or Command with the wheel (and a trackpad's pinch) zooms about the pointer; the wheel alone scrolls the page. */
   useEffect(() => {

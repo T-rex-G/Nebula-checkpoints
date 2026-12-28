@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### The earlier product is gone from the code (ADR-130)
+
+- **One profile.** `NV_IDENTITY_PROVIDER` must be `clerk` and a database must
+  be named, in every environment. A server without either stops at start and
+  names the setting. Before, one in production without a provider started the
+  GitHub workbench, and asked for no staging boundary.
+- **What it answered is refused.** Twenty-three address prefixes answer
+  `410 ROUTE_RETIRED` before a body, a session or the database is touched. A
+  webhook that an earlier release made at GitHub gets that too, until somebody
+  removes it there.
+- **Deleted:** the workbench's page, its server handlers, workers, provider
+  clients, settings, tools and tests, and 13 packages that only they used.
+- **Kept:** the 57 tables, whole, until the owner decides how long; the rules
+  of the engine, byte for byte.
+
 ### What is retired is gone everywhere, and the workspace says so plainly
 
 - **The capability document tells the truth (ADR-110).** `/api/capabilities`

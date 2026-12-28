@@ -24,11 +24,8 @@ import {
   verdictLabel
 } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
-import { FIT, ZOOM } from './graph-camera.ts';
-import type { CameraTarget } from './graph-camera.ts';
-import { shortestPath } from './graph-path.ts';
-import { clamp } from './graph-scene.ts';
-import type { GraphPath } from './graph-path.ts';
+import { FIT_MAX, ZOOM, clamp, shortestPath } from './map-geometry.ts';
+import type { CameraTarget, GraphPath } from './map-geometry.ts';
 import type { Basis, Bound, Evidence, RelationNode, RelationWords, Relationships, UnknownPart } from './relationships-model.ts';
 
 export type { Basis } from './relationships-model.ts';
@@ -425,7 +422,7 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
 }
 
 /*
- * How two nodes are joined: the fewest relations, each walked either way (graph-path.ts). Over recorded relations alone,
+ * How two nodes are joined: the fewest relations, each walked either way (map-geometry.ts). Over recorded relations alone,
  * unless inferred ones are asked for too: a shorter way by a rule never takes the place of one the records hold.
  */
 export const pathBetween = (nodes: readonly { readonly id: string }[], edges: readonly WorkspaceEdge[], from: string, to: string, inferred = false): GraphPath<WorkspaceEdge> | null =>
@@ -594,7 +591,7 @@ export function frameMap(size: Size, box: Box, whole: boolean, centre: number | 
   const roomH = Math.max(1, size.height - STAGE_INSETS.top - STAGE_INSETS.bottom);
   const fit = Math.min(roomW / Math.max(1, box.maxX - box.minX), roomH / Math.max(1, box.maxY - box.minY));
   /* All of it is asked for by name, so no least zoom holds it back: a full column of a small screen is drawn as small as it takes. */
-  const zoom = whole ? Math.min(fit, FIT.max) : clamp(Math.max(fit, READABLE), ZOOM.min, FIT.max);
+  const zoom = whole ? Math.min(fit, FIT_MAX) : clamp(Math.max(fit, READABLE), ZOOM.min, FIT_MAX);
   const spanW = (box.maxX - box.minX) * zoom, spanH = (box.maxY - box.minY) * zoom;
   const across = centre === null ? STAGE_INSETS.left : clamp(STAGE_INSETS.left + half(roomW) - (centre - box.minX) * zoom, STAGE_INSETS.left + roomW - spanW, STAGE_INSETS.left);
   const left = spanW <= roomW ? STAGE_INSETS.left + half(roomW - spanW) : across;

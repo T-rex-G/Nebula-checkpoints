@@ -75,18 +75,6 @@ export function accountScopeKey(signIn: Pick<AccountSignIn, 'authority' | 'subje
   return hashJson({ domain: 'nv-account-scope/v1', provider: subject.provider, authority: subject.authority, subject: subject.subject });
 }
 
-/*
- * Where accounts sign in with the identity provider they are the only
- * sign-in: a GitHub sign-in -- a token, GitHub's OAuth app, the GitHub App --
- * is refused before GitHub is asked anything, and no GitHub session is read.
- */
-export function githubSignInClosedRefusal(): Error {
-  return Object.assign(new Error('GitHub sign-in is not offered here. Sign in with your account.'), {
-    status: 403, code: 'LEGACY_SIGN_IN_CLOSED', providerChanged: false,
-    safeState: 'Nothing was signed in, and GitHub was not asked.', nextAction: 'Sign in with your account at /account.'
-  });
-}
-
 /* A new logical session's lineage. */
 export function newAccountSessionLineage(): string {
   return randomBytes(32).toString('hex');

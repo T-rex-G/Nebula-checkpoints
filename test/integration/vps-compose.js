@@ -92,7 +92,6 @@ async function main() {
     const urlAs = (role, address, password = passwords[role]) => Object.assign(new URL(address), { username: `nv_${role}`, password }).toString();
     const urlFor = role => urlAs(role, 'postgresql://postgres:5432/nebulavisory?sslmode=verify-full&sslrootcert=/etc/nv/pg-ca.crt');
     secret('env/SESSION_SECRET', secretOf());
-    secret('env/NV_SNAPSHOT_SIGNING_SECRET', secretOf());
     secret('scan/secret-key', secretOf());
     secret('pg_superuser_password', secretOf());
     secret('github/client-secret', secretOf());
@@ -122,7 +121,7 @@ async function main() {
     fs.writeFileSync(path.join(profile, 'app.env'), Object.entries({
       NV_PUBLIC_ORIGIN: origin, NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: `https://${issuer}`, NV_CLERK_AUTHORIZED_PARTIES: origin,
       NV_CLERK_PUBLISHABLE_KEY: `pk_test_${Buffer.from(`${issuer}$`).toString('base64')}`, NV_CLERK_JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'ins_vps', alg: 'RS256', use: 'sig' }] }),
-      NV_SNAPSHOT_SIGNING_KEY_ID: 'vps-lab-1', NV_STAGING_ACCESS: admitted,NV_ALPHA_ACCESS_MODE: 'off', NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-lab', NV_GITHUB_CLIENT_ID: 'Iv1labclient',
+      NV_STAGING_ACCESS: admitted, NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-lab', NV_GITHUB_CLIENT_ID: 'Iv1labclient',
       NV_SCAN_RULESET_DIGEST: RULESET_DIGEST
     }).map(([name, value]) => `${name}=${value}\n`).join(''));
     /* The guide has an operator copy the example: with another build's digest in it, every scan of theirs is refused. Said, because this run does not use it. */

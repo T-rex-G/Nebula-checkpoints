@@ -49,9 +49,7 @@ repository needs 560–594 MiB for the whole host, and 1 CPU with 1 GiB analysed
 The app gets four times that memory, for heavier repositories and the server's own
 load. The PostgreSQL figures are a plan, not a measurement. Together the services take
 3.6 of 4 vCPU and about 8.3 of 16 GB, which leaves the host its page cache, SSH and backups.
-The app's `/tmp` is a 256 MiB `tmpfs`, and its pages count against the app's 4 GiB. The
-server stages each upload there, so `NV_UPLOAD_MAX_MB` is 200: the upload and the 32 MB
-the server keeps spare fit. Raise both together, or neither.
+The app's `/tmp` is a 256 MiB `tmpfs`, and its pages count against the app's 4 GiB.
 
 **One failure domain.** One machine, one database and one app instance. There is no high
 availability and no failover. A host reboot, a Docker upgrade, an app deploy or a
@@ -111,7 +109,6 @@ cd /srv/nebulavisory/deploy/vps
 umask 077
 mkdir -p secrets/env secrets/github secrets/scan
 openssl rand -hex 32 > secrets/env/SESSION_SECRET
-openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
 # The scans' credential fingerprints are made under it (ADR-120). Make it once. It lies
 # unused until the owner approves the pass: then app.env gets the line
 # NV_SCAN_SECRET_KEY_FILE=/run/secrets/scan/secret-key, once a copy of the key is offline.

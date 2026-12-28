@@ -15,7 +15,7 @@
  *   - As the runtime role nothing is decided: no release of a key a provider
  *     id does not derive, no hold, retirement, removal, suspension or
  *     sign-out, no record written as an operator, no change to the record of
- *     migrations, no rewriting of the evidence chain. Each is refused by the
+ *     migrations, no rewriting of the earlier product's evidence chain. Each is refused by the
  *     schema's own rule, also when the privilege is granted on purpose.
  *   - What the owner defines later gives it nothing, and a default an earlier
  *     release's statements left it is taken back when they run again. The
@@ -29,6 +29,8 @@
  */
 
 const { serverEntry } = require('./helpers/server-entry');
+const { accountSettings, accountToken } = require('./helpers/account-settings');
+const { person, providerSubject, keyOf, loginKey, request } = require('./helpers/earlier-release');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -36,13 +38,11 @@ const { spawn } = require('node:child_process');
 const { Client, Pool } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
-const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { RUNTIME_ROLE_SETTINGS } = require('../apps/api/src/platform/persistence/role-settings.ts');
-const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
+const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
-const { verifyAlphaPrivacyPurge } = require('./alpha-privacy-purge-postgres');
 
 const root = path.join(__dirname, '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -53,10 +53,6 @@ const OWNER = `nv_rr_owner_${tag}`;
 const RUNTIME = `nv_rr_runtime_${tag}`;
 const secretOf = () => crypto.randomBytes(18).toString('hex');
 const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `/${DATABASE}`; url.username = role; url.password = password; url.searchParams.set('sslmode', 'disable'); return url.toString(); };
-const person = (id, login) => ({ provider: 'github', providerAccountId: id, login });
-const keyOf = account => providerIdentityKey(account, { perAuthorizer: true });
-const loginKey = login => hashJson({ provider: 'github', baseUrl: '', login });
-const request = account => ({ subject: providerSubject(account), issuedKey: keyOf(account), legacyKeys: legacyNameKeys(account) });
 const decided = { actor: 'fixture-operator', reason: 'decided in the runtime role regression' };
 const refusedAs = (code, pattern) => error => { assert.equal(error.code, code, error.message); if (pattern) assert.match(String(error.message), pattern); return true; };
 const OPERATOR_ONLY = refusedAs('42501', /NV_IDENTITY_OPERATOR_ONLY/);
@@ -148,7 +144,7 @@ async function main() {
     }
     assert.deepEqual(await excess(), []);
 
-    /* 3. The key a provider's ids derive, worked out by the database, is the one the service works out. */
+    /* 3. The key a provider's ids derive, worked out by the database, is the one an earlier release worked out. */
     const derived = async account => {
       const subject = providerSubject(account);
       return (await runtime.query('SELECT nv_identity_derived_key($1,$2,$3) AS key', [subject.provider, subject.authority, subject.connection])).rows[0].key;
@@ -156,7 +152,7 @@ async function main() {
     for (const account of [first, earlierById, person(1, 'one'), person(9007199254740991, 'largest'),
       { provider: 'github', authMethod: 'github-app', installationId: 61, installationAccountId: 7, authorizedById: 8101, authorizedByLogin: 'runtime-fixture' },
       { provider: 'github', authMethod: 'github-app', installationId: 990001, installationAccountId: 880002, authorizedById: 770003, authorizedByLogin: 'other' }]) {
-      assert.equal(await derived(account), keyOf(account), `the database derives the key of ${JSON.stringify(account)} as the service does`);
+      assert.equal(await derived(account), keyOf(account), `the database derives the key of ${JSON.stringify(account)} as that release did`);
     }
     assert.equal((await runtime.query(`SELECT nv_identity_derived_key('github','github.com','account:user_2fixture') AS key`)).rows[0].key, null, 'a connection of another shape derives no key');
 
@@ -305,12 +301,6 @@ async function main() {
     } finally { shadowing.release(true); }
     await owner.query(`REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM ${RUNTIME}`);
 
-    /*
-     * What stays the service's: in invitation mode it carries out a tester's deletion itself, with the governance records
-     * that deletion authorises inside its own transaction. The whole of it, its fixtures included, runs as the runtime role.
-     */
-    await verifyAlphaPrivacyPurge(urlAs(RUNTIME, runtimePassword));
-
     /* 8. The owner decides, through the same directory, and the operator's tool with the owner's credential. */
     const tool = argv => operator([...argv, '--actor', 'fixture-operator', '--reason', 'decided in the runtime role regression'], { DATABASE_URL: urlAs(OWNER, ownerPassword) });
     await assert.rejects(operator(['retire', '--key', LOGIN_KEY, '--actor', 'fixture-operator', '--reason', 'tried with the service\'s credential', '--confirm', 'RETIRE'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) }),
@@ -323,23 +313,16 @@ async function main() {
     await asOperator.setPrincipalStatus({ principalId: admitted.principalId, status: 'active', ...decided });
     assert.deepEqual((await owner.query(`SELECT actor FROM nv_identity_events WHERE kind='scope.purged'`)).rows, [{ actor: 'operator:fixture-operator' }]);
 
-    /* 9. The real server, as the runtime role, verifying and never migrating: it is ready, signs a person in and keeps their safeguards. */
+    /* 9. The real server, as the runtime role, verifying and never migrating: it is ready and signs a person in, and the owner's decision signs them out. */
     const port = await freePort();
-    child = spawn(process.execPath, ['-r', './test/fixtures/identity-isolation-fetch.js', serverEntry()], {
-      cwd: root,
-      env: {
-        ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'),
-        DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_DB_INSECURE: '1', NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify',
-        NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn'
-      },
-      stdio: ['ignore', 'pipe', 'pipe']
+    child = spawn(process.execPath, [serverEntry()], {
+      cwd: root, env: { PATH: process.env.PATH, ...accountSettings({ port, databaseUrl: urlAs(RUNTIME, runtimePassword) }), NV_DATABASE_MIGRATION_MODE: 'verify' }, stdio: ['ignore', 'pipe', 'pipe']
     });
     child.stdout.on('data', chunk => { logs += chunk; });
     child.stderr.on('data', chunk => { logs += chunk; });
-    const ask = async (route, { cookie, method = 'GET', body, csrf } = {}) => {
+    const ask = async (route, { cookie, method = 'GET', body } = {}) => {
       const headers = { 'x-nv': '1', 'content-type': 'application/json' };
       if (cookie) headers.cookie = cookie;
-      if (csrf) headers['x-nv-csrf'] = csrf;
       const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
       const text = await response.text();
       let parsed = null;
@@ -353,16 +336,13 @@ async function main() {
       if (Date.now() >= deadline) throw new Error(`The server was not ready as the runtime role\n${logs}`);
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    const signedIn = await ask('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
+    const signedIn = await ask('/api/account/session', { method: 'POST', body: { token: accountToken({ port, sub: 'user_runtimerole', sid: 'sess_runtimerole' }) } });
     assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
     const cookie = signedIn.cookie;
-    assert.deepEqual([(await ask('/api/me', { cookie })).status, (await ask('/api/me', { cookie })).body.login], [200, 'isolation-third']);
-    const csrf = (await ask('/api/security/csrf', { cookie })).body.token;
-    const kept = await ask('/api/safety', { cookie, method: 'POST', csrf, body: { protect: { repo: 'isolation-third/notes', path: 'kept-as-the-runtime-role', on: true } } });
-    assert.equal(kept.status, 200, JSON.stringify(kept.body));
-    const third = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject='4303'`)).rows[0].principal_id;
-    await asOperator.revokeSessions({ principalId: third, ...decided });
-    assert.equal((await ask('/api/me', { cookie })).status, 401, 'the owner\'s decision signs the person out of the service that could not have made it');
+    assert.equal((await ask('/api/workspaces/current', { cookie })).status, 200);
+    const signedInAs = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE provider='clerk' AND subject='user_runtimerole'`)).rows[0].principal_id;
+    await asOperator.revokeSessions({ principalId: signedInAs, ...decided });
+    assert.equal((await ask('/api/workspaces/current', { cookie })).status, 401, 'the owner\'s decision signs the person out of the service that could not have made it');
     assert.deepEqual(Object.keys(RUNTIME_TABLES).filter(table => /^nv_(asset_|code_scan|code_finding|dependency_)/.test(table)), [],
       'the list names no table of the native asset store');
     await assert.rejects(runtime.query('SELECT 1 FROM nv_asset_connections LIMIT 1'), /permission denied/, 'the runtime role reads no connected asset');

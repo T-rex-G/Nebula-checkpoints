@@ -2,9 +2,12 @@
  * The database's lifecycle: the server's two pools, whether the store behind
  * them is ready, and the upkeep a ready store is given.
  *
- * Requests have one pool. Background work -- the upkeep here, a scan's
- * worker, the reads across a whole workspace -- has another, opened when it
- * is first used, so neither waits on the other (database-pool.ts).
+ * Requests have one pool. Background work -- the upkeep here, and the look at
+ * a ready store -- has another, opened when it is first used, so neither waits
+ * on the other (database-pool.ts).
+ *
+ * A server readies its store when it starts (readyAtStart), whether or not
+ * anybody asks it anything: until then nothing is migrated, verified or swept.
  *
  * Readiness is one promise, shared by every caller while it is pending, so a
  * burst of requests on a cold start migrates the store once. A failure clears
@@ -71,8 +74,6 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
     readonly run: (client: PoolClient, options: MigrationOptions) => Promise<{ readonly applied: readonly string[]; readonly total: number }>;
     readonly verify: (client: PoolClient, options: MigrationOptions) => Promise<MigrationVerification>;
   };
-  /* Called after each initialization that succeeds; what it starts, it starts once. */
-  readonly onReady?: () => void;
   /* Where the session's settings are not the runtime role's (role-settings.ts): read back once the store is ready, and logged. */
   readonly sessionDifferences?: (client: PoolClient) => Promise<readonly SettingDifference[]>;
   /* What the session's role holds beyond the runtime role's, and lacks of it (role-grants.ts): read in verify mode once the migrations match. */
@@ -104,6 +105,8 @@ export interface DatabaseLifecycle<P extends LifecyclePool> {
 }
 
 const RETRY_AFTER_MS = 15000;
+/* How long a server that started without its store waits before it asks for it again. */
+const START_RETRY_MS = 30_000;
 const RETENTION_INTERVAL_MS = 12 * 60 * 60 * 1000;
 /* The limiter's counters grow with what strangers send, not with what is kept: half a day of a flood is too many. */
 const COUNTER_INTERVAL_MS = 10 * 60 * 1000;
@@ -123,13 +126,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   const rules = retentionRules({ eventDays: deps.eventRetentionDays, sessionDays: deps.sessionRetentionDays });
   /* The store's last answer was a mismatch, and it has not been lost since: an invalidation is what clears it. */
   let mismatched = false;
-  let readiness = databaseReadiness({
-    required: !!databaseUrl,
-    connected: !databaseUrl,
-    waking: !!databaseUrl,
-    migrationMatch: true,
-    quotaWarning: false
-  });
+  let readiness = databaseReadiness({ connected: false, waking: true, migrationMatch: true, quotaWarning: false });
   let migration = deps.migrations.load(migrationsDirectory).at(-1)?.id || '';
 
   /* A connection of either pool lost while idle: the store is behind both, so it is forgotten for both. */
@@ -308,7 +305,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
 
   /* What the probe says of a store that answered. */
   function there(migrationMatch: boolean, excess = false): DatabaseReadiness {
-    return databaseReadiness({ required: true, connected: true, waking: false, migrationMatch, roleExcess: excess, quotaWarning: false });
+    return databaseReadiness({ connected: true, waking: false, migrationMatch, roleExcess: excess, quotaWarning: false });
   }
 
   function every(ms: number, work: () => Promise<void>): void {
@@ -332,7 +329,6 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     mismatched = false;
     retryAfter = Date.now() + RETRY_AFTER_MS;
     readiness = databaseReadiness({
-      required: true,
       connected: false,
       waking: state === 'waking',
       migrationMatch: state !== 'migration-mismatch',
@@ -341,18 +337,9 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   }
 
   function ready(): Promise<boolean> {
-    if (!databaseUrl) return Promise.resolve(false);
     if (pending) return pending;
     if (Date.now() < retryAfter) return Promise.resolve(false);
-    if (!mismatched) {
-      readiness = databaseReadiness({
-        required: true,
-        connected: false,
-        waking: true,
-        migrationMatch: true,
-        quotaWarning: false
-      });
-    }
+    if (!mismatched) readiness = databaseReadiness({ connected: false, waking: true, migrationMatch: true, quotaWarning: false });
     const started = generation;
     pending = initialize()
       .then(ok => {
@@ -362,7 +349,6 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
         }
         if (ok) {
           startMaintenance();
-          if (deps.onReady) deps.onReady();
           return true;
         }
         answered(readiness);
@@ -391,4 +377,15 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     migration: () => migration,
     async close() { await Promise.all([opened, openedBackground].flatMap(each => (each ? [each.end()] : []))); }
   };
+}
+
+/*
+ * Readies the store when the server starts. Nobody may ask it anything for hours, and the probe a host asks (/healthz) never
+ * reaches the database, so without this nothing is migrated, verified or swept, and the log does not say which store the
+ * release met. Asked again every thirty seconds until it is ready, on a timer that keeps no process alive, and not once the
+ * server is stopping.
+ */
+export async function readyAtStart(ready: () => Promise<boolean>, stopping: () => boolean): Promise<void> {
+  if (stopping() || await ready()) return;
+  setTimeout(() => { void readyAtStart(ready, stopping); }, START_RETRY_MS).unref();
 }

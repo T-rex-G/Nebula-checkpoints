@@ -12,7 +12,9 @@
  *   - repositories sit under the connection they came through, and only a
  *     listed repository of a verified connection can be selected;
  *   - a refusal is said in the envelope's words, the three conflicts over a
- *     repository are explained, and GitHub not answering is said as that.
+ *     repository are explained, and GitHub not answering is said as that;
+ *   - an answer that there is nothing here for this reader is told from a read
+ *     that failed: only after the first is what was shown taken away.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,7 +23,7 @@ const model = require('../apps/web/src/features/assets/assets-model.ts');
 
 const {
   CONNECTION_STATES, OUTCOMES, readOverview, readStart, readVerified, stateLabel, stateSentence, reasonText, proofText, canAct, outcomeOf,
-  groupByConnection, toggleOf, noToggleText, selectedRepositories, failureText, codeOf, togglePath, connectionPath, accountKindLabel, selectionLabel, presenceLabel
+  groupByConnection, toggleOf, noToggleText, selectedRepositories, failureText, codeOf, isNothingHere, togglePath, connectionPath, accountKindLabel, selectionLabel, presenceLabel
 } = model;
 
 const connection = (over = {}) => ({
@@ -147,6 +149,15 @@ assert.equal(failureText(envelope(409, 'ASSET_CLAIMED', 'That installation is co
 assert.equal(failureText({ status: 500, body: null }), 'The request was not completed (status 500).');
 assert.equal(codeOf({ code: 'X' }), 'X');
 assert.equal(codeOf('X'), '');
+
+/* What takes away what was shown, and what leaves it with a word that it may be old. */
+for (const [status, code] of [[401, 'SIGNED_OUT'], [403, 'ACCESS_REVOKED'], [404, 'ASSET_NOT_FOUND'], [404, '']]) {
+  assert.equal(isNothingHere(envelope(status, code, 'x')), true, `${status} ${code}: there is nothing here for this reader`);
+}
+assert.equal(isNothingHere({ status: 403, body: null }), true, 'whether or not the refusal says why');
+assert.equal(isNothingHere(envelope(401, 'ACCOUNT_REVERIFY', 'x')), false, 'a sign-in that the account confirms by itself is not over');
+for (const status of [200, 409, 429, 500, 502, 503]) assert.equal(isNothingHere(envelope(status, 'X', 'x')), false, `${status} says nothing of whether it is still there`);
+assert.equal(isNothingHere(null), false, 'nor does no answer at all');
 
 const words = [...CONNECTION_STATES.map(stateSentence), ...Object.values(OUTCOMES)].join(' ');
 assert.doesNotMatch(words, /score|grade|secure|clean|soon/i, 'no score, no promise, nothing that reads as a clean result');

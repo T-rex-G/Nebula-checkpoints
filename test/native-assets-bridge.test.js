@@ -135,12 +135,15 @@ const BROWSER = {
     'http://0.0.0.0:7410', 'not a url']) {
     assert.throws(() => loadNativeAssetsUrl({ NV_NATIVE_ASSETS_URL: refused }), /NV_NATIVE_ASSETS_URL must be the native control plane's loopback origin/, refused);
   }
-  assert.throws(() => loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }),
-    /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
-  assert.equal(loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssets.origin,
-    'http://127.0.0.1:7410');
+  const accounts = {
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: 'https://fixture-instance-12.clerk.accounts.dev',
+    NV_CLERK_AUTHORIZED_PARTIES: 'http://localhost:3000', NV_CLERK_JWKS: '{"keys":[]}'
+  };
+  const settingsOf = env => loadServerSettings({ ...accounts, ...env }, { hostingProfile: 'local' });
+  assert.throws(() => settingsOf({ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }), /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
+  assert.equal(settingsOf({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }).nativeAssets.origin, 'http://127.0.0.1:7410');
   /* Which halves are served is the server's to know too: both unless named, and any other word stops it at start. */
-  const halvesOf = env => loadServerSettings(env, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssetHalves;
+  const halvesOf = env => settingsOf(env).nativeAssetHalves;
   const connected = { NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' };
   assert.deepEqual([halvesOf({}), halvesOf(connected), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'sites' }), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'repositories' })],
     [{ repositories: false, sites: false }, { repositories: true, sites: true }, { repositories: false, sites: true }, { repositories: true, sites: false }]);

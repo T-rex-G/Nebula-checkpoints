@@ -23,9 +23,10 @@ const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { serverEntry } = require('./helpers/server-entry');
+const { accountSettings } = require('./helpers/account-settings');
 const { loadBaseline, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
-const { verifyAlphaPrivacyPurge } = require('./alpha-privacy-purge-postgres');
+const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
 const ADMIN_URL = String(process.env.NV_TEST_DATABASE_URL || '').trim();
@@ -130,7 +131,7 @@ async function verifyHostedReleaseContract(expected) {
   url.searchParams.set('sslmode', 'disable');
   const applied = () => withClient(url.toString(), async client =>
     (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id')).rows.map(row => row.migration_id));
-  const secret = label => crypto.createHash('sha256').update(`migration-contract-${label}`).digest('hex');
+  const boundary = issueStagingCredential({ keyId: 'migrations', scope: 'full', expiresAt: Date.now() + 86400000 });
   let child = null;
   let logs = '';
   /* The role the server is run as for the last part: it may read and change rows, and define nothing. */
@@ -145,19 +146,15 @@ async function verifyHostedReleaseContract(expected) {
     child = spawn(process.execPath, [serverEntry(root)], {
       cwd: root,
       env: {
-        PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port),
-        NODE_ENV: 'production', NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_DATABASE_MIGRATION_MODE: 'verify',
-        DATABASE_URL: databaseUrl, NV_DB_INSECURE: '1', SESSION_SECRET: secret('session'),
-        NV_SNAPSHOT_SIGNING_KEY_ID: 'migration-contract', NV_SNAPSHOT_SIGNING_SECRET: secret('snapshot'),
-        NV_ALPHA_ACCESS_MODE: 'invite', NV_ALPHA_INVITE_PEPPER: secret('pepper'), NV_ALPHA_TERMS_VERSION: '2026-07-29',
-        NV_GOVERNANCE_AUDIT_SECRET: secret('governance'), PUBLIC_BASE_URL: 'https://migration-contract.example.test'
+        PATH: process.env.PATH, ...accountSettings({ port, databaseUrl }), NODE_ENV: 'production', NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_DATABASE_MIGRATION_MODE: 'verify',
+        NV_STAGING_ACCESS: boundary.entry
       },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     child.stdout.on('data', chunk => { logs += chunk; });
     child.stderr.on('data', chunk => { logs += chunk; });
     const probe = async route => {
-      const response = await fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(15000) });
+      const response = await fetch(`http://127.0.0.1:${port}${route}`, { headers: { 'x-nv-staging-token': boundary.token }, signal: AbortSignal.timeout(15000) });
       return { status: response.status, body: await response.json() };
     };
     const deadline = Date.now() + 25000;
@@ -368,7 +365,6 @@ async function main() {
       }
     });
     await verifyUnboundInvites(scratchUrl);
-    await verifyAlphaPrivacyPurge(scratchUrl);
   } finally {
     fs.rmSync(fromTheFirst, { recursive: true, force: true });
     await withClient(ADMIN_URL, client => client.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`));

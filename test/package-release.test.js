@@ -63,25 +63,14 @@ assert.deepStrictEqual(discoverReleaseManifest().map(file => file.relative), [..
   'the copy releases exactly what the checkout tracks');
 
 const foundationArtifacts = [
-  'PUBLIC_ALPHA_PROVENANCE.json', 'config/public-alpha-capabilities.json', 'src/capability-registry.js',
-  'docs/current/ROADMAP.md', 'docs/vision/PRODUCT_VISION.md',
-  'docs/current/PROVIDER_CAPABILITIES.md', 'docs/architecture/ARCHITECTURE.md',
-  'docs/release/RELEASE_SECURITY_GATES.md', 'docs/release/PUBLIC_ALPHA.md',
-  'docs/vision/UX_VISION.md', 'docs/release/EVIDENCE_INDEX.md',
-  'test/public-alpha-provenance.test.js', 'test/capability-registry.test.js',
-  'test/capability-registry-server-contract.test.js', 'test/provider-route-inventory.test.js',
-  'test/public-alpha-documentation.test.js'
+  'PUBLIC_ALPHA_PROVENANCE.json', 'docs/current/ROADMAP.md', 'docs/architecture/ARCHITECTURE.md', 'docs/release/RELEASE_SECURITY_GATES.md',
+  'db/migrations/baseline/055_baseline.sql', 'apps/web/account.html', ...foundationChecks
 ];
 assert.deepStrictEqual(foundationPrerequisites, ['scripts/build-web.js'],
   'a release is cut from a clean checkout, so the gate builds the page its server checks need');
-assert.deepStrictEqual(foundationChecks, [
-  'scripts/verify.js',
-  'test/public-alpha-provenance.test.js',
-  'test/capability-registry.test.js',
-  'test/capability-registry-server-contract.test.js',
-  'test/provider-route-inventory.test.js',
-  'test/public-alpha-documentation.test.js'
-]);
+for (const check of ['scripts/verify.js', 'test/public-alpha-provenance.test.js', 'test/account-route-policy.test.js', 'test/account-identity-config.test.js']) {
+  assert(foundationChecks.includes(check), `the gate runs ${check}`);
+}
 
 function runPackager(output, options = {}) {
   return spawnSync(process.execPath, [packageScript, output], {
@@ -334,7 +323,7 @@ try {
   withArtifact('PUBLIC_ALPHA_PROVENANCE.json', null, () => {
     const result = runPackager(missingOutput);
     assert.notStrictEqual(result.status, 0, 'packager must fail when a required foundation artifact is missing');
-    assert.match(result.stderr, /Missing PUBLIC_ALPHA_PROVENANCE\.json/);
+    assert.match(result.stderr, /Foundation gate failed: test\/public-alpha-provenance\.test\.js/);
   });
 
   const staleOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-stale-foundation-'));

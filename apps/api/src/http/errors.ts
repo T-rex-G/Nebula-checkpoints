@@ -41,8 +41,5 @@ export function sendFailure(res: FailureResponse, error: unknown): unknown {
   /* A limit that named its own wait passes it on, so a client waits that long and no longer. */
   const wait = status === 429 ? member(error, 'retryAfterSeconds') : undefined;
   if (Number.isSafeInteger(wait) && (wait as number) > 0) res.setHeader('Retry-After', String(wait));
-  /* A refusal that has a compliant route carries it alongside the refusal. The
-   * public error body itself is left exactly as it was. */
-  const passage = error && member(error, 'safePassage');
-  return res.status(status).json(passage ? { ...body, safePassage: passage } : body);
+  return res.status(status).json(body);
 }

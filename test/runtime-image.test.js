@@ -14,9 +14,11 @@ const fs = require('node:fs');
 const { createRequire, isBuiltin } = require('node:module');
 const path = require('node:path');
 const ts = require('typescript');
+const { accountSettings } = require('./helpers/account-settings');
 const { freePort } = require('./helpers/free-port');
 const { COPIED, REMOVED, imageTree, packagesKept, within } = require('./helpers/image-tree');
 const { trackedPaths } = require('./helpers/tracked-paths');
+const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
 const { loadBaseline, loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -91,15 +93,17 @@ process.exitCode = 1;
     const worker = start(require(path.join(image, host)).workerArguments(), { NV_SCAN_BROKER_URL: `http://127.0.0.1:${freePort()}`, NV_SCAN_WORKER_SECRET_FILE: secretFile });
     await starts('scan worker', worker, said => said.includes('"event":"scan-worker-started"'));
 
-    /* ---- The server, from there ---- */
+    /* ---- The server, from there: behind its staging boundary, as production has it, and with a database that is not there, which the page does not wait for ---- */
     const port = freePort();
     const base = `http://127.0.0.1:${port}`;
-    const server = start(['apps/api/src/main.ts'], { PORT: String(port), SESSION_SECRET: secret(), NV_SNAPSHOT_SIGNING_KEY_ID: 'image', NV_SNAPSHOT_SIGNING_SECRET: secret() });
+    const boundary = issueStagingCredential({ keyId: 'image', scope: 'full', expiresAt: Date.now() + 86400000 });
+    const server = start(['apps/api/src/main.ts'], { ...accountSettings({ port }), NODE_ENV: 'production', NV_STAGING_ACCESS: boundary.entry });
     await starts('server', server, () => fetch(`${base}/healthz`).then(response => response.ok, () => false));
     assert.equal(worker.exitCode, null, 'the worker is still up');
-    const page = await (await fetch(base)).text();
+    const got = async asked => (await fetch(base + asked, { headers: { 'x-nv-staging-token': boundary.token } })).text();
+    const page = await got('/');
     const script = /<script type="module" crossorigin src="(\/build\/[^"]+\.js)">/.exec(page)[1];
-    for (const [asked, file] of [[script, script], ['/licenses.txt', '/licenses.txt']]) assert.equal(await (await fetch(base + asked)).text(), read(`dist/web${file}`), asked);
+    for (const [asked, file] of [[script, script], ['/licenses.txt', '/licenses.txt']]) assert.equal(await got(asked), read(`dist/web${file}`), asked);
 
     /* ---- An analysis on its thread, which loads the compiler when it is asked and not before ---- */
     const files = [

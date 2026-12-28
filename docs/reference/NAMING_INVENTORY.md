@@ -4,6 +4,8 @@ The product is **Nebulavisory** (ADR-098, cased by ADR-109). Its name is written
 `packages/contracts/src/product.ts`, and read from there by the server, the
 page, the build and the tooling. This inventory lists what changed with the
 name and what kept the earlier one, **Nebulaverse-X**, and why.
+The table of what was renamed is as it was written then: some of what it names,
+and some of the tests, went with the earlier product (NX-9).
 `config/legacy-names.json` is its machine-readable form, and
 `test/product-naming.test.js` holds the tree to it: a new mention of the
 earlier name fails until it is classified here.
@@ -71,6 +73,33 @@ fails if a present file writes it.
 
 ## Kept
 
+| Value | Consumer | Why it is kept | Test |
+|---|---|---|---|
+| `NEBULAVERSE-GOVERNANCE-GENESIS-V1` | Governance history that earlier releases wrote, and the applied migration 015 | As history. Kept history starts from it and the applied migration names it. Nothing here reads that history: the file is an input of the engine's digest and stays byte for byte. | `test/uranus-ruleset.test.js` |
+| `nebulaverse-x/` | Key derivation from `SESSION_SECRET`: the HKDF salt and info prefix | Every derived key is bound to these labels. With others, the rate limit would take the session values already given out for strangers', and every staging cookie would end. | `test/key-derivation.test.js` |
+| `nebulaverse-x.release-tree.v1` | The release tree fingerprint's hash domain | Recorded fingerprints of earlier releases must stay reproducible from their trees. | `test/product-naming.test.js` |
+| `nebulaverse-control-catalog` | Control mappings that earlier releases recorded | As history. Recorded mappings name the catalogue they were mapped against. Nothing here maps controls: the file is an input of the engine's digest. | `test/uranus-ruleset.test.js` |
+| `nebulaverse-policy-template-catalog` | Policies that earlier releases recorded | As history, like the control catalogue: recorded policies name the catalogue they came from. | `test/uranus-ruleset.test.js` |
+| `x-nebulaverse-correlation-id` | The page, API clients and operators' logs | Requests and logs are correlated by this header name. | `test/public-errors-server-contract.test.js` |
+| `.nebulaverse/audit.json` | A customer repository's own audit policy | Repositories already hold policy at this path. A second path would need precedence and ambiguity rules first. Accepting `.nebulavisory/` beside it is the owner's to schedule. | `test/code-audit-policy.test.js` |
+| `.nebulaverse/licences.json` | A customer repository's own licence policy | As `.nebulaverse/audit.json`. | `test/licences.test.js` |
+| `.nebulaverse/licenses.json` | The same, in the American spelling | As `.nebulaverse/audit.json`. | `test/licences.test.js` |
+| `'nebulaverse'` | The offline commit queue (IndexedDB) that the earlier application left in a browser | It may hold commits that somebody never sent. The account page counts it by that name, without opening a database the browser does not list, and removes it when asked. | `test/legacy-browser-data.test.js` |
+| `Nebulaverse-X governance history is append-only` | Applied migrations 007 and 015 | As history. Applied migrations are not edited. | None |
+| `Nebulaverse-X alpha privacy evidence is immutable` | Applied migration 015 | As history. Applied migrations are not edited. | None |
+| `Nebulaverse runtime enforcement supports at most 100 active policies per repository scope` | Applied migration 011 | As history. Applied migrations are not edited. | None |
+| `Nebulaverse-X-v5.3.0-alpha.16` | Recorded subjects and archives of the alpha.16 candidates | As history. Earlier candidates were released under these names. | None |
+| `# Deploy Nebulaverse-X 5\.2\.1` | The documentation check's list of stale headings | It keeps the 5.2.1 deployment guide's heading, from before the rename, out of the present documents. | `test/documentation-architecture.test.js` |
+
+## Kept until NX-9
+
+What was kept while the earlier product was in the tree, as it was written then.
+NX-9 deleted the code that wrote and read most of these names, and the tests named
+beside them; `7635a76f` is the last commit that holds both. The names themselves
+are still on what people keep: exported files and snapshots, alerts at GitHub code
+scanning, receivers of governance webhooks, sites' robots.txt files, an installed
+web app, a service at Render.
+
 | Current value | Consumer | Proposed value | Compatibility action | Test | Owner decision |
 |---|---|---|---|---|---|
 | `NEBULAVERSE-EVIDENCE-GENESIS-V2` | Corona's evidence hash chain: the previous-hash of every chain's first record | Unchanged | Kept. Every kept chain is verified from it; another value fails each one. | `test/corona-evidence-chain.test.js` | None |
@@ -122,7 +151,7 @@ fails if a present file writes it.
 
 ## Historical records
 
-Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger and recorded inventories, the decision log's earlier decisions, and the evidence and qualification records of earlier candidates. They keep the earlier name as written:
+Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger, report and recorded inventories, the decision log's earlier decisions, the evidence and qualification records of earlier candidates, and the patches of engine candidates that quote code deleted since. They keep the earlier name as written:
 
 - `docs/history/`
 - `docs/superpowers/`
@@ -131,8 +160,11 @@ Records of what was done under the earlier name, kept as written: immutable hist
 - `docs/architecture/ARCHITECTURE_DECISIONS.md`
 - `docs/architecture/mission/LEDGER.md`
 - `docs/architecture/mission/BASELINE.md`
+- `docs/architecture/mission/REPORT.md`
 - `docs/architecture/mission/FRONTEND_SURFACE.json`
 - `docs/architecture/mission/NX0_LEDGER.json`
+- `docs/architecture/mission/uranus-3.0.1.patch`
+- `docs/architecture/mission/uranus-3.2.0.patch`
 - `docs/qualification/URANUS_2_5.md`
 - `docs/qualification/URANUS_3_0.md`
 - `docs/qualification/URANUS_INTEGRATION_HANDOFF.md`

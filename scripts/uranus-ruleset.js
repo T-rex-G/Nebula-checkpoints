@@ -20,6 +20,23 @@
  *    packages that code imports to run, with what they depend on in turn --
  *    not a test or build tool's.
  *
+ * Some of those files do no work any more. They were the earlier product's,
+ * and the engine still reaches them through a domain.ts or by a type alone, so
+ * they are inputs like the rest: taking one out, or changing what it says,
+ * moves the digest, and the native plane then refuses the scan worker
+ * (NV_SCAN_RULESET_DIGEST). They are kept as they are until the engine's next
+ * version, which imports what it uses directly and lets them go:
+ *
+ *  - apps/api/src/modules: kepler/domain but code-audit-policy.ts;
+ *    posture/domain but security-standards.ts; in quasar, exposure-archives,
+ *    exposure-narration, readability-outcomes and verification-outcomes of
+ *    domain/, and client/, which only the repository benchmark runs;
+ *  - apps/api/src/platform: authorization/authorization-resolver.ts and
+ *    repository-scope.ts, mutation-gateway, network and values/text.ts;
+ *  - packages/contracts/src: actor, evidence, findings, mutation and scope;
+ *  - in apps/api/src/entrypoint.ts, the entry `rendered-site-worker`, whose
+ *    worker is gone: nothing starts it.
+ *
  * At audit time the source files need not be present: the digest is written
  * into uranus-ruleset.ts with --write, and checked against it without.
  */

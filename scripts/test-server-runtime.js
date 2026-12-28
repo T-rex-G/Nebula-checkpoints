@@ -6,12 +6,11 @@
  *   node scripts/test-server-runtime.js compiled   (after npm run build:server)
  *
  * The set is found, not listed: every test that starts the server through
- * test/helpers/server-entry.js, directly or through the negative-request
- * matrix, every test that builds the composed application in its own
- * process through test/helpers/composed-application.js, and every test that
- * takes the server's modules through test/helpers/server-module.js. A new
- * server test joins it by starting, building or loading the server the way
- * every other one does.
+ * test/helpers/server-entry.js, every test that builds the composed
+ * application in its own process through test/helpers/composed-application.js,
+ * and every test that takes the server's modules through
+ * test/helpers/server-module.js. A new server test joins it by starting,
+ * building or loading the server the way every other one does.
  * The compiled run adds the checks of the compiled tree itself
  * (test/compiled/server-tree.js).
  */
@@ -27,7 +26,7 @@ function serverTests() {
     .filter(name => name.endsWith('.test.js'))
     .filter(name => {
       const source = fs.readFileSync(path.join(TESTS, name), 'utf8');
-      return /\bserverEntry\(/.test(source) || /\bcomposedApplication\(/.test(source) || /\bserverModule\(/.test(source) || source.includes("require('./oracles/negative-matrix')");
+      return /\bserverEntry\(/.test(source) || /\bcomposedApplication\(/.test(source) || /\bserverModule\(/.test(source);
     })
     .filter(name => name !== 'server-runtime.test.js')
     .sort()

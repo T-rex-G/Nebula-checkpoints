@@ -441,7 +441,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   const narrow = (next: Standing | null): void => { keep(new Set()); setState(next); };
 
   if (held.read.kind === 'loading') return <Reading what="Reading which results still stand…" />;
-  if (held.read.kind === 'failed') return <Failed said={held.read.said} retry={again} busy={held.busy} />;
+  if (held.read.kind === 'failed') return <Failed said={held.read.said} retry={again} busy={held.busy} takesFocus={held.read.isGone} />;
   const { value } = held.read;
   /* A repository that is selected and has no result yet is listed too: a record can be added to it. */
   const known = new Set(value.assets.map(one => one.assetId));

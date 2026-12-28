@@ -19,7 +19,7 @@ import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject 
 import { byDay, dayHeading, followingView, localDay } from '../activity/activity-model.ts';
 import type { ActivityEvent, Following } from '../activity/activity-model.ts';
 import { useLiveActivity, useSoon } from '../activity/use-live-activity.ts';
-import { codeOf, failureText } from '../assets/assets-model.ts';
+import { failureText, isNothingHere } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
 import { Callout, Failed, LeavesFocus, Reading, StatusChip, When, formatInstant, loaded, useHeld, useInTurn, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
@@ -46,16 +46,11 @@ const plural = (count: number, one: string, many = `${one}s`): string => `${coun
 
 /* An answer with the address it is of: what is held while another is read is of the one before. */
 interface Answered { readonly path: string; readonly investigation: Answers | null; readonly refused: Answer | null }
-/* There is nothing here for this reader, or not any more. That is an answer, and what was shown before it goes. */
 const NOT_FOUND = 404;
-const SIGNED_OUT = 401;
-const REFUSED = 403;
-const NOTHING_HERE: ReadonlySet<number> = new Set([SIGNED_OUT, REFUSED, NOT_FOUND]);
-/* A sign-in that is only to be confirmed again, as the account does by itself, is not over: a read refused for that is one that failed. */
-const TO_CONFIRM = 'ACCOUNT_REVERIFY';
 const take = (answer: Answer | null): Loaded<Answered> => {
   const path = answer && 'path' in answer ? String(answer.path) : '';
-  if (answer && NOTHING_HERE.has(answer.status) && codeOf(answer.body) !== TO_CONFIRM) return { kind: 'ready', value: { path, investigation: null, refused: answer } };
+  /* That there is nothing here for this reader is an answer of its own, for this page has more to say of it than that it was refused. */
+  if (isNothingHere(answer)) return { kind: 'ready', value: { path, investigation: null, refused: answer } };
   const read = loaded(answer, readInvestigation, 'The answer about it could not be read, so nothing of it is shown.');
   return read.kind === 'ready' ? { kind: 'ready', value: { path, investigation: read.value, refused: null } } : read;
 };

@@ -2,34 +2,32 @@
 
 ## Trigger
 
-Use this runbook for provider 429 responses, repeated provider 5xx responses, or a capability becoming temporarily unavailable.
+Use this runbook when GitHub or the identity provider answers 429 or 5xx, when scans wait or fail for that reason, or when nobody can sign in.
 
 ## Containment
 
-Stop mutation retries immediately. Preserve the last expected-head value and do not convert a failed write into an unconditional write. Read-only checks may continue within provider limits.
+Nothing has to be stopped at GitHub: the product writes nothing there. Ask for no further scans, and leave those that wait. Do not end anybody's session: a session that is open works until it has to be confirmed at the identity provider again, and ending it would only make that sooner.
 
 ```bash
 set -euo pipefail
-curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/api/capabilities?provider=$NV_PROVIDER&authority=$NV_PROVIDER_AUTHORITY" | grep -qx '200'
-node scripts/alpha-privacy.js cleanup-status
+curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/healthz" | grep -qx '200'
+curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/readyz" | grep -qx '200'
+curl --proto '=https' --fail --silent --show-error --max-time 10 "$NV_ALPHA_BASE_URL/api/version"
 ```
+
+These answer whether or not a provider does: none of them asks one.
 
 ## Verification
 
-Confirm provider status and rate-reset evidence without exposing credential headers. Verify that unsupported actions remain disabled and that no automatic mutation retry occurred.
-
-```bash
-set -euo pipefail
-node scripts/alpha-smoke.js
-```
+Read the provider's own status page. Find in the logs what it answered, by the correlation id that a page or a scan names. Do not copy a header that carries a credential.
 
 ## Recovery
 
-After the provider recovers, re-read the disposable target head. Resume a mutation only with a fresh expected head and explicit operator action. Complete or verify any cleanup task before reopening tester writes.
+When the provider answers again, look at the scans that failed meanwhile and ask for them again. GitHub keeps a delivery that failed: send it again from the GitHub App's own delivery log. A removal or a suspension that was missed is the one that matters: compare the App's installations at GitHub with the connections shown here.
 
 ## Evidence
 
-Record provider, authority, safe status code counts, correlation identifiers, expected-head digest, retry count, cleanup status, and UTC recovery time. Exclude repository names and credentials.
+Record the provider, safe status code counts, correlation identifiers, the scans asked for again, the deliveries sent again, and UTC recovery time. Exclude repository names and credentials.
 
 ```bash
 set -euo pipefail

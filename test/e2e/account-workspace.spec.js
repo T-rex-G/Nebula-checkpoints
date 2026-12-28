@@ -3494,6 +3494,165 @@ test('neural never takes a read that failed for a missing record or a missing re
   await expect(card.getByRole('heading', { name: 'How this workspace connects' })).toBeFocused();
 });
 
+/*
+ * That there is nothing here for the reader any more is an answer and no failed read: nothing of what was shown before
+ * is left on the page. A sign-in that is only to be confirmed again has ended nothing, and takes nothing away.
+ */
+const TO_CONFIRM = { status: 401, body: { code: 'ACCOUNT_REVERIFY', error: 'Confirm your sign-in to continue.' } };
+const ENDED = [
+  { status: 401, body: { code: 'ACCOUNT_SIGNED_OUT', error: 'You are signed out.' } },
+  { status: 403, body: { code: 'ASSET_OWNER_ONLY', error: 'Only the owner can do this.' } },
+  { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } }
+];
+/* Answers one address with what `now.answer` holds, or as the fixture does while it holds nothing. */
+async function answerWith(page, pathname) {
+  const now = { answer: null, asked: 0 };
+  await page.route(url => url.pathname === pathname, route => {
+    now.asked += 1;
+    return now.answer ? route.fulfill({ status: now.answer.status, contentType: 'application/json', body: JSON.stringify(now.answer.body) }) : route.fallback();
+  });
+  return now;
+}
+
+test('neural takes away a repository\'s records once the service answers that it is not the workspace\'s any more', async ({ page }, info) => {
+  const [payments] = fixtures.REPOSITORIES;
+  await openPopulated(page, '/workspace');
+  const read = await answerWith(page, `/api/code-security/v1/assets/${payments.assetId}/relationships`);
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  const again = card.getByRole('button', { name: 'Read the repositories and those opened again' });
+  for (const ended of ENDED) {
+    read.answer = null;
+    await page.goto(`/workspace/neural?open=${payments.assetId}&view=list&node=finding:${payments.assetId}/f-sql-1`);
+    const finding = page.getByRole('complementary', { name: 'Title f-sql-1' });
+    await expect(finding).toContainText('src/db.js');
+    read.answer = TO_CONFIRM;
+    await again.click();
+    await expect(card.getByRole('alert').filter({ hasText: payments.fullName })).toContainText('What is shown is from the read before, and may no longer be so.');
+    await expect(finding, 'a sign-in to be confirmed again takes nothing away').toBeVisible();
+    read.answer = ended;
+    await again.click();
+    await expect(card.getByRole('alert').filter({ hasText: payments.fullName })).toContainText('What was shown before is not kept here.');
+    await expect(finding).toHaveCount(0);
+    await expect(card, `${ended.status} leaves nothing of what was read`).not.toContainText(/f-sql|src\/db\.js|lodash/);
+    await expect(card, 'what the workspace lists stays').toContainText('6 records and 5 relations, with no repository opened.');
+    await expect(again).toBeFocused();
+  }
+  await shoot(page, info, 'neural-repository-gone');
+  /* Asked for once more and answered, it is there again. */
+  read.answer = null;
+  await card.getByRole('alert').getByRole('button', { name: 'Try again' }).click();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card).toContainText('with 1 repository opened.');
+});
+
+test('neural takes the whole of either picture away once the service answers that there is nothing here any more', async ({ page }, info) => {
+  const [payments] = fixtures.REPOSITORIES;
+  await openPopulated(page, '/workspace');
+  const pictures = [
+    ['/api/assets/v1/overview', `/workspace/neural?open=${payments.assetId}&view=list`, 'How this workspace connects', 'Read the repositories and those opened again', payments.fullName],
+    ['/api/assets/v1/sites', '/workspace/neural?experience=assessments&view=list', 'How this workspace\'s sites are assessed', 'Read this workspace\'s sites again', 'example-fixture.com']
+  ];
+  for (const [where, address, name, button, shown] of pictures) {
+    const read = await answerWith(page, where);
+    const card = page.getByRole('region', { name });
+    for (const ended of ENDED) {
+      read.answer = null;
+      await page.goto(address);
+      await expect(card).toContainText(shown);
+      if (where.endsWith('overview')) await expect(card).toContainText('with 1 repository opened.');
+      read.answer = ended;
+      await card.getByRole('button', { name: button }).press('Enter');
+      const said = page.getByRole('main').getByRole('alert');
+      await expect(said).toContainText('What was shown before is not kept here.');
+      await expect(card).toHaveCount(0);
+      await expect(page.getByRole('main'), `${ended.status} from ${where} leaves nothing of it`).not.toContainText(/octo-owner|f-sql|lodash|example-fixture/);
+      await expect(said.getByRole('button', { name: 'Try again' }), 'the button that asked is gone with the picture').toBeFocused();
+      await noGraveViolation(page);
+    }
+    await shoot(page, info, `neural-gone-${where.split('/').at(-1)}`);
+    /* Listed again, the workspace's repositories are there, and what was read of them before is not. */
+    read.answer = null;
+    await page.getByRole('main').getByRole('button', { name: 'Try again' }).click();
+    await expect(card).toContainText(shown);
+    if (where.endsWith('overview')) await expect(card).toContainText('with no repository opened.');
+  }
+});
+
+test('the overview, assurance and the sites keep nothing of an answer that has ended', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const pages = [
+    ['/api/code-security/v1/posture', '/workspace', 'Open findings by repository', 'Read again: the figures'],
+    ['/api/code-security/v1/assurance', '/workspace/security/code/assurance', 'What can be relied on now', 'Read which results still stand again'],
+    ['/api/assets/v1/sites', '/workspace/assets/sites', 'Your sites', 'Read this workspace\'s sites again']
+  ];
+  for (const [where, address, name, button] of pages) {
+    const read = await answerWith(page, where);
+    await page.goto(address);
+    const part = page.getByRole('region', { name });
+    const held = where.endsWith('sites') ? part.getByRole('listitem') : part;
+    await expect(held.first()).toBeVisible();
+    [read.answer] = ENDED.slice(-1);
+    await page.getByRole('button', { name: button }).press('Enter');
+    await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'What was shown before is not kept here.' }).first()).toBeVisible();
+    await expect(held, `nothing of ${where} is left`).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement !== document.body), `the focus is not lost at ${address}`).toBe(true);
+  }
+});
+
+test('the pages that read again by themselves keep nothing of an answer that has ended', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  await followable(page);
+  await openPopulated(page, '/workspace');
+  const heard = () => tell(page, 'open');
+  const region = name => page.getByRole('region', { name, exact: true });
+  /* What is refused, the page, what of it is shown there, and what has the page read again: the reader, the service's own word, or a scan that is still going. */
+  const pages = [
+    ['/api/assets/v1/activity', '/workspace/activity', region('Recorded activity'), () => page.getByRole('button', { name: 'Read again', exact: true }).press('Enter')],
+    [`/api/code-security/v1/assets/${payments.assetId}/dependencies`, '/workspace/security/code/dependencies', region(payments.fullName).getByRole('heading', { name: 'Known advisories' }), heard],
+    ['/api/code-security/v1/scans', '/workspace/security/code/scans', page.getByRole('list', { name: 'Scans of octo-owner/infra, newest first' }), () => {}],
+    ['/api/code-security/v1/scans', '/workspace/security/code', region(`Scans of ${payments.fullName}`).getByRole('listitem'), heard],
+    ['/api/code-security/v1/findings', '/workspace/security/code', region('Repositories'), heard],
+    ['/api/assets/v1/overview', '/workspace/security/code', page.getByRole('combobox', { name: 'Selected repository' }), heard]
+  ];
+  for (const [where, address, held, again] of pages) {
+    const read = await answerWith(page, where);
+    await page.goto(address);
+    await expect(held.first(), `${where} is shown at ${address}`).toBeVisible();
+    for (const [answer, isKept] of [[TO_CONFIRM, true], [ENDED.at(-1), false]]) {
+      const before = read.asked;
+      read.answer = answer;
+      await again();
+      await expect.poll(() => read.asked, `${where} is asked again at ${address}`).toBeGreaterThan(before);
+      if (isKept) await expect(held.first(), 'a sign-in to be confirmed again takes nothing away').toBeVisible();
+      else await expect(held, `nothing of ${where} is left at ${address}`).toHaveCount(0);
+    }
+    await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'What was shown before is not kept here.' }).first()).toBeVisible();
+    read.answer = null;
+  }
+});
+
+/* The older records are refused: the reader's access may have ended with them, so the page asks once more for what it shows. */
+test('activity asks again for what it shows when older records are refused, and keeps nothing once that is refused too', async ({ page }) => {
+  let ended = false;
+  let whole = 0;
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
+    const isOlder = new URL(route.request().url()).searchParams.has('before');
+    if (!isOlder) whole += 1;
+    if (isOlder || ended) return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify(ENDED[1].body) });
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...fixtures.ACTIVITY, ...pagedActivity(route.request().url()) }) });
+  });
+  await page.goto('/workspace/activity');
+  const card = page.getByRole('region', { name: 'Recorded activity' });
+  await card.getByRole('button', { name: /older records/ }).click();
+  await expect.poll(() => whole).toBe(2);
+  await expect(card.getByRole('listitem').first(), 'what is still the reader\'s stays').toBeVisible();
+  ended = true;
+  await card.getByRole('button', { name: /older records/ }).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('What was shown before is not kept here.');
+  await expect(card).toHaveCount(0);
+});
+
 test('neural switches to security assessments, where only proven sites are linked', async ({ page }, info) => {
   await openPopulated(page, '/workspace/neural');
   const experience = page.getByRole('group', { name: 'Experience' });

@@ -15,8 +15,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
-import { Callout, Failed, LeavesFocus, Reading, StatusChip, StatusMark, ToneIcon, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Reading, StatusChip, StatusMark, ToneIcon, When, afterAgain, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
+import { isNothingHere } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
 import {
   ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
@@ -61,8 +62,9 @@ const NONE: ReadonlySet<string> = new Set();
 /*
  * The activity, its newest page read once and again on request, narrowed by the plane to the filter given, and older
  * pages added below on request. A read again that fails keeps the list already shown and says so beside it, so the
- * reader's place and focus are not lost to an error page. A read again that succeeds is compared with the read before,
- * by each event's id; the first read under a filter has nothing to be compared with.
+ * reader's place and focus are not lost to an error page; one answered that there is nothing here for the reader any
+ * more takes the list away. A read again that succeeds is compared with the read before, by each event's id; the first
+ * read under a filter has nothing to be compared with.
  */
 function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery): Reads {
   const send = useSend(deps);
@@ -89,7 +91,7 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
       const again = held.current?.path === path;
       setAgainFailed(next.kind === 'failed' && again ? next.said : null);
       setOlderFailed(null);
-      setActivity(now => (next.kind === 'failed' && now.kind === 'ready' && again ? now : next));
+      setActivity(now => (again ? afterAgain(now, next, answer) : next));
       if (next.kind !== 'ready') { setFound(null); return; }
       const keys = withKeys(next.value.events).map(event => event.key);
       const before = again && attempt > 0 ? held.current?.keys ?? null : null;
@@ -124,14 +126,17 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
     if (!cursor || loadingOlder || asked.path !== path) return;
     setLoadingOlder(true);
     void (async () => {
-      const older = loaded(await send('GET', activityPath({ ...filter, before: cursor })), readActivity, UNREADABLE);
+      const answer = await send('GET', activityPath({ ...filter, before: cursor }));
+      const older = loaded(answer, readActivity, UNREADABLE);
       setLoadingOlder(false);
       if (!olderStillApplies(asked, shown.current)) return;
+      /* Older records that are not there for the reader any more: whether those shown still are is asked at once. */
+      if (isNothingHere(answer)) { reload(); return; }
       if (older.kind !== 'ready') { setOlderFailed(older.kind === 'failed' ? older.said : null); return; }
       setOlderFailed(null);
       setActivity(now => (now.kind === 'ready' ? { kind: 'ready', value: withOlder(now.value, older.value) } : now));
     })();
-  }, [cursor, loadingOlder, send, filter, path]);
+  }, [cursor, loadingOlder, send, filter, path, reload]);
   return {
     activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload,
     settle: useCallback(() => setFound(null), [])
@@ -257,7 +262,7 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
     handTo.current = null;
   }, [activity, scan, facets, loadingOlder]);
   if (activity.kind === 'loading') return <Reading what="Reading the workspace's activity…" />;
-  if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
+  if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} takesFocus={activity.isGone} />;
   const { value } = activity;
   const failedAgain = againFailed ? <Callout tone="critical" alert>{againFailed} {value.events.length ? 'The records below are from the earlier read.' : 'This is what the earlier read found.'}</Callout> : null;
   if (!value.events.length && !scan.scanId) {

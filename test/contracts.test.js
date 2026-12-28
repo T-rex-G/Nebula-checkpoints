@@ -14,7 +14,9 @@
  *     out again anywhere else, and every export has a consumer. What is still
  *     written out in the CommonJS modules left in src/ and in the page, and
  *     what is still waiting for its consumer, is recorded in
- *     test/oracles/contract-adoption.json.
+ *     test/oracles/contract-adoption.json. A contract the engine's ruleset
+ *     holds byte for byte keeps what nothing uses: taking it out is a new
+ *     ruleset (scripts/uranus-ruleset.js).
  *     Both lists may only shrink (NV_CONTRACT_ADOPTION_WRITE=1 records a
  *     shrink, never growth); Phase D and Phase E empty them.
  */
@@ -23,6 +25,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { serverFiles } = require('./helpers/server-source');
+const { rulesetInputs } = require('../scripts/uranus-ruleset.js');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '..');
@@ -130,9 +133,7 @@ const guards = load('guards.ts');
 const ids = load('ids.ts');
 const scope = load('scope.ts');
 const actor = load('actor.ts');
-const capability = load('capability.ts');
 const evidence = load('evidence.ts');
-const jobs = load('jobs.ts');
 const mutation = load('mutation.ts');
 const envelope = load('api-envelope.ts');
 
@@ -213,31 +214,6 @@ const descriptorDependencies = { executionContract: () => ({}), newMutationId: (
 for (const action of ['constructor', '__proto__']) {
   assert.throws(() => mutation.normalizeMutationDescriptor({ action }, descriptorDependencies), error => error.code === 'MUTATION_ACTION_UNKNOWN');
 }
-const { normalizeMutationDescriptor } = require('../apps/api/src/platform/mutation-gateway/mutation-gateway.ts');
-assert.throws(() => normalizeMutationDescriptor({ action: 'constructor' }), error => error.name === 'MutationGatewayError' && error.code === 'MUTATION_ACTION_UNKNOWN' && error.status === 400);
-const { executionContractForAction } = require('../apps/api/src/platform/mutation-gateway/mutation-coverage.ts');
-assert.throws(() => executionContractForAction('constructor'), error => error.code === 'MUTATION_EXECUTION_UNKNOWN');
-const exceptions = require('../apps/api/src/modules/kepler/index.ts');
-const exceptionRequest = Object.values(exceptions).find(value => typeof value === 'function' && value.name === 'normalizeExceptionRequest');
-assert(exceptionRequest, 'governance-exceptions exports normalizeExceptionRequest');
-for (const action of ['constructor', '__proto__']) {
-  assert.throws(() => exceptionRequest({ kind: 'exception', action }, {}), error => error.code === 'GOVERNANCE_EXCEPTION_ACTION_INVALID');
-}
-const { normalizeSimulationRequest } = require('../apps/api/src/modules/kepler/index.ts');
-for (const action of ['constructor', '__proto__']) {
-  assert.throws(() => normalizeSimulationRequest({ schemaVersion: 1, scenarios: [{ id: 'one', action }] }),
-    error => error.code === 'SIMULATION_ACTION_UNKNOWN');
-}
-
-/*
- * A step-up action is required where the catalogue says, and its timestamp
- * must be real: a descriptor's security is normalized with the descriptor, and
- * test/mutation-gateway.test.js asks the gateway's descriptor for each case.
- */
-
-/* The capability document refuses through its caller, with the original messages. */
-assert.throws(() => capability.validateCapabilityDocument({ schemaVersion: '2' }, message => { throw new TypeError(message); }),
-  error => error instanceof TypeError && error.message === 'capability schemaVersion must be 1.0.0');
 
 /* Completeness: one scale, every declared word on it, and a combination that never invents a reading. */
 const { COMPLETENESS, COMPLETENESS_OF, combineCompleteness, completenessOf } = evidence;
@@ -254,19 +230,6 @@ for (const [parts, expected] of [
 ]) assert.equal(combineCompleteness(parts), expected, JSON.stringify(parts));
 for (const word of [undefined, null, '', 'constructor', '__proto__', 'measured ']) assert.equal(completenessOf(COMPLETENESS_OF.source, word), 'unknown');
 
-/* The job vocabularies are the ones the server's jobs and scans use. */
-const { createAuditJobs } = require('../apps/api/src/platform/jobs/audit-jobs.ts');
-for (const kind of jobs.JOB_KINDS) {
-  const queue = createAuditJobs({ kind });
-  const gone = queue.request({ identity: 'i', owner: 'o', repo: 'r', ref: 'main', run: 'missing', launch: () => null });
-  assert.equal(gone.error.code, jobs.JOB_ERROR_CODES[kind].RUN_GONE);
-  queue.close();
-}
-const exposureStore = require('../apps/api/src/modules/quasar/index.ts');
-assert.deepEqual([...exposureStore.SCAN_STATES], [...jobs.SCAN_STATES]);
-assert.deepEqual([...exposureStore.TERMINAL_STATES], [...jobs.TERMINAL_SCAN_STATES]);
-assert.deepEqual([...exposureStore.COVERAGE], [...evidence.EXPOSURE_COVERAGE]);
-
 /* The public error body, unchanged: a secret-shaped message is replaced, an unknown code becomes the generic one. */
 const mint = () => 'nvx-00000000000000aa';
 assert.deepEqual(envelope.publicErrorBody({ message: 'token=abc', code: 'X_FAILED' }, {}, mint), {
@@ -281,8 +244,7 @@ assert.equal(require('../apps/api/src/http/errors.ts').publicErrorBody({}, {}).c
 
 /* The patterns and header names a contract owns, as the literal text a copy would carry. */
 const ownedPatterns = new Map(Object.entries(ids.ID_FORMATS).map(([name, pattern]) => [`/${pattern.source}/${pattern.flags}`, name]));
-const ownedHeaders = new Set([envelope.APP_HEADER, envelope.CSRF_HEADER, envelope.STEP_UP_HEADER, envelope.CORRELATION_HEADER,
-  load('offline-cache-policy.ts').OFFLINE_SCOPE_HEADER, load('offline-cache-policy.ts').OFFLINE_REPO_HEADER]);
+const ownedHeaders = new Set([envelope.APP_HEADER, envelope.CORRELATION_HEADER]);
 const consumers = [...new Set([...serverFiles(root).map(file => path.join(root, file)), ...walk(path.join(root, 'src')), ...walk(path.join(root, 'apps'))])];
 const copies = {};
 for (const file of consumers) {
@@ -305,7 +267,8 @@ const SELF = new Set([__filename, path.join(root, 'test', 'codes.test.js')]);
 const tests = walk(path.join(root, 'test')).filter(file => !SELF.has(file));
 const outside = [...new Set([...consumers, ...walk(CONTRACTS), ...tests])].map(file => [file, namesIn(file)]);
 const unconsumed = [];
-for (const name of contractFiles) {
+const held = new Set(rulesetInputs().keys());
+for (const name of contractFiles.filter(name => !held.has(`packages/contracts/src/${name}`))) {
   const own = path.join(CONTRACTS, name);
   for (const key of Object.keys(load(name)).filter(key => !key.endsWith('_CONTRACT_VERSION'))) {
     if (!outside.some(([file, names]) => file !== own && names.has(key))) unconsumed.push(`${name} ${key}`);

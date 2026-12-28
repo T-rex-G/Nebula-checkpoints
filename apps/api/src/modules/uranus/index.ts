@@ -1,25 +1,19 @@
 /*
- * Uranus, the repository audit, as one module: the rules that read a file,
- * the tracer that follows a value from what a caller sends to what misuses
- * it in JavaScript, TypeScript, Python, Go, Java and PHP, the map of every
- * endpoint and what guards it, the dependencies, their advisories, their
- * licences and how close each is to the running code -- and the audit of a
- * repository through the guarded reader that puts them together. The
- * code-audit service runs, keeps, watches, triages and gates audits, and
- * http/ holds the routes that answer from it.
+ * Uranus, the code scanner, as one module: the rules that read a file, the
+ * tracer that follows a value from what a caller sends to what misuses it in
+ * JavaScript, TypeScript, Python, Go, Java and PHP, the map of every endpoint
+ * and what guards it, the dependencies, their advisories, their licences and
+ * how close each is to the running code -- and the audit of a repository
+ * through a guarded reader that puts them together.
  *
- * The other modules, and the server code still in src/, reach it here only.
+ * The native control plane runs it as a process of its own
+ * (application/scan-worker.ts), which does not pass here. The benchmarks, the
+ * lock candidate and the tests reach it through this file. The files the
+ * ruleset digest is made of are named by scripts/uranus-ruleset.js.
  */
 import * as licenceRules from './domain/licences.ts';
 import * as licenceLookup from './client/licence-lookup.ts';
 import * as worker from './application/audit-worker.ts';
-import * as watch from './application/audit-watch.ts';
-import * as gate from './application/merge-gate.ts';
-import * as triageRules from './domain/audit-triage.ts';
-import * as historyRows from './persistence/audit-history-rows.ts';
-import * as historyRecords from './persistence/audit-history-records.ts';
-import { CodeAuditHistory } from './persistence/audit-history-store.ts';
-import { CodeAuditTriage, LIMITS as TRIAGE_LIMITS } from './persistence/audit-triage-store.ts';
 
 export { ENGINE, CATEGORIES, RULES, CRITICAL_CAP, SERIOUS_CAPS, SEVERITY_PENALTY, SEVERITY_ORDER } from './domain/audit-catalog.ts';
 export type { Category, CategoryId, Grade, RuleDefinition, Severity } from './domain/audit-catalog.ts';
@@ -57,62 +51,5 @@ export * as ecosystems from './domain/ecosystems.ts';
 export * as exploitIntel from './client/exploit-intel.ts';
 /* What each dependency may be used under: the rules and the deps.dev lookup, as one namespace. */
 export const licences = Object.freeze({ ...licenceRules, ...licenceLookup });
-
-/*
- * The audit's life after the analysis, each as one namespace with the names
- * it has always had -- several share a name such as LIMITS or SHAPE, so they
- * are not spread flat:
- *   - `auditWorker`: the analysis on a worker thread, bounded by heap and clock;
- *   - `auditWatch`: what has been published about the stored dependencies since,
- *     and the service that checks a branch's latest audit again;
- *   - `auditHistory`: the kept audits, their rows and how they read back;
- *   - `auditTriage`: the team's decisions, laid over an audit, and the merge gate.
- */
+/* The analysis on a worker thread, bounded by heap and clock. */
 export const auditWorker = Object.freeze({ ...worker });
-export const auditWatch = Object.freeze({ watchComponents: watch.watchComponents, createAuditWatch: watch.createAuditWatch, LIMITS: watch.LIMITS });
-export const auditHistory = Object.freeze({
-  CodeAuditHistory,
-  CodeAuditHistoryError: historyRows.CodeAuditHistoryError,
-  compactAudit: historyRows.compactAudit,
-  compactAlert: historyRows.compactAlert,
-  LIMITS: historyRows.LIMITS,
-  SHAPE: historyRows.SHAPE,
-  /* The shapes the routes answer with, for fixtures that stand in for the database. */
-  serialize: Object.freeze({ audit: historyRecords.auditFromRow, finding: historyRecords.findingFromRow, alert: historyRecords.alertFromRow }),
-  describeKept: historyRecords.describeKept,
-  describeKeptAudit: historyRecords.describeKeptAudit,
-  createAuditWatch: watch.createAuditWatch
-});
-export const auditTriage = Object.freeze({
-  CodeAuditTriage,
-  CodeAuditTriageError: triageRules.CodeAuditTriageError,
-  DISPOSITIONS: triageRules.DISPOSITIONS,
-  REASONS: triageRules.REASONS,
-  EVENTS: triageRules.EVENTS,
-  VOCABULARY: triageRules.VOCABULARY,
-  LIMITS: TRIAGE_LIMITS,
-  SHAPE: triageRules.SHAPE,
-  normalizeDecision: triageRules.normalizeDecision,
-  inForce: triageRules.inForce,
-  applyTriage: triageRules.applyTriage,
-  rescore: triageRules.rescore,
-  openRows: triageRules.openRows,
-  summarizeDecisions: triageRules.summarizeDecisions,
-  GATE_REASONS: gate.GATE_REASONS,
-  GATE_STATES: gate.GATE_STATES,
-  evaluateMergeGate: gate.evaluateMergeGate,
-  unavailableGate: gate.unavailableGate,
-  gateAttributes: gate.gateAttributes,
-  mergeAttributes: gate.mergeAttributes,
-  previewMergePolicies: gate.previewMergePolicies
-});
-export type { WatchAlert, WatchOutcome, WatchedComponent } from './application/audit-watch.ts';
-export type { Gate, GateAudit } from './application/merge-gate.ts';
-export type { Decision, KeptRow } from './domain/audit-triage.ts';
-export type { KeptAlert, KeptAudit, KeptComponent, KeptFinding } from './persistence/audit-history-records.ts';
-export type { KeptAuditRead, RecordOutcome, WatchedAudit } from './persistence/audit-history-store.ts';
-export { AUDIT_RUN_PORTS, CODE_AUDIT_STORES, createCodeAuditService } from './application/code-audit-service.ts';
-export { mergeFactsFor } from './application/merge-facts.ts';
-export type { AccountTriage, AuditRunPorts, CodeAuditDeps, CodeAuditStores, CodeAuditService, PullFacts, RecordedHistory, RepositoryTarget, RunAuditInput } from './application/code-audit-service.ts';
-export { registerCodeAuditRoutes } from './http/code-audit-routes.ts';
-export type { CodeAuditRouteDeps } from './http/code-audit-routes.ts';

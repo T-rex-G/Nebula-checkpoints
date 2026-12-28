@@ -10,11 +10,21 @@ const { promisify } = require('util');
 const { Client } = require('pg');
 const { runMigrations, loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { restoreCommand } = require('../../scripts/alpha-db');
-const { validateBackupResult, validateRestoreResult } = require('../../ci/run-alpha17-restore-validation');
 const { tlsBridge } = require('../helpers/pg-tls-bridge');
 
 const execute = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
+
+/* What the operator's tool says of a backup: these fields and no other, of the migration given, and the file is the one it digested. */
+function saidOfBackup(value, directory, migration) {
+  assert.deepEqual(Object.keys(value).sort(), ['backupPath', 'ciphertextSha256', 'command', 'manifestPath', 'plaintextSha256', 'schemaVersion', 'sizeBytes']);
+  assert.deepEqual([value.command, value.schemaVersion], ['backup', migration]);
+  assert(Number.isSafeInteger(value.sizeBytes) && value.sizeBytes > 0);
+  for (const digest of [value.plaintextSha256, value.ciphertextSha256]) assert.match(digest, /^[0-9a-f]{64}$/);
+  for (const file of [value.backupPath, value.manifestPath]) assert.equal(path.dirname(file), directory);
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(value.backupPath)).digest('hex'), value.ciphertextSha256);
+  return value;
+}
 
 async function main() {
   if (!process.env.NV_TEST_DATABASE_URL) throw new Error('NV_TEST_DATABASE_URL is required for restore integration');
@@ -57,8 +67,7 @@ async function main() {
       return JSON.parse(result.stdout);
     };
     const latest = loadMigrations(path.join(root, 'db/migrations')).at(-1).id;
-    const backup = validateBackupResult(await command(['backup', '--output-dir', outputDir]), outputDir, latest);
-    assert.throws(() => validateBackupResult({ ...backup, schemaVersion: '015_alpha_privacy' }, outputDir, latest), /contract/);
+    const backup = saidOfBackup(await command(['backup', '--output-dir', outputDir]), outputDir, latest);
     const verified = await command(['verify', '--backup', backup.backupPath, '--manifest', backup.manifestPath]);
     assert.equal(verified.plaintextSha256, backup.plaintextSha256);
     let restored;
@@ -76,8 +85,9 @@ async function main() {
     await assert.rejects(restore(), /authentic|decrypt|Unsupported state/i);
     env.NV_BACKUP_KEY_BASE64 = key;
     await restore();
-    validateRestoreResult(restored, latest);
-    assert.throws(() => validateRestoreResult({ ...restored, migration: '015_alpha_privacy' }, latest), /contract/);
+    assert.deepEqual(Object.keys(restored).sort(), ['command', 'counts', 'migration']);
+    assert.deepEqual([restored.command, restored.migration], ['restore', latest]);
+    assert(Object.keys(restored.counts).length > 0 && Object.values(restored.counts).every(count => /^\d+$/.test(String(count))), JSON.stringify(restored.counts));
     const target = new Client({ connectionString: urlFor(targetName) });
     await target.connect();
     try { assert.deepEqual((await target.query('SELECT * FROM restore_probe')).rows, [{ id: 7, value: 'Restored through encryption Ω' }]); }
@@ -105,7 +115,7 @@ async function main() {
       await client.query(`INSERT INTO nv_identity_principals(principal_id, status) VALUES ('00000000-0000-4000-8000-000000000042', 'active')`);
     });
     env.DATABASE_URL = secured(earlierSource);
-    const earlierBackup = validateBackupResult(await command(['backup', '--output-dir', outputDir]), outputDir, earlier);
+    const earlierBackup = saidOfBackup(await command(['backup', '--output-dir', outputDir]), outputDir, earlier);
     let earlierRestored;
     const restoreEarlier = onto => restoreCommand({ backup: earlierBackup.backupPath, manifest: earlierBackup.manifestPath },
       { ...env, NV_RESTORE_DATABASE_URL: secured(onto) }, {

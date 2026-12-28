@@ -43,7 +43,7 @@ try {
   /* ---- The candidate, from its checkout ---------------------------------- */
   assert.throws(() => candidateIdentity(root), /page is not built/, 'a candidate whose page is unbuilt names no served assets');
 
-  write(root, 'dist/web/index.html', '<!doctype html><title>candidate</title>\n');
+  write(root, 'dist/web/account.html', '<!doctype html><title>candidate</title>\n');
   write(root, 'dist/web/sw.js', 'self.addEventListener("fetch", () => {});\n');
   write(root, 'dist/web/build/app-0a1b2c3d.js', 'console.log(1);\n');
   const built = candidateIdentity(root);

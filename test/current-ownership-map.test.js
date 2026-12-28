@@ -59,7 +59,7 @@ assert.deepStrictEqual(problems(text), [], `${MAP} names what exists and maps ev
 
 const mutations = {
   'a path that does not exist': source => source.replace('`apps/api/src/modules/pulsar/`', '`apps/api/src/modules/pulsar-old/`'),
-  'a module left unnamed': source => source.replace('| Posture | `apps/api/src/modules/posture/` | The repository security posture |\n', ''),
+  'a module left unnamed': source => source.replace(/^\| Posture \|.*\n/m, ''),
   'a crate left unnamed': source => source.replace('| Authority store | `native/crates/nv-authority-pg/` |', '| Authority store | the store |'),
   'a top-level area left unnamed': source => source.replace(/`db\/`/g, 'the database folder'),
   'a root src module left unnamed': source => source.replace('| `src/config-registry.js` |', '| the configuration registry |'),

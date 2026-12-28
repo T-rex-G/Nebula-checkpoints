@@ -14,7 +14,7 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
-  Callout, Failed, LeavesFocus, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
+  Callout, Failed, LeavesFocus, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, afterAgain, formatInstant, loaded, succeeded, useOverview, useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
@@ -390,7 +390,10 @@ function useLoaded<T>(send: Send, path: string | null, again: number, read: (bod
       const answer = await send('GET', path);
       if (!live) return;
       const next = loaded(answer, read, unreadable);
-      setStanding(now => (keep && next.kind === 'failed' && now.path === path && now.loaded.kind === 'ready' ? { ...now, failed: next.said } : { path, loaded: next, failed: null }));
+      setStanding(now => {
+        const after = keep && now.path === path ? afterAgain(now.loaded, next, answer) : next;
+        return next.kind === 'failed' && after === now.loaded ? { ...now, failed: next.said } : { path, loaded: after, failed: null };
+      });
       setAsking(false);
     })();
     return () => { live = false; };
@@ -588,7 +591,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
   };
 
   if (overview.kind === 'loading') return <Reading what="Reading this workspace's selected repositories…" />;
-  if (overview.kind === 'failed') return <Failed said={overview.said} retry={reloadOverview} />;
+  if (overview.kind === 'failed') return <Failed said={overview.said} retry={reloadOverview} takesFocus={overview.isGone} />;
   if (repositories.length === 0) {
     return (
       <section className="ws-block" aria-labelledby="wsCodeEmpty">
@@ -603,7 +606,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
     <>
       <Outcome said={said} />
       {assessment.loaded.kind === 'loading' ? <Reading what="Reading the summary of every repository…" /> : null}
-      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} /> : null}
+      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={readAgain} takesFocus={assessment.loaded.isGone} /> : null}
       <NotReadAgain said={assessment.failed} of={REPOSITORIES_ID} retry={readAgain} />
       {summaryRows && summaryRows.length ? (
         <RepositorySummary rows={summaryRows} chosen={chosen} link={link} newOpen={assetId => (assessment.loaded.kind === 'ready' ? newOpenOf(assessment.loaded.value, assetId) : null)} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
@@ -626,7 +629,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
         {chosenAsset ? <BranchHead key={chosenAsset.assetId} asset={chosenAsset} send={send} onChecked={text => { say(text); setScansAgain(n => n + 1); }} /> : null}
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
-      {watches.loaded.kind === 'failed' ? <Failed said={watches.loaded.said} retry={() => setWatchesAgain(n => n + 1)} /> : null}
+      {watches.loaded.kind === 'failed' ? <Failed said={watches.loaded.said} retry={() => setWatchesAgain(n => n + 1)} takesFocus={watches.loaded.isGone} /> : null}
       {watches.failed ? <Callout tone="serious" alert><p className="ws-text">{watches.failed} What is shown of automatic scans is what the service last said. It is asked again every fifteen seconds.</p></Callout> : null}
       {watchesRead && chosen ? (
         <RepositoryWatch key={chosen} assetId={chosen} fullName={chosenName} standing={watchesRead} send={send}
@@ -639,7 +642,7 @@ export function CodeSecurityPage({ deps, link, workspaceId }: { readonly deps: P
           <div className="ws-actions">{history}{chosen ? link(repositoryInNeural(chosen), 'See how it relates', `See how it relates: ${chosenName}`) : null}</div>
         </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
-        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={readAgain} /> : null}
+        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={readAgain} takesFocus={scans.loaded.isGone} /> : null}
         <NotReadAgain said={scans.failed} of={SCANS_ID} retry={readAgain} />
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length > 0 ? (

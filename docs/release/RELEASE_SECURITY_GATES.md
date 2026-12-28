@@ -2,6 +2,12 @@
 
 Public alpha: **NO-GO**
 
+> **Part of this is history.** The live-provider and hosted gates below were
+> alpha.17's, for the earlier product. NX-9 deleted that product and the jobs that
+> ran them: the qualification holds no credential any more, and no workflow
+> changes a deployment. The automated gates and the two verdicts are as they run
+> now. Which live gates the workspace has to pass is the owner's to decide.
+
 Throughout these documents *the recorded independent review* means the review of
 the recorded baseline. A review that passed against a later successor is always
 named as a remediation review, because it qualifies different bytes.
@@ -46,11 +52,10 @@ execution time, and cleanup result.
 - Deterministic double package build, safe fresh extraction, clean-install
   verification, and production audit with zero critical/high findings.
 - Full development-audit classification.
-- Desktop/mobile browser golden paths and capability/UI/server consistency.
-- Invite replay, expiry, revocation, enumeration resistance, allowlist bypass,
-  credential removal, browser purge, retention, and abuse tests.
-- Webhook/temporary-branch cleanup, cold-start/degraded states, and
-  backup/restore script validation.
+- Desktop and phone browser suite, with axe.
+- The refusals: retired and unknown addresses, a missing app header, another
+  origin, a body no route takes, a caller past the limit, a session that ended.
+- Backup, restore and the way back across a migration, on an isolated PostgreSQL.
 
 ### One verdict for each workflow
 
@@ -58,20 +63,13 @@ Each workflow ends with a gate job. It runs whatever happened before it, and
 passes only when every other job of its run ended as owed
 (`ci/aggregate-gate.js`):
 
-- **`ci-gate`**, in the CI workflow. `verify`, `browser`, `release`,
-  `integration` and `server-compiled` must each have succeeded. `browser`
-  counts as a success only when every slice did.
-- **`alpha17-gate`**, in the qualification workflow. `automated` and
-  `browser-matrix` must each have succeeded. Each live job must have
-  succeeded when the dispatch asked for it, and must have been skipped
-  otherwise. On a pull request all four live jobs are owed as skipped.
+- **`ci-gate`**, in the CI workflow: every other job of it must have succeeded.
+  `browser` counts as a success only when every slice did.
+- **`alpha17-gate`**, in the qualification workflow: `automated` and
+  `browser-matrix` must each have succeeded.
 
-A gate is red when a job:
-
-- failed, was cancelled or timed out;
-- was skipped because the job before it failed;
-- ran where it was owed as skipped;
-- or is not named by the gate at all.
+A gate is red when a job failed, was cancelled, timed out or was skipped, and
+when the gate does not name it at all.
 
 `test/aggregate-gate.test.js` holds each gate to its workflow: its jobs, their
 conditions and its triggers.

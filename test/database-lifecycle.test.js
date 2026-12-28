@@ -3,14 +3,15 @@
  * The database lifecycle (apps/api/src/platform/persistence/database-lifecycle.ts):
  * one pool, one shared initialization, the backoff after a failure, the
  * generation that keeps a late success from undoing an invalidation, what the
- * readiness probe publishes, and the upkeep a ready store is given once.
+ * readiness probe publishes, the upkeep a ready store is given once, and the
+ * asking at start that readies it with nobody there.
  *
  * Every database operation is a deferred the test settles itself, the clock
  * is the test's, and the timers and the console are recorded.
  */
 const assert = require('assert');
 const path = require('path');
-const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
+const { createDatabaseLifecycle, readyAtStart } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
 const { MigrationMismatchError } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
 const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
@@ -51,7 +52,6 @@ function harness(options = {}) {
     },
     verify(client, verifyOptions) { calls.push(['verify', client.id, verifyOptions.directory, Object.keys(verifyOptions)]); return deferred('verify'); }
   };
-  let readyCalls = 0;
   const lifecycle = createDatabaseLifecycle({
     databaseUrl: options.databaseUrl === undefined ? URL : options.databaseUrl,
     migrationMode: options.mode || 'apply',
@@ -65,7 +65,6 @@ function harness(options = {}) {
       calls.push(['open', url]); idle = onIdleError; return pool;
     },
     migrations,
-    onReady: () => { readyCalls += 1; },
     ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {}),
     ...(options.privilegeDifferences ? { privilegeDifferences: client => { calls.push(['privileges', client.id]); return options.privilegeDifferences(); } } : {}),
     ...(options.enforceRoleStanding === undefined ? {} : { enforceRoleStanding: options.enforceRoleStanding }),
@@ -78,7 +77,7 @@ function harness(options = {}) {
     if (fail) item.reject(answer); else item.resolve(answer);
     for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
   };
-  return { lifecycle, calls, pending, settle, idle: error => idle(error), backgroundIdle: error => backgroundIdle(error), pool, background, readyCalls: () => readyCalls };
+  return { lifecycle, calls, pending, settle, idle: error => idle(error), backgroundIdle: error => backgroundIdle(error), pool, background };
 }
 
 const world = { now: 1_700_000_000_000, timers: [], logs: [] };
@@ -106,17 +105,46 @@ const state = lifecycle => lifecycle.readiness().state;
 async function main() {
   install();
   try {
-    /* Without a database: nothing is required, nothing is dialled, and the release's latest migration is reported. */
+    /* Before anybody asks: nothing is dialled, the store is waking, and the release's latest migration is reported. */
     {
       reset();
-      const { lifecycle, calls } = harness({ databaseUrl: '' });
-      assert.deepStrictEqual(lifecycle.readiness(), { state: 'connected', ok: true, retryable: false, message: 'Database is connected.' });
+      const { lifecycle, calls } = harness();
+      assert.deepStrictEqual(lifecycle.readiness(), { state: 'waking', ok: false, retryable: true, message: 'Database is waking; retry shortly.' });
       assert.strictEqual(lifecycle.migration(), '023_exposure_verifications');
-      assert.strictEqual(await lifecycle.ready(), false);
       assert.deepStrictEqual(calls, [['load', DIRECTORY]]);
       await lifecycle.close();
       assert.deepStrictEqual(calls, [['load', DIRECTORY]], 'closing never opens a pool');
-      assert.strictEqual(harness({ databaseUrl: '', migrations: [] }).lifecycle.migration(), '');
+      assert.strictEqual(harness({ migrations: [] }).lifecycle.migration(), '');
+    }
+
+    /*
+     * At start the store is asked for until it is ready, half a minute apart: a page that nobody opens still has its
+     * migrations verified and its rows swept. A stopping process asks no more, and the wait keeps no process alive.
+     */
+    {
+      const asked = [];
+      const waits = [];
+      const savedTimeout = global.setTimeout;
+      global.setTimeout = (callback, ms) => { const wait = { callback, ms, unrefed: false, unref() { wait.unrefed = true; } }; waits.push(wait); return wait; };
+      try {
+        let stopping = false;
+        const answers = [false, false, true];
+        const ready = async () => { asked.push(waits.length); return answers.shift(); };
+        await readyAtStart(ready, () => stopping);
+        assert.deepStrictEqual([asked, waits.map(wait => [wait.ms, wait.unrefed])], [[0], [[30000, true]]], 'asked at once, and again in half a minute');
+        const next = async () => { waits.at(-1).callback(); for (let i = 0; i < 4; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+        await next();
+        assert.deepStrictEqual([asked.length, waits.length], [2, 2], 'a store still not ready is asked again');
+        await next();
+        assert.deepStrictEqual([asked.length, waits.length], [3, 2], 'a ready one is not');
+        answers.push(false);
+        await readyAtStart(ready, () => stopping);
+        stopping = true;
+        await next();
+        assert.deepStrictEqual([asked.length, waits.length], [4, 3], 'and a stopping process asks no more');
+      } finally {
+        global.setTimeout = savedTimeout;
+      }
     }
 
     /* A cold start migrates once, however many callers ask, and then starts the upkeep. */
@@ -158,7 +186,6 @@ async function main() {
       assert.strictEqual(swept().length, 6, 'events and sessions past retention, idempotency keys past their day, account sessions and guards past their end, and closed counters');
       assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true], [10 * 60 * 1000, true], [60 * 1000, true]],
         'the sweep, the counters\' own, and the look at a ready store');
-      assert.strictEqual(h.readyCalls(), 1);
       assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
       assert.strictEqual(world.logs.filter(entry => entry[0] === 'log').length, 2, 'a round with no backlog says nothing');
 
@@ -225,7 +252,6 @@ async function main() {
         t: undefined, db: 'Nebulavisory migration verification complete', migration: '024_next', missingCount: 0, changedCount: 1, unknownCount: 2
       });
       assert(!h.calls.some(call => call[0] === 'run'));
-      assert.strictEqual(h.readyCalls(), 1);
     }
 
     /*
@@ -246,7 +272,6 @@ async function main() {
       assert.strictEqual(await ready, false);
       assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
       assert.strictEqual(h.lifecycle.readiness().retryable, false);
-      assert.strictEqual(h.readyCalls(), 0);
       assert.strictEqual(world.timers.length, 0);
       world.now += 14999;
       assert.strictEqual(await h.lifecycle.ready(), false);
@@ -273,7 +298,6 @@ async function main() {
       await h.settle('verify', { ok: true, expectedLatest: '023_exposure_verifications', missing: [], changed: [], unknown: [] });
       assert.strictEqual(await third, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
-      assert.strictEqual(h.readyCalls(), 1);
       assert.strictEqual(world.timers.length, 3, 'upkeep starts with readiness');
       assert.strictEqual(h.lifecycle.ready(), third, 'a ready store is not asked again');
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1], ['release', 2], ['release', 3]], 'each look gives its client back');
@@ -304,7 +328,7 @@ async function main() {
       assert.deepStrictEqual(h.lifecycle.readiness(), { state: 'role-excess', ok: false, retryable: false, message: 'Database role holds privileges beyond the runtime role\'s.' });
       assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: answer.excess, missing: [] }]);
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'privileges'), [['privileges', 1]], 'read on the client that verified');
-      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [0, 0], 'no upkeep for a role that may do too much');
+      assert.strictEqual(world.timers.length, 0, 'no upkeep for a role that may do too much');
       world.now += 14999;
       assert.strictEqual(await h.lifecycle.ready(), false);
       assert.strictEqual(connects(), 1, 'the answer stands inside the backoff');
@@ -319,7 +343,7 @@ async function main() {
       assert.strictEqual(await second, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
       assert.deepStrictEqual(said().at(-1), { t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: [], missing: ['UPDATE on nv_sessions'] });
-      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 3]);
+      assert.strictEqual(world.timers.length, 3);
 
       /* A development or test server, which may run as the owner, says the excess and is ready: only production refuses it. */
       reset();
@@ -338,7 +362,7 @@ async function main() {
       await unread.settle('verify', matching);
       assert.strictEqual(await refused, false);
       assert.strictEqual(state(unread.lifecycle), 'unavailable');
-      assert.strictEqual(unread.readyCalls(), 0);
+      assert.strictEqual(world.timers.length, 0, 'nor for one whose role could not be read');
 
       reset();
       const behind = harness({ mode: 'verify', privilegeDifferences: async () => { throw new Error('a mismatch reads nothing of the role'); } });
@@ -468,7 +492,6 @@ async function main() {
       await h.settle('run', new Error('could not obtain lock'), true);
       assert.strictEqual(await again, false);
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1]], 'a failed migration still gives the client back');
-      assert.strictEqual(h.readyCalls(), 0);
     }
 
     /* An invalidation while an initialization is in flight wins over its late success. */
@@ -482,7 +505,6 @@ async function main() {
       await h.settle('run', { applied: [], total: 23 });
       assert.strictEqual(await ready, false);
       assert.strictEqual(state(h.lifecycle), 'unavailable');
-      assert.strictEqual(h.readyCalls(), 0);
       assert.strictEqual(world.timers.length, 0, 'no upkeep for a store that was lost');
       world.now += 15000;
       const fresh = h.lifecycle.ready();
@@ -490,7 +512,6 @@ async function main() {
       await h.settle('connect');
       await h.settle('run', { applied: [], total: 23 });
       assert.strictEqual(await fresh, true);
-      assert.strictEqual(h.readyCalls(), 1);
     }
 
     /* Each reason for a loss, and the default; a mismatch shows only once the store answers. */
@@ -544,7 +565,6 @@ async function main() {
       }
       assert.strictEqual(world.timers.length, 3);
       assert.strictEqual(h.calls.filter(call => call[0] === 'query').length, 1, 'one sweep, on its first statement');
-      assert.strictEqual(h.readyCalls(), 2, 'the ready hook is told each time; what it starts, it starts once');
       assert.strictEqual(h.lifecycle.pool(), h.lifecycle.pool());
       assert.strictEqual(h.calls.filter(call => call[0] === 'open').length, 1, 'one pool for requests for the life of the process');
       assert.strictEqual(h.lifecycle.background(), h.lifecycle.background());

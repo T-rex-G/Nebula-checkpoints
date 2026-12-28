@@ -151,12 +151,10 @@ process.exitCode = 1;
   `], { encoding: 'utf8' });
   assert.strictEqual(offered.stdout, JSON.stringify([PORT_RANGE.low, PORT_RANGE.low + 1, 0]), `one process is never given a port twice: ${offered.stderr}`);
 
-  /* The programs that always listen on one port of their own: none of those may be handed out. */
-  for (const file of ['playwright.config.js', 'scripts/design-review.js', 'scripts/accessibility-audit.js']) {
-    const fixed = [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/(?:127\.0\.0\.1:|\bPORT=)(\d{4,5})\b/g)].map(match => Number(match[1]));
-    assert(fixed.length > 0, `${file} no longer names a port: take it off this list`);
-    for (const port of fixed) assert(port < PORT_RANGE.low || port > PORT_RANGE.high, `${file} always listens on ${port}, which freePort() could hand out`);
-  }
+  /* The browser suite's page is always on one port: that one may not be handed out. */
+  const { webServer } = require('../playwright.config.js');
+  const fixed = Number(new URL(webServer.url).port);
+  assert(fixed < PORT_RANGE.low || fixed > PORT_RANGE.high, `the browser suite always listens on ${fixed}, which freePort() could hand out`);
 
   /*
    * No program draws a port of its own, at random from a range it names, or by reading one off a listener on port 0 and
@@ -181,7 +179,7 @@ process.exitCode = 1;
     for (const draw of [RANDOM_DRAW, CLOSED_AT_ONCE]) assert(!draw.test(source), `${path.relative(root, file)} draws its own port; take one from freePort()`);
     if (/\bfreePort\(\)/.test(source)) users += 1;
   }
-  assert(users >= 40, `the server tests must take their ports from freePort(): ${users}`);
+  assert(users >= 20, `the server tests must take their ports from freePort(): ${users}`);
   console.log('test matrix tests passed');
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

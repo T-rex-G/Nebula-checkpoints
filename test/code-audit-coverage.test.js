@@ -89,7 +89,6 @@ process.exitCode = 1;
     const result = await audit.auditRepository({ reader, ref: 'main' });
     const { read, eligible, skipped, unreadable, complete } = result.coverage;
     assert.deepStrictEqual([read, eligible, skipped.oversize, unreadable, complete], [1, 3, 1, 1, false]);
-    assert.strictEqual(audit.auditHistory.compactAudit(result).audit.analysis_complete, false);
     assert.strictEqual(result.analysisComplete, false);
     assert.strictEqual(result.ledger.find(entry => entry.id === 'injection').status, 'partial');
     const offThread = await audit.auditRepository({ reader, ref: 'main', analyser: audit.auditWorker.analyseOffThread });
@@ -250,8 +249,6 @@ process.exitCode = 1;
     const limited = await audit.auditRepository({ reader: synthetic, scope: {}, ref: 'main', queryTransport: async () => ({}) });
     assert.strictEqual(limited.coverage.complete, true, 'file-read completeness remains distinct');
     assert.strictEqual(limited.coverage.advisories.inventoryComplete, false, 'missing dependency semantics are explicitly incomplete');
-    const { compactAudit } = require('../apps/api/src/modules/uranus/index.ts').auditHistory;
-    assert.strictEqual(compactAudit(limited).audit.watch_state, 'unavailable', 'no retained versions is not proof of no vulnerable dependencies');
   }
 
   /*

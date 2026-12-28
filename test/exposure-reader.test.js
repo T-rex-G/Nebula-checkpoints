@@ -39,7 +39,7 @@ const {
   readTree,
   readerFor,
   resolveCommit
-} = require('../apps/api/src/modules/quasar/index.ts').exposureReader;
+} = require('../apps/api/src/modules/quasar/client/exposure-reader.ts');
 
 const scope = Object.freeze({
   provider: 'github', authority: 'github.com', owner: 'Acme', repo: 'Demo'

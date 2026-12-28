@@ -126,7 +126,7 @@ export function SessionsPage({ state, onSignOut }: { readonly state: SignedIn; r
   );
 }
 
-/* A radio group stepped with the arrow keys, as every radio group of the page steps (components/segments.ts). */
+/* A radio group stepped with the arrow keys (appearance.ts). */
 function Choice({ value, label, onChange }: { readonly value: AppearanceChoice; readonly label: string; readonly onChange: (next: AppearanceChoice) => void }): ReactElement {
   const group = useRef<HTMLDivElement>(null);
   const key = (event: ReactKeyboardEvent<HTMLDivElement>): void => {

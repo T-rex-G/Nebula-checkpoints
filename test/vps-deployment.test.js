@@ -19,6 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { loadTrustedProxies } = require('../apps/api/src/platform/config/config.ts');
 const { USERS } = require('../scripts/genesis-host.js');
+const { ENTRIES } = require('../src/config-registry');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'deploy', 'vps');
@@ -172,9 +173,13 @@ assert.equal(services.app.depends_on['app-net'].condition, 'service_healthy', 't
 const environment = services.app.environment;
 assert(read('Caddyfile').includes(`reverse_proxy app:${environment.PORT}\n`));
 assert(services['app-net'].networks.edge.aliases.includes('app'));
-/* The server stages an upload in /tmp and wants 32 MB spare beyond it (upload-intake.ts): the largest upload fits the tmpfs. */
-const tmpfsMb = Number(/^\/tmp:.*size=(\d+)m$/.exec(services.app.tmpfs[0])[1]);
-assert(Number(environment.NV_UPLOAD_MAX_MB) + 32 <= tmpfsMb, `uploads of ${environment.NV_UPLOAD_MAX_MB} MB, staged in a ${tmpfsMb} MB /tmp`);
+/* The host hands the worker its secret in a file under /tmp, which is memory: nothing of it reaches the disk. */
+assert.match(services.app.tmpfs[0], /^\/tmp:.*size=\d+m$/);
+/* Each file mounted as a setting is one this release reads (src/config-registry.js), or the plane's own. */
+for (const { target } of services.app.secrets.filter(secret => secret.target.startsWith('/run/secrets/env/'))) {
+  const name = path.posix.basename(target);
+  assert(name.startsWith('NV_NATIVE_') || ENTRIES.some(entry => entry.name === name), `the app is given ${name}, which nothing reads`);
+}
 
 /* No secret is a value in a committed file: every secret is a file under the git-ignored secrets directory. */
 const SECRET = /SECRET|PASSWORD|TOKEN|PEPPER|PRIVATE_KEY|DATABASE_URL|_KEY_BASE64/;

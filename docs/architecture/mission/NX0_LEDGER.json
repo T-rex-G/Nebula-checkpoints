@@ -6379,7 +6379,8 @@
   ],
   "parityBasis": {
     "recordedOn": "2026-12-17",
-    "note": "Interaction and information-presentation parity between the legacy screens and the Genesis workspace. legacy cites path:line and genesis path#text in this tree (a line until 23 December, by when eight pointed at other code); genesis is null when nothing is delivered. A row that is not delivered names a concrete missing authority, data, qualification or resource, a safe fallback and what the user is shown. A legacy screen is a reference, not a design to copy, and nothing here is activated.",
+    "legacyAtCommit": "7635a76f2d734a0ca3b5330874eb70227f562892",
+    "note": "Interaction and information-presentation parity between the legacy screens and the Genesis workspace. legacy cites path:line at legacyAtCommit, since NX-9 deleted the legacy screens; genesis cites path#text in this tree (a line until 23 December, by when eight pointed at other code); genesis is null when nothing is delivered. A row that is not delivered names a concrete missing authority, data, qualification or resource, a safe fallback and what the user is shown. A legacy screen is a reference, not a design to copy, and nothing here is activated.",
     "statuses": {
       "delivered": "The Genesis workspace carries the behaviour, with the proof named.",
       "partial": "Part is carried; the rest waits on the prerequisite named.",
@@ -6767,12 +6768,12 @@
       "id": "current.corona-customer-restore",
       "system": "Corona",
       "what": "Resetting, reverting or restoring a customer's repository.",
-      "implemented": "apps/api/src/composition/withdrawn-capabilities.ts#'recovery.write'",
-      "tests": ["test/withdrawn-capabilities.test.js", "test/account-route-policy.test.js"],
+      "implemented": "apps/api/src/composition/account-route-table.ts#'/api/repo'",
+      "tests": ["test/account-route-policy.test.js"],
       "ci": ["verify"],
       "hosted": "not shown",
       "state": "withdrawn",
-      "switch": "None. The tests hold the refusal",
+      "switch": "None. The code is gone, and its addresses answer 410",
       "record": "The defer rows of Corona above. The workspace says in words what going back would change, and offers to do nothing (apps/web/src/features/code-security/changes-model.ts, previewLines)",
       "missing": { "kind": "authority", "what": "Write access for the App, a design with consent and approval, and a write action in asset.rs. The read-only App is deliberate", "owner": "repository owner", "gate": "A decision of its own after NX-7 begins" }
     },

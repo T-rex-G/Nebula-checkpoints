@@ -47,11 +47,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=dev --ignore-scripts
 COPY . .
-# The page is built with its own copy of these packages in it, and their
-# notices in dist/web/licenses.txt. Nothing that runs here loads them.
-RUN npm run build && npm prune --omit=dev \
- && rm -r node_modules/@fontsource node_modules/@fontsource-variable node_modules/@types \
-      node_modules/codemirror node_modules/dompurify node_modules/marked node_modules/three
+# The page is built with its own copy of its typefaces in it, and their
+# notices in dist/web/licenses.txt. Nothing that runs here loads the packages.
+RUN npm run build && npm prune --omit=dev && rm -r node_modules/@fontsource-variable
 
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 ENV NODE_ENV=production
@@ -78,8 +76,7 @@ COPY --from=web /app/apps/package.json ./apps/
 COPY --from=web /app/apps/api/src ./apps/api/src
 COPY --from=web /app/packages/package.json ./packages/
 COPY --from=web /app/packages/contracts/src ./packages/contracts/src
-COPY --from=web /app/src/capability-registry.js /app/src/public-assets.js /app/src/qualification-capabilities.js ./src/
-COPY --from=web /app/config/public-alpha-capabilities.json ./config/
+COPY --from=web /app/src/public-assets.js ./src/
 COPY --from=web /app/db/migrations ./db/migrations
 COPY --from=web /app/scripts/db-role-grants.js /app/scripts/genesis-host.js ./scripts/
 COPY --from=web /app/dist/web ./dist/web

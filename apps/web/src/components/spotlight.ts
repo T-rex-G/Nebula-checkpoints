@@ -3,10 +3,10 @@
  *
  * A card lit from where the pointer is: `--mx` and `--my`, the pointer's
  * place in the card's own box, which the stylesheet turns into a soft glow.
- * When the pointer leaves, the light rests at the top centre. Only where the
- * pointer can hover and is precise -- a mouse, a trackpad -- since on a touch
- * screen there is no pointer between presses to follow. Cards added later,
- * as screens draw, are lit as they arrive.
+ * When the pointer leaves, the light rests at the top centre. The workspace
+ * lights its cards as they arrive, and only where the pointer can hover and is
+ * precise -- a mouse, a trackpad -- since on a touch screen there is no
+ * pointer between presses to follow (account/WorkspaceShell.tsx).
  */
 
 interface Box {
@@ -46,18 +46,4 @@ export function attachSpotlight(card: Card): void {
     card.style.setProperty('--mx', SPOTLIGHT_REST[0]);
     card.style.setProperty('--my', SPOTLIGHT_REST[1]);
   });
-}
-
-/* Every card on the page lit, now and as cards are added, where the pointer is fine. */
-export function watchSpotlights(document: Document, view: { matchMedia(query: string): { readonly matches: boolean }; readonly MutationObserver: typeof MutationObserver }): void {
-  if (!view.matchMedia('(hover:hover) and (pointer:fine)').matches) return;
-  const light = (node: Node): void => {
-    if (!(node instanceof HTMLElement)) return;
-    if (node.matches('.card')) attachSpotlight(node);
-    node.querySelectorAll<HTMLElement>('.card').forEach(attachSpotlight);
-  };
-  document.querySelectorAll<HTMLElement>('.card').forEach(attachSpotlight);
-  new view.MutationObserver(records => {
-    for (const record of records) record.addedNodes.forEach(light);
-  }).observe(document.body, { childList: true, subtree: true });
 }

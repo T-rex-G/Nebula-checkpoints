@@ -2604,3 +2604,28 @@ A statement is given two seconds and an answer three. What is left grows with th
 **Consequences.** No migration, no new right of any role, no new package. One route more for the owner's session, a read. The two presentations of Neural that were there are as they were; the hub has a field for an advisory's id, and Dependencies, Assurance and a finding's own page lead here.
 
 **Held by tests:** `native/crates/nv-authority-pg/tests/investigation.rs` (each record and relation against the row that it is of, moments, bounds, another workspace, an access that ended), `native/apps/nv-control-plane/tests/assets_flow.rs` (the route: whose, and which questions it takes), `test/investigation-model.test.js` (a document read whole or not at all, a word for everything that the plane can write, moments, comparisons, places and addresses), `test/e2e/account-workspace.spec.js` (the three views, by keyboard, at each width, cut, failed, refused and live), and `native/slice/investigation.cjs` (an advisory that comes, is corrected and is held to the database, a finding to its evidence, and another workspace).
+
+## ADR-130 — One product: the earlier server is deleted, and what it answered is refused before anything is asked
+
+**Status:** Proposed on the NX-9 candidate. Tried on local PostgreSQL 17 with synthetic accounts. No deployed service or database was touched.
+
+**Context.** The server held two products. Which one ran hung on a setting: with an identity provider, accounts and the native plane; without, a GitHub workbench with token sign-in, its own governance, evidence and scans. ADR-110 had retired most of the second and left its code in place. Two sign-ins, two ways to a repository and 142 routes that refused every account were still read, tested and shipped. And the choice failed open: a production server without `NV_IDENTITY_PROVIDER` started the old product, and demanded no staging boundary, which it did only where a provider was named.
+
+**Decision.**
+
+1. **There is one profile.** `NV_IDENTITY_PROVIDER` must be `clerk` in every environment, and a database must be named. Otherwise the server stops at start with one sentence that names the setting. No setting brings an old part back.
+2. **What is retired is a list of 23 prefixes**, not of routes. Each answers `410 ROUTE_RETIRED` with a fixed body, itself and everything below it, for every method, after the staging boundary and the origin rule and before the rate limit. No body is read, no session looked up, no database asked. Any other address under `/api` that the table does not hold answers 404.
+3. **The route table holds what is served**, 52 rows, and nothing else. It is default deny, as before.
+4. **The server loads no client of a provider and none of the engine.** Repositories and their credentials are the plane's, and the scans the plane's and the worker's.
+5. **What the digest of the engine's ruleset is made of stays byte for byte**, also the 32 files of it that do no work any more. Taking it out is another engine, and waits for one.
+6. **The database is left whole.** The 57 tables of the earlier product, their functions and the runtime role's rights on them stay until one migration takes them together.
+
+**What that migration has to do, in one release with the code.** Drop the 57 tables with their functions, triggers and grants. Narrowing the grants first breaks every first sign-in with `42501`: `nv_identity_scopes_decision` counts rows in 26 of the tables as the caller. Rewrite `nv_identity_principals_enforce` and `nv_identity_scope_purge` without them, drop `nv_identity_scopes_enforce`, and narrow the check on the single-use guard's kinds. Take the three old rules out of `retention.ts`, the 58 old names (the tables and the view `nv_identity_actor_keys`) out of `role-grants.ts`, and the counts out of `alpha-db.js`. Before it: an encrypted backup, an export of the evidence, and the word of the release at 7635a76f that its chains verify, since no later one can say so. It destroys data, so it needs the owner's approval.
+
+**Consequences.** A deployment of the earlier profile cannot be upgraded by code alone: it stops at start until it has an identity provider. Going back to it is a restore under its own release with its own secrets (runbook 06). A webhook that an earlier release made at GitHub gets 410 until somebody removes it there. Operators lose the invitation, privacy, smoke and load tools; an account's access is ended with `scripts/identity-directory.js` (runbook 08). The live and hosted jobs of the qualification are gone with what they drove, and with them every credential it held. One workflow still has one: the identity key monitor's, which reads the trusted keys of a deployment and nothing else.
+
+**Instead of:** a flag that keeps the old profile for later, which would have to be kept safe for nobody; the old rows as refusals, which is a second table to maintain; and moving the old code to a package, which would still be shipped and read.
+
+**Not shown.** The scan of a real repository, a hosted start, and the image built from this tree.
+
+**Held by tests:** `test/account-route-policy.test.js` and `test/account-route-policy-server.test.js` (the table, the prefixes, and on the real server that nothing is counted, read or asked), `test/account-identity-config.test.js` and `test/account-session-server.test.js` (no start without Clerk), `test/architecture-oracles.test.js` (every step and route, in order), `test/module-boundaries.test.js` (what the server loads), `test/role-grants.test.js` (how many tables wait), `test/uranus-ruleset.test.js` (the digest), `test/runbook-contract.test.js` (the guides name only what is there).

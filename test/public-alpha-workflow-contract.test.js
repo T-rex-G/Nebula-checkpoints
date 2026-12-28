@@ -1,453 +1,20 @@
 'use strict';
 
+/*
+ * The two workflows, read as text: the qualification of a candidate
+ * (.github/workflows/public-alpha-alpha17.yml) and, where the two must agree,
+ * the main one (ci.yml). What each job owes the run is
+ * test/aggregate-gate.test.js's; here is how each does its work: on a pinned
+ * runner, with pinned actions, from a full history, with its browsers and its
+ * database, and with nothing GitHub fills in written into a script.
+ */
 const assert = require('assert');
-const childProcess = require('child_process');
-const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const {
-  AUTHORIZATION_SCHEMA_VERSION,
-  encodeAuthorizationEnvelope,
-  fileClaimLedger,
-  hashLiveTarget,
-  verifyLiveTargetBinding,
-  verifyAuthorizationEnvelope
-} = require('../ci/verify-alpha17-authorization');
-
-const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
-const publicKeyBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-const now = new Date('2026-07-29T20:00:00.000Z');
-function expectedTargetHash(jobName, target) {
-  return crypto.createHash('sha256').update(JSON.stringify({
-    apiUrl: target.apiUrl,
-    jobName,
-    repository: target.repository
-  })).digest('hex');
-}
-const targets = {
-  github: {
-    repository: 'fixture-owner/nvx-alpha17-github-qualification',
-    apiUrl: 'https://api.github.com'
-  }
-};
-const targetHashes = Object.fromEntries(
-  Object.entries(targets).map(([jobName, target]) => [jobName, expectedTargetHash(jobName, target)])
-);
-for (const [jobName, target] of Object.entries(targets)) {
-  assert.strictEqual(hashLiveTarget(jobName, target), targetHashes[jobName]);
-}
-const payload = {
-  schemaVersion: '1.3.0',
-  workflow: '.github/workflows/public-alpha-alpha17.yml',
-  repository: 'fixture-owner/fixture-repository',
-  ref: 'refs/heads/sandbox/alpha17-live-qualification',
-  event: 'workflow_dispatch',
-  sourceParent: 'c'.repeat(40),
-  sourceCommit: 'b'.repeat(40),
-  subjectSha256: 'a'.repeat(64),
-  authorizedJobs: ['github'],
-  targetHashes,
-  authorizationId: 'approval-2048',
-  expiresAt: '2026-07-29T20:15:00.000Z'
-};
-assert.strictEqual(AUTHORIZATION_SCHEMA_VERSION, payload.schemaVersion);
-
-/*
- * Every activation envelope is spendable exactly once, so a verification that
- * shares a ledger with another verification is a different test from one that
- * does not. Each assertion below therefore gets its own ledger unless it is
- * deliberately probing replay, and the replay assertions name their shared
- * ledger explicitly.
- */
-function memoryClaimLedger() {
-  const spent = new Set();
-  return {
-    spent,
-    record(id) {
-      assert.match(id, /^[0-9a-f]{64}$/, 'the ledger must receive an opaque fixed-width claim identifier');
-      if (spent.has(id)) return false;
-      spent.add(id);
-      return true;
-    }
-  };
-}
-
-function verifyOptions(overrides = {}) {
-  return {
-    publicKeyBase64,
-    expectedWorkflow: payload.workflow,
-    expectedRepository: payload.repository,
-    expectedRef: payload.ref,
-    expectedEvent: payload.event,
-    expectedSourceParent: payload.sourceParent,
-    expectedSourceCommit: payload.sourceCommit,
-    expectedSubjectHash: payload.subjectSha256,
-    requestedJobs: ['github'],
-    expectedTargets: targets,
-    claims: memoryClaimLedger(),
-    now,
-    ...overrides
-  };
-}
-
-const token = encodeAuthorizationEnvelope(payload, privateKey);
-const verified = verifyAuthorizationEnvelope(token, verifyOptions());
-assert.deepStrictEqual(verified.authorizedJobs, ['github']);
-assert.deepStrictEqual(verified.targetHashes, targetHashes);
-assert.match(verified.envelopeHash, /^[0-9a-f]{64}$/);
-assert(!JSON.stringify(verified).includes(token));
-
-for (const apiUrl of ['https://gitlab.com', 'https://gitea.example', 'https://evil.invalid',
-  'http://api.github.com', 'https://user:password@api.github.com', 'https://api.github.com/path',
-  'https://api.github.com?redirect=evil', 'https://api.github.com#fragment', 'https://api.github.com:8443']) {
-  const target = { ...targets.github, apiUrl };
-  assert.throws(() => hashLiveTarget('github', target), error => error.code === 'ALPHA17_AUTHORIZATION_TARGET_INVALID');
-  const signed = encodeAuthorizationEnvelope({ ...payload, targetHashes: { github: expectedTargetHash('github', target) } }, privateKey);
-  assert.throws(() => verifyAuthorizationEnvelope(signed, verifyOptions({ expectedTargets: { github: target } })),
-    error => error.code === 'ALPHA17_AUTHORIZATION_TARGET_INVALID');
-}
-assert.strictEqual(hashLiveTarget('github', { ...targets.github, apiUrl: 'https://api.github.com/' }), targetHashes.github);
-
-assert.deepStrictEqual(
-  verifyLiveTargetBinding({
-    jobName: 'github',
-    target: targets.github,
-    signedTargetHash: targetHashes.github
-  }),
-  { ok: true, jobName: 'github', targetHash: targetHashes.github }
-);
-
-const hostedTarget = {
-  baseUrl: 'https://alpha17.example.test',
-  renderServiceId: 'fixture-owner/nvx-alpha17-render',
-  neonProjectId: 'quiet-rain-12345678',
-  cohortNeonBranchId: 'br-cohort-111111',
-  restoreNeonProjectId: 'quiet-rain-12345678',
-  restoreNeonBranchId: 'br-restore-222222',
-  restoreTargetKind: 'isolated-neon-branch',
-  restoreTargetFingerprint: 'f'.repeat(64),
-  restoreAppBaseUrl: 'https://restore-alpha17.example.test',
-  restoreAppDeployId: 'deploy-restore-alpha17'
-};
-const hostedTargetHash = crypto.createHash('sha256').update(JSON.stringify({
-  baseUrl: hostedTarget.baseUrl,
-  cohortNeonBranchId: hostedTarget.cohortNeonBranchId,
-  jobName: 'hosted',
-  neonProjectId: hostedTarget.neonProjectId,
-  renderServiceId: hostedTarget.renderServiceId,
-  restoreAppBaseUrl: hostedTarget.restoreAppBaseUrl,
-  restoreAppDeployId: hostedTarget.restoreAppDeployId,
-  restoreNeonBranchId: hostedTarget.restoreNeonBranchId,
-  restoreNeonProjectId: hostedTarget.restoreNeonProjectId,
-  restoreTargetFingerprint: hostedTarget.restoreTargetFingerprint,
-  restoreTargetKind: hostedTarget.restoreTargetKind
-})).digest('hex');
-assert.strictEqual(hashLiveTarget('hosted', hostedTarget), hostedTargetHash);
-assert.deepStrictEqual(
-  verifyLiveTargetBinding({ jobName: 'hosted', target: hostedTarget, signedTargetHash: hostedTargetHash }),
-  { ok: true, jobName: 'hosted', targetHash: hostedTargetHash }
-);
-assert.throws(
-  () => verifyLiveTargetBinding({
-    jobName: 'hosted',
-    target: { ...hostedTarget, restoreTargetFingerprint: 'e'.repeat(64) },
-    signedTargetHash: hostedTargetHash
-  }),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_TARGET_MISMATCH'
-);
-assert.throws(
-  () => hashLiveTarget('hosted', {
-    ...hostedTarget,
-    restoreAppBaseUrl: hostedTarget.baseUrl
-  }),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_TARGET_INVALID',
-  'the restore-backed application must not reuse the cohort application origin'
-);
-
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({
-    expectedSubjectHash: 'd'.repeat(64)
-  })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_SUBJECT_MISMATCH'
-);
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({
-    now: new Date('2026-07-29T20:16:00.000Z')
-  })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_EXPIRED'
-);
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({
-    expectedTargets: {
-      ...targets,
-      github: { ...targets.github, repository: 'fixture-owner/nvx-alpha17-a-different-repository' }
-    }
-  })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_TARGET_MISMATCH'
-);
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({
-    requestedJobs: ['hosted'],
-    expectedTargets: { hosted: hostedTarget }
-  })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_JOBS_INVALID'
-);
-assert.throws(
-  () => verifyLiveTargetBinding({
-    jobName: 'github',
-    target: { ...targets.github, repository: 'fixture-owner/nvx-alpha17-a-different-repository' },
-    signedTargetHash: targetHashes.github
-  }),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_TARGET_MISMATCH'
-);
-const duplicateJobsToken = encodeAuthorizationEnvelope({
-  ...payload,
-  authorizedJobs: ['github', 'github']
-}, privateKey);
-assert.throws(
-  () => verifyAuthorizationEnvelope(duplicateJobsToken, verifyOptions()),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_JOBS_INVALID'
-);
-
-/*
- * Single use.
- *
- * The envelope is a workflow_dispatch input, so it is recorded in the run's
- * event payload and readable by anyone who can read the run. It is therefore
- * not a secret after its first use, and every field it binds -- workflow,
- * repository, ref, event, source parent and commit, subject, jobs, targets --
- * is identical across repeated dispatches of the same candidate. Expiry alone
- * leaves a window in which a captured envelope activates the live targets
- * again. The signer's authorizationId is the nonce that closes it, and these
- * assertions are what make it one.
- */
-const sharedLedger = memoryClaimLedger();
-assert.strictEqual(
-  verifyAuthorizationEnvelope(token, verifyOptions({ claims: sharedLedger })).authorizationId,
-  payload.authorizationId
-);
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({ claims: sharedLedger })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_REPLAYED',
-  'the same envelope must not activate live targets twice'
-);
-
-/*
- * The claim is on the signer's identifier, not on the bytes that carry it.
- * Re-signing the same approval with a later expiry produces different bytes,
- * and a byte-keyed ledger would admit it.
- */
-const resignedToken = encodeAuthorizationEnvelope(
-  { ...payload, expiresAt: '2026-07-29T20:20:00.000Z' },
-  privateKey
-);
-assert.notStrictEqual(resignedToken, token);
-assert.throws(
-  () => verifyAuthorizationEnvelope(resignedToken, verifyOptions({ claims: sharedLedger })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_REPLAYED',
-  're-signing a spent approval identifier must not mint a second activation'
-);
-
-const freshApprovalToken = encodeAuthorizationEnvelope(
-  { ...payload, authorizationId: 'approval-2049' },
-  privateKey
-);
-assert.strictEqual(
-  verifyAuthorizationEnvelope(freshApprovalToken, verifyOptions({ claims: sharedLedger })).authorizationId,
-  'approval-2049',
-  'a distinct approval must still activate'
-);
-
-/*
- * A rejected envelope must not spend its identifier. Otherwise any reader of
- * the run could burn a pending approval by dispatching it against the wrong
- * subject, and the operator would have to re-sign to recover.
- */
-const survivingLedger = memoryClaimLedger();
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({
-    claims: survivingLedger,
-    expectedSubjectHash: 'd'.repeat(64)
-  })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_SUBJECT_MISMATCH'
-);
-assert.strictEqual(survivingLedger.spent.size, 0, 'a rejected envelope must not spend its approval identifier');
-assert.strictEqual(
-  verifyAuthorizationEnvelope(token, verifyOptions({ claims: survivingLedger })).authorizationId,
-  payload.authorizationId
-);
-
-/*
- * Fail closed. A verifier that cannot record the spend cannot claim the
- * envelope is unspent, so an absent or broken ledger is a refusal and not a
- * silent downgrade to expiry-only checking.
- */
-for (const [label, claims] of [
-  ['an absent ledger', undefined],
-  ['a ledger with no record method', {}],
-  ['a throwing ledger', { record() { throw new Error('cache unavailable'); } }],
-  ['a ledger that does not report novelty', { record() { return 'yes'; } }]
-]) {
-  assert.throws(
-    () => verifyAuthorizationEnvelope(token, verifyOptions({ claims })),
-    error => error && error.code === 'ALPHA17_AUTHORIZATION_LEDGER_UNAVAILABLE',
-    `${label} must refuse activation`
-  );
-}
-
-/*
- * The dispatch ref is bound because the ledger is only durable within one
- * cache scope. Without this, the same commit pushed to a second branch would
- * be dispatched against a ledger that has never seen the approval.
- */
-assert.throws(
-  () => verifyAuthorizationEnvelope(token, verifyOptions({ expectedRef: 'refs/heads/other-branch' })),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_SCOPE_MISMATCH',
-  'an envelope must not activate on a ref it does not name'
-);
-for (const badRef of ['', 'sandbox/alpha17-live-qualification', 'refs/heads/../../etc', 'refs/heads/a//b']) {
-  assert.throws(
-    () => verifyAuthorizationEnvelope(
-      encodeAuthorizationEnvelope({ ...payload, ref: badRef }, privateKey),
-      verifyOptions({ expectedRef: badRef })
-    ),
-    error => error && error.code === 'ALPHA17_AUTHORIZATION_SCOPE_MISMATCH',
-    `ref ${JSON.stringify(badRef)} must be rejected`
-  );
-}
-
-/*
- * An envelope signed under the previous schema must not verify. Only the
- * schema value differs: an envelope that also dropped `ref` would be refused
- * by the completeness check below, which raises the same code, and the
- * assertion would pass without the schema comparison ever running.
- */
-assert.throws(
-  () => verifyAuthorizationEnvelope(
-    encodeAuthorizationEnvelope({ ...payload, schemaVersion: '1.2.0' }, privateKey),
-    verifyOptions()
-  ),
-  error => error && error.code === 'ALPHA17_AUTHORIZATION_INVALID',
-  'an envelope declaring the previous schema must not verify'
-);
-
-/*
- * An omitted field is malformed, not a scope failure. Without an explicit
- * completeness check an absent ref reaches the ref comparison and is reported
- * as a mismatched ref, which sends an operator looking for a branch problem
- * that does not exist. Each field is deleted from an otherwise valid envelope
- * so the check cannot be satisfied by whichever downstream check happens to
- * notice first.
- */
-for (const field of Object.keys(payload)) {
-  const incomplete = { ...payload };
-  delete incomplete[field];
-  assert.throws(
-    () => verifyAuthorizationEnvelope(
-      encodeAuthorizationEnvelope(incomplete, privateKey),
-      verifyOptions()
-    ),
-    error => error && error.code === 'ALPHA17_AUTHORIZATION_INVALID',
-    `an envelope omitting ${field} must be rejected as malformed`
-  );
-}
-
-/*
- * The shipped ledger. It claims by exclusive create, so the record and the
- * novelty answer are one filesystem operation rather than a check followed by
- * a write that a concurrent dispatch could interleave with.
- */
-const ledgerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha17-claims-'));
-const fileLedger = fileClaimLedger(ledgerRoot);
-const sampleClaim = 'a1'.repeat(32);
-assert.strictEqual(fileLedger.record(sampleClaim), true);
-assert.strictEqual(fileLedger.record(sampleClaim), false, 'a recorded claim must report itself as spent');
-assert.strictEqual(fs.readdirSync(ledgerRoot).length, 1);
-assert.throws(() => fileLedger.record('not-a-claim-identifier'), TypeError);
-assert.throws(
-  () => fileClaimLedger(path.join(ledgerRoot, 'absent')).record(sampleClaim),
-  error => error && error.code === 'ENOENT',
-  'an unwritable ledger must surface as unavailable rather than as an unspent claim'
-);
-assert.throws(() => fileClaimLedger(''), TypeError);
-const claimedIdentifiers = new Set();
-for (const approvalId of ['approval-2048', 'approval-2049', '........']) {
-  const ledger = { record(id) { claimedIdentifiers.add(id); return true; } };
-  verifyAuthorizationEnvelope(
-    encodeAuthorizationEnvelope({ ...payload, authorizationId: approvalId }, privateKey),
-    verifyOptions({ claims: ledger })
-  );
-}
-assert.strictEqual(claimedIdentifiers.size, 3);
-for (const id of claimedIdentifiers) {
-  assert.match(id, /^[0-9a-f]{64}$/, 'approval identifiers must never reach the ledger as path segments');
-}
-
-/*
- * The command line is what the workflow actually runs, so the refusal is
- * exercised through it rather than only through the exported function. The
- * two runs below differ in nothing but the ledger they share.
- */
-const cliLedgerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha17-cli-claims-'));
-/* main() reads the real clock, so this envelope expires against it. */
-const cliToken = encodeAuthorizationEnvelope({
-  ...payload,
-  authorizationId: 'approval-cli-1',
-  expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString()
-}, privateKey);
-function runVerifierCli(input, env = {}) {
-  return childProcess.spawnSync(
-    process.execPath,
-    [path.join(__dirname, '..', 'ci', 'verify-alpha17-authorization.js')],
-    {
-      input,
-      encoding: 'utf8',
-      env: {
-        PATH: process.env.PATH,
-        NV_ALPHA17_AUTHORIZATION_PUBLIC_KEY_BASE64: publicKeyBase64,
-        NV_ALPHA17_AUTHORIZATION_CLAIM_DIR: cliLedgerRoot,
-        NV_ALPHA17_EXPECTED_WORKFLOW: payload.workflow,
-        NV_ALPHA17_EXPECTED_REPOSITORY: payload.repository,
-        NV_ALPHA17_EXPECTED_REF: payload.ref,
-        NV_ALPHA17_EXPECTED_EVENT: payload.event,
-        NV_ALPHA17_EXPECTED_SOURCE_PARENT: payload.sourceParent,
-        NV_ALPHA17_EXPECTED_SOURCE_COMMIT: payload.sourceCommit,
-        NV_ALPHA17_EXPECTED_SUBJECT_SHA256: payload.subjectSha256,
-        NV_ALPHA17_REQUESTED_JOBS: 'github',
-        NV_ALPHA17_GITHUB_REPOSITORY: targets.github.repository,
-        NV_ALPHA17_GITHUB_API_URL: targets.github.apiUrl,
-        ...env
-      }
-    }
-  );
-}
-const firstCliRun = runVerifierCli(cliToken);
-assert.strictEqual(firstCliRun.status, 0, `first activation must succeed: ${firstCliRun.stderr}`);
-assert.strictEqual(JSON.parse(firstCliRun.stdout).authorizationId, 'approval-cli-1');
-const replayedCliRun = runVerifierCli(cliToken);
-assert.strictEqual(replayedCliRun.status, 1, 'a replayed activation must exit non-zero');
-assert(
-  replayedCliRun.stderr.includes('ALPHA17_AUTHORIZATION_REPLAYED'),
-  `a replayed activation must name the replay: ${replayedCliRun.stderr}`
-);
-const unconfiguredCliRun = runVerifierCli(cliToken, { NV_ALPHA17_AUTHORIZATION_CLAIM_DIR: '' });
-assert.strictEqual(unconfiguredCliRun.status, 1);
-assert(
-  unconfiguredCliRun.stderr.includes('ALPHA17_AUTHORIZATION_LEDGER_UNAVAILABLE'),
-  `an unconfigured ledger must refuse before verifying: ${unconfiguredCliRun.stderr}`
-);
-assert(
-  !unconfiguredCliRun.stdout.trim(),
-  'a refused activation must not emit an authorization result'
-);
 
 const workflowPath = path.join(__dirname, '..', '.github', 'workflows', 'public-alpha-alpha17.yml');
 const workflow = fs.readFileSync(workflowPath, 'utf8');
-const ciWorkflow = fs.readFileSync(
-  path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'),
-  'utf8'
-);
+const ciWorkflow = fs.readFileSync(path.join(path.dirname(workflowPath), 'ci.yml'), 'utf8');
 
 function remoteActionReferences(source) {
   return [...source.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)(?:\s+#.*)?$/gm)]
@@ -473,10 +40,8 @@ function assertImmutableActionReference(reference, workflowName) {
   );
 }
 
-for (const [name, source] of [
-  ['CI', ciWorkflow],
-  ['alpha.17 qualification', workflow]
-]) {
+for (const name of fs.readdirSync(path.dirname(workflowPath))) {
+  const source = fs.readFileSync(path.join(path.dirname(workflowPath), name), 'utf8');
   for (const reference of remoteActionReferences(source)) {
     assertImmutableActionReference(reference, name);
   }
@@ -524,14 +89,10 @@ assert(/^  workflow_dispatch:/m.test(workflow), 'workflow_dispatch trigger is re
 assert(!/^\s{2}push:/m.test(workflow), 'qualification must not run on push');
 assert(/^permissions:\n  contents: read$/m.test(workflow), 'default permissions must be contents: read');
 assert(/node-version:\s*['"]?26\.15\.1['"]?/m.test(workflow), 'exact Node 26.15.1 setup is required');
-assert(!/group:[^\n]*github\.run_id/.test(workflow), 'live runs must not use a run-unique concurrency group');
-assert(workflow.includes('live-shared-targets'), 'all live dispatches must share one concurrency group');
-/*
- * A dispatched run acts on shared targets, and one that has begun is never ended; of those that wait, GitHub keeps the
- * newest alone. A pull request's newer head ends the older one's, on its first attempt alone.
- */
+assert(!/group:[^\n]*github\.run_id/.test(workflow), 'a run-unique concurrency group would end no older run');
+/* A newer head ends the older one's run, on its first attempt alone. */
 const cancels = text => (/^concurrency:\n(?:  .*\n)*?  cancel-in-progress: (.*)$/m.exec(text) || [])[1];
-assert.strictEqual(cancels(workflow), "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}");
+assert.strictEqual(cancels(workflow), '${{ github.run_attempt == 1 }}');
 assert.strictEqual((workflow.match(/^ *cancel-in-progress:/gm) || []).length, 1, 'no job has a group of its own that could end another');
 /* Its longest job is bounded above what a slow runner needs (121 minutes, by 1.4) and below GitHub's 360. */
 const automatedMinutes = Number((/^  automated:\n(?:    .*\n)*?    timeout-minutes: (\d+)$/m.exec(workflow) || [])[1]);
@@ -543,7 +104,7 @@ assert(automatedMinutes >= 170 && automatedMinutes <= 240, `automated is bounded
  * the six for a different image while adding a seventh on ubuntu-24.04.
  */
 const runnerPins = workflow.match(/^\s*runs-on:\s*\S+/gm) || [];
-assert(runnerPins.length >= 5, `expected at least five jobs, found ${runnerPins.length}`);
+assert.strictEqual(runnerPins.length, 3, `the candidate, the browser slices and the gate, found ${runnerPins.length} jobs`);
 assert(
   runnerPins.every(line => /runs-on:\s*ubuntu-24\.04$/.test(line.trim())),
   `every job must pin ubuntu-24.04, found: ${runnerPins.map(l => l.trim()).join(', ')}`
@@ -552,26 +113,14 @@ const actionPins = {
   'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
   'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
   'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
   'actions/cache/restore': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
   'actions/cache/save': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
 };
 for (const [action, commit] of Object.entries(actionPins)) {
   assert(workflow.includes(`uses: ${action}@${commit}`), `${action} must use its reviewed immutable commit`);
 }
-for (const input of [
-  'run_github', 'run_hosted', 'run_drills'
-]) {
-  assert(new RegExp(`^      ${input}:`, 'm').test(workflow), `missing dispatch input ${input}`);
-}
-
-for (const retired of ['gitlab', 'gitea']) {
-  assert(!workflow.toLowerCase().includes(retired), `${retired} must have no live job, target, secret or dispatch input`);
-  assert.throws(() => verifyAuthorizationEnvelope(encodeAuthorizationEnvelope({
-    ...payload, authorizedJobs: [retired], targetHashes: { [retired]: 'f'.repeat(64) }
-  }, privateKey), verifyOptions({ requestedJobs: [retired] })),
-  error => error.code === 'ALPHA17_AUTHORIZATION_JOBS_INVALID');
-}
+/* It qualifies what it checked out and nothing else: it takes no input, holds no credential, and acts on no deployment or provider. */
+assert.doesNotMatch(workflow, /^ +inputs:|\$\{\{\s*(?:secrets|vars|inputs)\.|^ +environment:/m, 'the qualification reaches a target, a secret or an input');
 
 function job(name) {
   const marker = `\n  ${name}:\n`;
@@ -584,7 +133,6 @@ function job(name) {
 }
 
 const automated = job('automated');
-assert(!automated.includes('${{ secrets.'), 'credential-free job must not reference secrets');
 assert(
   new RegExp(`uses: actions/checkout@${actionPins['actions/checkout']}[\\s\\S]*?fetch-depth:\\s*0`).test(automated),
   'automated continuity verification requires a full-history checkout'
@@ -676,8 +224,7 @@ assert(/\n\s+pgdg_only="\$\(mktemp -d\)"\n\s+sudo apt-get update -qq --error-on=
   "the PostgreSQL client's refresh must read its own repository only (an empty parts directory), keep the other indexes, and fail on any error of its own");
 assert(postgresInstaller.includes('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8') && postgresInstaller.includes('signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg'),
   "the PostgreSQL repository must stay pinned to its signing key's fingerprint");
-assert(automated.includes('bash ci/install-browser.sh chromium webkit'),
-  'the extracted candidate must have both browsers for the real integration gate');
+assert(automated.includes('bash ci/install-browser.sh chromium webkit'), 'the extracted candidate must have both browsers of the suite');
 assert(!browserInstaller.includes('PLAYWRIGHT_BROWSERS_PATH='),
   'browser provisioning must inherit the cache shared with extracted-candidate qualification');
 /*
@@ -731,7 +278,7 @@ assert(browserPackages.includes('apt-get autoclean'), 'versions the index no lon
 for (const [label, source] of [['standard CI', ciWorkflow], ['the qualification workflow', workflow]]) {
   const jobs = source.slice(source.indexOf('\njobs:\n')).split(/^  (?=[a-zA-Z0-9_-]+:\n)/m).slice(1);
   const installing = jobs.filter(text => text.includes('bash ci/install-browser.sh'));
-  assert(installing.length >= 2, `${label} installs browsers in at least two jobs`);
+  assert.strictEqual(installing.length, 2, `${label} installs browsers in two jobs`);
   for (const text of installing) {
     const name = text.slice(0, text.indexOf(':'));
     const set = /bash ci\/install-browser\.sh chromium webkit\n/.test(text) ? 'chromium-webkit' : 'chromium';
@@ -819,303 +366,6 @@ for (const [name, source, artifactName, evidencePath] of [
 }
 
 /*
- * A dispatch's candidate is run beside live credentials, and a cache is unpacked wherever its paths say: what an
- * earlier run of the same branch left could be another candidate than the commit that was approved. So no job of a
- * dispatch takes anything out of one. The one exception is the ledger of spent approvals, which authorize-live unpacks
- * before it checks out the source it runs, so that this at least is not written over.
- */
-for (const [name, source] of [['automated', automated], ['browser-matrix', browserMatrix]]) {
-  assert(source.includes("          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n"), `${name}: a dispatch installs its packages from the registry alone`);
-  const restores = source.split(/\n(?= {6}- )/).filter(text => /uses: actions\/cache\/restore@/.test(text));
-  assert(restores.length > 0, `${name} restores the browsers' packages for a pull request`);
-  for (const step of restores) {
-    assert(/^ {8}if: github\.event_name == 'pull_request'$/m.test(step), `${name}: a dispatch takes something out of a cache: ${step.trim().split('\n')[0]}`);
-  }
-}
-for (const name of ['github-live', 'hosted-live', 'hosted-drills']) assert(!/actions\/cache|\bcache:/.test(job(name)), `${name} takes nothing out of a cache`);
-
-const authorization = job('authorize-live');
-assert.strictEqual((authorization.match(/uses: actions\/cache\/restore@|^ +cache:/gm) || []).length, 1, 'authorize-live takes the ledger of spent approvals out of a cache, and nothing else');
-const ledgerAt = authorization.indexOf('- name: Restore spent-approval ledger');
-assert(ledgerAt >= 0 && ledgerAt < authorization.indexOf('- uses: actions/checkout@'), 'the ledger is unpacked before the source is checked out');
-/* The job that ran the candidate says which commit that was. Before anything is authorized the run's own commit, and its parent, are held against it. */
-const mintAt = authorization.indexOf('node scripts/alpha17-authorize.js sign');
-for (const [revision, said] of [['HEAD', 'NV_ALPHA17_EXPECTED_SOURCE_COMMIT'], ['HEAD^', 'NV_ALPHA17_EXPECTED_SOURCE_PARENT']]) {
-  const comparedAt = authorization.indexOf(`test "$(git rev-parse ${revision})" = "\${${said}}"\n`);
-  assert(comparedAt >= 0 && comparedAt < mintAt, `${said} is compared with the run's own before the envelope is made`);
-}
-assert(authorization.includes("github.event_name == 'workflow_dispatch'"));
-assert(authorization.includes('ci/verify-alpha17-authorization.js'));
-assert(!authorization.includes('${{ secrets.'), 'authorization job must verify before secrets are read');
-
-/*
- * The envelope is minted by the run and verified by the same verifier that
- * always checked it. Two properties matter and neither is visible from the
- * mint alone.
- *
- * The mint must be fed the run's own facts, not a dispatch input: an operator
- * who could hand in the candidate digest or the source commit could authorize
- * a run against bytes the automated job never built.
- *
- * And the verification must still happen. A mint whose output was trusted
- * without being run back through the verifier would skip every binding --
- * workflow, repository, ref, event, parents, digest, jobs and target hashes --
- * and the gate would authorize whatever it was handed.
- */
-assert(
-  /scripts\/alpha17-authorize\.js sign[\s\S]{0,200}--ephemeral-key/.test(authorization),
-  'the run must mint its own activation envelope with a key it generates'
-);
-/*
- * Named by where it comes from, not by the word. The minted file carries an
- * `authorization_token` key that the step reads back, so matching the bare
- * word would fail on correct code; what must not appear is the envelope
- * arriving from outside the run.
- */
-assert(
-  !/inputs\.authorization_token|AUTHORIZATION_ENVELOPE/.test(authorization),
-  'the activation envelope must not arrive as a dispatch input'
-);
-for (const binding of [
-  'NV_ALPHA17_EXPECTED_SUBJECT_SHA256: ${{ needs.automated.outputs.subject_sha256 }}',
-  'NV_ALPHA17_EXPECTED_SOURCE_COMMIT: ${{ needs.automated.outputs.source_commit }}',
-  'NV_ALPHA17_EXPECTED_SOURCE_PARENT: ${{ needs.automated.outputs.source_parent }}'
-]) {
-  assert(
-    authorization.includes(binding),
-    `the minted envelope must bind the qualified candidate through ${binding.split(':')[0]}`
-  );
-}
-assert(
-  !/NV_ALPHA17_EXPECTED_(?:SUBJECT_SHA256|SOURCE_COMMIT|SOURCE_PARENT): \$\{\{ inputs\./.test(authorization),
-  'the minted envelope must never bind a candidate the dispatcher supplied'
-);
-const mintIndex = authorization.indexOf('--ephemeral-key');
-const verifyIndex = authorization.indexOf('ci/verify-alpha17-authorization.js');
-assert(
-  mintIndex >= 0 && mintIndex < verifyIndex,
-  'a minted envelope must still be put through the verifier'
-);
-for (const variable of [
-  'ALPHA17_GITHUB_REPOSITORY',
-  'ALPHA17_HOSTED_BASE_URL', 'ALPHA17_RENDER_SERVICE_ID',
-  'ALPHA17_NEON_PROJECT_ID', 'ALPHA17_COHORT_NEON_BRANCH_ID',
-  'ALPHA17_RESTORE_NEON_PROJECT_ID', 'ALPHA17_RESTORE_NEON_BRANCH_ID',
-  'ALPHA17_RESTORE_TARGET_FINGERPRINT', 'ALPHA17_RESTORE_APP_BASE_URL',
-  'ALPHA17_RESTORE_APP_DEPLOY_ID'
-]) assert(authorization.includes(variable), `authorization job must bind ${variable}`);
-
-
-/*
- * The spend ledger must be restored before the envelope is verified and saved
- * after, and the verifier must be told where it lives. Order is the property
- * that matters: a save that preceded the verification would persist nothing,
- * and a verification that preceded the restore would read an empty ledger and
- * accept every replay.
- */
-const claimRestore = authorization.indexOf('uses: actions/cache/restore@');
-const claimVerify = authorization.indexOf('ci/verify-alpha17-authorization.js');
-const claimSave = authorization.indexOf('uses: actions/cache/save@');
-assert(
-  claimRestore >= 0 && claimRestore < claimVerify && claimVerify < claimSave,
-  'the spent-approval ledger must be restored before verification and saved after it'
-);
-/*
- * Checked by value, not by presence.
- *
- * A presence check passes on the shell reference inside the run block, so it
- * stays green with the binding deleted -- the verifier would then refuse every
- * dispatch, but the contract would have reported a pass it never made. What
- * actually has to hold is that one directory is bound to the verifier and that
- * the same directory is the one cached. If those diverge the cache preserves
- * an empty ledger and every replay is admitted, which no presence check sees.
- */
-const claimDirectoryBindings = [...authorization.matchAll(/NV_ALPHA17_AUTHORIZATION_CLAIM_DIR: ([^\n]+)/g)]
-  .map(match => match[1].trim());
-assert.strictEqual(
-  claimDirectoryBindings.length, 1,
-  'the spent-approval ledger directory must be bound to the verifier exactly once'
-);
-const cachedLedgerPaths = [...authorization.matchAll(/^[ \t]+path: ([^\n]*authorization-claims[^\n]*)$/gm)]
-  .map(match => match[1].trim());
-assert.strictEqual(cachedLedgerPaths.length, 2, 'restore and save must both carry the ledger');
-for (const cached of cachedLedgerPaths) {
-  assert.strictEqual(
-    cached, claimDirectoryBindings[0],
-    'the cached ledger must be the exact directory the verifier records spends in'
-  );
-}
-assert(
-  authorization.includes('NV_ALPHA17_EXPECTED_REF: ${{ github.ref }}'),
-  'the authorization job must bind the exact dispatch ref the envelope names'
-);
-/*
- * A run-unique save key with a shared restore prefix is what makes the ledger
- * roll forward. A key that did not vary per run could never be written twice,
- * so the ledger would freeze at its first entry and stop detecting replays.
- */
-const claimKeys = [...authorization.matchAll(/key: (alpha17-authorization-claims[^\n]*)/g)]
-  .map(match => match[1].trim());
-assert.strictEqual(claimKeys.length, 2, 'restore and save must both name the ledger cache');
-for (const key of claimKeys) {
-  assert(key.includes('github.run_id'), `ledger cache key ${key} must be unique per run`);
-}
-assert(
-  /restore-keys: \|\n\s+alpha17-authorization-claims-\n/.test(authorization),
-  'the ledger must restore the most recent prior run through a shared key prefix'
-);
-/*
- * The spend is recorded before the verification step finishes -- the step goes
- * on to extract the envelope and target hashes -- so a failure in that tail
- * would discard a spend that had already happened, and the approval would be
- * replayable for the rest of its lifetime. The save therefore runs on failure
- * as well.
- */
-const ledgerSaveStep = authorization.slice(authorization.indexOf('- name: Persist spent-approval ledger'));
-assert(
-  /^\s+if: always\(\)$/m.test(ledgerSaveStep.slice(0, ledgerSaveStep.indexOf('uses:'))),
-  'the spent-approval ledger must be saved even when verification fails after recording a spend'
-);
-
-for (const name of ['github-live', 'hosted-live', 'hosted-drills']) {
-  const block = job(name);
-  assert(block.includes("github.event_name == 'workflow_dispatch'"), `${name} must be dispatch-only`);
-  assert(block.includes('needs: [automated, authorize-live]'), `${name} must depend on automated and authorization gates`);
-  assert(block.includes('needs.automated.outputs.subject_sha256'), `${name} must bind the qualified subject hash`);
-  assert(block.includes('needs.automated.outputs.source_commit'), `${name} must bind the qualified source commit`);
-  assert(!block.includes('${{ inputs.subject_sha256 }}'), `${name} must not interpolate an untrusted subject input`);
-  assert(!block.includes('${{ inputs.source_commit }}'), `${name} must not interpolate an untrusted source input`);
-  assert(block.includes(`actions/setup-node@${actionPins['actions/setup-node']}`), `${name} must pin Node before candidate execution`);
-  assert(/node-version:\s*['"]?26\.15\.1['"]?/.test(block), `${name} must execute with Node 26.15.1`);
-  const preflightIndex = block.indexOf('Verify signed live target');
-  const firstSecretIndex = block.indexOf('${{ secrets.');
-  assert(preflightIndex >= 0, `${name} must run a signed-target preflight`);
-  assert(firstSecretIndex > preflightIndex, `${name} must not reference credentials before target preflight`);
-  const hashIndex = block.indexOf('sha256sum -c');
-  const extractIndex = block.indexOf('unzip ');
-  assert(hashIndex >= 0 && extractIndex > hashIndex, `${name} must verify the archive before extraction`);
-}
-
-const hosted = job('hosted-live');
-const hostedPreflightIndex = hosted.indexOf('Verify signed live target');
-const hostedInstallIndex = hosted.indexOf('Install hosted runner dependencies without lifecycle scripts');
-const hostedValidationIndex = hosted.indexOf('Run authenticated restore and hosted gate from trusted runner');
-const hostedFirstSecretIndex = hosted.indexOf('${{ secrets.');
-assert(
-  hostedPreflightIndex >= 0 && hostedInstallIndex > hostedPreflightIndex && hostedInstallIndex < hostedFirstSecretIndex,
-  'hosted dependencies must be installed without credentials after signed-target preflight'
-);
-assert(hosted.includes('path: trusted-runner'), 'hosted validation must execute from an exact trusted checkout');
-/*
- * The automated job ran the candidate and its packages' install scripts, so what it says of the commit is compared with the
- * run's own and never chooses it. github-live has no checkout: it runs the archive that job froze, by the digest it gave.
- */
-for (const name of ['authorize-live', 'hosted-live', 'hosted-drills']) {
-  assert(/^ {10}ref: \$\{\{ github\.sha \}\}$/m.test(job(name)), `${name} checks out the commit the run is of, as GitHub names it`);
-}
-assert(
-  hosted.includes('NV_ALPHA17_EXPECTED_SOURCE_COMMIT: ${{ needs.automated.outputs.source_commit }}'),
-  'the trusted-checkout source identity must enter the shell through the step environment'
-);
-assert(
-  hosted.includes("printf '%s\\n' \"${NV_ALPHA17_EXPECTED_SOURCE_COMMIT}\" | grep -qxE '[0-9a-f]{40}'"),
-  'the trusted-checkout source identity must be validated before comparison'
-);
-assert(hosted.includes('restore_attestation="${RUNNER_TEMP}/alpha17-restore-attestation.json"'),
-  'the restore attestation must be written under RUNNER_TEMP');
-assert(hosted.includes('NV_ALPHA17_RESTORE_ATTESTATION_PATH="${restore_attestation}"'),
-  'the restore runner must write the attestation to the bound path');
-assert(hosted.includes('NV_ALPHA17_RESTORE_ATTESTATION="${restore_attestation}"'),
-  'the hosted gate must read the attestation from the bound path');
-assert(hosted.includes('NV_ALPHA17_RESTORE_ATTESTATION_KEY_BASE64="$(openssl rand -base64 32)"'),
-  'the attestation key must be generated per run');
-/*
- * The restore runner clears its own backup directory on success and failure,
- * but a cancelled job never reaches that code, and every alpha-db command
- * blocks the event loop so no in-process handler could. This trap is the layer
- * that survives cancellation, so it must cover the decryptable backup material.
- */
-assert(/trap '[^']*rm -rf -- "\$\{RUNNER_TEMP\}"\/nvx-alpha17-restore-\*[^']*' EXIT/.test(hosted),
-  'the hosted step must clear restore backup material on cancellation');
-
-assert(hosted.includes('unset NV_ALPHA17_RESTORE_ATTESTATION_KEY_BASE64'),
-  'the attestation key must be unset before the candidate secret scan');
-assert(
-  hosted.includes('npm ci --ignore-scripts --no-audit --no-fund'),
-  'hosted dependency installation must suppress lifecycle scripts and unrelated network checks'
-);
-assert(
-  hostedValidationIndex > hostedInstallIndex,
-  'the trusted workflow runner must execute restore before the hosted gate consumes the proof'
-);
-/*
- * The hosted gate holds the deployment to the candidate whole -- its source,
- * its page's bytes and, compiled, its server (deployment-identity.ts) -- so the
- * trusted checkout builds both before the gate runs, after its dependencies are
- * installed and while no credential is in scope.
- */
-const hostedBuildIndex = hosted.indexOf("Build the candidate's page and server in the trusted checkout");
-assert(
-  hostedBuildIndex > hostedInstallIndex && hostedBuildIndex < hostedFirstSecretIndex && hostedBuildIndex < hostedValidationIndex,
-  'the candidate is built in the trusted checkout before the hosted gate, with no credential in scope'
-);
-assert(hosted.includes('(cd "${trusted_root}" && npm run build:web && npm run build:server)'),
-  'the hosted gate compares the page and server built from the exact trusted checkout');
-for (const binding of [
-  'ALPHA17_DATABASE_URL',
-  'ALPHA17_RESTORE_DATABASE_URL',
-  'ALPHA17_NEON_API_KEY',
-  'ALPHA17_COHORT_NEON_BRANCH_ID',
-  'ALPHA17_RESTORE_NEON_PROJECT_ID',
-  'ALPHA17_RESTORE_NEON_BRANCH_ID',
-  'ALPHA17_RESTORE_TARGET_FINGERPRINT',
-  'ALPHA17_RESTORE_APP_BASE_URL',
-  'ALPHA17_RESTORE_APP_DEPLOY_ID',
-  'ALPHA17_OPERATOR_KEY_ID'
-]) assert(hosted.includes(binding), `hosted restore execution must bind ${binding}`);
-assert(hosted.includes('ci/run-alpha17-restore-validation.js'));
-/*
- * The backup is written and restored inside one step, so its key is drawn
- * there and never stored: no environment secret holds it, it is masked, and it
- * is gone before the testers and the gate run.
- */
-assert(!/ALPHA17_BACKUP_KEY_BASE64/.test(workflow), 'the backup key must not be a stored secret');
-assert(
-  hosted.includes('NV_BACKUP_KEY_BASE64="$(openssl rand -base64 32)"') &&
-    hosted.includes('echo "::add-mask::${NV_BACKUP_KEY_BASE64}"'),
-  'the hosted job must draw and mask its own backup key'
-);
-assert(
-  hosted.indexOf('NV_BACKUP_KEY_BASE64="$(openssl rand') < hosted.indexOf('node ci/run-alpha17-restore-validation.js') &&
-    hosted.indexOf('unset NV_BACKUP_KEY_BASE64', hosted.indexOf('node ci/run-alpha17-restore-validation.js')) >
-      hosted.indexOf('node ci/run-alpha17-restore-validation.js') &&
-    hosted.indexOf('unset NV_BACKUP_KEY_BASE64', hosted.indexOf('node ci/run-alpha17-restore-validation.js')) <
-      hosted.indexOf('node ci/run-alpha17-hosted-testers.js provision'),
-  'the backup key must exist only for the restore, and be gone before the testers and the gate run'
-);
-assert(/trap '[^']*unset [^']*NV_BACKUP_KEY_BASE64/.test(hosted), 'a cancelled job must drop the backup key too');
-assert(hosted.includes('NV_ALPHA17_RESTORE_ATTESTATION_PATH'));
-assert(hosted.includes('NV_ALPHA17_RESTORE_ATTESTATION'));
-assert(hosted.includes('PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt'),
-  'hosted restore must pin an explicit trusted CA for Node pg and libpq children');
-assert(
-  !/path:[^\n]*restore-attestation/.test(hosted),
-  'the standalone runner restore attestation must not be uploaded outside the sanitized hosted envelope'
-);
-
-/*
- * The drills act on the hosted target, so they are authorized as it and bound
- * to its signed hash; they run from the trusted checkout with nothing
- * installed by a lifecycle script; and they sign nothing and upload nothing.
- */
-const drills = job('hosted-drills');
-assert(drills.includes('inputs.run_drills'), 'the drills run only when asked for by name');
-assert(drills.includes('NV_ALPHA17_TARGET_JOB: hosted') && drills.includes('needs.authorize-live.outputs.hosted_target_sha256'),
-  'the drills are bound to the signed hosted target');
-assert(authorization.includes('{ [ "${RUN_HOSTED}" = "true" ] || [ "${RUN_DRILLS}" = "true" ]; } && requested_jobs="${requested_jobs},hosted"')
-    && ['github', 'hosted', 'drills'].every(name => authorization.includes(`RUN_${name.toUpperCase()}: \${{ inputs.run_${name} }}\n`)),
-  'a drills dispatch authorizes the hosted target');
-/*
  * What GitHub fills in reaches a shell as a variable, never as text of the script: a value is then only ever a value. The
  * one exception is the number of a browser slice, which the workflow's own list gives. Every script of every workflow is
  * read, whether it is a block or stands on the line of its key.
@@ -1131,41 +381,10 @@ for (const file of fs.readdirSync(path.dirname(workflowPath))) {
     assert(!/\$\{\{/.test(script), `${file} writes an expression into a script: ${(/.*\$\{\{.*/.exec(script) || [])[0]}`);
   }
 }
-assert(/\(inputs\.run_github \|\| inputs\.run_hosted \|\| inputs\.run_drills\)/.test(authorization), 'the authorization job runs for a drills dispatch');
-assert(drills.includes('path: trusted-runner') && drills.includes('ci/run-alpha17-hosted-drills.js'), 'the drills run from the trusted checkout');
-assert(drills.includes('npm ci --ignore-scripts --no-audit --no-fund'), 'drill dependencies are installed without lifecycle scripts');
-assert(drills.indexOf('Install drill dependencies') < drills.indexOf('${{ secrets.'), 'no credential is in scope while dependencies install');
-const drillsBuildIndex = drills.indexOf("Build the candidate's page and server in the trusted checkout");
-assert(drillsBuildIndex > drills.indexOf('Install drill dependencies') && drillsBuildIndex < drills.indexOf('${{ secrets.'),
-  'the drills build the candidate after its dependencies and before any credential is in scope');
-assert(drills.includes('(cd "${trusted_root}" && npm run build:web && npm run build:server)'),
-  'the drills hold the target to the page and server built from the exact trusted checkout');
-for (const binding of ['ALPHA17_RENDER_API_KEY', 'ALPHA17_NEON_API_KEY', 'ALPHA17_GITHUB_MUTATION_CREDENTIAL', 'ALPHA17_GITHUB_READ_ONLY_CREDENTIAL',
-  'needs.automated.outputs.source_parent']) {
-  assert(drills.includes(binding), `the drills must bind ${binding}`);
-}
-assert(!/upload-artifact|OPERATOR_PRIVATE|alpha17-operator-record/.test(drills), 'the drills sign nothing and upload nothing; the operator signs the report');
-for (const name of ['authorize-live', 'github-live', 'hosted-live', 'hosted-drills']) {
-  assert(/^    timeout-minutes: \d+$/m.test(job(name)), `${name} is bounded: a hung run would hold its credentials for six hours`);
-}
-
-/*
- * The load's testers are made by the job that uses them, after the restore,
- * and released on every exit; no session cookie or CSRF-bearing request is a
- * standing secret any more.
- */
-assert(!/ALPHA17_SESSION_COOKIES|ALPHA17_MUTATION_REQUEST|ALPHA17_CLEANUP_REQUEST/.test(hosted),
-  'hosted session cookies and requests are made in the job, not stored as secrets');
-const provisionAt = hosted.indexOf('ci/run-alpha17-hosted-testers.js provision');
-assert(provisionAt > hosted.indexOf('ci/run-alpha17-restore-validation.js') && provisionAt < hosted.indexOf('ci/run-hosted-alpha17-validation.js'),
-  'testers are made after the restore and before the gate that uses them');
-assert(/trap 'release_testers;/.test(hosted) && hosted.includes('ci/run-alpha17-hosted-testers.js release'),
-  'the testers are released on every exit');
 
 for (const artifact of [
   'alpha17-automated-evidence',
-  'alpha17-github-evidence',
-  'alpha17-hosted-evidence'
+  'alpha17-candidate'
 ]) assert(workflow.includes(`name: ${artifact}`), `missing sanitized artifact ${artifact}`);
 assert(workflow.includes('scripts/check-secrets.js'));
 

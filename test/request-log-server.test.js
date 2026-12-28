@@ -6,7 +6,9 @@
  */
 const assert = require('node:assert/strict');
 const { CORRELATION_HEADER } = require('../packages/contracts/src/api-envelope.ts');
+const { accountSettings } = require('./helpers/account-settings');
 const { composedApplication } = require('./helpers/composed-application');
+const { disposableDatabase } = require('./helpers/disposable-database');
 const { failedRequest } = require('../apps/api/src/http/pipeline/index.ts');
 
 const OURS = Object.freeze({ 'x-nv': '1' });
@@ -23,7 +25,10 @@ const requestsOf = lines => lines.filter(line => line.startsWith('{')).map(line 
 
 process.exitCode = 1;
 (async () => {
-  const application = await composedApplication({ NODE_ENV: 'production', SESSION_SECRET: 's'.repeat(48), NV_SNAPSHOT_SIGNING_KEY_ID: 'log', NV_SNAPSHOT_SIGNING_SECRET: 'l'.repeat(48), NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn' });
+  const database = await disposableDatabase('request_log');
+  const { answer: application } = await said(() => composedApplication(accountSettings({ databaseUrl: database.url })));
+  /* Made ready first, as the server's start does: what it says of that is not of a request. */
+  assert.equal((await said(application.core.database.ready)).answer, true);
   const ask = async (path, init) => said(async () => {
     const response = await fetch(`${application.url}${path}`, init);
     const text = await response.text();
@@ -36,8 +41,8 @@ process.exitCode = 1;
     for (const [what, path, init, status] of [
       ['a route', '/api/version', {}, 200],
       /* A step mounted on /api answers with that much of the path cut off the request. */
-      ['the retired route\'s step', '/api/repos', { method: 'POST', headers: JSON_BODY, body: '{}' }, 410],
-      ['a guard', '/api/me', { headers: OURS }, 401]
+      ['the route policy', '/api/never/registered', { method: 'POST', headers: JSON_BODY, body: '{}' }, 404],
+      ['a guard', '/api/account', { headers: OURS }, 401]
     ]) {
       const { answer, lines } = await ask(path, init);
       const requests = requestsOf(lines);
@@ -50,21 +55,23 @@ process.exitCode = 1;
     assert.equal(requestsOf(long.lines)[0].p.length, 200);
     assert(!long.lines.join().includes('held'), 'no line has the query');
 
-    /* ---- What another site had a browser send is refused before anything is counted, and has no line of its own ---- */
-    const foreign = await ask('/api/repos', { method: 'POST', body: '{}' });
-    assert.equal(foreign.answer.status, 403);
-    assert.deepEqual(foreign.lines, []);
+    /* ---- What is answered before anything is counted has no line of its own: another site's request, and an address of the earlier product ---- */
+    for (const [path, init, status] of [['/api/account/session', { method: 'POST', body: '{}' }, 403], ['/api/repos', { method: 'POST', headers: JSON_BODY, body: '{}' }, 410], ['/api/me', {}, 410]]) {
+      const { answer, lines } = await ask(path, init);
+      assert.deepEqual([answer.status, lines], [status, []], path);
+    }
 
     /* ---- What a body held is written nowhere, though it is no JSON and its parser says why ---- */
     for (const [body, type] of [['{"token":held-in-the-body}', 'application/json'], ['held', 'application/json'], ['{}', 'application/json; charset=held']]) {
-      const { answer, lines } = await ask('/api/governance/policies', { method: 'POST', headers: { ...OURS, 'content-type': type }, body });
+      const { answer, lines } = await ask('/api/account/session', { method: 'POST', headers: { ...OURS, 'content-type': type }, body });
       assert(answer.status >= 400 && answer.status < 500, `${body}: ${answer.status}`);
       assert.match(answer.type, /^application\/json/, 'it is answered as every failure is');
       assert.deepEqual([JSON.parse(answer.text).correlationId, answer.text.includes('held')], [answer.reference, false]);
       assert.deepEqual([requestsOf(lines).length, lines.length, lines.join().includes('held')], [1, 1, false], lines.join('\n'));
     }
   } finally {
-    await application.close();
+    await said(application.close);
+    await database.drop();
   }
 
   /* ---- A failure of the server's own is a line that says where, and not in its words ---- */

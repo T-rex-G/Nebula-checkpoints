@@ -34,20 +34,13 @@ const path = require('node:path');
 const { Pool } = require('pg');
 const { disposableDatabase } = require('./helpers/disposable-database');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
-const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
-const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
+const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
 const { main: operator } = require('../scripts/identity-directory.js');
-const { CodeAuditHistory } = require('../apps/api/src/modules/uranus/index.ts').auditHistory;
-const { ExposureStore, EXPOSURE_CONFIG_VERSION } = require('../apps/api/src/modules/quasar/index.ts');
-const { auditResult, exposureFinding, sha1 } = require('./data-architecture/local');
+const { person, providerSubject, keyOf, loginKey, request, keepScans, sha1 } = require('./helpers/earlier-release');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
 const MIGRATION = '034_identity_directory.sql';
 const quiet = { logger: null };
-const person = (id, login) => ({ provider: 'github', providerAccountId: id, login });
-const keyOf = account => providerIdentityKey(account, { perAuthorizer: true });
-const loginKey = login => hashJson({ provider: 'github', baseUrl: '', login });
-const request = account => ({ subject: providerSubject(account), issuedKey: keyOf(account), legacyKeys: legacyNameKeys(account) });
 const decided = { actor: 'fixture-operator', reason: 'established in the fixture that this is theirs' };
 const refused = (code, status) => error => { assert.deepEqual([error.code, error.status], [code, status], error.message); return true; };
 const raises = pattern => error => { assert.match(String(error.message), pattern); return true; };
@@ -71,6 +64,9 @@ async function main() {
     const scopeOf = key => one('SELECT state,origin,basis,principal_id,connection FROM nv_identity_scopes WHERE scope_key=$1', [key]);
     const events = (kind, key) => column('SELECT detail FROM nv_identity_events WHERE kind=$1 AND ($2::text IS NULL OR scope_key=$2) ORDER BY seq', [kind, key || null]);
     const sessions = () => column('SELECT sid FROM nv_sessions ORDER BY sid');
+    /* Of the scopes named, those an active principal owns: what a session may carry. */
+    const owned = keys => column(`SELECT scope.scope_key FROM nv_identity_scopes scope JOIN nv_identity_principals principal USING (principal_id)
+      WHERE scope.scope_key=ANY($1::text[]) AND scope.state='owned' AND principal.status='active'`, [keys]);
 
     /* 1. A database as an earlier release left it: history under a login, under a provider id, and under a tester's binding. */
     const earlier = earlierRelease(MIGRATION);
@@ -81,7 +77,7 @@ async function main() {
     const first = person(4101, 'directory-fixture');
     const HELD_NAME = loginKey('directory-fixture');
     const HELD_ID = keyOf(person(5101, 'directory-earlier'));
-    const SESSION_ONLY = hashJson({ provider: 'github', baseUrl: '', login: 'directory-session-only' });
+    const SESSION_ONLY = loginKey('directory-session-only');
     /* Two more accounts' history under their provider ids, and one's under its login: nobody has signed in as either yet. */
     const later = person(5201, 'directory-later');
     const reviewed = person(5301, 'directory-review');
@@ -161,7 +157,7 @@ async function main() {
     const described = await directory.describeScope(HELD_NAME);
     assert.deepEqual(described.rows, [{ table: 'nv_recovery_snapshots', count: 1 }, { table: 'nv_security_state', count: 1 }], 'an operator is shown how much is held, by table');
     assert.deepEqual(described.claimants.map(claim => [claim.principalId, claim.identities, claim.sightings]), [[admitted.principalId, [{ provider: 'github', authority: 'github.com', subject: '4101', login: 'directory-fixture' }], 12]]);
-    assert.deepEqual([...await directory.standing([admitted.scopeKey, HELD_NAME, HELD_ID, 'not-a-key'])], [[admitted.scopeKey, { principalId: admitted.principalId, sessionEpoch: 0 }]], 'only a scope an active principal owns has standing');
+    assert.deepEqual(await owned([admitted.scopeKey, HELD_NAME, HELD_ID]), [admitted.scopeKey], 'what is held is nobody\'s');
 
     /* 6. Renamed, the account is the same principal with the same scope. Another account under its old login is another principal, and a second claimant. */
     const renamed = await directory.admit(request(person(4101, 'directory-renamed')));
@@ -183,7 +179,6 @@ async function main() {
     /* 8. A provider answer without an id or a login is nobody. */
     await assert.rejects(directory.admit({ subject: { provider: 'github', authority: 'github.com', subject: '', login: 'x', connection: 'account:' }, issuedKey: 'e'.repeat(64), legacyKeys: [] }), refused('PROVIDER_IDENTITY_INCOMPLETE', 502));
     await assert.rejects(directory.admit({ ...request(person(7101, '')) }), refused('PROVIDER_IDENTITY_INCOMPLETE', 502));
-    assert.equal(providerSubject({ provider: 'github', login: 'no-id' }), null);
 
     /* 9. The session rule, whatever writes the row. */
     /* A session as this release writes it: it names the principals that own the scopes it carries. */
@@ -295,7 +290,7 @@ async function main() {
     assert.deepEqual(await kept('ACCOUNT_SUSPENDED'), [2], 'and within the hour it is kept once, however often it is asked');
     assert.deepEqual((await events('identity.renamed')).at(-1), { provider: 'github', subject: '4101', from: 'directory-renamed', to: 'directory-suspended-renamed' }, 'what the refused sign-in showed of the account is kept');
     await assert.rejects(sessionWith('first-d', [HELD_NAME]), raises(/NV_SESSION_SCOPE_UNOWNED/), 'and none can be written while it lasts');
-    assert.deepEqual([...await directory.standing([HELD_NAME])], []);
+    assert.deepEqual(await owned([HELD_NAME]), []);
     await assert.rejects(status('suspended'), refused('PRINCIPAL_STATUS', 409));
     await status('active');
     assert.equal((await directory.admit(request(person(4101, 'directory-renamed')))).sessionEpoch, 2, 'restored, it signs in under a later epoch than any session it held');
@@ -392,7 +387,7 @@ async function main() {
     assert.equal(returned.principalId, mistaken.principalId);
     assert.ok(![HELD_LATER, mistaken.scopeKey, arrived.scopeKey].includes(returned.scopeKey), 'not the history, not the retired scope, not another\'s');
     assert.deepEqual((await directory.describeScope(returned.scopeKey)).rows, []);
-    assert.deepEqual([...await directory.standing([returned.scopeKey])].map(([key]) => key), [returned.scopeKey]);
+    assert.deepEqual(await owned([returned.scopeKey]), [returned.scopeKey]);
     /* And given, by a decision, to the principal whose it is. */
     await directory.releaseScope({ scopeKey: HELD_LATER, principalId: arrived.principalId, retireCurrent: true, ...decided });
     assert.equal((await directory.admit(request(later))).scopeKey, HELD_LATER);
@@ -422,29 +417,29 @@ async function main() {
     assert.deepEqual(shown.map(({ lastRefusedAt, ...rest }) => rest), [{ principalId: waitingPrincipal.principal_id, status: 'active', identities: [reviewedIdentity], kept: 1 }]);
     assert.ok(Date.now() - Date.parse(shown[0].lastRefusedAt) < 60000);
     assert.deepEqual((await directory.describeScope(REVIEW_NAME)).refused, [], 'a scope that refused nobody shows nobody');
-    const [asked] = await directory.findPrincipals({ subject: '5301' });
+    const [asked] = await directory.findPrincipals({ subject: '5301', provider: 'github' });
     assert.deepEqual({ ...asked, createdAt: '', statusChangedAt: '', refusals: asked.refusals.map(({ at, ...rest }) => rest) }, {
       principalId: waitingPrincipal.principal_id, status: 'active', sessionEpoch: 0, createdAt: '', statusChangedAt: '',
       identities: [reviewedIdentity], scopes: [], sessions: 0, refusals: [{ code: 'IDENTITY_SCOPE_HELD', scopeKey: HELD_REVIEW }]
     });
     assert.deepEqual(await directory.findPrincipals({ principalId: waitingPrincipal.principal_id }), [asked], 'the same by its id');
-    assert.deepEqual(await directory.findPrincipals({ login: 'Directory-Review' }), [asked], 'and by its login, however it is capitalised');
-    assert.deepEqual(await directory.findPrincipals({ subject: '5301', provider: 'fixture-idp' }), [], 'a subject is one provider\'s');
-    assert.deepEqual(await directory.findPrincipals({ subject: '999999999' }), []);
+    assert.deepEqual(await directory.findPrincipals({ login: 'Directory-Review', provider: 'github' }), [asked], 'and by its login, however it is capitalised');
+    assert.deepEqual(await directory.findPrincipals({ subject: '5301' }), [], 'a subject is one provider\'s');
+    assert.deepEqual(await directory.findPrincipals({ subject: '999999999', provider: 'github' }), []);
     for (const query of [{}, { subject: '5301', login: 'directory-review' }, { principalId: 'not-an-id' }]) {
       await assert.rejects(directory.findPrincipals(query), TypeError, JSON.stringify(query));
     }
     /* A login finds whom to look at and decides nothing: an account that took a login another was last seen under is shown beside it. */
     const taker = await directory.admit(request(person(9201, 'directory-other-6104')));
     assert.deepEqual(
-      (await directory.findPrincipals({ login: 'directory-other-6104' })).map(principal => [principal.principalId, principal.identities[0].subject]),
+      (await directory.findPrincipals({ login: 'directory-other-6104', provider: 'github' })).map(principal => [principal.principalId, principal.identities[0].subject]),
       [[others[3].principalId, '6104'], [taker.principalId, '9201']]
     );
     /* The same principal refused for another scope is kept in its own right: a connection through an installation whose scope is also held. */
     const heldElsewhere = (await one(`SELECT scope_key FROM nv_identity_scopes WHERE state='held' AND basis='operator' AND scope_key<>$1 ORDER BY scope_key LIMIT 1`, [HELD_REVIEW])).scope_key;
     await assert.rejects(directory.admit({ subject: { ...providerSubject(reviewed), connection: 'app:77:5301:5301' }, issuedKey: heldElsewhere, legacyKeys: [] }), refused('IDENTITY_SCOPE_HELD', 409));
     assert.deepEqual((await refusals(waitingPrincipal.principal_id)).map(row => row.scope_key), [HELD_REVIEW, heldElsewhere]);
-    assert.deepEqual((await directory.findPrincipals({ subject: '5301' }))[0].refusals.map(refusal => refusal.scopeKey), [heldElsewhere, HELD_REVIEW], 'its refusals are shown newest first');
+    assert.deepEqual((await directory.findPrincipals({ subject: '5301', provider: 'github' }))[0].refusals.map(refusal => refusal.scopeKey), [heldElsewhere, HELD_REVIEW], 'its refusals are shown newest first');
     /* Released to the principal the refusal named, the account signs in to its records. */
     await directory.releaseScope({ scopeKey: HELD_REVIEW, principalId: waitingPrincipal.principal_id, ...decided });
     assert.deepEqual(await directory.admit(request(reviewed)), { principalId: waitingPrincipal.principal_id, sessionEpoch: 1, scopeKey: HELD_REVIEW });
@@ -466,11 +461,11 @@ async function main() {
     assert.equal((await carefully()).scopeKey, careful.scopeKey);
     await sessionWith('careful-a', [careful.scopeKey]);
     await sessionWith('careful-b', [careful.scopeKey]);
-    /* An invitation session can carry the same key, which a provider id derives in the alpha too. It is its tester's, and is not counted. */
+    /* An invitation session can carry the same key, which a provider id derives in the alpha too. It is its tester's. */
     await sessionWith('careful-invited', [careful.scopeKey], '7'.repeat(64));
     const [carefulNow] = await directory.findPrincipals({ principalId: careful.principalId });
-    assert.deepEqual([carefulNow.sessions, carefulNow.sessionEpoch, carefulNow.scopes], [2, 2, [{ scopeKey: careful.scopeKey, origin: 'issued', basis: 'operator', connection: 'account:6103' }]],
-      'an operator is shown what a principal owns and how many sessions it has');
+    assert.deepEqual([carefulNow.sessions, carefulNow.sessionEpoch, carefulNow.scopes], [0, 2, [{ scopeKey: careful.scopeKey, origin: 'issued', basis: 'operator', connection: 'account:6103' }]],
+      'an operator is shown what a principal owns; an earlier release\'s sessions are no account session, and are not counted as one');
 
     /*
      * 14d. A key a repository's records name as the one who acted is registered too, though nothing is kept under
@@ -532,15 +527,7 @@ async function main() {
      * and the record counts it. The same is kept under another scope, and none of that is touched.
      */
     const keepLinked = async (identityKey, repo) => {
-      const scope = { provider: 'github', authority: 'github.com', owner: 'directory-fixture', repo };
-      const at = Date.now();
-      await new CodeAuditHistory({ pool }).record({ scope, identityKey, now: at, result: auditResult({ seed: repo, at, findings: 3, components: 2 }) });
-      const exposure = new ExposureStore({ pool });
-      const requested = await exposure.requestScan({ scope, identityKey, requestedBy: 'fixture', refName: 'refs/heads/main', commitSha: sha1(repo), rulesVersion: 1, engineVersion: 1,
-        fingerprintKeyVersion: 1, configVersion: EXPOSURE_CONFIG_VERSION, idempotencyKey: `idem-${sha1(repo).slice(0, 12)}`, now: at });
-      const claimed = await exposure.claimScan({ now: at + 10 });
-      await exposure.recordObservations({ scanId: requested.scan.scanId, claimOwner: claimed.claimOwner, now: at + 20, findings: [exposureFinding(repo, 1), exposureFinding(repo, 2)] });
-      await exposure.finalizeScan({ scanId: requested.scan.scanId, claimOwner: claimed.claimOwner, state: 'complete', coverage: 'complete', now: at + 30 });
+      await keepScans((text, values) => pool.query(text, values), { identityKey, owner: 'directory-fixture', repo });
       const ofFinding = `provider,authority,owner_login,repo_name,fingerprint,identity_key`;
       await pool.query(`INSERT INTO nv_exposure_verifications(verification_id,${ofFinding},requested_by,state,reason,observed_at,freshness_deadline)
         SELECT gen_random_uuid(),${ofFinding},'fixture','unverifiable','fixture-check',now(),now() + interval '1 hour' FROM nv_exposure_findings WHERE identity_key=$1 ORDER BY fingerprint LIMIT 1`, [identityKey]);
@@ -595,8 +582,8 @@ async function main() {
       'the key only a session carried and the key only a decision was made under, still as the migration left them; the six raced scopes, the one left waiting and the history under a reviewed login, held by decision');
     assert.equal((await tool(['scope', '--key', HELD_ID])).scope.state, 'owned');
     assert.deepEqual((await tool(['scope', '--key', HELD_REVIEW])).scope.refused.map(entry => entry.principalId), [waitingPrincipal.principal_id]);
-    assert.deepEqual((await tool(['principal', '--subject', '5301'])).principals.map(principal => [principal.principalId, principal.scopes.map(scope => scope.scopeKey)]), [[waitingPrincipal.principal_id, [HELD_REVIEW]]]);
-    assert.equal((await tool(['principal', '--login', 'directory-other-6104'])).principals.length, 2);
+    assert.deepEqual((await tool(['principal', '--subject', '5301', '--provider', 'github'])).principals.map(principal => [principal.principalId, principal.scopes.map(scope => scope.scopeKey)]), [[waitingPrincipal.principal_id, [HELD_REVIEW]]]);
+    assert.equal((await tool(['principal', '--login', 'directory-other-6104', '--provider', 'github'])).principals.length, 2);
     assert.equal((await tool(['principal', '--id', waitingPrincipal.principal_id])).principals[0].status, 'active');
     assert.deepEqual((await tool(['principal', '--subject', 'user_2fixture', '--provider', 'fixture-idp'])).principals.map(principal => principal.principalId).sort(), [development, production].sort());
     await assert.rejects(tool(['principal']), raises(/one of --id, --subject or --login/));

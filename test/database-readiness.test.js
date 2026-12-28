@@ -2,8 +2,7 @@
 
 /*
  * The database readiness boundary in process (ADR-103), with a fake
- * lifecycle: open where no database is configured; the build and the trust
- * set always readable; a ready database passes; a mismatch refuses 503
+ * lifecycle: the build and the trust set always readable; a ready database passes; a mismatch refuses 503
  * DATABASE_SCHEMA_MISMATCH and anything else not ready 503 DATABASE_NOT_READY,
  * both no-store with their retry hint; a readiness check that never settles
  * or fails is refused once the bounded wait ends; nothing behind a refusal
@@ -41,18 +40,17 @@ process.exitCode = 1;
 
   const never = () => new Promise(() => {});
   const cases = [
-    ['no database configured', { configured: false, ready: never, state: () => 'unavailable' }, 200, null],
-    ['ready', { configured: true, ready: async () => true, state: () => 'connected' }, 200, null],
-    ['schema mismatch', { configured: true, ready: async () => false, state: () => 'migration-mismatch' }, 503, ['DATABASE_SCHEMA_MISMATCH', '60']],
-    ['a role that may do too much', { configured: true, ready: async () => false, state: () => 'role-excess' }, 503, ['DATABASE_ROLE_EXCESS', '60']],
-    ['waking', { configured: true, ready: async () => false, state: () => 'waking' }, 503, ['DATABASE_NOT_READY', '15']],
-    ['unavailable', { configured: true, ready: async () => false, state: () => 'unavailable' }, 503, ['DATABASE_NOT_READY', '15']],
-    ['a check that never settles', { configured: true, ready: never, state: () => 'waking', waitMs: 50 }, 503, ['DATABASE_NOT_READY', '15']],
-    ['a check that fails', { configured: true, ready: async () => { throw new Error('boom'); }, state: () => 'unavailable' }, 503, ['DATABASE_NOT_READY', '15']]
+    ['ready', { ready: async () => true, state: () => 'connected' }, 200, null],
+    ['schema mismatch', { ready: async () => false, state: () => 'migration-mismatch' }, 503, ['DATABASE_SCHEMA_MISMATCH', '60']],
+    ['a role that may do too much', { ready: async () => false, state: () => 'role-excess' }, 503, ['DATABASE_ROLE_EXCESS', '60']],
+    ['waking', { ready: async () => false, state: () => 'waking' }, 503, ['DATABASE_NOT_READY', '15']],
+    ['unavailable', { ready: async () => false, state: () => 'unavailable' }, 503, ['DATABASE_NOT_READY', '15']],
+    ['a check that never settles', { ready: never, state: () => 'waking', waitMs: 50 }, 503, ['DATABASE_NOT_READY', '15']],
+    ['a check that fails', { ready: async () => { throw new Error('boom'); }, state: () => 'unavailable' }, 503, ['DATABASE_NOT_READY', '15']]
   ];
   for (const [name, options, status, refusal] of cases) {
     const server = await serve(options);
-    for (const [method, route] of [['GET', '/api/config'], ['POST', '/api/account/session'], ['DELETE', '/api/account/session'], ['GET', '/api/version/x'], ['POST', '/api/version']]) {
+    for (const [method, route] of [['GET', '/api/account'], ['POST', '/api/account/session'], ['DELETE', '/api/account/session'], ['GET', '/api/version/x'], ['POST', '/api/version']]) {
       const answer = await server.ask(route, method);
       assert.equal(answer.status, status, `${name}: ${method} ${route}`);
       if (refusal) {
@@ -68,10 +66,10 @@ process.exitCode = 1;
     await server.close();
   }
   const started = Date.now();
-  const slow = await serve({ configured: true, ready: never, state: () => 'waking', waitMs: 300 });
-  assert.equal((await slow.ask('/api/config')).status, 503);
+  const slow = await serve({ ready: never, state: () => 'waking', waitMs: 300 });
+  assert.equal((await slow.ask('/api/account')).status, 503);
   assert(Date.now() - started < 2000, 'the wait ends at its bound');
   await slow.close();
-  console.log(`  ok  ${cases.length} lifecycle states: open without a database, passes when ready, 503 by cause otherwise, bounded wait, version and trust set always readable`);
+  console.log(`  ok  ${cases.length} lifecycle states: passes when ready, 503 by cause otherwise, bounded wait, version and trust set always readable`);
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; closeAll(); });

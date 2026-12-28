@@ -11,7 +11,7 @@ import type { ReactElement } from 'react';
 import type { ActivityEvent } from '../activity/activity-model.ts';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
-import { Callout, Failed, LeavesFocus, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Outcome, Reading, Stat, StatusChip, When, afterAgain, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
@@ -286,7 +286,7 @@ function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
       const answer = await send('GET', dependenciesPath(row.assetId));
       if (!live) return;
       const read = loaded(answer, readDependencies, UNREADABLE);
-      setState(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
+      setState(now => afterAgain(now, read, answer));
       setStale(read.kind === 'failed' ? read.said : null);
       setAsking(false);
     })();
@@ -298,7 +298,7 @@ function RepositoryDependencies({ send, link, row, told, isOpen, sought }: {
     <section className="ws-block" aria-label={row.fullName}>
       <h3 className="ws-section-title"><RepoName name={row.fullName} /></h3>
       {state.kind === 'loading' ? <Reading what="Reading this repository's dependencies…" /> : null}
-      {state.kind === 'failed' ? <Failed said={state.said} retry={reload} /> : null}
+      {state.kind === 'failed' ? <Failed said={state.said} retry={reload} takesFocus={state.isGone} /> : null}
       {state.kind === 'ready' ? (
         <>
           {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}

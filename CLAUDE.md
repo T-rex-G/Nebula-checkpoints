@@ -10,8 +10,8 @@ Nebulavisory is a security workspace for the code, domains and sites that somebo
 connect, analyses it with its own engine, and keeps each finding with the evidence behind it. It decides with rules
 and records. No AI model takes part. It never writes to a provider and never runs what it reads.
 
-What works, what is off, how to run it and what each folder holds: [README](README.md). An earlier product is still
-in the code and is not offered: [the earlier profile](docs/reference/EARLIER_PROFILE.md).
+What works, what is off, how to run it and what each folder holds: [README](README.md). An earlier product, a GitHub
+workbench, is deleted: the README names the last commit that holds it.
 
 ## Who decides what
 

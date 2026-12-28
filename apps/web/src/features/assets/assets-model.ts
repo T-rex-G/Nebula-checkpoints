@@ -302,6 +302,17 @@ export function codeOf(body: unknown): string {
 }
 
 /*
+ * Whether an answer says that there is nothing here for this reader, or not any more. That is an answer, and what was
+ * shown before it goes. A sign-in that is only to be confirmed again, as the account does by itself, is not over: a
+ * read refused for that is one that failed.
+ */
+const REFUSED = 403;
+const NOT_FOUND = 404;
+const NOTHING_HERE: ReadonlySet<number> = new Set([SIGNED_OUT, REFUSED, NOT_FOUND]);
+const TO_CONFIRM = 'ACCOUNT_REVERIFY';
+export const isNothingHere = (answer: Answer | null): boolean => answer !== null && NOTHING_HERE.has(answer.status) && codeOf(answer.body) !== TO_CONFIRM;
+
+/*
  * What a refusal says, in the envelope's own words where it has them. A
  * conflict over a repository this page can explain is explained; GitHub not
  * answering is said as that; anything else is the server's message, or the

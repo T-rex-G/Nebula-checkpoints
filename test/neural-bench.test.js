@@ -47,10 +47,10 @@ for (const size of [100, 500, 2000]) {
   const story = storyFrom(made.findingInvestigation()), { nodes } = graph.shownAt(story, null), telling = graph.tellingOf(story);
   const first = drawn(nodes, graph.columnsOf(story), telling, graph.besideOf);
   const heap = first.cards.find(one => one.group?.key.startsWith('replaced@'));
-  assert.ok(heap && heap.held.length > 1, 'the results that a newer check replaced are one card');
-  assert.equal(heap.group.label(heap.held.length), `${heap.held.length} results replaced by a newer check`);
-  assert.equal(heap.group.label(1), '1 result replaced by a newer check');
-  assert.equal(bench.gistOf(heap.held).said, `Replaced by a newer check ×${heap.held.length}`);
+  assert.ok(heap && heap.held.length > 1, 'the results that another check took the place of are one card');
+  assert.equal(heap.group.label(heap.held.length), `${heap.held.length} results that another took the place of`);
+  assert.equal(heap.group.label(1), '1 result that another took the place of');
+  assert.equal(bench.gistOf(heap.held).said, `Another check took its place ×${heap.held.length}`);
   const folds = bench.turned(bench.USUAL_FOLDS, heap.group.key), open = drawn(nodes, graph.columnsOf(story), telling, graph.besideOf, folds, first.places);
   for (const one of heap.held) assert.ok(open.cards.some(card => card.key === one.id), 'opened, each of them stands on the map');
   assert.deepEqual(open.cards.find(one => one.key === heap.key).y, heap.y, 'and its card stays where it was pressed');

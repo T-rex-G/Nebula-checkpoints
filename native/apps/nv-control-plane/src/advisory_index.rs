@@ -12,11 +12,12 @@
 //!
 //! The list has when a record was changed last, and not since when it is there.
 //! One of which the archive has nothing, and that was changed since, is so
-//! either new or old and lost. How many those are is told apart, and one that
-//! the last feed had is known to be the latter ([`crate::advisory_import`]).
+//! either new or old and lost. How many those are is told apart, and which
+//! ([`crate::advisory_import`]): whoever was told of one knows that it is not
+//! new.
 //!
 //! What both lost alike neither of them tells: how many records the last feed
-//! was made from does, and those that it had.
+//! was made from does.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -37,6 +38,9 @@ const SECOND: i64 = 1_000_000;
 pub(crate) struct Index {
     /// Each record that was not met yet, and the second that it was changed in.
     listed: HashMap<Box<str>, i64>,
+    /// Those that the archive has as they were before a change that is listed,
+    /// each with the second of that change.
+    older: Vec<(Box<str>, i64)>,
     /// The latest change that is listed.
     latest: i64,
     lacking: u64,
@@ -107,7 +111,10 @@ impl Index {
     pub(crate) fn has(&mut self, id: &str, changed: Option<i64>) {
         let changed = changed.map(|at| at.div_euclid(SECOND));
         match self.listed.remove(id) {
-            Some(at) if changed.is_some_and(|changed| changed < at) => self.lacks(at, id),
+            Some(at) if changed.is_some_and(|changed| changed < at) => {
+                self.lacks(at, id);
+                self.older.push((id.into(), at));
+            }
             Some(_) => {}
             // One that came after the list was made is younger than all that it has.
             None if changed.is_some_and(|changed| changed > self.latest) => {}
@@ -118,10 +125,12 @@ impl Index {
         }
     }
 
-    /// Whether a record is listed and was not met so far: once every record of
-    /// the archive was noted, one that it has nothing of.
-    pub(crate) fn is_absent(&self, id: &str) -> bool {
-        self.listed.contains_key(id)
+    /// Once every record of the archive was noted, those that it does not have as
+    /// they are listed: nothing of them, or an earlier text. Each with the second
+    /// of the change that is listed.
+    pub(crate) fn lacking(&self) -> impl Iterator<Item = (&str, i64)> {
+        let older = self.older.iter().map(|(id, at)| (&**id, *at));
+        older.chain(self.listed.iter().map(|(id, at)| (&**id, *at)))
     }
 
     fn lacks(&mut self, at: i64, id: &str) {
@@ -206,8 +215,16 @@ mod tests {
         let mut index = Index::read(LIST.as_bytes())?;
         index.has("GHSA-c", at("2026-12-18T00:00:00Z"));
         index.has("GHSA-a", None);
-        let absent = ["GHSA-a", "GHSA-b", "GHSA-c", "GHSA-d"].map(|id| index.is_absent(id));
-        assert_eq!(absent, [false, true, false, false]);
+        let second = |text: &str| at(text).unwrap_or(0).div_euclid(SECOND);
+        let lacking: Vec<(&str, i64)> = index.lacking().collect();
+        assert_eq!(
+            lacking,
+            [
+                ("GHSA-c", second("2026-12-20T08:00:00Z")),
+                ("GHSA-b", second("2026-12-19T00:00:00Z"))
+            ],
+            "the one of an earlier text, and the one that is not there"
+        );
         let lost = index.compared();
         let oldest = at("2026-12-19T00:00:00Z").map(|at| (at, "GHSA-b".to_owned()));
         let told = (lost.lacking, lost.absent, lost.oldest, lost.unlisted);

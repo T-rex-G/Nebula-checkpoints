@@ -306,8 +306,8 @@ const former = (states, newerIs = {}) => otherwise(CORRECTED, document => {
 });
 for (const [states, said] of [
   [['current', 'current'], '2 earlier results were in doubt because of it, and are no longer.'],
-  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and a newer check has taken its place: it failed.'],
-  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and newer checks have taken their place: 2 failed.'],
+  [['replaced', 'current'], '1 earlier result was in doubt because of it, and is no longer. 1 earlier result was in doubt because of it, and another check has taken its place: it failed.'],
+  [['replaced', 'replaced'], '2 earlier results were in doubt because of it, and other checks have taken their place: 2 failed.'],
   [['unasked', 'unasked'], '2 earlier results were in doubt because of it, and are being asked about.'],
   [['stale', 'unknown'], '2 earlier results had it among their reasons, and do not stand now for other reasons.']
 ]) {
@@ -325,11 +325,11 @@ for (const [state, one, two] of [
   ['current', 'it holds', '2 hold'], ['unknown', 'it is not known to hold', '2 are not known to hold'], ['stale', 'it is to be checked again', '2 are to be checked again'],
   ['requalifying', 'it is being checked again', '2 are being checked again'], ['unasked', 'it is being asked about', '2 are being asked about'], ['replaced', 'it was replaced as well', '2 were replaced as well']
 ]) {
-  assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and a newer check has taken its place: ${one}.`), state);
-  assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and newer checks have taken their place: ${two}.`), state);
+  assert.ok(comesTo(former(['replaced', 'current'], { ...BY_FEED, state })).includes(`and another check has taken its place: ${one}.`), state);
+  assert.ok(comesTo(former(['replaced', 'replaced'], { ...BY_FEED, state })).includes(`and other checks have taken their place: ${two}.`), state);
 }
 /* Two of them that stand differently are told each for itself. */
-assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and newer checks have taken their place: 1 holds, 1 is not known to hold.'));
+assert.ok(comesTo(former(['replaced', 'replaced'], [{ ...BY_FEED, state: 'current' }, { ...BY_FEED, state: 'unknown' }])).includes('and other checks have taken their place: 1 holds, 1 is not known to hold.'));
 assert.ok(comesTo(former(['replaced', 'current'], { key: 'scan.code', outcome: 'pass' })).includes('has taken its place: it passed.'), 'another check that passed did');
 const byFeed = (document, change = () => {}) => {
   const told = otherwise(document, next => change(kindOf(next, 'claim').find(one => one.facts.key === BY_FEED.key), next));

@@ -199,7 +199,7 @@ test('what the lines, the shapes and the signs mean is one press away', async ({
 test('what is folded is one card that says what it holds, opens where it stands, and is kept in the address', async ({ page }, info) => {
   const story = made.findingInvestigation(), heap = page.locator('.ws-map-folded[data-group^="replaced@"]');
   await openNeural(page, `/workspace/neural?investigate=${q(`finding:${made.asset(0)}/f-made-merge`)}`, saying(story));
-  await expect(heap).toHaveAccessibleName(/^\d+ results replaced by a newer check: Replaced by a newer check ×\d+/);
+  await expect(heap).toHaveAccessibleName(/^\d+ results that another took the place of: Another check took its place ×\d+/);
   await expect(heap).toHaveAttribute('aria-expanded', 'false');
   const place = await heap.evaluate(one => [one.style.left, one.style.top]), cards = page.locator('.ws-map-card[data-node]'), before = await cards.count();
   await heap.evaluate(one => one.click());

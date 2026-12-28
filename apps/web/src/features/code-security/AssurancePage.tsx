@@ -2,7 +2,7 @@
  * Code Security -> Assurance (NX-7, ADR-127): which earlier results still stand. For each repository, what was checked of
  * it, what may be said of that now, every reason where it does not stand, and what to do next; what each result rests
  * on, and what the build is made of as four separate questions; and, when asked for, all that became of each result,
- * from what was claimed to the newer check that took its place. Every sentence is assurance-model.ts's.
+ * from what was claimed to the check that took its place. Every sentence is assurance-model.ts's.
  *
  * All repositories come in one answer, without what each result rests on, what became of it, or what a build is made of:
  * that is read of one repository when it is opened, and again whenever the page is told anything else of its results.
@@ -198,14 +198,14 @@ function BuildParts({ repository }: { readonly repository: AssuredRepository }):
   );
 }
 
-/* Why a result came to stand as it did then: its reasons, or the newer check that took its place. */
-function changeText(claim: Claim, change: ClaimChange, newer: Claim | undefined): string {
+/* Why a result came to stand as it did then: its reasons, or the check that took its place. Where a key is taken back, that can be an older one. */
+function changeText(claim: Claim, change: ClaimChange, other: Claim | undefined): string {
   if (change.state !== 'replaced') return change.because.map(one => reasonText(one, claim, formatInstant)).join(' ');
-  if (!newer) return '';
-  return `The check of ${formatInstant(newer.observedAt)} took its place${newer.record ? `, record ${shortSha(newer.record.digest)}` : ''}.`;
+  if (!other) return '';
+  return `The check of ${formatInstant(other.observedAt)} took its place${other.record ? `, record ${shortSha(other.record.digest)}` : ''}.`;
 }
 
-/* All that became of each result, those that a newer check took the place of among them. */
+/* All that became of each result, those that another check took the place of among them. */
 function Becoming({ repository, link }: { readonly repository: AssuredRepository; readonly link: PageLinkOf }): ReactElement {
   const { claims } = repository;
   const titled = new Map(claims.map(one => [one.claimId, one]));
@@ -214,7 +214,7 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
       {claims.length ? (
         <ol className="ws-rows" aria-label={`What became of each result of ${repository.fullName}, the newest check first`}>
           {claims.map(claim => {
-            const newer = claim.replacedBy ? titled.get(claim.replacedBy) : undefined;
+            const other = claim.replacedBy ? titled.get(claim.replacedBy) : undefined;
             return (
               <li key={claim.claimId} className="ws-row">
                 <div className="ws-row-main">
@@ -225,7 +225,7 @@ function Becoming({ repository, link }: { readonly repository: AssuredRepository
                     {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
-                        <When at={change.at} />: {withinText(verdictOf({ ...claim, state: change.state }).label)}. {changeText(claim, change, newer)}
+                        <When at={change.at} />: {withinText(verdictOf({ ...claim, state: change.state }).label)}. {changeText(claim, change, other)}
                       </li>
                     ))}
                   </ul>

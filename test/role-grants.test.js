@@ -54,7 +54,7 @@ const earlier = [...live].filter(name => EARLIER.test(name) || name === 'nv_iden
    * apps/api/src, which names nothing of the earlier product's; and nothing
    * stale is named.
    */
-  assert.equal(NATIVE.length, 51, 'the asset store writes 51 tables');
+  assert.equal(NATIVE.length, 52, 'the asset store writes 52 tables');
   for (const table of live) {
     assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table) + OPERATORS.includes(table) + earlier.includes(table), 1,
       `${table} is the service's, the native store's, the operator's or the earlier product's, and one's only`);
@@ -181,7 +181,7 @@ const earlier = [...live].filter(name => EARLIER.test(name) || name === 'nv_iden
       [table, ['SELECT', ...(named ? WRITES[named] : [...listed.matchAll(/Write::(\w+)/g)].map(([, verb]) => verb.toUpperCase()))]]));
   };
   const reader = read('native/crates/nv-authority-pg/src/lib.rs').split('pub const READER')[1].split('\n};')[0];
-  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 56]]) {
+  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 57]]) {
     assert.equal(Object.keys(profile(source)).length, tables);
     assert.deepEqual(Object.fromEntries(Object.entries(held).sort()), Object.fromEntries(Object.entries(profile(source)).sort()));
   }

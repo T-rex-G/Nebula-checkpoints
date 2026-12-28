@@ -590,7 +590,7 @@ const KEYED_BY: Readonly<Record<GroupBy, (story: Story) => Keyed>> = Object.free
 /* What is there to be asked for, and stands in the way of what a reader came for until then. */
 const HEAPS: Telling['heaps'] = Object.freeze({
   texts: heaped('text', 'earlier text', 'earlier texts'), commits: heaped('commit', 'commit read', 'commits read'), between: heaped('scan', 'scan in between that says the same', 'scans in between that say the same'),
-  untouched: heaped('result', 'result that does not name it', 'results that do not name it'), replaced: heaped('result', 'result replaced by a newer check', 'results replaced by a newer check'),
+  untouched: heaped('result', 'result that does not name it', 'results that do not name it'), replaced: heaped('result', 'result that another took the place of', 'results that another took the place of'),
   answers: heaped('answer', 'earlier answer', 'earlier answers'), past: heaped('answer', 'answer about a replaced result', 'answers about replaced results'), events: heaped('event', 'recorded event', 'recorded events')
 });
 /* The scans of a finding that say what the scan before and the scan after them say. */
@@ -711,7 +711,7 @@ function namedText(story: Story, when: When): readonly Part[] {
 /* What is said of results that had it among their reasons before, by how they stand now: of one, and of more. */
 const FORMER: Readonly<Record<string, Counted>> = Object.freeze({
   current: ['earlier result was in doubt because of it, and is no longer', 'earlier results were in doubt because of it, and are no longer'],
-  replaced: ['earlier result was in doubt because of it, and a newer check has taken its place', 'earlier results were in doubt because of it, and newer checks have taken their place'],
+  replaced: ['earlier result was in doubt because of it, and another check has taken its place', 'earlier results were in doubt because of it, and other checks have taken their place'],
   unasked: ['earlier result was in doubt because of it, and is being asked about', 'earlier results were in doubt because of it, and are being asked about'],
   other: ['earlier result had it among its reasons, and does not stand now for other reasons', 'earlier results had it among their reasons, and do not stand now for other reasons']
 });

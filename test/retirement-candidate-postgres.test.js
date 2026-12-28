@@ -91,7 +91,7 @@ async function oneCatalog() {
         await client.query(`SET TimeZone = 'Asia/Kolkata'`);
         await apply(client, said);
         assert.deepEqual(await earlierTables(client), [], `${what}: none of them is left`);
-        assert.deepEqual(await shapeOf(client), { tables: 63, views: 0, sequences: 1, functions: 23, triggers: 26 }, `${what}: as the plan says`);
+        assert.deepEqual(await shapeOf(client), { tables: 64, views: 0, sequences: 1, functions: 23, triggers: 26 }, `${what}: as the plan says`);
         const catalog = await catalogOf(client);
         assert.deepEqual(catalogDifferences(expected ??= catalog, catalog), [], `${what}: one catalog, whatever was there`);
         assert.deepEqual((await client.query(`SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND NOT coalesce(proconfig::text, '') LIKE '%search_path=public, pg_temp%'`)).rows, []);
@@ -323,7 +323,7 @@ async function main() {
   const refusals = await everyRefusal();
   await theExport();
   await accountsLiveOn();
-  console.log(`retirement candidate tests passed: one catalog of 63 tables from eight starts, ${refusals} refusals that changed nothing, an export read back without a database, and accounts that live on`);
+  console.log(`retirement candidate tests passed: one catalog of 64 tables from eight starts, ${refusals} refusals that changed nothing, an export read back without a database, and accounts that live on`);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

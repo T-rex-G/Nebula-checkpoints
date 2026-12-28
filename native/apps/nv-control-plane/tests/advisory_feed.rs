@@ -157,6 +157,13 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
     });
     let mut soon = Seen::paced(100, Duration::ZERO, minute);
     assert_eq!(judge(&world.store, &mut soon).await, none);
+    // Each time that it fails it is left for twice as long: by the second time what was wrong is over, and it still waits.
+    let two = Duration::from_secs(2);
+    let mut slow = Seen::paced(100, two, minute);
+    assert_eq!(judge(&world.store, &mut slow).await, none);
+    tokio::time::sleep(two).await;
+    assert_eq!(judge(&world.store, &mut slow).await, none);
+    tokio::time::sleep(two).await;
     let [_, record] = &records;
     sqlx::query(spoil)
         .bind(record.to_string())
@@ -167,12 +174,75 @@ async fn one_that_cannot_be_judged_is_left_for_a_while_and_holds_up_no_other() -
         none,
         "left for a while"
     );
+    assert_eq!(
+        judge(&world.store, &mut slow).await,
+        none,
+        "and for longer after the second time"
+    );
     assert_eq!(judge(&world.store, &mut soon).await, one, "and then tried");
     let found: i64 =
         sqlx::query_scalar("SELECT count(*) FROM nv_asset_advisories WHERE ended_at IS NULL")
             .fetch_one(&mut world.owner)
             .await?;
     assert_eq!(found, 5);
+    world.end().await
+}
+
+/// One owner's repositories that cannot be judged, however many and however
+/// often they are tried, keep nobody else's from being judged by a new feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_owners_many_that_cannot_be_judged_keep_no_other_waiting() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 3).await?;
+    let (bob, his) = world.owner_of(8, 1).await?;
+    let broken: States<'_> = ("broken", "1.0.0", "lock");
+    for asset in &hers {
+        world.scan(&alice, asset, 1, true, &[broken]).await?;
+    }
+    for asset in &his {
+        let lodash = ("lodash", "4.17.20", "lock");
+        world.scan(&bob, asset, 1, true, &[lodash]).await?;
+    }
+    let path: PathBuf = std::env::temp_dir().join(format!("nv-feed-{}.json", unique()));
+    let records = [
+        advisory("GHSA-1odash", 1, "lodash", "0", "4.17.21"),
+        advisory("GHSA-broken", 1, "broken", "0", "1.0.1"),
+    ];
+    std::fs::write(&path, feed(2, &records))?;
+    let minute = Duration::from_secs(60);
+    let mut seen = Seen::paced(100, minute, minute);
+    look(&world.store, &path, &mut seen).await;
+    let spoil = "UPDATE nv_advisories SET record = '{}' WHERE advisory_id = 'GHSA-broken'";
+    sqlx::query(spoil).execute(&mut world.owner).await?;
+    // Hers were never judged from here on, and his was.
+    let one = Round {
+        judged: 1,
+        more: false,
+    };
+    assert_eq!(judge(&world.store, &mut seen).await, one);
+
+    // A new feed has all of them be due. Fewer are asked for at once than she has, and hers are tried again at once.
+    std::fs::write(&path, feed(3, &records))?;
+    let mut soon = Seen::paced(2, Duration::ZERO, minute);
+    look(&world.store, &path, &mut soon).await;
+    std::fs::remove_file(&path)?;
+    let mut judged = 0;
+    for _ in 0..3 {
+        judged += judge(&world.store, &mut soon).await.judged;
+    }
+    assert_eq!(judged, 1, "his has its turn beside hers");
+
+    // Hers are tried by a new feed at once, however long they were left: it may be one by which they can be judged.
+    let again = judge(&world.store, &mut seen).await;
+    assert_eq!(again.judged, 0, "left for a while");
+    std::fs::write(&path, feed(4, &records))?;
+    sqlx::query("UPDATE nv_advisories SET record = $1 WHERE advisory_id = 'GHSA-broken'")
+        .bind(records.last().map(Value::to_string))
+        .execute(&mut world.owner)
+        .await?;
+    look(&world.store, &path, &mut seen).await;
+    std::fs::remove_file(&path)?;
+    assert_eq!(judge(&world.store, &mut seen).await.judged, 4);
     world.end().await
 }
 

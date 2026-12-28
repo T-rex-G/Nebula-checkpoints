@@ -391,12 +391,12 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
         Refused::RecordsFull => (
             StatusCode::CONFLICT,
             "ASSURANCE_RECORDS_LIMIT",
-            "This repository has the 500 qualification records it may ever have. None is taken away for another, so no further build of it can be recorded here.",
+            "This repository has as many qualification records of this kind as it may ever have: 250 that a builder signed, and 250 that nobody did. None is taken away for another, so no further one of this kind can be added here.",
         ),
         Refused::ChecksFull => (
             StatusCode::CONFLICT,
             "ASSURANCE_CHECKS_LIMIT",
-            "The records of this repository claim 200 different checks at most. A check keeps its key from one build to the next: a key with a build's number in it is another check each time.",
+            "The records of this repository claim 100 different checks at most that a builder signed, and 100 that nobody did. A check keeps its key from one build to the next: a key with a build's number in it is another check each time.",
         ),
         Refused::RecordAhead => (
             StatusCode::BAD_REQUEST,
@@ -406,7 +406,7 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
         Refused::ClaimedSigned => (
             StatusCode::CONFLICT,
             "ASSURANCE_RECORD_UNSIGNED",
-            "A signed record claims one of these checks for this repository, and one that nobody signed does not take its place. Hand in a signed one, or leave that check out.",
+            "A signed record claims one of these checks for this repository. One that nobody signed takes its place only where it is of a later time and says worse. Hand in a signed one, or leave that check out.",
         ),
         Refused::TrustChanged => (
             StatusCode::CONFLICT,

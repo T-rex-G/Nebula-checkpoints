@@ -102,7 +102,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
     }
   }
   const labels = whose => ['pass current', 'fail current', 'unknown current', 'pass stale', 'pass requalifying', 'pass unknown', 'pass null', 'fail replaced'].map(key => seen.get(`${whose} ${key}`));
-  const others = ['Could not say', 'Requalification required', 'Requalification under way', 'Unknown', 'Pending reassessment', 'Replaced by a newer check'];
+  const others = ['Could not say', 'Requalification required', 'Requalification under way', 'Unknown', 'Pending reassessment', 'Another check took its place'];
   assert.deepEqual(labels('scan'), ['Current', 'Failed', ...others]);
   assert.deepEqual(labels('record'), ['Current, author-stated', 'Failed, author-stated', ...others]);
   assert.deepEqual(labels('signed'), ['Current, signed by Release builder', 'Failed, signed by Release builder', ...others]);
@@ -220,7 +220,7 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   const unfixed = read(claim({ state: 'stale', because: [{ ...AFFECTED, fixed: null }] }))[0];
   assert.match(model.reasonText(unfixed.because[0], unfixed, when), /No fixed version is known here\.$/);
   assert.match(model.nextStep(unfixed, ASSET).text, /a version of node that is not named/);
-  /* What stands, and what a newer check took the place of, ask for nothing. */
+  /* What stands, and what another check took the place of, ask for nothing. */
   assert.equal(model.nextStep(read(claim())[0], ASSET), null);
   assert.equal(model.nextStep(read(claim({ state: 'replaced', because: [AFFECTED], replacedBy: 'c9' }))[0], ASSET), null);
   assert.match(model.nextStep(read(claim({ state: 'requalifying', because: [AFFECTED] }))[0], ASSET).text, /under way/);

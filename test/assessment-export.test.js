@@ -191,7 +191,8 @@ function exportsOf(body, workspace = uuid(999)) {
   failures.forEach(result => {
     const one = byKey.get(`${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
     assert.equal(result.scanId, one.scanId, 'each in the run of the scan that found it');
-    assert.equal(Boolean(result.suppressions), one.status !== 'open', 'suppressed exactly when decided');
+    /* A log's reader counts a result as suppressed where every suppression of it is accepted. */
+    assert.equal((result.suppressions ?? []).some(suppression => suppression.status === 'accepted'), one.status !== 'open', 'suppressed exactly when decided');
     /* Each finding's day, whose days and advisory check are the same words in JSON and in SARIF. */
     for (const fact of ['dueAt', 'dueState', 'daysToAct', 'daysSource', 'advisoryCheck']) assert.equal(result.properties[fact], one[fact], `${fact} agrees`);
   });
@@ -368,6 +369,21 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(byId('f-lapsed').suppressions, undefined, 'an acceptance past its day is open again');
   assert.deepEqual(json.findings.map(one => one.status), ['accepted_risk', 'false_positive', 'open']);
   assert.deepEqual([csv[0].accepted_risk, csv[0].false_positive, csv[0].open_serious], ['1', '1', '1']);
+}
+
+/* Waived by the scanned repository: a suppression that nobody here accepted yet, so a reader of the log still counts it. Once it is decided, the decision is what is told. */
+{
+  const waived = { v: 1, kind: 'fact', trace: [], waived: 'source' };
+  const { json, csv, sarif } = exportsOf(answer({
+    assets: [done(1, 1, 2)],
+    tracked: [finding(1, 1, 'f-waived', { evidence: waived }), finding(1, 1, 'f-both', { evidence: waived, disposition: decided('accepted_risk', 'Behind the VPN') })]
+  }));
+  const [open, both] = sarif.runs[0].results;
+  assert.deepEqual(open.suppressions.map(one => [one.kind, one.status]), [['inSource', 'underReview']]);
+  assert.match(open.suppressions[0].justification, /decides nothing here/);
+  assert.deepEqual(both.suppressions.map(one => [one.kind, one.status]), [['external', 'accepted']]);
+  assert.deepEqual(json.findings.map(one => one.status), ['open', 'accepted_risk']);
+  assert.equal(csv[0].open_critical, '1');
 }
 
 /* Left out: a repository no longer selected, or no longer listed, is named with why, and is in no row, run or count of the assessment. */

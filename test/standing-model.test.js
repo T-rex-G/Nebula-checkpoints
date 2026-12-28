@@ -52,6 +52,16 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   for (const bad of [undefined, null, 'x', {}, { rule: 'a', count: 1 }, { rule: 'a', count: 1, lines: ['2'] }, { rule: '', count: 1, lines: [] }]) assert.equal(marked(bad), null, JSON.stringify(bad));
 }
 
+/* ---- What the scanned repository waives is open here, and says so ----------------------- */
+{
+  const read = waived => model.readEvidence({ v: 1, kind: 'fact', trace: [], waived });
+  assert.deepEqual(['source', 'policy', 'elsewhere', undefined].map(by => read(by).waived), ['source', 'policy', null, null]);
+  assert.match(model.waivedSentence('source'), /nv-audit-ignore.* decides nothing here: .* open until you decide/);
+  assert.match(model.waivedSentence('policy'), /policy file.* decides nothing here/);
+  const [one] = model.readStanding(answer([finding({ evidence: { v: 1, kind: 'fact', trace: [], waived: 'source' } })])).tracked;
+  assert.equal(model.statusOf(one), 'open');
+}
+
 /* ---- Reading ------------------------------------------------------------------------- */
 {
   const standing = model.readStanding(answer([finding()]));

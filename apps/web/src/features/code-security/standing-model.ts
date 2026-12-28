@@ -49,7 +49,11 @@ export interface Evidence {
   readonly standards: Standards | null;
   readonly subject: Readonly<Record<string, string | boolean>> | null;
   readonly secret: SecretMark | null;
+  readonly waived: WaivedBy | null;
 }
+/* Where the scanned repository itself waives a finding: in a note beside the code, or in its own policy file. */
+export const WAIVED_BY = Object.freeze(['source', 'policy'] as const);
+export type WaivedBy = (typeof WAIVED_BY)[number];
 /* Where a committed credential stands in its file, by the detector that knew it (ADR-120): never the value. `count` is every place, `lines` the first of them. */
 export interface SecretMark {
   readonly rule: string; readonly count: number; readonly lines: readonly number[]; readonly truncated: boolean; readonly encoding: string | null;
@@ -221,7 +225,8 @@ export function readEvidence(one: unknown): Evidence | null {
     : null;
   return {
     kind: one.kind, trace, traceTruncated: one.traceTruncated === true, reach, origin: textOrNull(one.origin),
-    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject, secret: readSecret(one.secret)
+    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject, secret: readSecret(one.secret),
+    waived: oneOf(WAIVED_BY, one.waived) ? one.waived : null
   };
 }
 
@@ -659,6 +664,9 @@ const KIND_SENTENCES: Readonly<Record<EvidenceKind, string>> = Object.freeze({
   surface: 'An endpoint: the surface map found a route and how it is guarded.'
 });
 export const kindSentence = (kind: EvidenceKind): string => KIND_SENTENCES[kind];
+/* The scanned repository's own word that a finding is to be passed over. It could be written by whoever wrote the weakness. */
+const WAIVED_IN: Readonly<Record<WaivedBy, string>> = Object.freeze({ source: 'A note in the scanned code (nv-audit-ignore) waives this rule here.', policy: 'The repository\'s own policy file waives this.' });
+export const waivedSentence = (by: WaivedBy): string => `${WAIVED_IN[by]} That decides nothing here: the finding is open until you decide about it.`;
 /*
  * What stops a lead being confirmed, as the engine wrote it, with one wording made honest. The tracer counts any earlier
  * test that mentions the value as a guard, whichever branch it takes (an equality, includes, startsWith...), so the

@@ -610,6 +610,45 @@ async fn the_operators_own_file_tells_of_nobody_beside_a_source() -> Outcome {
     Ok(())
 }
 
+/// A source may go back to an earlier text of a record, with its list. Whoever
+/// was told the later one goes on by it where the earlier one names a package of
+/// theirs. Where it names another workspace's alone, that it is in the feed says
+/// that somebody has that package: so nothing is told of it.
+#[tokio::test]
+async fn that_a_source_went_back_to_name_another_s_package_is_told_to_nobody() -> Outcome {
+    let of = |day: u32, says: &str, names: &[(&str, &str)]| {
+        advisory(WEAK, day, &format!("Synthetic: {says}"), "HIGH", names)
+    };
+    let later = of(3, "of the parser", &[("our-parser", "2.0.0")]);
+    let theirs = of(2, "of another's", &[(PRIVATE, "2.0.0")]);
+    let mut both = Both::new().await?;
+    for lived in &mut both.0 {
+        lived.scan(1, &[("our-parser", "1.0.0", "lock")]).await?;
+        lived.build("our-parser").await?;
+        lived.import(std::slice::from_ref(&later)).await?;
+        lived.import(std::slice::from_ref(&theirs)).await?;
+    }
+    both.agree("gone back to name another's").await?;
+    // It names a package of each of the two by now, and the one of here is another than was told of.
+    let one_of_each = [("our-reader", "2.0.0"), (PRIVATE, "2.0.0")];
+    let of_both = of(2, "of another's", &one_of_each);
+    for lived in &mut both.0 {
+        let ours = ["our-parser", "our-reader"].map(|name| (name, "1.0.0", "lock"));
+        lived.import(std::slice::from_ref(&later)).await?;
+        lived.scan(2, &ours).await?;
+        lived.import(std::slice::from_ref(&later)).await?;
+        lived.import(std::slice::from_ref(&of_both)).await?;
+    }
+    both.agree("gone back to name one of each").await?;
+    for lived in &both.0 {
+        let told = lived.told().await?;
+        let known = told.get("dependencies").ok_or("a page")?;
+        assert!(known.contains("Synthetic: of the parser"), "{known}");
+        assert!(!known.contains("of another's"), "{known}");
+    }
+    both.end().await
+}
+
 /// Where a list has no room for all that is named, where it ends says how much
 /// that is. A package that is guessed, and that another workspace has too, is
 /// counted for both: so the end is where it is if that one has another package.

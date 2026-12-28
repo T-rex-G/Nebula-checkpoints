@@ -1102,8 +1102,8 @@ async fn judge_one(
         .iter()
         .map(|(_, (of, name))| (of.as_str(), name.as_str()));
     packages.extend(of_findings);
-    let mut hears = told::hears(c, &workspace, &packages).await?;
-    let known = told::naming(c, &workspace, &packages, &mut hears).await?;
+    let hears = told::hears(c, &workspace, &packages).await?;
+    let known = told::naming(c, &workspace, &packages, &hears).await?;
     // Of what the inventory itself lists: a page says of each of those whether it was asked about.
     let uncovered = hears.says().then(|| places(&stated, &hears));
     if !whole {
@@ -1323,30 +1323,42 @@ async fn stands_unsaid(
     Ok(())
 }
 
+/// Whether a text is dated ahead of the clock. Then it is no later word than
+/// another: a wrong date would else keep every right one out until it comes.
+pub(crate) fn ahead(modified: &str) -> String {
+    format!("({modified} > clock_timestamp() + {AHEAD_MINUTES} * interval '1 minute')")
+}
+
 /// Whether a file that does not say where it is from has an advisory in a text
 /// no earlier than the one of `a`, which a workspace was told: that is
 /// everybody's to know, and where it names a package no more, that is an answer.
-pub(crate) const EVERYBODYS: &str =
-    "EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = a.advisory_id AND p.source IS NULL
-                    AND (p.modified < a.modified) IS NOT TRUE)";
+pub(crate) fn everybodys() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM nv_advisories p WHERE p.advisory_id = a.advisory_id AND p.source IS NULL
+                    AND NOT {} AND ((p.modified < a.modified) IS NOT TRUE OR {}))",
+        ahead("p.modified"),
+        ahead("a.modified")
+    )
+}
 
 /// Whether the text of `a`, as a workspace was told it, was changed after the
 /// date of the copy that the feed was last made from, of its source and this
 /// ecosystem: that copy may not have known it, and then its silence is no
-/// answer. A change dated ahead of the clock is none.
+/// answer.
 pub(crate) fn later_than_its_copy(ecosystem: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM nv_advisory_snapshots n WHERE n.source = a.source AND n.ecosystem = {ecosystem} AND n.as_of < a.modified
-                    AND a.modified <= clock_timestamp() + {AHEAD_MINUTES} * interval '1 minute')"
+        "EXISTS (SELECT 1 FROM nv_advisory_snapshots n WHERE n.source = a.source AND n.ecosystem = {ecosystem} AND n.as_of < a.modified AND NOT {})",
+        ahead("a.modified")
     )
 }
 
 async fn open(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Open>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT o.judgement_id::text AS id, o.advisory_id, o.ecosystem, o.name, o.version, o.source, o.direct, o.dev, o.path, NULL::int4 AS place, o.scan_id::text AS scan_id,
-                o.state, o.uncertain, o.revision, a.source AS by, {EVERYBODYS} AS everybodys, {} AS later
+                o.state, o.uncertain, o.revision, a.source AS by, {} AS everybodys, {} AS later
            FROM nv_asset_advisories o JOIN nv_workspace_advisories a USING (workspace_id, advisory_id)
           WHERE o.asset_id = $1::uuid AND o.ended_at IS NULL",
+        everybodys(),
         later_than_its_copy("o.ecosystem")
     )))
     .bind(asset)

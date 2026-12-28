@@ -1674,24 +1674,67 @@ async fn a_later_text_that_does_not_say_what_it_is_about_ends_nothing() -> Outco
 /// another one uses.
 #[tokio::test]
 async fn which_of_two_texts_of_one_instant_speaks_is_nobodys_doing() -> Outcome {
+    let mut speak = Vec::new();
     for swapped in [false, true] {
-        let mut told = Vec::new();
-        for also in ["", "npm/theirs\n"] {
-            let lab = Lab::new("tie")?;
-            let says = |text: &str, names: (&str, &str)| {
-                let one = record("GHSA-both-0001", 9, &[names]);
-                entry(&with(one, "summary", text))
-            };
-            let [one, other] = if swapped { ["b", "a"] } else { ["a", "b"] };
-            lab.give("npm", &[says(one, ("npm", "theirs"))])?;
-            lab.give("PyPI", &[says(other, ("PyPI", "ours"))])?;
-            lab.made(&["npm", "pypi"], &format!("pypi/ours\n{also}"))
-                .await?;
-            let [covers, _] = held(&lab.feed()?);
-            let ours = covers.into_iter().find(|one| one.starts_with("pypi/ours"));
-            told.push(ours.ok_or("it is covered")?);
+        for (ours, theirs) in [("pypi/two", "npm/one"), ("npm/one", "pypi/two")] {
+            let mut told = Vec::new();
+            for also in ["", theirs] {
+                let lab = Lab::new("tie")?;
+                let says = |text: &str, names: (&str, &str)| {
+                    let one = record("GHSA-both-0001", 9, &[names]);
+                    entry(&with(one, "summary", text))
+                };
+                let [one, other] = if swapped { ["b", "a"] } else { ["a", "b"] };
+                lab.give("npm", &[says(one, ("npm", "one"))])?;
+                lab.give("PyPI", &[says(other, ("PyPI", "two"))])?;
+                lab.made(&["npm", "pypi"], &format!("{ours}\n{also}"))
+                    .await?;
+                let feed = lab.feed()?;
+                let [covers, _] = held(&feed);
+                let is_covered = covers.iter().any(|one| one.starts_with(ours));
+                assert!(is_covered, "{swapped} {ours}: {covers:?}");
+                // Whether the text that speaks is the one about this package.
+                let name = ours.split_once('/').map_or("", |(_, name)| name);
+                let named = format!("\"name\":\"{name}\"");
+                let records = at(&feed, "/sources/0/advisories").ok_or("records")?;
+                told.push(records.to_string().contains(&named));
+            }
+            assert_eq!(told.first(), told.last(), "{swapped} {ours}");
+            speak.extend(told.first().copied());
         }
-        assert_eq!(told.first(), told.last(), "{swapped}");
+    }
+    // One of the two speaks, and which of them hangs on what they say.
+    let [a, b, c, d] = speak[..] else {
+        return Err("four answers".into());
+    };
+    assert_eq!((a, c), (!b, !d));
+    Ok(())
+}
+
+/// A source may go back to an earlier text of a record, and its list with it.
+/// Whoever has nothing that this one names cannot be told so: that a feed has it
+/// says that somebody else does. The operator is told.
+#[tokio::test]
+async fn that_a_source_went_back_to_an_earlier_text_is_told_of() -> Outcome {
+    let lab = Lab::new("back")?;
+    let packages = "npm/lodash\nnpm/minimist\n";
+    let text = |at: &str, name: &str| {
+        let one = record("GHSA-weak-0001", 1, &[("npm", name)]);
+        entry(&with(one, "modified", at))
+    };
+    lab.give("npm", &[text("2026-12-19T00:00:00Z", "lodash")])?;
+    lab.made(&["npm"], packages).await?;
+    for (at, name, is_back) in [
+        ("2026-12-19T00:00:00Z", "lodash", false),
+        ("2026-12-10T00:00:00Z", "minimist", true),
+        ("2026-12-10T00:00:00Z", "minimist", false),
+        ("2026-12-09T00:00:00Z", "left-pad", true),
+    ] {
+        lab.give("npm", &[text(at, name)])?;
+        let told = lab.made(&["npm"], packages).await?;
+        let says = "1 records of the last feed are in the archives in an earlier text than it had, GHSA-weak-0001 the first";
+        assert_eq!(told.contains(says), is_back, "{at} {name}: {told}");
+        assert!(!told.contains("name nothing that is asked for"), "{told}");
     }
     Ok(())
 }
@@ -1722,9 +1765,13 @@ async fn one_package_does_not_keep_a_feed_from_everybody() -> Outcome {
     let mut all: Vec<Entry> = (0..60).map(heavy).collect();
     all.push(entry(&record("GHSA-fine-0001", 1, &[("npm", "lodash")])));
     lab.give("npm", &all)?;
+    // The last feed had all of it.
+    let packages = "npm/heavy\nnpm/light\nnpm/lodash\n";
+    lab.made(&["npm"], packages).await?;
+    assert_eq!(ids(&lab.feed()?).len(), 61);
     let from = lab.0.display().to_string();
     let words = format!(
-        "advisories import --from {from} --out {} --as-of {AS_OF} --first --ecosystem npm",
+        "advisories import --from {from} --out {} --as-of {AS_OF} --ecosystem npm",
         lab.out().display()
     );
     let words: Vec<String> = words.split(' ').map(str::to_owned).collect();
@@ -1735,8 +1782,9 @@ async fn one_package_does_not_keep_a_feed_from_everybody() -> Outcome {
         held: 1 << 20,
         ..SHORT
     };
-    let packages = listed("npm/heavy\nnpm/light\nnpm/lodash\n");
-    let told = import(&asked, &packages, &bounds).await?;
+    let told = import(&asked, &listed(packages), &bounds).await?;
+    // What the records about it said is not over: it is left out.
+    assert!(!told.contains("name nothing that is asked for"), "{told}");
     let feed = lab.feed()?;
     let of = held(&feed).map(|all| {
         let names = all.iter().filter_map(|one| one.split_once(' '));

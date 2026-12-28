@@ -17,7 +17,7 @@ use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
 use sqlx::Row;
 
-use crate::advisories::AHEAD_MINUTES;
+use crate::advisories::{ahead, everybodys};
 
 /// How many records are held in memory at once while they are read.
 const RECORDS_AT_ONCE: usize = 100;
@@ -27,9 +27,7 @@ const RECORDS_AT_ONCE: usize = 100;
 pub(crate) struct Hears {
     /// Whether the feed says where it is from and what it covers.
     says: bool,
-    /// By ecosystem and key of the name, the sources that have it, and whether
-    /// with every advisory that they had of it.
-    by: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
+    by: Has,
     /// By source and ecosystem, up to when the copy is known to have all that
     /// there was, in microseconds.
     dates: HashMap<(String, String), i64>,
@@ -38,6 +36,18 @@ pub(crate) struct Hears {
     /// The advisories of which the source's copies do not have what this
     /// workspace was told.
     lost: HashSet<String>,
+}
+
+/// An advisory of which its source has an earlier text than the workspace was
+/// told: as [`Lost`], and the ecosystems and names of what that text names.
+type Back = (String, String, Vec<String>, Vec<String>, Vec<String>);
+
+/// By ecosystem and key of the name, the sources that have the package, and
+/// whether with every advisory that they had of it.
+type Has = HashMap<String, HashMap<String, Vec<(String, bool)>>>;
+
+fn sources_of<'a>(has: &'a Has, (of, name): (&str, &str)) -> Option<&'a Vec<(String, bool)>> {
+    has.get(of)?.get(name)
 }
 
 /// An advisory that was lost: its id, whose it is, and which packages it was
@@ -61,8 +71,8 @@ impl Hears {
         }
     }
 
-    fn sources(&self, (ecosystem, name): (&str, &str)) -> Option<&Vec<(String, bool)>> {
-        self.by.get(ecosystem)?.get(name)
+    fn sources(&self, package: (&str, &str)) -> Option<&Vec<(String, bool)>> {
+        sources_of(&self.by, package)
     }
 
     /// Whether the feed says what it covers at all.
@@ -148,34 +158,71 @@ async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
 
 /// Which advisories the source's copies do not have as this workspace was told
 /// them, though the source's own list has them: they have nothing of one, or
-/// only an earlier text, whatever that names.
+/// only an earlier text, whatever that names. And those of which the source has
+/// gone back to an earlier text, whatever its list says.
 ///
 /// What the copies lack is anybody's to know, for the list is public, and none
-/// of it says who here was told of what. So this rests on that and on what the
-/// workspace was told, and on nothing that a feed had before: that one had an
-/// advisory since somebody here named a package of it.
+/// of it says who here was told of what. An earlier text is in the feed since
+/// somebody here has a package that it names: so it is seen only where it names
+/// one that the feed speaks to this workspace of, whatever is asked now. So
+/// this rests on that and on what the workspace was told, and on nothing that a
+/// feed had before: that one had an advisory since somebody here named a
+/// package of it.
 async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, sqlx::Error> {
-    // A text that was dated ahead of the clock is no later one than what there is.
-    sqlx::query_as(
-        "SELECT w.advisory_id, w.source, w.about
-           FROM nv_workspace_advisories w JOIN nv_advisory_lacks l ON l.source = w.source AND l.advisory_id = w.advisory_id
-          WHERE w.workspace_id = $1::uuid
-            AND (l.has >= date_trunc('second', w.modified) OR (l.has IS NOT NULL AND w.modified > clock_timestamp() + $2 * interval '1 minute')) IS NOT TRUE
-            AND NOT EXISTS (SELECT 1 FROM nv_advisories a WHERE a.advisory_id = w.advisory_id AND a.source IS NULL AND a.modified >= w.modified)",
-    )
+    // A text that was dated ahead of the clock is no later one than what there is. Of one that was told before 060 only
+    // the id may be known: then whichever source lost it may be the one that it was of.
+    let (everybodys, ahead) = (everybodys(), ahead("a.modified"));
+    let mut lost: Vec<Lost> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.advisory_id, l.source, a.about
+           FROM nv_workspace_advisories a JOIN nv_advisory_lacks l ON l.advisory_id = a.advisory_id AND (l.source = a.source OR a.modified IS NULL)
+          WHERE a.workspace_id = $1::uuid
+            AND (l.has >= date_trunc('second', a.modified) OR (l.has IS NOT NULL AND {ahead})) IS NOT TRUE AND NOT {everybodys}"
+    )))
     .bind(workspace)
-    .bind(AHEAD_MINUTES)
     .fetch_all(&mut *c)
-    .await
+    .await?;
+    let back: Vec<Back> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT a.advisory_id, a.source, a.about, array_agg(n.ecosystem), array_agg(n.name)
+               FROM nv_workspace_advisories a JOIN nv_advisories t ON t.advisory_id = a.advisory_id AND t.of_source = a.source AND t.modified < a.modified
+               JOIN nv_advisory_packages n ON n.advisory_id = t.advisory_id AND n.of_source = t.of_source
+              WHERE a.workspace_id = $1::uuid AND NOT {ahead} AND NOT {everybodys}
+              GROUP BY a.advisory_id, a.source, a.about"
+        )))
+        .bind(workspace)
+        .fetch_all(&mut *c)
+        .await?;
+    if back.is_empty() {
+        return Ok(lost);
+    }
+    let named = |of: &'_ [String], names: &'_ [String]| -> Vec<(String, String)> {
+        of.iter().cloned().zip(names.iter().cloned()).collect()
+    };
+    let all: Vec<_> = back
+        .iter()
+        .map(|(.., of, names)| named(of, names))
+        .collect();
+    let packages = all.iter().flatten();
+    let packages = packages.map(|(of, name)| (of.as_str(), name.as_str()));
+    let (_, has) = heard(c, workspace, &packages.collect()).await?;
+    for ((id, source, about, ..), names) in back.into_iter().zip(&all) {
+        let mut of = names
+            .iter()
+            .filter_map(|(of, name)| sources_of(&has, (of, name)));
+        if of.any(|by| by.iter().any(|(by, _)| *by == source)) {
+            lost.push((id, source, about));
+        }
+    }
+    Ok(lost)
 }
 
-/// What the feed as it is now may say to the workspace of these packages, each
-/// an ecosystem and the key of a name in it.
-pub(crate) async fn hears(
+/// What the feed as it is now has of these packages for the workspace, and
+/// whether it says where it is from.
+async fn heard(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     packages: &HashSet<(&str, &str)>,
-) -> Result<Hears, sqlx::Error> {
+) -> Result<(bool, Has), sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
     // Of what is not whole a package is in the feed for this workspace while its own turn had room. That another
     // workspace has it at an earlier turn is no part of the answer. What covers a package is looked up by its name, one
@@ -199,24 +246,36 @@ pub(crate) async fn hears(
     .bind(names)
     .fetch_all(&mut *c)
     .await?;
-    let (copies, own) = dates(c).await?;
-    let mut hears = Hears {
-        says: false,
-        by: HashMap::new(),
-        dates: copies,
-        dated: own,
-        lost: HashSet::new(),
-    };
+    let (mut says, mut has) = (false, Has::new());
     for row in &rows {
-        hears.says = row.try_get("says")?;
+        says = row.try_get("says")?;
         let package: (Option<String>, Option<String>) =
             (row.try_get("ecosystem")?, row.try_get("name")?);
         if let (Some(ecosystem), Some(name)) = package {
-            let of = hears.by.entry(ecosystem).or_default();
+            let of = has.entry(ecosystem).or_default();
             let by = (row.try_get("source")?, row.try_get("complete")?);
             of.entry(name).or_default().push(by);
         }
     }
+    Ok((says, has))
+}
+
+/// What the feed as it is now may say to the workspace of these packages, each
+/// an ecosystem and the key of a name in it.
+pub(crate) async fn hears(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    packages: &HashSet<(&str, &str)>,
+) -> Result<Hears, sqlx::Error> {
+    let (says, by) = heard(c, workspace, packages).await?;
+    let (copies, own) = dates(c).await?;
+    let mut hears = Hears {
+        says,
+        by,
+        dates: copies,
+        dated: own,
+        lost: HashSet::new(),
+    };
     hears.go_on_without(lost(c, workspace).await?);
     Ok(hears)
 }
@@ -267,7 +326,7 @@ impl Known {
 /// A text that names something that was asked about: the advisory's id; whose
 /// text it is, `""` where a file did not say; the ecosystems and names of what
 /// it names of that; and, where the workspace was told a later text of the
-/// advisory, that one's source and microsecond, and which packages it was about.
+/// advisory, that one's source and microsecond.
 type Naming = (
     String,
     String,
@@ -275,7 +334,6 @@ type Naming = (
     Vec<String>,
     Option<String>,
     Option<i64>,
-    Option<Vec<String>>,
 );
 
 /// The advisories of the feed that name one of these packages, each an
@@ -283,61 +341,55 @@ type Naming = (
 /// [`Hears`] is of may be told; those too that were withdrawn.
 ///
 /// Where there are two texts of one, by a source and by a file that did not
-/// say, the later speaks. One that is earlier than what the workspace was told
-/// is no word that this was corrected. Where the same source has gone back to
-/// it, whatever its list says, the later one is as lost as if the copy had
-/// nothing of it. One of elsewhere is heard once the source of the later one,
-/// which covers the packages, says nothing of it any more.
+/// say, the later speaks; one that is dated ahead of the clock only where there
+/// is no other. One that is earlier than what the workspace was told is no word
+/// that this was corrected. From elsewhere it is heard of each package once the
+/// source of the later one, which covers that package, says nothing of it any
+/// more.
 pub(crate) async fn naming(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     packages: &HashSet<(&str, &str)>,
-    hears: &mut Hears,
+    hears: &Hears,
 ) -> Result<Vec<Known>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
     let spoken: Vec<bool> = packages.iter().map(|one| hears.speaks(*one)).collect();
     // Which they are is asked once, for all of the packages. That goes through every package that they name, and asked
     // again for each part it had a repository of thousands never judged in time.
-    let found: Vec<Naming> = sqlx::query_as(
+    let (told_ahead, own_ahead, its_ahead) = (
+        ahead("t.modified"),
+        ahead("o.modified"),
+        ahead("f.modified"),
+    );
+    let found: Vec<Naming> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH found AS MATERIALIZED (
            SELECT a.advisory_id, a.of_source, a.modified, array_agg(p.ecosystem) AS ecosystems, array_agg(p.name) AS names
              FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
              JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND a.of_source = p.of_source AND (a.of_source = '' OR w.heard)
             GROUP BY a.advisory_id, a.of_source, a.modified)
-         SELECT DISTINCT ON (f.advisory_id) f.advisory_id, f.of_source, f.ecosystems, f.names, t.source, (extract(epoch FROM t.modified) * 1000000)::int8, t.about
+         SELECT DISTINCT ON (f.advisory_id) f.advisory_id, f.of_source, f.ecosystems, f.names, t.source, (extract(epoch FROM t.modified) * 1000000)::int8
            FROM found f LEFT JOIN nv_workspace_advisories t ON t.workspace_id = $4::uuid AND t.advisory_id = f.advisory_id
-                 AND t.modified > f.modified AND t.modified <= clock_timestamp() + $5 * interval '1 minute'
-          WHERE NOT EXISTS (SELECT 1 FROM nv_advisories o WHERE o.advisory_id = f.advisory_id AND o.of_source = '' AND o.modified > f.modified)
-          ORDER BY f.advisory_id, f.modified DESC, f.of_source DESC",
-    )
+                 AND t.modified > f.modified AND NOT {told_ahead}
+          WHERE NOT EXISTS (SELECT 1 FROM nv_advisories o WHERE o.advisory_id = f.advisory_id AND o.of_source = '' AND o.modified > f.modified AND NOT {own_ahead})
+          ORDER BY f.advisory_id, {its_ahead}, f.modified DESC, f.of_source DESC"
+    )))
     .bind(&ecosystems)
     .bind(&names)
     .bind(&spoken)
     .bind(workspace)
-    .bind(AHEAD_MINUTES)
     .fetch_all(&mut *c)
     .await?;
-    let gone_back = found
-        .iter()
-        .filter(|(_, by, .., told_by, _, _)| told_by.as_deref() == Some(&**by));
-    let gone_back: Vec<Lost> = gone_back
-        .filter_map(|(id, by, .., about)| Some((id.clone(), by.clone(), about.clone()?)))
-        .collect();
-    hears.go_on_without(gone_back);
-    let is_heard = |(id, _, of, names, told_by, told_at, about): &&Naming| {
-        let mut packages = of.iter().zip(names);
-        let is_over = |(of, name): (&String, &String)| {
-            hears.is_over((of.as_str(), name.as_str()), told_by.as_deref(), *told_at)
-        };
-        !hears.lost.contains(id) && (about.is_none() || packages.all(is_over))
-    };
-    let still = found.iter().filter(is_heard);
+    let still = found.iter().filter(|(id, ..)| !hears.lost.contains(id));
     let still: BTreeMap<(&str, &str), HashSet<(&str, &str)>> = still
-        .map(|(id, by, of, names, ..)| {
+        .map(|(id, by, of, names, told_by, told_at)| {
             let of = of.iter().map(String::as_str);
             let of = of.zip(names.iter().map(String::as_str));
+            let of = of.filter(|package| {
+                told_at.is_none() || hears.is_over(*package, told_by.as_deref(), *told_at)
+            });
             ((&**id, &**by), of.collect())
         })
+        .filter(|(_, of): &(_, HashSet<_>)| !of.is_empty())
         .collect();
     let ids: Vec<(&str, &str)> = still.keys().copied().collect();
     let mut known = Vec::with_capacity(ids.len());

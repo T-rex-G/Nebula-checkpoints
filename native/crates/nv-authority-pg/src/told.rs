@@ -80,9 +80,13 @@ impl Hears {
         self.says
     }
 
-    /// Whether the feed may say something of this package here.
-    fn speaks(&self, package: (&str, &str)) -> bool {
-        self.sources(package).is_some()
+    /// Whose texts of the feed may say something of this package here: the
+    /// sources that have it, with a space between them. A text of another source
+    /// that names it as well is there for somebody else's sake.
+    fn spoken_by(&self, package: (&str, &str)) -> String {
+        let of = self.sources(package).into_iter().flatten();
+        let of: Vec<&str> = of.map(|(by, _)| by.as_str()).collect();
+        of.join(" ")
     }
 
     /// Whether it has every advisory that a source had of the package.
@@ -168,11 +172,7 @@ async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
 /// this rests on that and on what the workspace was told, and on nothing that a
 /// feed had before: that one had an advisory since somebody here named a
 /// package of it.
-async fn lost(
-    c: &mut sqlx::PgConnection,
-    workspace: &str,
-    place: &Place,
-) -> Result<Vec<Lost>, sqlx::Error> {
+async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, sqlx::Error> {
     // A text that was dated ahead of the clock is no later one than what there is. Of one that was told before 060 only
     // the id may be known: then whichever source lost it may be the one that it was of.
     let (everybodys, ahead) = (everybodys(), ahead("a.modified"));
@@ -208,7 +208,7 @@ async fn lost(
         .collect();
     let packages = all.iter().flatten();
     let packages = packages.map(|(of, name)| (of.as_str(), name.as_str()));
-    let has = heard(c, place, &packages.collect()).await?;
+    let (_, has) = heard(c, workspace, &packages.collect()).await?;
     for ((id, source, about, ..), names) in back.into_iter().zip(&all) {
         let mut of = names
             .iter()
@@ -241,16 +241,22 @@ type PlaceRow = (
 );
 
 impl Place {
-    /// The names are read whole and looked up here. A planner that was to join
-    /// them with what is asked about took them for two, and compared each of
-    /// thousands with each of thousands: nothing of a large workspace was judged
-    /// in time.
-    async fn of(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Self, sqlx::Error> {
+    /// The names of these ecosystems are read whole and looked up here. A
+    /// planner that was to join them with what is asked about took them for two,
+    /// and compared each of thousands with each of thousands: nothing of a large
+    /// workspace was judged in time.
+    async fn of(
+        c: &mut sqlx::PgConnection,
+        workspace: &str,
+        ecosystems: &[&str],
+    ) -> Result<Self, sqlx::Error> {
         let rows: Vec<PlaceRow> = sqlx::query_as(
             "SELECT f.source IS NOT NULL, f.cut, l.ecosystem, l.names, l.turns
-               FROM nv_advisory_feed f LEFT JOIN nv_advisory_list_names l ON l.list_id = f.list_id AND l.workspace_id = $1::uuid WHERE f.seq > 0",
+               FROM nv_advisory_feed f LEFT JOIN nv_advisory_list_names l ON l.list_id = f.list_id AND l.workspace_id = $1::uuid AND l.ecosystem = ANY($2::text[])
+              WHERE f.seq > 0",
         )
         .bind(workspace)
+        .bind(ecosystems)
         .fetch_all(&mut *c)
         .await?;
         let mut place = Self {
@@ -286,17 +292,20 @@ impl Place {
 /// feed it takes.
 type CoverRow = (String, String, String, bool, i32);
 
-/// What the feed as it is now has of these packages for the workspace that
-/// this is the place of: of one while its own turn had room, and of all of an
-/// ecosystem that a source has whole.
+/// What the feed as it is now has of these packages for the workspace: of one
+/// while its own turn there had room, and of all of an ecosystem that a source
+/// has whole. And whether the feed says where it is from.
 async fn heard(
     c: &mut sqlx::PgConnection,
-    place: &Place,
+    workspace: &str,
     packages: &HashSet<(&str, &str)>,
-) -> Result<Has, sqlx::Error> {
+) -> Result<(bool, Has), sqlx::Error> {
+    let of: HashSet<&str> = packages.iter().map(|(ecosystem, _)| *ecosystem).collect();
+    let of: Vec<&str> = of.into_iter().collect();
+    let place = Place::of(c, workspace, &of).await?;
     let listed = packages.iter().copied();
     let listed = listed.filter(|one| place.turn(*one).is_some());
-    let whole = packages.iter().map(|(ecosystem, _)| (*ecosystem, EVERY));
+    let whole = of.into_iter().map(|ecosystem| (ecosystem, EVERY));
     let sought: HashSet<(&str, &str)> = listed.chain(whole).collect();
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = sought.into_iter().unzip();
     // Each is looked up by its name, one at a time (`OFFSET 0`): joined as a whole, each was compared with every package
@@ -330,7 +339,7 @@ async fn heard(
             }
         }
     }
-    Ok(has)
+    Ok((place.says, has))
 }
 
 /// What the feed as it is now may say to the workspace of these packages, each
@@ -340,16 +349,16 @@ pub(crate) async fn hears(
     workspace: &str,
     packages: &HashSet<(&str, &str)>,
 ) -> Result<Hears, sqlx::Error> {
-    let place = Place::of(c, workspace).await?;
+    let (says, by) = heard(c, workspace, packages).await?;
     let (copies, own) = dates(c).await?;
     let mut hears = Hears {
-        says: place.says,
-        by: heard(c, &place, packages).await?,
+        says,
+        by,
         dates: copies,
         dated: own,
         lost: HashSet::new(),
     };
-    hears.go_on_without(lost(c, workspace, &place).await?);
+    hears.go_on_without(lost(c, workspace).await?);
     Ok(hears)
 }
 
@@ -426,7 +435,7 @@ pub(crate) async fn naming(
     hears: &Hears,
 ) -> Result<Vec<Known>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
-    let spoken: Vec<bool> = packages.iter().map(|one| hears.speaks(*one)).collect();
+    let spoken: Vec<String> = packages.iter().map(|one| hears.spoken_by(*one)).collect();
     // Which they are is asked once, for all of the packages. That goes through every package that they name, and asked
     // again for each part it had a repository of thousands never judged in time.
     let (told_ahead, own_ahead, its_ahead) = (
@@ -437,8 +446,8 @@ pub(crate) async fn naming(
     let found: Vec<Naming> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH found AS MATERIALIZED (
            SELECT a.advisory_id, a.of_source, a.modified, array_agg(p.ecosystem) AS ecosystems, array_agg(p.name) AS names
-             FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
-             JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND a.of_source = p.of_source AND (a.of_source = '' OR w.heard)
+             FROM unnest($1::text[], $2::text[], $3::text[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
+             JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND a.of_source = p.of_source AND (a.of_source = '' OR a.of_source = ANY(string_to_array(w.heard, ' ')))
             GROUP BY a.advisory_id, a.of_source, a.modified)
          SELECT DISTINCT ON (f.advisory_id) f.advisory_id, f.of_source, f.ecosystems, f.names, t.source, (extract(epoch FROM t.modified) * 1000000)::int8
            FROM found f LEFT JOIN nv_workspace_advisories t ON t.workspace_id = $4::uuid AND t.advisory_id = f.advisory_id

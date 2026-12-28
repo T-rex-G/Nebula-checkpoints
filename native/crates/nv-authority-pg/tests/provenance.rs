@@ -237,6 +237,21 @@ impl World {
         taken.await.map_err(fail)
     }
 
+    /// The one or the other, and it is taken.
+    async fn handed_in(
+        &self,
+        who: &Account,
+        asset: &str,
+        by: Option<u8>,
+        record: &Value,
+    ) -> Outcome {
+        let taken = match by {
+            Some(n) => self.signed(who, asset, record, &[n]).await?,
+            None => self.stated(who, asset, record).await?,
+        };
+        taken.map(|_| ()).map_err(fail)
+    }
+
     async fn review(&self, asset: &str) -> Result<Option<Reviewed>, Failure> {
         self.store.review(asset, CORRELATION).await.map_err(fail)
     }
@@ -300,6 +315,23 @@ async fn begun(repositories: u64) -> Result<(World, Account, Vec<String>), Failu
     let (alice, assets) = world.owner_of(7, repositories).await?;
     world.feed(2, &[]).await?;
     Ok((world, alice, assets))
+}
+
+/// The same, with three builders that are trusted for every one of them.
+async fn with_three(
+    repositories: u64,
+) -> Result<(World, Account, Vec<String>, Vec<Named>), Failure> {
+    let (mut world, alice, assets) = begun(repositories).await?;
+    let mut numbers = Vec::new();
+    for asset in &assets {
+        numbers.push(world.number(asset).await?);
+    }
+    let mut builders = world.named(one(&assets)?, &[1, 2, 3]).await?;
+    for one in &mut builders {
+        one.repositories.clone_from(&numbers);
+    }
+    world.trust(&builders).await?;
+    Ok((world, alice, assets, builders))
 }
 
 fn one(assets: &[String]) -> Result<&String, Failure> {
@@ -936,16 +968,7 @@ async fn a_part_that_somebody_signed_for_is_not_put_back_by_who_did_not() -> Out
 /// at which version, is told as if the thief had never been there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_key_saw_that_is_taken_back_is_nobodys_word() -> Outcome {
-    let (mut world, alice, assets) = begun(8).await?;
-    let mut numbers = Vec::new();
-    for asset in &assets {
-        numbers.push(world.number(asset).await?);
-    }
-    let mut builders = world.named(one(&assets)?, &[1, 2, 3]).await?;
-    for one in &mut builders {
-        one.repositories.clone_from(&numbers);
-    }
-    world.trust(&builders).await?;
+    let (mut world, alice, assets, mut builders) = with_three(8).await?;
     let (first, then, last) = (
         world.ago(9).await?,
         world.ago(8).await?,
@@ -994,20 +1017,17 @@ async fn what_a_key_saw_that_is_taken_back_is_nobodys_word() -> Outcome {
         for (asset, is_robbed) in pair.iter().zip([false, true]) {
             let mut records = vec![(*who, build(&first, old, &[("server.tests", came)]))];
             records.extend(doubt.map(|who| (who, build(&then, new, &[]))));
-            if is_robbed {
+            // More parts than a page has room for, and all of them before the one that there is.
+            for nth in 0..if is_robbed { 2 } else { 0 } {
                 let mut record = build(&last, saw, &[]);
                 let parts = record.get_mut("components").and_then(Value::as_array_mut);
-                parts.ok_or("parts")?.push(json!({
-                    "layer": "installed", "kind": "npm", "name": "a-made-part", "version": "1.0.0", "foundIn": "a stolen build",
-                }));
+                parts.ok_or("parts")?.extend((0..199).map(|n| json!({
+                    "layer": "installed", "kind": "npm", "name": format!("a-made-part-{nth}-{n}"), "version": "1.0.0", "foundIn": "a stolen build",
+                })));
                 records.push((Some(3), record));
             }
-            for (who, record) in records {
-                let taken = match who {
-                    Some(n) => world.signed(&alice, asset, &record, &[n]).await?,
-                    None => world.stated(&alice, asset, &record).await?,
-                };
-                taken.map_err(fail)?;
+            for (who, record) in &records {
+                world.handed_in(&alice, asset, *who, record).await?;
             }
             world.review(asset).await?;
         }
@@ -1024,6 +1044,7 @@ async fn what_a_key_saw_that_is_taken_back_is_nobodys_word() -> Outcome {
                 .store
                 .assurance(&alice.principal, &alice.workspace, Some(asset));
             let read = read.await.map_err(fail)?.map_err(fail)?;
+            assert!(!read.assets.iter().any(|one| one.parts_truncated), "{what}");
             let parts = read.assets.iter().flat_map(|one| &one.parts);
             let parts: Vec<_> = parts
                 .map(|one| (&*one.name, one.version.as_deref(), one.signed))
@@ -1032,6 +1053,118 @@ async fn what_a_key_saw_that_is_taken_back_is_nobodys_word() -> Outcome {
         }
     }
     world.end().await
+}
+
+/// Nor does what a thief says failed hide what did. Theirs is the last of its
+/// check, and is of another version of the part, or good for a day alone: told
+/// in the place of one that stands, it would read as one to be asked about
+/// again, and the first page would count no failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failure_by_a_key_that_is_taken_back_hides_no_other() -> Outcome {
+    let (mut world, alice, assets, mut builders) = with_three(6).await?;
+    let (first, then, last) = (
+        world.ago(72).await?,
+        world.ago(48).await?,
+        world.ago(5).await?,
+    );
+    let failed = |at: &str, node: &str| build(at, node, &[("server.tests", "fail")]);
+    let mut short = failed(&then, "26.15.1");
+    *short.pointer_mut("/claims/0/freshDays").ok_or("a term")? = json!(1);
+    let stories = [
+        (None, failed(&last, "26.15.2"), "nobody"),
+        (Some(2), failed(&last, "26.15.2"), "Builder 2 unlisted"),
+        (None, short, "nobody"),
+    ];
+    let both = assets.as_chunks::<2>().0;
+    for ((who, thiefs, _), pair) in stories.iter().zip(both) {
+        for (asset, is_robbed) in pair.iter().zip([false, true]) {
+            let own = failed(&first, "26.15.1");
+            world.handed_in(&alice, asset, *who, &own).await?;
+            if is_robbed {
+                world.handed_in(&alice, asset, Some(3), thiefs).await?;
+            }
+            world.review(asset).await?;
+        }
+    }
+    take_back(&mut builders, 2, true)?;
+    builders.remove(1);
+    world.trust(&builders).await?;
+    for (n, ((.., by), pair)) in stories.iter().zip(both).enumerate() {
+        for (asset, is_robbed) in pair.iter().zip([false, true]) {
+            let what = format!("story {n}, robbed: {is_robbed}");
+            let said = world.stands(&alice, asset).await?;
+            assert_eq!(
+                said,
+                [format!("server.tests fail current by {by}")],
+                "{what}"
+            );
+            let (p, w) = (&alice.principal, &alice.workspace);
+            let page = world.store.posture(p, w, Some(asset), 30).await;
+            let page = page.map_err(fail)?.map_err(fail)?;
+            let figures: Vec<_> = page
+                .assurance
+                .iter()
+                .map(|one| (one.failed, one.again))
+                .collect();
+            assert_eq!(figures, [(1, 0)], "{what}");
+        }
+    }
+    world.end().await
+}
+
+/// Two databases have one weakness, and each record goes by the other's id. The
+/// one is about a package that this repository has, and the other about one that
+/// only a thief says it has. Which of them a question follows is not theirs to
+/// choose: the package that is affected would be missing from the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn which_advisory_is_followed_is_not_a_thiefs_to_choose() -> Outcome {
+    let mut roots = Vec::new();
+    for is_robbed in [false, true] {
+        let (mut world, alice, assets, mut builders) = with_three(1).await?;
+        let a = one(&assets)?;
+        world
+            .scan(&alice, a, 1, true, &[("lodash", "4.17.20", "lock")])
+            .await?;
+        if is_robbed {
+            let mut record = build(&world.ago(5).await?, "1.0.0", &[("server.tests", "pass")]);
+            for at in ["/components/0/name", "/claims/0/restsOn/0/name"] {
+                *record.pointer_mut(at).ok_or("a part")? = json!("left-pad");
+            }
+            world.handed_in(&alice, a, Some(3), &record).await?;
+        }
+        let other = |id: &str, name: &str, fixed: &str, alias: &str| {
+            let mut one = advisory(id, 1, name, "0", fixed);
+            if let Some(fields) = one.as_object_mut() {
+                fields.insert("aliases".to_owned(), json!([alias]));
+            }
+            one
+        };
+        let both = [
+            other("GHSA-xxxx-0001", "left-pad", "9.0.0", "GHSA-yyyy-0001"),
+            other("GHSA-yyyy-0001", "lodash", "4.17.21", "GHSA-xxxx-0001"),
+        ];
+        world.feed(1, &both).await?;
+        world.store.judge(a, CORRELATION).await.map_err(fail)?;
+        world.review(a).await?;
+        take_back(&mut builders, 2, true)?;
+        world.trust(&builders).await?;
+        world.review(a).await?;
+        for asset in [None, Some(a.as_str())] {
+            let start = Start::Advisory {
+                id: "GHSA-xxxx-0001",
+                asset,
+            };
+            let (p, w) = (&alice.principal, &alice.workspace);
+            let told = world.store.investigation(p, w, start).await;
+            roots.push(told.map_err(fail)?.map_err(fail)?.root);
+        }
+        world.end().await?;
+    }
+    assert_eq!(
+        roots, ["advisory:GHSA-yyyy-0001"; 4],
+        "without a thief, and with one"
+    );
+    Ok(())
 }
 
 /// Whom an operator trusts, and for which repositories, is of other workspaces

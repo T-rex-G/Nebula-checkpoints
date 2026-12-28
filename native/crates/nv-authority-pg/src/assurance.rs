@@ -122,9 +122,9 @@ fn worse(at: &str, outcome: &str) -> String {
 /// `newest` with its repository and key: the first with a signature that counts,
 /// or the first that is only [`STATED`] of those that are [`worse`]; and where
 /// there is no signature that counts, the first of all. But a pass whose
-/// signature does not count takes the place of no failure, and neither does an
-/// unknown by a key that is taken back: a thief, who chooses the word, would
-/// else hide one for good. It is found in the index,
+/// signature does not count takes the place of no failure, and nothing by a key
+/// that is taken back does, a failure neither: a thief, who chooses the word,
+/// would else hide one for good. It is found in the index,
 /// check after check, so that however many it took the place of are never
 /// visited.
 pub(crate) fn newest_claims(assets: &str) -> String {
@@ -137,6 +137,9 @@ pub(crate) fn newest_claims(assets: &str) -> String {
     let heard = format!(
         " AND (o.outcome = 'fail' OR NOT o.signed OR (o.outcome = 'unknown' AND {STATED}))"
     );
+    // A failure that is somebody's word comes before one by a key that is taken back: that one may be a thief's, and would
+    // else hide it behind a part that has another version since, or behind a term of a day.
+    let ours = id(&format!("{heard} AND {STATED}"), " WHERE one.good = 0");
     let failed = id(&heard, " WHERE one.good = 0");
     let (vouched, worse, any) = (vouched(check), id(&stated, ""), id("", ""));
     format!(
@@ -146,7 +149,7 @@ pub(crate) fn newest_claims(assets: &str) -> String {
            UNION ALL
            SELECT each.asset_id, next.key FROM each CROSS JOIN LATERAL (
              SELECT o.key FROM nv_assurance_claims o WHERE o.asset_id = each.asset_id AND o.key > each.key ORDER BY o.key LIMIT 1) next),
-         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {failed}, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
+         newest AS MATERIALIZED (SELECT each.asset_id, each.key, COALESCE({worse}, vouched.claim_id, {ours}, {failed}, {any}) AS claim_id FROM each LEFT JOIN {vouched} ON true) "
     )
 }
 

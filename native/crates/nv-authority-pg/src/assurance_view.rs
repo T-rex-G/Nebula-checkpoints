@@ -58,12 +58,6 @@ fn part_of(row: &PgRow) -> Result<Part, sqlx::Error> {
     })
 }
 
-fn placed(row: &PgRow) -> Result<Placed, sqlx::Error> {
-    let at = (row.try_get("kind")?, row.try_get("part")?);
-    let is_seen = row.try_get::<Option<&str>, _>("name")?.is_some();
-    Ok((at, is_seen.then(|| part_of(row)).transpose()?))
-}
-
 fn because_of(row: &PgRow) -> Result<Value, sqlx::Error> {
     let text: Option<String> = row.try_get("because")?;
     Ok(text
@@ -287,36 +281,35 @@ async fn changes(
     Ok(by_claim)
 }
 
-/// The place of a part among those of its repository, by its kind and its name;
-/// and the part, unless only a key saw it that is taken back.
-type Placed = ((String, String), Option<Part>);
-
 /// The newest version seen of each part of a repository, whichever record saw
 /// it, and the parts that nobody ever saw. What a key saw that is taken back is
-/// nobody's word.
+/// nobody's word, and takes no room of what is.
 async fn parts(
     c: &mut sqlx::PgConnection,
     [workspace, asset]: [&str; 2],
-) -> Result<Vec<Placed>, sqlx::Error> {
+) -> Result<Vec<Part>, sqlx::Error> {
     // The first parts by name are found one after the other in their index, each at its next: what its records hold is
-    // never read whole, however many of them there are.
+    // never read whole, however many of them there are. So each is asked by itself whether its record is heeded (`OFFSET 0`).
     let heeded = heeded("p");
+    let is_heeded = format!(
+        "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_records p WHERE p.record_id = o.record_id AND {heeded} OFFSET 0) heeded"
+    );
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE part AS (
-           (SELECT o.layer, o.kind, o.part, 1 AS place FROM nv_assurance_components o
+           (SELECT o.layer, o.kind, o.part, 1 AS place FROM nv_assurance_components o {is_heeded}
              WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid ORDER BY o.kind, o.part, o.layer LIMIT 1)
            UNION ALL
            SELECT next.*, part.place + 1 FROM part CROSS JOIN LATERAL (
-             SELECT o.layer, o.kind, o.part FROM nv_assurance_components o
+             SELECT o.layer, o.kind, o.part FROM nv_assurance_components o {is_heeded}
               WHERE o.workspace_id = $1::uuid AND o.asset_id = $2::uuid AND (o.kind, o.part, o.layer) > (part.kind, part.part, part.layer)
               ORDER BY o.kind, o.part, o.layer LIMIT 1) next
             WHERE part.place < $3)
          SELECT part.layer, part.kind, part.part, seen.name, seen.version, seen.found_in, to_char(seen.observed_at AT TIME ZONE 'UTC', {TIME}) AS observed_at, seen.signed
-           FROM part LEFT JOIN LATERAL (
+           FROM part CROSS JOIN LATERAL (
              SELECT o.name, o.version, o.found_in, p.observed_at, {COUNTS} AND NOT {} AS signed
                FROM nv_assurance_components o JOIN nv_assurance_records p USING (record_id, asset_id)
               WHERE o.asset_id = $2::uuid AND o.layer = part.layer AND o.kind = part.kind AND o.part = part.part AND {heeded}
-              ORDER BY o.version IS NULL, p.observed_at DESC, p.digest LIMIT 1) seen ON true
+              ORDER BY o.version IS NULL, p.observed_at DESC, p.digest LIMIT 1) seen
           ORDER BY part.place",
         unsaid()
     )))
@@ -326,7 +319,7 @@ async fn parts(
     .fetch_all(&mut *c)
     .await?
     .iter()
-    .map(placed)
+    .map(part_of)
     .collect()
 }
 
@@ -570,11 +563,15 @@ async fn told(
         seen = parts(c, [workspace, asset]).await?;
     }
     let past = usize::try_from(MOST_PARTS).unwrap_or(usize::MAX);
-    let cut = seen.get(past).map(|(at, _)| at.clone());
-    let (seen, parts_truncated) = first(seen, MOST_PARTS);
+    let cut = seen
+        .get(past)
+        .map(|one| (one.kind.clone(), one.part.clone()));
+    let (mut parts, parts_truncated) = first(seen, MOST_PARTS);
     // A part is told with all of its layers, or not at all: a layer left out would read as one that no record states.
-    let whole = seen.into_iter().filter(|(at, _)| Some(at) != cut.as_ref());
-    let parts: Vec<Part> = whole.filter_map(|(_, part)| part).collect();
+    parts.retain(|one| {
+        cut.as_ref()
+            .is_none_or(|(kind, part)| one.kind != *kind || one.part != *part)
+    });
     let mut ids: HashSet<String> = HashSet::new();
     for one in claimed.values().flatten() {
         ids.extend(advisories_in(&one.because).map(str::to_owned));

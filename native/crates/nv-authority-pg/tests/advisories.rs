@@ -1154,6 +1154,135 @@ async fn what_one_source_lacks_is_no_word_about_another() -> Outcome {
     Ok(())
 }
 
+/// What a source lost is no word of it. What else is said of the advisory is one
+/// as far as it is the later: the operator's own file by a text that is no
+/// earlier than the one she was told, and what the source's copies have where
+/// hers was dated ahead of the clock. And a copy that has it of the second that
+/// hers is of has lost nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_lost_is_weighed_against_what_else_is_said() -> Outcome {
+    let text = |at: &str, fixed: &str| {
+        let mut one = advisory("GHSA-1odash", 1, "lodash", "0", fixed);
+        if let Some(modified) = one.get_mut("modified") {
+            *modified = at.into();
+        }
+        one
+    };
+    let (fourth, ahead) = ("2026-12-04T00:00:00.700Z", "2126-12-04T00:00:00Z");
+    // By 4.17.21 her 4.17.20 is affected, and by 1.0.0 it is not.
+    let mended = |n: u32| Some(text(&day(n), "1.0.0"));
+    let hers = Some(text(fourth, "4.17.21"));
+    // When what she was told is of; the operator's own text; what the source's copies have then, and of when; and
+    // whether her match stands, and her package is covered.
+    for (what, at, own, there, has, is) in [
+        (
+            "a later one by hand",
+            fourth,
+            mended(5),
+            None,
+            None,
+            (0, true),
+        ),
+        (
+            "an earlier one by hand",
+            fourth,
+            mended(3),
+            None,
+            None,
+            (1, false),
+        ),
+        (
+            "an earlier one there",
+            fourth,
+            None,
+            mended(3),
+            Some(3),
+            (1, false),
+        ),
+        ("hers was ahead", ahead, None, mended(3), Some(3), (0, true)),
+        (
+            "there as she has it",
+            fourth,
+            None,
+            hers,
+            Some(4),
+            (1, true),
+        ),
+    ] {
+        let mut world = World::new().await?;
+        let (alice, assets) = world.owner_of(7, 1).await?;
+        let a = assets.first().cloned().unwrap_or_default();
+        world
+            .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+            .await?;
+        let said = |n: u32| of_these(&day(n), &[("npm", "lodash")]).ok_or("a source");
+        let told = Feed {
+            provenance: Some(said(10)?),
+            ..feed(10, &[text(at, "4.17.21")])?
+        };
+        assert_eq!(world.take(told).await?, new(1, 0), "{what}");
+        assert_eq!(world.judge(&a).await?, judged(1, 0), "{what}");
+        // Both are taken before anything is judged again.
+        if let Some(own) = own {
+            assert_eq!(world.take(feed(11, &[own])?).await?, new(1, 0), "{what}");
+        }
+        let mut lacking = said(12)?;
+        for one in &mut lacking.sources {
+            one.lacks.insert("GHSA-1odash".to_owned(), has.map(day));
+        }
+        let records: Vec<Value> = there.into_iter().collect();
+        let then = Feed {
+            provenance: Some(lacking),
+            ..feed(12, &records)?
+        };
+        let taken = world.take(then).await?;
+        assert!(matches!(taken, Taken::New { .. }), "{what}: {taken:?}");
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        let covered = left_out(&known).is_some_and(|all| all.is_empty());
+        assert_eq!((known.found.len(), covered), is, "{what}");
+        world.end().await?;
+    }
+    Ok(())
+}
+
+/// Beside a source the operator's own file speaks by the later text, whatever
+/// that names. By an earlier one it is heard only once the source has nothing of
+/// the advisory in a copy of after what she was told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_texts_the_later_speaks_and_the_other_once_it_is_over() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().cloned().unwrap_or_default();
+    world
+        .scan(&alice, &a, 1, true, &[("lodash", "4.17.20", "lock")])
+        .await?;
+    let text =
+        |changed: u32, name: &str, fixed: &str| advisory("GHSA-1odash", changed, name, "0", fixed);
+    let of_source = |n: u32| of_these(&day(n), &[("npm", "lodash")]);
+    for (n, is_own, records, stands) in [
+        (6, true, vec![text(5, "left-pad", "4.17.21")], 0),
+        // The operator's is the later one, and is about another package.
+        (7, false, vec![text(4, "lodash", "4.17.21")], 0),
+        // By this one of theirs 4.17.20 is not affected. The source's is changed after the date of its copy.
+        (8, true, vec![text(6, "lodash", "1.0.0")], 0),
+        (12, false, vec![text(14, "lodash", "4.17.21")], 1),
+        (13, false, vec![], 1),
+        (15, false, vec![], 0),
+    ] {
+        let feed = Feed {
+            provenance: if is_own { None } else { of_source(n) },
+            ..feed(n, &records)?
+        };
+        let taken = world.take(feed).await?;
+        assert!(matches!(taken, Taken::New { .. }), "feed {n}: {taken:?}");
+        world.judge(&a).await?;
+        let known = world.known(&alice, &a).await?;
+        assert_eq!(known.found.len(), stands, "feed {n}");
+    }
+    world.end().await
+}
+
 /// Which packages are named here changes, and what was once stated about them
 /// would add up. What a source stated goes with the feed that states it no
 /// more, whoever was told of it: that is kept with them, and what stands in a

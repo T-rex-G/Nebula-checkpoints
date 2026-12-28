@@ -1553,30 +1553,39 @@ async fn a_failure_is_heard_also_when_its_signer_is_named_no_more() -> Outcome {
 }
 
 /// A failure that a builder signed is their word still when a thief has signed
-/// the same text too, and the thief's key is taken back.
+/// the same text too, and the thief's key is taken back: whichever of the two
+/// signed first, or in one envelope. It is told as the builder's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn who_signs_a_failure_too_does_not_silence_it() -> Outcome {
-    let (mut world, alice, assets) = begun(1).await?;
-    let a = one(&assets)?;
-    let mut named = world.named(a, &[1, 2, 3]).await?;
-    world.trust(&named).await?;
-    let of = |at: &str, outcome| build(at, "26.15.1", &[("server.tests", outcome)]);
-    let passed = of(&world.ago(9).await?, "pass");
-    let failed = of(&world.ago(5).await?, "fail");
-    for (record, by) in [(&passed, 1), (&failed, 2), (&failed, 3)] {
-        world
-            .signed(&alice, a, record, &[by])
-            .await?
-            .map_err(fail)?;
+    for (good, envelopes) in [
+        (2_u8, [&[2_u8][..], &[3]]),
+        (2, [&[3], &[2]]),
+        (2, [&[2, 3], &[3]]),
+        (3, [&[2, 3], &[3]]),
+    ] {
+        let when = format!("{good}, by {envelopes:?}");
+        let (mut world, alice, assets) = begun(1).await?;
+        let a = one(&assets)?;
+        let mut named = world.named(a, &[1, 2, 3]).await?;
+        world.trust(&named).await?;
+        let of = |at: &str, outcome| build(at, "26.15.1", &[("server.tests", outcome)]);
+        let passed = of(&world.ago(9).await?, "pass");
+        let failed = of(&world.ago(5).await?, "fail");
+        let [first, second] = envelopes;
+        for (record, by) in [(&passed, &[1_u8][..]), (&failed, first), (&failed, second)] {
+            world.signed(&alice, a, record, by).await?.map_err(fail)?;
+        }
+        let stands = world.stands(&alice, a).await?;
+        assert!(nth(&stands, 0)?.starts_with("server.tests fail current"));
+        // The file names the good one no more, and takes the thief's key back.
+        named.retain(|one| one.n != good);
+        take_back(&mut named, 1, true)?;
+        world.trust(&named).await?;
+        let fails = format!("server.tests fail current by Builder {good} unlisted");
+        assert_eq!(world.stands(&alice, a).await?, [fails], "{when}");
+        world.end().await?;
     }
-    let fails = ["server.tests fail current by Builder 2 trusted"];
-    assert_eq!(world.stands(&alice, a).await?, fails);
-    take_back(&mut named, 2, true)?;
-    named.remove(1);
-    world.trust(&named).await?;
-    let fails = ["server.tests fail current by Builder 2 unlisted"];
-    assert_eq!(world.stands(&alice, a).await?, fails);
-    world.end().await
+    Ok(())
 }
 
 /// What a key that is taken back signed is nobody's word, wherever that was:

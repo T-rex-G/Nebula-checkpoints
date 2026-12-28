@@ -33,12 +33,13 @@ pub(crate) const COUNTS: &str = "EXISTS (SELECT 1 FROM nv_assurance_signature_st
 pub(crate) const STATED: &str = "(NOT o.signed OR EXISTS (SELECT 1 FROM nv_assurance_signature_standings s WHERE s.record_id = o.record_id AND s.standing = 'unlisted'))";
 
 /// The signature that is told of a record: one that counts where there is any,
-/// and of those the one that was received first.
+/// and one by a key that is taken back only where there is no other; and of
+/// those the one that was received first.
 pub(crate) fn signature_of(record: &str) -> String {
     format!(
         "SELECT g.signer, g.key_id, g.received_at, s.standing, s.since, s.revoked_since, s.revoked_why
            FROM nv_assurance_signatures g JOIN nv_assurance_signature_standings s USING (record_id, key_id)
-          WHERE g.record_id = {record} ORDER BY s.standing <> 'trusted', g.received_at, g.key_id LIMIT 1"
+          WHERE g.record_id = {record} ORDER BY s.standing <> 'trusted', s.standing = 'revoked', g.received_at, g.key_id LIMIT 1"
     )
 }
 

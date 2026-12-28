@@ -280,18 +280,17 @@ async function main() {
 
       /*
        * And no route takes a body larger than an account's requests need. A sign-in is read before anyone is known, so is a
-       * path outside /api, which nothing counts; a compressed body is measured as it opens, not as it was sent.
+       * path outside /api, which nothing counts; a compressed body, small as it was sent, is refused and not opened.
        */
       const post = (route, body, headers = {}) => fetch(`http://127.0.0.1:${server.port}${route}`,
         { method: 'POST', headers: { 'content-type': 'application/json', 'x-nv': '1', ...headers }, body });
       const large = JSON.stringify({ token: 'x'.repeat(40000) });
       const packed = zlib.gzipSync(large);
       assert(packed.length < 1000, 'the compressed one is small on the wire');
-      for (const [what, answer] of [
-        ['a sign-in', await post('/api/account/session', large)],
-        ['a compressed sign-in', await post('/api/account/session', packed, { 'content-encoding': 'gzip' })],
-        ['a path nothing serves', await post('/nothing-here', large)]
-      ]) assert.equal(answer.status, 413, `${what} of 40,000 bytes is refused as too large`);
+      for (const [what, answer] of [['a sign-in', await post('/api/account/session', large)], ['a path nothing serves', await post('/nothing-here', large)]]) {
+        assert.equal(answer.status, 413, `${what} of 40,000 bytes is refused as too large`);
+      }
+      assert.equal((await post('/api/account/session', packed, { 'content-encoding': 'gzip' })).status, 415);
       assert.equal((await post('/api/account/session', JSON.stringify({ token: 'x'.repeat(20000) }))).status, 401, 'one within the limit is read, and refused for what it is');
       /* The one route that takes a record in the envelope of its signature reads 64 KiB, and what is beside it does not. */
       const [records, revoke] = [`/api/code-security/v1/assets/${crypto.randomUUID()}/assurance/records`, '/api/code-security/v1/assurance/policies/revoke'];

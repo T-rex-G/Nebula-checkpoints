@@ -1220,6 +1220,17 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 
 **Blockers:** none technical. Procedurally it needs its own qualification and the owner's word, like any change to the qualified runtime.
 
+**Addendum, 28 December 2026 (NX-9): the change is made on the NX-9 candidate, at Express 5.3.0.** The owner asked for it after the retirement of ADR-130, and approves it with the pull request. What the findings above did not have:
+
+- **A port that is taken.** Express 5 gives the failure to the callback of `listen`, where Express 4 let it end the process. Ignored, the server would say that it listens and go on without a port. It is thrown.
+- **A status written as text.** `res.status` throws at anything but a whole number, so a failure is answered with its status as one.
+- **Compressed bodies.** Express 5 opens brotli and zstd as well as gzip, before anyone is known. No caller of this server compresses a body, so none is opened any more: 415, as the webhook always answered.
+- **A second address with a wildcard,** `/workspace/*`, newer than this decision.
+- **`res.sendFile` with a whole path** answers 404 where any folder on the way begins with a dot. The home-screen icon is named from the web root.
+- **Both lines have an end now:** Express 4 is supported until 31 December 2027.
+
+The route record differs in the two spellings and in nothing else. The lock file has 276 packages where it had 292, and 82 of them ship where 85 did. The staging rehearsal of step 5 has not been held: nothing is deployed. **Held by tests:** `test/server-smoke.test.js`, `test/public-errors.test.js`, `test/request-body-decompression-server.test.js`, `test/platform-routes.test.js`, `test/account-route-policy-server.test.js`, `test/architecture-oracles.test.js`.
+
 ## ADR-097 — A module's decisions are reached alone; the analysis worker holds no secret and loads no server surface
 
 **Status:** Accepted engineering decision, 5 December 2026, under the owner's authorization to integrate Uranus 3.0 (PR #84 at `03d132e`) and to improve its architecture with measured evidence.

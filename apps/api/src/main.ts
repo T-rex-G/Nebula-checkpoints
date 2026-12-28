@@ -31,7 +31,11 @@ console.log(JSON.stringify({
 }));
 
 const { port } = settings.secrets;
-const httpServer = app.listen(port, () => console.log(`${PRODUCT_NAME} v${APP_VERSION} orbiting on :${port}`));
+/* Express hands a port that is taken to this callback. Thrown, it ends the process and says why, as it would anywhere else. */
+const httpServer = app.listen(port, error => {
+  if (error) throw error;
+  console.log(`${PRODUCT_NAME} v${APP_VERSION} orbiting on :${port}`);
+});
 void readyAtStart(core.database.ready, core.shuttingDown);
 process.once('SIGTERM', () => core.shutdown('SIGTERM'));
 process.once('SIGINT', () => core.shutdown('SIGINT'));

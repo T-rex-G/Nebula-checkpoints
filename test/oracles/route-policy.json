@@ -473,7 +473,7 @@
   {
    "kind": "route",
    "method": "GET",
-   "path": "/workspace/*",
+   "path": "/workspace/{*page}",
    "guards": []
   },
   {
@@ -485,7 +485,7 @@
   {
    "kind": "route",
    "method": "GET",
-   "path": "*",
+   "path": "/{*page}",
    "guards": []
   },
   {

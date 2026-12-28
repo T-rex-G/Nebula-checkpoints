@@ -4,7 +4,6 @@
  * root, and the addresses of the earlier application, which lead to the
  * account page.
  */
-import path from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { RETIRING_SERVICE_WORKER } from './retiring-service-worker.ts';
 
@@ -47,9 +46,9 @@ export function registerPublicFileRoutes(app: Application, deps: PublicFileRoute
     res.type('text/plain').send('User-agent: *\nAllow: /$\nDisallow: /api/\n');
   });
 
-  /* iOS requests these at the root by convention when adding to home screen. */
+  /* iOS requests these at the root by convention when adding to home screen. Named from the web root: of a whole path every folder is looked at, and one with a dot before its name would hide the file. */
   for (const alias of ['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png']) {
-    app.get(alias, (req: Request, res: Response) => res.sendFile(path.join(deps.webRoot, 'assets', 'apple-touch-icon.png')));
+    app.get(alias, (req: Request, res: Response) => res.sendFile('assets/apple-touch-icon.png', { root: deps.webRoot }));
   }
 }
 
@@ -81,7 +80,7 @@ export function registerWebShellRoutes(app: Application): void {
  * else was a page of the earlier application.
  */
 export function registerShellFallback(app: Application): void {
-  app.get('*', (req: Request, res: Response) => {
+  app.get('/{*page}', (req: Request, res: Response) => {
     if (req.path.startsWith('/api/')) { res.status(404).json({ error: 'Not found' }); return; }
     if (/(^|\/)\.[^/]*|\.[a-z0-9]+$/i.test(req.path)) {
       res.setHeader('Cache-Control', 'no-store');

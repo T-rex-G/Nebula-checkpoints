@@ -67,7 +67,7 @@ async function serve(routes, prefixes) {
   app.use('/api', (req, res, next) => { ran.push('admission'); next(); });
   app.use('/api', accountRoutePolicy(routes));
   app.use((req, res, next) => { ran.push('body'); next(); }, express.json());
-  app.all('*', (req, res) => { ran.push(`${req.method} ${req.path}`); res.json({ ok: true }); });
+  app.all('/{*page}', (req, res) => { ran.push(`${req.method} ${req.path}`); res.json({ ok: true }); });
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();

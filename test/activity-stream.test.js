@@ -70,6 +70,8 @@ async function plane() {
 const spaceOf = name => `${name}-space`;
 async function server(target, { hub = createLiveHub({ maxTotal: 100, maxPerKey: 5 }), ...times } = {}) {
   const app = express();
+  /* Not as the server has it, which reads "after[a]" as a name like any other: what comes as an object is to be refused by the route itself. */
+  app.set('query parser', 'extended');
   app.get(`${PATH}/stream`, createActivityStream({
     target: new URL(target), hub, fail: sendFailure, tickMs: TICK_MS, ...times,
     accountOf: async req => { const name = who(req.headers.cookie); return name ? { principalId: name, workspaceId: spaceOf(name) } : null; }

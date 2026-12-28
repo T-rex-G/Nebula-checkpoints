@@ -21,7 +21,8 @@ const express = require('express');
 const routes = require('../apps/api/src/http/routes/index.ts');
 
 const files = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-routes-'));
-const webRoot = path.join(files, 'web');
+/* Under a folder with a dot before its name, as a checkout may be: that hides no file which is served. */
+const webRoot = path.join(files, '.work', 'web');
 fs.mkdirSync(path.join(webRoot, 'assets'), { recursive: true });
 fs.writeFileSync(path.join(webRoot, 'assets', 'apple-touch-icon.png'), Buffer.from('PNGicon'));
 

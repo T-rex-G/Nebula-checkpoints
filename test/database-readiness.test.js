@@ -24,7 +24,7 @@ process.exitCode = 1;
     let reached = 0;
     const app = express();
     app.use('/api', apiDatabaseReadiness(options));
-    app.all('*', (req, res) => { reached += 1; res.json({ reached: true }); });
+    app.all('/{*page}', (req, res) => { reached += 1; res.json({ reached: true }); });
     const server = http.createServer(app);
     openServers.add(server);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -107,7 +107,7 @@ process.exitCode = 1;
     assert(entryPath && sheetPath, 'the page must link its built entry and stylesheet');
     const script = await request(entryPath);
     assert.equal(script.status, 200);
-    assert.match(script.headers.get('content-type'), /^application\/javascript/);
+    assert.match(script.headers.get('content-type'), /^text\/javascript/);
     assert.equal(script.headers.get('cache-control'), 'public, max-age=31536000, immutable', 'a file named by its content never changes under that name');
     /* A bundled library's licence notice is the one comment that ships. */
     const acorn = require(require.resolve('acorn', { paths: [path.dirname(require.resolve('eslint'))] }));

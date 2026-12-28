@@ -1,7 +1,7 @@
 {
- "total": 138,
+ "total": 137,
  "files": {
-  "apps/api/src/http/errors.ts": 2,
+  "apps/api/src/http/errors.ts": 1,
   "apps/api/src/modules/identity-access/domain/clerk-session-token.ts": 4,
   "apps/api/src/modules/identity-access/http/account-session-routes.ts": 2,
   "apps/api/src/modules/kepler/domain/code-audit-policy.ts": 14,

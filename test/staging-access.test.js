@@ -109,7 +109,7 @@ process.exitCode = 1;
   async function serve(stepConfig, secureCookies, key = cookieKey, signedDeliveries = undefined) {
     const app = express();
     app.use(stagingAccess({ config: stepConfig, cookieKey: key, secureCookies, now: () => now, log: line => lines.push(line), signedDeliveries }));
-    app.all('*', (req, res) => res.json({ reached: true, sawHeader: req.get('x-nv-staging-token') !== undefined }));
+    app.all('/{*page}', (req, res) => res.json({ reached: true, sawHeader: req.get('x-nv-staging-token') !== undefined }));
     const server = http.createServer(app);
     openServers.add(server);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

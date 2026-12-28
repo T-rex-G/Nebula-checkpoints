@@ -263,6 +263,11 @@ const ENTRIES = Object.freeze([
     summary: 'The CI run that the statement beside a qualification record says it was made by. Without it, it says a local build.' },
   { name: 'GITHUB_RUN_ATTEMPT', group: 'operator', requirement: 'optional', fallback: null,
     format: 'number, set by GitHub Actions', summary: 'Which attempt of that CI run; the run is named only with it.' },
+  { name: 'GITHUB_REPOSITORY_ID', group: 'operator', requirement: 'optional', fallback: null,
+    format: 'number, set by GitHub Actions',
+    summary: 'The repository that a signed record is for, by the number that no other repository will ever have. Outside of CI it is given as an argument.' },
+  { name: 'GITHUB_REPOSITORY', group: 'operator', requirement: 'optional', fallback: null,
+    format: 'owner/name, set by GitHub Actions', summary: 'The name of that repository, which a signed record has beside its number.' },
 
   /* ----------- A workflow run's verdict -----------
    *

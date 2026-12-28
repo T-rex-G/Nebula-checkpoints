@@ -1486,10 +1486,9 @@ async fn what_was_told_before_is_taken_over_as_far_as_it_is_known() -> Outcome {
     )
     .fetch_one(&mut owner)
     .await?;
-    let sources: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT source FROM nv_advisory_coverage")
-            .fetch_all(&mut owner)
-            .await?;
+    // An ecosystem that the feed says it has whole is covered without a list. Nobody had compared that one with its source's own list, so it is no word of the rest.
+    let covers = "SELECT DISTINCT source || CASE WHEN complete THEN ' whole' ELSE '' END FROM nv_advisory_coverage";
+    let sources: Vec<String> = sqlx::query_scalar(covers).fetch_all(&mut owner).await?;
     assert_eq!((heard, sources), (0, vec!["osv".to_owned()]));
     // What was covered was so for everybody at once, and of a date that was everybody's: nothing of it stands.
     let judged = "SELECT uncovered, to_char(as_of AT TIME ZONE 'UTC', 'MM-DD') FROM nv_asset_advisory_judgements ORDER BY components DESC";

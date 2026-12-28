@@ -277,7 +277,7 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   const problem = feed && feedProblem(feed);
   if (!feed?.takenAt) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
   /* Its date is of what these repositories were compared with, and there is none where that was nothing. */
-  const dated = feed.asOf ? `By the feed dated ${when(feed.asOf)}` : `By the feed taken here ${when(feed.takenAt)}`;
+  const dated = feed.asOf ? `By the feed, as of ${when(feed.asOf)}` : `By the feed taken here ${when(feed.takenAt)}`;
   if (!of) return `${dated}. No repository has a result yet, so none is compared with it.${problem ? ` ${problem}` : ''}`;
   const [waiting, never] = [of - current, of - compared];
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;

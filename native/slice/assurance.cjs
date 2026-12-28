@@ -183,7 +183,7 @@ async function followSignatures({ file, ask, cookie, stranger, asset, fullName, 
     `SELECT (extract(epoch FROM max(at)) * 1000)::int8 AS at FROM nv_asset_audit WHERE asset_id = $1::uuid AND reason = 'claims_changed'`, [asset]);
   await chip(title, 'Not known');
   Object.assign(lag, { takenBackMs: Number(at) - back, seenMs: Date.now() - back });
-  await result(title).getByText('with a key that was taken back as of before it was received here', { exact: false }).waitFor();
+  await result(title).getByText('that was taken back as of before it was received here', { exact: false }).waitFor();
   await shoot(page, 'assurance-signature-ended');
   const again = await add(envelopeOf(JSON.parse(Buffer.from(signed.payload, 'base64').toString()), privateKey));
   assert.deepEqual([again.status, again.body.code], [CONFLICT, 'PROVENANCE_SIGNER_REVOKED']);

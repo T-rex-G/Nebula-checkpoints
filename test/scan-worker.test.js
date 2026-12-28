@@ -26,6 +26,7 @@ const { LOCK_PARSERS } = require('../apps/api/src/modules/uranus/domain/dependen
 const { plausibleSecret } = require('../apps/api/src/modules/quasar/domain.ts');
 const { suppression } = require('../apps/api/src/modules/uranus/domain/audit-text.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
+const { POLICY_PATHS: LICENCE_PATHS } = require('../apps/api/src/modules/uranus/domain/licences.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
 const { POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
 
@@ -136,7 +137,7 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert(published.findings.every(one => !Object.hasOwn(one.evidence ?? {}, 'waived')), 'and of one that nobody waived nothing is said');
     assert(!JSON.stringify(findings).includes('operators alone'), 'the words of the note are the source\'s, and stay there');
     /* What the repository's own policy file clears is told as that. */
-    assert.equal(evidenceOf({ evidence: 'fact', rule: 'LIC-001', suppression: { reason: 'Legal said yes', line: null, policy: '.nebulaverse/licences.json' } }).waived, 'policy');
+    assert.equal(evidenceOf({ evidence: 'fact', rule: 'LIC-001', suppression: { reason: 'Legal said yes', line: null, policy: LICENCE_PATHS[0] } }).waived, 'policy');
   }
   /* No audit policy file in the whole tree: the defaults apply, and the result says so. */
   assert.deepEqual(published.coverage.sla, { critical: 7, serious: 30, warning: 90, source: 'default' });

@@ -699,24 +699,41 @@ impl Gathered {
     }
 
     /// Says of how many records that the last feed had about what is asked for
-    /// their source says nothing any more, or nothing about it.
+    /// their source says nothing any more, or nothing about it, or what it said
+    /// before that.
     fn over(
         &self,
         before: Option<&Feed>,
         lacks: &BTreeMap<&str, Option<String>>,
         told: &mut String,
     ) {
-        let is_asked = |of: &Affected| !self.at(of.ecosystem, &of.name).is_empty();
+        // What weighs too much is left out with the records about it, and that is told of by itself.
+        let is_asked = |of: &Affected| {
+            let places = self.at(of.ecosystem, &of.name);
+            places.iter().any(|place| !self.heavy.contains(place))
+        };
         let had = part(before, SOURCE).map_or(&[][..], |one| &one.advisories);
         let had = had
             .iter()
             .filter(|(one, _)| one.affected.iter().any(is_asked))
-            .map(|(one, _)| one.id.as_str())
-            .filter(|id| !lacks.contains_key(id) && !self.heard.contains_key(*id))
-            .filter(|id| !self.unread.contains(*id));
-        let (moved, gone): (Vec<&str>, Vec<&str>) =
-            had.partition(|id| self.newest.contains_key(*id));
+            .filter(|(one, _)| !lacks.contains_key(&*one.id) && !self.unread.contains(&*one.id));
+        let (mut back, mut moved, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+        for (one, _) in had {
+            let then = instant(&one.modified).and_then(codec::rfc3339_micros);
+            let which = match self.newest.get(&*one.id) {
+                None => &mut gone,
+                Some((there, _)) if Some(*there) < then => &mut back,
+                Some(_) if !self.heard.contains_key(&*one.id) => &mut moved,
+                Some(_) => continue,
+            };
+            which.push(&*one.id);
+        }
         for (which, says, why) in [
+            (
+                back,
+                "are in the archives in an earlier text than it had",
+                "whoever has a package that this one names goes on by the later one, and for everybody else what that said is over",
+            ),
             (
                 gone,
                 "are in no archive any more, nor in its list",

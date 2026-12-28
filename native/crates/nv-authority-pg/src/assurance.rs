@@ -45,7 +45,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::advisories::{
-    EVERYBODYS, JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, later_than_its_copy,
+    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, everybodys, later_than_its_copy,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
 pub use crate::assurance_record::{LONGEST, Record};
@@ -1188,8 +1188,9 @@ async fn before<'a>(
     });
     let (ids, kinds): (Vec<&str>, Vec<&str>) = of.unzip();
     let told: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT a.advisory_id, b.kind, a.source, {EVERYBODYS}, {}
+        "SELECT DISTINCT a.advisory_id, b.kind, a.source, {}, {}
            FROM unnest($2::text[], $3::text[]) AS b(advisory_id, kind) JOIN nv_workspace_advisories a ON a.workspace_id = $1::uuid AND a.advisory_id = b.advisory_id",
+        everybodys(),
         later_than_its_copy("b.kind")
     )))
     .bind(workspace)
@@ -1233,8 +1234,8 @@ async fn needs(
         .map(|(kind, name)| (kind.as_str(), name.as_str()))
         .collect();
     // A feed is heard of what it covers for this workspace, and of nothing else.
-    let mut hears = told::hears(c, workspace, &packages).await?;
-    let known = told::naming(c, workspace, &packages, &mut hears).await?;
+    let hears = told::hears(c, workspace, &packages).await?;
+    let known = told::naming(c, workspace, &packages, &hears).await?;
     let before = before(c, workspace, claims).await?;
     let mut by_part: HashMap<(&str, [Option<&str>; 4]), Vec<&Before<'_>>> = HashMap::new();
     for one in &before {

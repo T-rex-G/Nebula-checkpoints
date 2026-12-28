@@ -315,6 +315,8 @@ export function whoseText({ signature }: Pick<QualificationRecord, 'signature'>,
   }[standing];
   return `It was signed with the key ${shortSha(keyId)} of ${signer}, ${received}. That signature does not count now: ${why}.`;
 }
+/* Whether an investigation follows a result: it goes by nobody's word that a key signed which is taken back, so none is offered there. */
+export const isFollowed = ({ record }: Pick<Claim, 'record'>): boolean => record?.signature?.standing !== 'revoked';
 /* What a signature is worth, said once where there is one. */
 export const WHAT_SIGNED_SAYS = 'A signature says who wrote a record, and that nobody changed it since. It does not say that it is so, nor how the build was made, nor what is deployed.';
 

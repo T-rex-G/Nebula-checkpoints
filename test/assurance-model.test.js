@@ -426,4 +426,10 @@ const AFFECTED = reason('advisory_affects', { layer: 'installed', kind: 'npm', n
   assert.equal(step('source_missing').link, null);
 }
 
+/* An investigation is offered of what a scan, a builder or an author says, and not of what only a taken-back key does. */
+{
+  const of = standing => model.isFollowed({ record: { signature: { standing } } });
+  assert.deepEqual([model.isFollowed({ record: null }), model.isFollowed({ record: { signature: null } }), of('trusted'), of('unlisted'), of('unsaid'), of('revoked')], [true, true, true, true, true, false]);
+}
+
 console.log('assurance model tests passed');

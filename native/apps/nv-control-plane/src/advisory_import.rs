@@ -732,7 +732,7 @@ impl Gathered {
             (
                 back,
                 "are in the archives in an earlier text than it had",
-                "whoever has a package that this one names goes on by the later one, and for everybody else what that said is over",
+                "whoever has a package that this one names, and that the feed has a place for, goes on by the later one, and for everybody else what that said is over",
             ),
             (
                 gone,
@@ -845,7 +845,10 @@ impl Gathered {
         let missed = self.missed.keys().filter(|(of, _)| of == ecosystem);
         let missed: BTreeSet<&str> = missed.map(|(_, name)| name.as_str()).collect();
         let [mut covers, mut partly] = [(); 2].map(|()| (Vec::new(), Map::new()));
-        for (place, shares) in &fitting.holds {
+        // Of what weighs too much the feed says nothing at all. A record about it is there only if it names something else
+        // that is asked for: told by it, an owner would learn that somebody has that.
+        let light = |(place, _): &(&usize, _)| !self.heavy.contains(place);
+        for (place, shares) in fitting.holds.iter().filter(light) {
             let one = self.asked.get(*place);
             let Some(one) = one.filter(|one| one.ecosystem == ecosystem) else {
                 continue;
@@ -859,7 +862,6 @@ impl Gathered {
                         || IN_PART.contains(&(ecosystem, name))
                 }
             };
-            let left_out = left_out || self.heavy.contains(place);
             let (all, named) = if whole && !left_out {
                 &mut covers
             } else {

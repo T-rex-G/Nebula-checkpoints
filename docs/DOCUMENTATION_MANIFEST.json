@@ -32,6 +32,13 @@
       "immutableHistory": false
     },
     {
+      "path": "db/candidates/README.md",
+      "lifecycle": "operational",
+      "authority": "authored-operator-guidance",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/README.md",
       "lifecycle": "entrypoint",
       "authority": "authored-navigation",

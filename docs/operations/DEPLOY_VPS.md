@@ -678,7 +678,9 @@ been moved to another ("Going back").
 
    It applies the migrations and verifies them, and prints what it applied and the latest
    migration. If it is cut off, run it again: it goes on from the last one it finished.
-5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
+5. **Re-run the grants**, after the migration and never before it: they are of the new
+   schema. A new table gives the runtime role nothing until they run, and what this
+   release no longer needs is taken back by them.
    `node scripts/db-role-grants.js sql <runtime> <owner> <database> > grants.sql`. Read
    the file: it holds statements and no secret. Its last statements set the runtime role's
    own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
@@ -695,6 +697,31 @@ been moved to another ("Going back").
    site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
+
+**The upgrade that passes migration 062.** The 57 tables of the earlier product stay in the
+database with every row. From here on no role that runs holds a right on them. The steps are
+the ones above, in that order: migrate, grant, check, start. What you see when one is out of
+place:
+
+- **The grants before the migration.** The release that is running still reads those tables
+  when somebody signs in for the first time. Whoever has an account goes on, and everybody
+  new gets a 500. `/readyz` stays at 200 and the check of step 6 passes, so neither tells
+  you. Go on with step 4, or run the grants of the release that is running.
+- **No grants after it.** The new server starts, `/healthz` answers 200, and `/readyz`
+  answers 503 with `role-excess`. Every API request is refused. The log's
+  `database-role-privileges` line names each right that is one too many, such as
+  `SELECT on nv_sessions`. Run step 5: the same process is ready in about 15 seconds.
+- **The release before, still running.** Within a minute its `/readyz` says
+  `migration-mismatch`. Do not run its grants again either: they give the rights back, and
+  within a minute the new server says `role-excess`.
+
+The server no longer deletes old events and sessions of the earlier product by their age: it
+may not touch them. Take `NV_EVENT_RETENTION_DAYS` and `NV_SESSION_RETENTION_DAYS` out of
+`app.env` if they are there. Nothing reads those rows. `nv_sessions` can hold sealed tokens
+of a provider. On the owner's word, and with the backup of step 3 at hand, they go with
+`DELETE FROM nv_sessions;`, run as the owner. What becomes of the other tables is the
+owner's decision, and no migration makes it: [what there is to decide, and how to export
+them first](../../db/candidates/README.md).
 
 **Going back.** When the release fails after its migration, follow
 [runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the

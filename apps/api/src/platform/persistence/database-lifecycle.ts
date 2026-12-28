@@ -49,7 +49,7 @@ import type { DatabaseTransport } from './database-pool.ts';
 import { databaseReadiness } from './hosted-readiness.ts';
 import { MigrationMismatchError } from './migrations.ts';
 import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
-import { RATE_COUNTER_TABLE, retentionRules, sweep } from './retention.ts';
+import { RATE_COUNTER_TABLE, RETENTION_RULES, sweep } from './retention.ts';
 import type { SettingDifference } from './role-settings.ts';
 import type { PoolClient, TransactionalPool } from './queryable.ts';
 import { withConnection } from './transactions.ts';
@@ -65,8 +65,6 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   /* Apply even while the native plane is at work (migrations.ts refuses it otherwise). */
   readonly allowActiveWriters?: boolean;
   readonly productName: string;
-  readonly eventRetentionDays: number;
-  readonly sessionRetentionDays: number;
   /* Opens a pool for its purpose (database-pool.ts); its callback reports a connection lost while idle. */
   readonly openPool: (connectionString: string, onIdleError: (error: unknown) => void, purpose: 'requests' | 'background') => P;
   readonly migrations: {
@@ -123,7 +121,6 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   let maintenanceStarted = false;
   let sweeping = false;
   let looking = false;
-  const rules = retentionRules({ eventDays: deps.eventRetentionDays, sessionDays: deps.sessionRetentionDays });
   /* The store's last answer was a mismatch, and it has not been lost since: an invalidation is what clears it. */
   let mismatched = false;
   let readiness = databaseReadiness({ connected: false, waking: true, migrationMatch: true, quotaWarning: false });
@@ -244,15 +241,14 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   }
 
   /*
-   * Events and sessions past their retention, and idempotency keys past their
-   * day (retention.ts): one table after another, each in batches, on one
-   * connection of the background pool at a time, so a sweep never takes a
+   * What is past its keeping (retention.ts): one table after another, each in
+   * batches, on one connection of the background pool at a time, so a sweep never takes a
    * connection a request is waiting for. A table that fails is reported and the next is
    * still swept. A round that finds the last one still running leaves it to
    * finish. A table that took more than one statement had a backlog, and the
    * log says how much of it went.
    */
-  async function cleanup(chosen = rules): Promise<void> {
+  async function cleanup(chosen = RETENTION_RULES): Promise<void> {
     if (!opened || sweeping) return;
     sweeping = true;
     try {
@@ -319,7 +315,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     cleanup().catch(() => {});
     every(RETENTION_INTERVAL_MS, () => cleanup().catch(() => {}));
     /* Only while the store is ready: with nobody asking, a database that sleeps is left to. */
-    every(COUNTER_INTERVAL_MS, () => (readiness.state === 'connected' ? cleanup(rules.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}) : Promise.resolve()));
+    every(COUNTER_INTERVAL_MS, () => (readiness.state === 'connected' ? cleanup(RETENTION_RULES.filter(rule => rule.table === RATE_COUNTER_TABLE)).catch(() => {}) : Promise.resolve()));
     every(RECHECK_INTERVAL_MS, recheck);
   }
 

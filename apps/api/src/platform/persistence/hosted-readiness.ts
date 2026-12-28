@@ -17,8 +17,6 @@
  * one anybody asked for.
  */
 const HOSTED_ALPHA_LIMITS = Object.freeze([
-  ['eventRetentionDays', 'NV_EVENT_RETENTION_DAYS', 30, 730],
-  ['sessionRetentionDays', 'NV_SESSION_RETENTION_DAYS', 7, 365],
   ['liveClientsPerRepo', 'NV_LIVE_CLIENTS_PER_REPO', 2, 20],
   ['liveClientsTotal', 'NV_LIVE_CLIENTS_TOTAL', 10, 500]
 ] as const);

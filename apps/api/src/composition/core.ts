@@ -27,8 +27,7 @@ export function composeCore(release: Release, { secrets, settings }: Settings, h
   const database = createDatabaseLifecycle({
     databaseUrl: settings.databaseUrl, migrationMode: secrets.databaseMigrationMode, migrationsDirectory: path.join(release.root, 'db', 'migrations'),
     allowActiveWriters: secrets.databaseMigrationAllowActiveWriters,
-    productName: PRODUCT_NAME, eventRetentionDays: settings.eventRetentionDays, sessionRetentionDays: settings.sessionRetentionDays,
-    openPool: createDatabasePool, migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations },
+    productName: PRODUCT_NAME, openPool: createDatabasePool, migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations },
     sessionDifferences: async client => settingDifferences(await readSessionSettings(client)),
     privilegeDifferences: async client => runtimeDifferences(await readRuntimeStanding(client)),
     enforceRoleStanding: process.env.NODE_ENV === 'production',

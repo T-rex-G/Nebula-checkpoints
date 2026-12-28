@@ -14,7 +14,7 @@ const path = require('path');
 const { createDatabaseLifecycle, readyAtStart } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
 const { MigrationMismatchError } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
-const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
+const { RETENTION_RULES, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
@@ -57,8 +57,6 @@ function harness(options = {}) {
     migrationMode: options.mode || 'apply',
     migrationsDirectory: DIRECTORY,
     productName: 'Nebulavisory',
-    eventRetentionDays: 90,
-    sessionRetentionDays: 35,
     openPool(url, onIdleError, purpose) {
       if (purpose === 'background') { calls.push(['open-background', url]); backgroundIdle = onIdleError; return background; }
       assert.strictEqual(purpose, 'requests');
@@ -167,23 +165,17 @@ async function main() {
       assert.deepStrictEqual(logged.map(entry => entry.db), ['Applied database migration 023_exposure_verifications', 'Nebulavisory intelligence store ready']);
       assert.deepStrictEqual([logged[1].migrationsApplied, logged[1].migrationsTotal], [2, 23]);
       assert(logged.every(entry => /^\d{4}-\d{2}-\d{2}T/.test(entry.t)));
-      /* The upkeep: one table after another, a batch a statement, each with its own retention -- through the background pool, opened for it, and never the pool requests use. */
+      /* The upkeep: one table after another, a batch a statement -- through the background pool, opened for it, and never the pool requests use. */
       assert.deepStrictEqual(calls.slice(5, 6), [['open-background', URL]], 'the background pool is opened when the upkeep first needs it');
       const swept = () => calls.slice(5).filter(call => call[0] === 'query').map(call => [/FROM (nv_\w+) WHERE/.exec(call[1])[1], call[2]]);
       const nothing = { rows: [{ found: 0, removed: 0 }] };
-      assert.deepStrictEqual(swept(), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'one statement at a time');
+      assert.deepStrictEqual(swept(), [['nv_account_sessions', [RETENTION_BATCH]]], 'one statement at a time');
       await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(1), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      assert.deepStrictEqual(swept().slice(1), [['nv_single_use_guards', [RETENTION_BATCH]]]);
       await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(2), [['nv_governance_idempotency', [RETENTION_BATCH]]]);
+      assert.deepStrictEqual(swept().slice(2), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
       await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(3), [['nv_account_sessions', [RETENTION_BATCH]]]);
-      await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(4), [['nv_single_use_guards', [RETENTION_BATCH]]]);
-      await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(5), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
-      await h.settle('query', nothing);
-      assert.strictEqual(swept().length, 6, 'events and sessions past retention, idempotency keys past their day, account sessions and guards past their end, and closed counters');
+      assert.strictEqual(swept().length, 3, 'account sessions and guards past their end, and closed counters, and nothing of the earlier product');
       assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true], [10 * 60 * 1000, true], [60 * 1000, true]],
         'the sweep, the counters\' own, and the look at a ready store');
       assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
@@ -191,26 +183,26 @@ async function main() {
 
       /* The timer runs the upkeep again. A table with a backlog is swept until a statement finds less than a batch, and the log says so. */
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 7);
+      assert.strictEqual(swept().length, 4);
       world.timers[0].callback();
       world.timers[1].callback();
-      assert.strictEqual(swept().length, 7, 'a round that finds the last one still running leaves it to finish');
+      assert.strictEqual(swept().length, 4, 'a round that finds the last one still running leaves it to finish');
       await h.settle('query', { rows: [{ found: RETENTION_BATCH, removed: RETENTION_BATCH }] });
-      assert.deepStrictEqual(swept().slice(7), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
+      assert.deepStrictEqual(swept().slice(4), [['nv_account_sessions', [RETENTION_BATCH]]], 'a full batch asks for the next');
       await h.settle('query', { rows: [{ found: 12, removed: 12 }] });
-      assert.deepStrictEqual(swept().slice(8), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      assert.deepStrictEqual(swept().slice(5), [['nv_single_use_guards', [RETENTION_BATCH]]]);
       const backlog = world.logs.filter(entry => entry[0] === 'log').map(json).at(-1);
-      assert.deepStrictEqual({ ...backlog, t: undefined }, { t: undefined, event: 'database-retention-backlog', table: 'nv_intelligence_events', removed: RETENTION_BATCH + 12, statements: 2 });
-      for (let rest = 0; rest < 5; rest += 1) await h.settle('query', nothing);
+      assert.deepStrictEqual({ ...backlog, t: undefined }, { t: undefined, event: 'database-retention-backlog', table: 'nv_account_sessions', removed: RETENTION_BATCH + 12, statements: 2 });
+      for (let rest = 0; rest < 2; rest += 1) await h.settle('query', nothing);
       /* The counters' own round, between two of the others, asks for nothing else. */
       world.timers[1].callback();
       await h.settle('query', nothing);
-      assert.deepStrictEqual(swept().slice(13), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
+      assert.deepStrictEqual(swept().slice(7), [['nv_rate_limit_buckets', [RETENTION_BATCH]]]);
       lifecycle.invalidate('unavailable');
       world.timers[1].callback();
-      assert.strictEqual(swept().length, 14, 'a store nobody has made ready again is not woken for them');
+      assert.strictEqual(swept().length, 8, 'a store nobody has made ready again is not woken for them');
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 15, 'and the round after a finished one runs');
+      assert.strictEqual(swept().length, 9, 'and the round after a finished one runs');
       assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');
       assert.strictEqual(calls.filter(call => call[0] === 'open-background').length, 1, 'one background pool, however many rounds');
     }
@@ -224,15 +216,11 @@ async function main() {
       await h.settle('run', { applied: [], total: 23 });
       assert.strictEqual(await ready, true);
       await h.settle('query', new Error('canceling statement due to statement timeout'), true);
-      assert.deepStrictEqual(world.logs.filter(entry => entry[0] === 'error'), [['error', 'Database retention cleanup failed:', 'nv_intelligence_events', 'canceling statement due to statement timeout']]);
+      assert.deepStrictEqual(world.logs.filter(entry => entry[0] === 'error'), [['error', 'Database retention cleanup failed:', 'nv_account_sessions', 'canceling statement due to statement timeout']]);
       const tables = () => h.calls.filter(call => call[0] === 'query').map(call => /FROM (nv_\w+) WHERE/.exec(call[1])[1]);
-      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions'], 'the next table is swept');
+      assert.deepStrictEqual(tables(), ['nv_account_sessions', 'nv_single_use_guards'], 'the next table is swept');
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
-      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
-      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions']);
-      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
-      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions', 'nv_single_use_guards']);
-      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
+      assert.deepStrictEqual(tables(), ['nv_account_sessions', 'nv_single_use_guards', 'nv_rate_limit_buckets']);
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
     }
 
@@ -694,33 +682,33 @@ async function main() {
    * with the limit, locks what it chose and passes over what is held.
    */
   {
-    const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
-    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []], ['nv_account_sessions', []], ['nv_single_use_guards', []], ['nv_rate_limit_buckets', []]]);
+    const rules = RETENTION_RULES;
+    assert.deepStrictEqual(rules.map(rule => rule.table), ['nv_account_sessions', 'nv_single_use_guards', 'nv_rate_limit_buckets']);
     assert(Object.isFrozen(rules) && rules.every(Object.isFrozen));
     for (const rule of rules) {
       const text = rule.statement.replace(/\s+/g, ' ');
       assert.strictEqual(text.split(rule.table).length - 1, 2, `${rule.table}: the statement names another table`);
       assert.match(text, /LIMIT \$1 FOR UPDATE SKIP LOCKED/, `${rule.table}: a batch is not limited, or waits on a row that is held`);
       assert.match(text, new RegExp(`DELETE FROM ${rule.table} AS kept USING doomed WHERE kept\\.ctid = doomed\\.ctid`), `${rule.table}: removes more than it chose`);
-      /* A row with a retention is measured by its age; an account session or a guard by its own end. Either by the database's clock. */
+      /* A counter is measured by its age; an account session or a guard by its own end. Either by the database's clock. */
       assert.match(text, /^nv_(account_sessions|single_use_guards)$/.test(rule.table) ? /WHERE expires_at < now\(\) LIMIT/ : /< now\(\) - /, `${rule.table}: the age is not the database's own clock`);
       assert(!/;/.test(text), 'one statement');
     }
     const answers = [[5, 5], [5, 5], [3, 3]];
     const sent = [];
     const db = { query(text, values) { sent.push(values); const [found, removed] = answers.shift(); return Promise.resolve({ rows: [{ found, removed }] }); } };
-    assert.deepStrictEqual(await sweep(db, rules[0], 5), { table: 'nv_intelligence_events', removed: 13, statements: 3 });
-    assert.deepStrictEqual(sent, [[5, 90], [5, 90], [5, 90]]);
+    assert.deepStrictEqual(await sweep(db, rules[0], 5), { table: 'nv_account_sessions', removed: 13, statements: 3 });
+    assert.deepStrictEqual(sent, [[5], [5], [5]]);
     /* A full batch found and none of it removed: rows it may not remove. Asking again would find the same ones. */
     let asked = 0;
     const stuck = { query() { asked += 1; if (asked > 3) throw new Error('asked again for rows it could not remove'); return Promise.resolve({ rows: [{ found: 5, removed: 0 }] }); } };
-    assert.deepStrictEqual(await sweep(stuck, rules[1], 5), { table: 'nv_sessions', removed: 0, statements: 1 });
+    assert.deepStrictEqual(await sweep(stuck, rules[1], 5), { table: 'nv_single_use_guards', removed: 0, statements: 1 });
     assert.strictEqual(asked, 1);
     /* Rows passed over because another transaction holds them make a short batch, and a short batch ends the sweep. */
-    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: 4, removed: 4 }] }) }, rules[2], 5), { table: 'nv_governance_idempotency', removed: 4, statements: 1 });
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: 4, removed: 4 }] }) }, rules[2], 5), { table: 'nv_rate_limit_buckets', removed: 4, statements: 1 });
     /* An answer that is not a count is none. */
-    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: '5', removed: 'x' }] }) }, rules[0], 5), { table: 'nv_intelligence_events', removed: 0, statements: 1 });
-    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({}) }, rules[0], 5), { table: 'nv_intelligence_events', removed: 0, statements: 1 });
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: '5', removed: 'x' }] }) }, rules[0], 5), { table: 'nv_account_sessions', removed: 0, statements: 1 });
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({}) }, rules[0], 5), { table: 'nv_account_sessions', removed: 0, statements: 1 });
     for (const batch of [0, -1, 1.5, NaN]) await assert.rejects(() => sweep({ query() { throw new Error('sent'); } }, rules[0], batch), RangeError);
     assert.strictEqual(RETENTION_BATCH, 10000);
   }

@@ -121,12 +121,6 @@ const ENTRIES = Object.freeze([
   { name: 'NV_LIVE_CLIENTS_TOTAL', group: 'limits', requirement: 'optional', fallback: '100',
     format: 'integer, 10 to 500; a hosted deployment refuses more and defaults to 10',
     summary: 'Live activity streams open across the deployment.' },
-  { name: 'NV_EVENT_RETENTION_DAYS', group: 'limits', requirement: 'optional', fallback: '90',
-    format: 'integer days, 7 to 730; a hosted deployment refuses more and defaults to 30',
-    summary: 'How long the webhook events the earlier product kept stay in the database. Nothing writes one any more; they age out until a migration drops their table.' },
-  { name: 'NV_SESSION_RETENTION_DAYS', group: 'limits', requirement: 'optional', fallback: '35',
-    format: 'integer days, 7 to 365; a hosted deployment refuses more and defaults to 7',
-    summary: 'How long the provider sessions the earlier product kept stay in the database. Nothing writes or reads one any more; they age out until a migration drops their table.' },
 
   /* ---------------- Code security worker ---------------- */
   { name: 'NV_SCAN_BROKER_URL', group: 'scanning', requirement: 'optional', fallback: null,
@@ -212,6 +206,9 @@ const ENTRIES = Object.freeze([
   { name: 'NV_BACKUP_KEY_BASE64', group: 'operator', requirement: 'optional', fallback: null,
     format: 'base64 key material',
     summary: 'Encrypts and decrypts database backups. Without it a backup cannot be read back.' },
+  { name: 'NV_RETIRED_KEYS_JSON', group: 'operator', requirement: 'optional', fallback: "'' (what was signed is counted and not verified)",
+    format: 'JSON object of strings, under the names the earlier product\'s settings had',
+    summary: 'The secrets that the earlier product signed its records under, for scripts/alpha-db.js retired and retired-verify. Given on the operator\'s machine alone, and never to a server.' },
   { name: 'NV_COHORT_NEON_PROJECT_ID', group: 'operator', requirement: 'optional', fallback: null,
     format: 'Neon project id',
     summary: 'The project the backup was taken in. scripts/alpha-db.js restores only into a branch the Neon API shows is another one.' },

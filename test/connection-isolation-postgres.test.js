@@ -197,7 +197,6 @@ async function main() {
       pools.push(pool);
       const lifecycle = createDatabaseLifecycle({
         databaseUrl: proxy.url, migrationMode: 'apply', migrationsDirectory: broken, productName: 'A4 fixture',
-        eventRetentionDays: 30, sessionRetentionDays: 30,
         openPool: () => pool,
         migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations }
       });
@@ -224,7 +223,6 @@ async function main() {
       pools.push(applied);
       const succeeded = createDatabaseLifecycle({
         databaseUrl: proxy.url, migrationMode: 'apply', migrationsDirectory: broken, productName: 'A4 fixture',
-        eventRetentionDays: 30, sessionRetentionDays: 30,
         openPool: () => applied,
         migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations }
       });

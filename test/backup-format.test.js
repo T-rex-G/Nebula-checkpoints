@@ -41,7 +41,10 @@ const {
     assert.match(manifest.ciphertextSha256, /^[0-9a-f]{64}$/);
     assert.match(manifest.plaintextSha256, /^[0-9a-f]{64}$/);
     assert.strictEqual(Object.isFrozen(validateBackupManifest(manifest)), true);
-    assert.strictEqual(fs.statSync(encrypted).mode & 0o777, 0o600);
+    const ofFormat = format => validateBackupManifest({ ...manifest, metadata: { ...manifest.metadata, format } });
+    assert.strictEqual(ofFormat('retired-jsonl').metadata.format, 'retired-jsonl', 'a table of an export of the earlier product is sealed the same way');
+    for (const format of ['postgres-plain', '', 'RETIRED-JSONL']) assert.throws(() => ofFormat(format), /format must be postgres-custom or retired-jsonl/);
+  assert.strictEqual(fs.statSync(encrypted).mode & 0o777, 0o600);
 
     const restoredMetadata = await decryptBackupFile({
       inputPath: encrypted,

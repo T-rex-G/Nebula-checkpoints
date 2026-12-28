@@ -87,27 +87,27 @@ const refuses = (fn, message) => assert.throws(fn, error => error instanceof Err
     NV_CLERK_AUTHORIZED_PARTIES: 'http://localhost:3000', NV_CLERK_JWKS: '{"keys":[]}'
   };
   const settings = (env = {}, hostingProfile = 'local') => loadServerSettings({ ...REQUIRED, ...env }, { hostingProfile });
-  const limits = read => [read.eventRetentionDays, read.sessionRetentionDays, read.liveClientsPerRepo, read.liveClientsTotal];
-  const NAMES = ['NV_EVENT_RETENTION_DAYS', 'NV_SESSION_RETENTION_DAYS', 'NV_LIVE_CLIENTS_PER_REPO', 'NV_LIVE_CLIENTS_TOTAL'];
+  const limits = read => [read.liveClientsPerRepo, read.liveClientsTotal];
+  const NAMES = ['NV_LIVE_CLIENTS_PER_REPO', 'NV_LIVE_CLIENTS_TOTAL'];
   const each = value => Object.fromEntries(NAMES.map(name => [name, value]));
 
   const local = settings();
   assert(Object.isFrozen(local));
-  assert.deepEqual(Object.keys(local).sort(), ['accountIdentity', 'databaseUrl', 'eventRetentionDays', 'liveClientsPerRepo', 'liveClientsTotal', 'nativeAssetHalves', 'nativeAssets', 'sessionRetentionDays'],
+  assert.deepEqual(Object.keys(local).sort(), ['accountIdentity', 'databaseUrl', 'liveClientsPerRepo', 'liveClientsTotal', 'nativeAssetHalves', 'nativeAssets'],
     'nothing of the earlier product is among the settings');
-  assert.deepEqual(limits(local), [90, 35, 5, 100], 'the local defaults');
-  assert.deepEqual(limits(settings(each('1'))), [7, 7, 1, 10], 'each local limit is held to its floor');
-  assert.deepEqual(limits(settings(each('0'))), [90, 35, 5, 100], 'a zero is no value, and takes the default');
-  assert.deepEqual(limits(settings(each('99999'))), [730, 365, 20, 500], 'and to its ceiling');
+  assert.deepEqual(limits(local), [5, 100], 'the local defaults');
+  assert.deepEqual(limits(settings(each('1'))), [1, 10], 'each local limit is held to its floor');
+  assert.deepEqual(limits(settings(each('0'))), [5, 100], 'a zero is no value, and takes the default');
+  assert.deepEqual(limits(settings(each('99999'))), [20, 500], 'and to its ceiling');
   assert.equal(settings({ NV_LIVE_CLIENTS_PER_REPO: '2.9' }).liveClientsPerRepo, 2, 'a limit is read as a whole number');
   assert.equal(settings({ NV_LIVE_CLIENTS_TOTAL: '1e3' }).liveClientsTotal, 10, 'the digits before an exponent, not its value');
-  assert.equal(settings({ NV_EVENT_RETENTION_DAYS: ' 40 ' }).eventRetentionDays, 40);
-  assert.equal(settings({ NV_EVENT_RETENTION_DAYS: 'lots' }).eventRetentionDays, 90, 'something unreadable takes the default');
+  assert.equal(settings({ NV_LIVE_CLIENTS_TOTAL: ' 40 ' }).liveClientsTotal, 40);
+  assert.equal(settings({ NV_LIVE_CLIENTS_TOTAL: 'lots' }).liveClientsTotal, 100, 'something unreadable takes the default');
 
   /* A hosted deployment's published limits win over the local reading, and its own bounds refuse what they cannot hold. */
   const hosted = { NV_LIVE_CLIENTS_TOTAL: '40' };
   const published = loadHostedAlphaLimits(hosted);
-  assert.deepEqual(limits(settings(hosted, 'hosted-alpha')), [published.eventRetentionDays, published.sessionRetentionDays, published.liveClientsPerRepo, 40]);
+  assert.deepEqual(limits(settings(hosted, 'hosted-alpha')), [published.liveClientsPerRepo, 40]);
   assert.notDeepEqual(limits(settings({}, 'hosted-alpha')), limits(local), 'a hosted default is not the local one');
   refuses(() => settings({ NV_LIVE_CLIENTS_TOTAL: '99999' }, 'hosted-alpha'), 'NV_LIVE_CLIENTS_TOTAL must be between');
 

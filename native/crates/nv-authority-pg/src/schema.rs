@@ -13,7 +13,7 @@ use crate::StoreError;
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "061_signed_records";
+pub const SCHEMA: &str = "062_account_scope_key";
 
 /// The two records that make this schema (ADR-126): every numbered file up to
 /// [`SCHEMA`], as a database that 001 began has them, and the baseline with
@@ -21,8 +21,8 @@ pub const SCHEMA: &str = "061_signed_records";
 /// `id:checksum` lines in order, a checksum being the SHA-256 the runner
 /// records. `tests/scan_races.rs` works both out from `db/migrations` again.
 pub const SCHEMA_DIGESTS: [&str; 2] = [
-    "42ba8b700bac5ce70b687e00b465a7541c3fa4ac13406236ca95acb248b282b0",
-    "c69a3e12a8c0ad9918a36533fdec02925af34a13896f3b6ff4788e6e845e7811",
+    "3b9dece531e4f731f43ef70b6fb07f66d5d5195e738133ec0b7fa97717586d67",
+    "23ca9f0d1a11820ee2dc5eec211b755d80efdec9a86dc0fd5e745a22028a3a80",
 ];
 
 /// The lock the migration runner holds while it applies migrations

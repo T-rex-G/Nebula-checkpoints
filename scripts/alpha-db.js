@@ -13,8 +13,11 @@ const {
   validateBackupManifest
 } = require('../apps/api/src/platform/persistence/backup-format.ts');
 const { ADVISORY_LOCK_ID, heldBesideRecord, loadBaseline, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { EXPORT_SCHEMA, ROWS, acknowledgementOf, differencesOf, readRetired, readSecrets, rowsIn, verdicts } = require('./retired-tables.js');
 
 const COMMANDS = Object.freeze({
+  retired: Object.freeze({ '--output-dir': 'outputDir' }),
+  'retired-verify': Object.freeze({ '--manifest': 'manifest', '--output-dir': 'outputDir' }),
   backup: Object.freeze({ '--output-dir': 'outputDir' }),
   verify: Object.freeze({ '--backup': 'backup', '--manifest': 'manifest' }),
   migrate: Object.freeze({ '--backup-manifest': 'backupManifest' }),
@@ -22,6 +25,8 @@ const COMMANDS = Object.freeze({
   restore: Object.freeze({ '--backup': 'backup', '--manifest': 'manifest' })
 });
 const REQUIRED = Object.freeze({
+  retired: Object.freeze(['outputDir']),
+  'retired-verify': Object.freeze(['manifest']),
   backup: Object.freeze(['outputDir']),
   verify: Object.freeze(['backup', 'manifest']),
   migrate: Object.freeze(['backupManifest']),
@@ -50,7 +55,7 @@ function parseArgs(argv) {
   const values = Array.isArray(argv) ? argv : [];
   const command = String(values[0] || '').trim();
   const spec = COMMANDS[command];
-  if (!spec) throw new TypeError('Command must be backup, verify, migrate, restore-target, or restore');
+  if (!spec) throw new TypeError('Command must be backup, verify, migrate, restore-target, restore, retired, or retired-verify');
   const parsed = { command };
   for (let index = 1; index < values.length; index += 2) {
     const option = String(values[index] || '');
@@ -500,6 +505,7 @@ async function readBackupRecord(manifestPath) {
   if (stat.isSymbolicLink() || !stat.isFile()) throw new TypeError('Backup manifest must be a regular file');
   const record = JSON.parse(await fsp.readFile(manifestPath, 'utf8'));
   const manifest = validateBackupManifest(record);
+  if (manifest.metadata.format !== 'postgres-custom') throw new TypeError('This is a table of an export, and no backup');
   return Object.freeze({ record, manifest });
 }
 
@@ -540,22 +546,30 @@ async function withVerifiedPlaintext({ backupPath, manifest, key }, operation) {
   }
 }
 
-async function backupCommand(args, env, now = new Date()) {
-  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
-  const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
-  const outputDir = assertSafeOutputDirectory(args.outputDir);
+/* The directory an operator named, made where it is not there, and for its owner alone. */
+async function openOutputDirectory(raw) {
+  const outputDir = assertSafeOutputDirectory(raw);
   await fsp.mkdir(outputDir, { recursive: true, mode: 0o700 });
   const outputStat = await fsp.lstat(outputDir);
   if (outputStat.isSymbolicLink() || !outputStat.isDirectory()) {
     throw new TypeError('Backup output directory must be a real directory');
   }
   await fsp.chmod(outputDir, 0o700);
+  return outputDir;
+}
+
+const stampOf = now => now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+async function backupCommand(args, env, now = new Date()) {
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
+  const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
+  const outputDir = await openOutputDirectory(args.outputDir);
 
   const temporaryRoot = createTemporaryRoot();
   const plaintextPath = path.join(temporaryRoot, 'cohort.dump');
   const handle = fs.openSync(plaintextPath, 'wx', 0o600);
   fs.closeSync(handle);
-  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const stamp = stampOf(now);
   const backupPath = path.join(outputDir, `nvx-alpha17-${stamp}.dump.nvxenc`);
   const manifestPath = path.join(outputDir, `nvx-alpha17-${stamp}.nvxbackup.json`);
   try {
@@ -780,17 +794,7 @@ async function restoreCommand(args, env, dependencies = {}) {
     if (!recordIsAt(verification, schemaVersion, directory)) {
       throw new Error(`Restored database migration verification failed: its record is not the backup's (${schemaVersion})`);
     }
-    const counts = await client.query(`SELECT
-      (SELECT count(*)::bigint FROM nv_alpha_testers) AS testers,
-      (SELECT count(*)::bigint FROM nv_alpha_invites) AS invites,
-      (SELECT count(*)::bigint FROM nv_alpha_feedback) AS feedback,
-      (SELECT count(*)::bigint FROM nv_alpha_cleanup_tasks) AS cleanup_tasks,
-      (SELECT count(*)::bigint FROM nv_alpha_deletion_requests) AS deletion_requests`);
-    (dependencies.printResultImpl || printResult)({
-      command: 'restore',
-      migration: schemaVersion,
-      counts: counts.rows[0]
-    });
+    (dependencies.printResultImpl || printResult)({ command: 'restore', migration: schemaVersion });
   } finally {
     await client.end().catch(() => {});
   }
@@ -823,8 +827,85 @@ async function restoreTargetCommand(env) {
   });
 }
 
+/*
+ * The earlier product's 57 tables, exported so that their owner can decide what
+ * becomes of them (db/candidates/README.md): the rows of what is evidence or
+ * configuration, each table sealed as a backup is; of what holds secrets or a
+ * person's data its count and digest alone; and whether what was signed still
+ * verifies, as far as its keys are given. It changes nothing in the database,
+ * and says how many, never what.
+ */
+async function retiredCommand(args, env, now = new Date()) {
+  const databaseUrl = directDatabaseUrl(requireEnvironment(env, 'DATABASE_URL'));
+  const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
+  const secrets = readSecrets(env.NV_RETIRED_KEYS_JSON);
+  const directory = path.join(await openOutputDirectory(args.outputDir), `nv-retired-${stampOf(now)}`);
+  await fsp.mkdir(directory, { mode: 0o700 });
+  const temporaryRoot = createTemporaryRoot();
+  try {
+    const { schemaVersion, tables, open } = await withBackupSchema(databaseUrl, env, async at => {
+      const client = await connectDatabase(databaseUrl, DATABASE_VERIFICATION_OPTIONS, env);
+      try { return { schemaVersion: at, ...(await readRetired(client, temporaryRoot)) }; } finally { await client.end().catch(() => {}); }
+    });
+    const exported = Object.entries(tables).filter(([, { file }]) => file);
+    for (const [table, entry] of exported) {
+      const difference = differencesOf(entry, path.join(temporaryRoot, entry.file));
+      if (difference) throw new Error(`What was written of ${table} is not what the database holds: ${difference}`);
+    }
+    const chains = verdicts(rowsIn(tables, file => path.join(temporaryRoot, file)), secrets);
+    for (const [, entry] of exported) {
+      entry.sealed = await encryptBackupFile({
+        inputPath: path.join(temporaryRoot, entry.file), outputPath: path.join(directory, `${entry.file}.nvxenc`), key,
+        metadata: { format: 'retired-jsonl', schemaVersion, createdAt: now.toISOString() }
+      });
+    }
+    const [manifestPath, acknowledgementPath] = ['manifest.json', 'acknowledgement.json'].map(name => path.join(directory, name));
+    await writeJsonExclusive(manifestPath, { schema: EXPORT_SCHEMA, takenAt: now.toISOString(), schemaVersion, sourceSha256: backupSourceSha256(databaseUrl), tables, open, chains });
+    const exportSha256 = crypto.createHash('sha256').update(await fsp.readFile(manifestPath)).digest('hex');
+    await writeJsonExclusive(acknowledgementPath, acknowledgementOf(tables, exportSha256));
+    printResult({
+      command: 'retired', manifestPath, acknowledgementPath, exportSha256, schemaVersion,
+      tablesWithRows: Object.values(tables).filter(({ rows }) => rows > 0).length, rows: Object.values(tables).reduce((sum, { rows }) => sum + rows, 0),
+      tablesExported: exported.length, open, chains
+    });
+  } finally {
+    await fsp.rm(temporaryRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/* An export read again, with no database: each table is what its manifest says, and the signatures are looked at anew. With an output directory, its rows are left there in the clear. */
+async function retiredVerifyCommand(args, env) {
+  const key = decodeBackupKey(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
+  const secrets = readSecrets(env.NV_RETIRED_KEYS_JSON);
+  const text = await fsp.readFile(args.manifest);
+  const { schema, tables } = JSON.parse(text.toString('utf8'));
+  if (schema !== EXPORT_SCHEMA || !tables || typeof tables !== 'object') throw new TypeError('This is not the manifest of an export');
+  const exported = Object.entries(tables).filter(([, entry]) => entry && entry.file);
+  /* The names of files are this program's own, whatever a manifest says they are. */
+  for (const [table, { file }] of exported) if (!Object.hasOwn(ROWS, table) || file !== `${table}.jsonl`) throw new TypeError('The manifest names a file that no export has');
+  const temporaryRoot = createTemporaryRoot();
+  try {
+    for (const [table, entry] of exported) {
+      const outputPath = path.join(temporaryRoot, entry.file);
+      await decryptBackupFile({ inputPath: path.join(path.dirname(args.manifest), `${entry.file}.nvxenc`), outputPath, key, manifest: entry.sealed });
+      const difference = differencesOf(entry, outputPath);
+      if (difference) throw new Error(`${table} is not what the manifest says: ${difference}`);
+    }
+    const chains = verdicts(rowsIn(tables, file => path.join(temporaryRoot, file)), secrets);
+    if (args.outputDir) {
+      const outputDir = await openOutputDirectory(args.outputDir);
+      for (const [, { file }] of exported) await fsp.copyFile(path.join(temporaryRoot, file), path.join(outputDir, file), fs.constants.COPYFILE_EXCL);
+    }
+    printResult({ command: 'retired-verify', exportSha256: crypto.createHash('sha256').update(text).digest('hex'), tablesExported: exported.length, chains });
+  } finally {
+    await fsp.rm(temporaryRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function main(argv = process.argv.slice(2), env = process.env) {
   const args = parseArgs(argv);
+  if (args.command === 'retired') return retiredCommand(args, env);
+  if (args.command === 'retired-verify') return retiredVerifyCommand(args, env);
   if (args.command === 'backup') return backupCommand(args, env);
   if (args.command === 'verify') return verifyCommand(args, env);
   if (args.command === 'migrate') return migrateCommand(args, env);
@@ -840,7 +921,8 @@ if (require.main === module) {
       process.env.DATABASE_URL,
       process.env.NV_RESTORE_DATABASE_URL,
       process.env.NV_BACKUP_KEY_BASE64,
-      process.env.NEON_API_KEY
+      process.env.NEON_API_KEY,
+      process.env.NV_RETIRED_KEYS_JSON
     ];
     process.stderr.write(`${JSON.stringify({
       ok: false,

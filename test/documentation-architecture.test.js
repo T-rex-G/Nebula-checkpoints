@@ -48,7 +48,7 @@ function expectedLifecycle(documentPath) {
   if (['docs/current/', 'docs/reference/', '.claude/skills/'].some(folder => documentPath.startsWith(folder))) return 'current';
   if (documentPath.startsWith('docs/vision/')) return 'vision';
   if (documentPath.startsWith('docs/architecture/')) return 'architecture';
-  if (documentPath.startsWith('docs/operations/')) return 'operational';
+  if (documentPath.startsWith('docs/operations/') || documentPath === 'db/candidates/README.md') return 'operational';
   if (documentPath.startsWith('docs/qualification/') || documentPath.startsWith('docs/release/')) {
     return 'qualification';
   }

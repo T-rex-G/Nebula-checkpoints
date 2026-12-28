@@ -19,6 +19,8 @@ const MANIFEST_SCHEMA = '1.0.0';
 const ALGORITHM = 'aes-256-gcm';
 const AUTH_TAG_RX = /^[0-9a-f]{32}$/;
 const METADATA_KEYS: ReadonlySet<string> = new Set(['format', 'schemaVersion', 'createdAt']);
+/* A dump, which alone is a backup, and one table's rows of an export of the earlier product (scripts/alpha-db.js retired). */
+const FORMATS: ReadonlySet<string> = new Set(['postgres-custom', 'retired-jsonl']);
 
 export function decodeBackupKey(raw: unknown): Buffer {
   const encoded = String(raw || '').trim();
@@ -55,8 +57,8 @@ function normalizeMetadata(input: unknown): BackupMetadata {
     schemaVersion: String(read(input, 'schemaVersion') || ''),
     createdAt: String(read(input, 'createdAt') || '')
   };
-  if (metadata.format !== 'postgres-custom') {
-    throw new TypeError('Backup metadata format must be postgres-custom');
+  if (!FORMATS.has(metadata.format)) {
+    throw new TypeError('Backup metadata format must be postgres-custom or retired-jsonl');
   }
   if (!/^\d{3}_[a-z0-9_-]+$/i.test(metadata.schemaVersion)) {
     throw new TypeError('Backup metadata schemaVersion is invalid');

@@ -214,16 +214,14 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const { again, ...held } = useHeld(send, can.findings ? posturePath(view) : null, takePosture);
   const { again: listAgain, ...listed } = useHeld(send, mayList ? OVERVIEW_PATH : null, takeOverview);
   const { again: tellAgain, ...recent } = useHeld(send, can.activity ? ACTIVITY_PATH : null, takeActivity);
-  /* What the first figures do not need is asked for once they are answered or refused. Asked for all at once, the parts shared what the service does at a time, and the figures came last. */
-  const isSettled = !can.findings || held.read.kind !== 'loading';
-  const { again: sitesAgain, ...named } = useHeld(send, can.sites && isSettled ? SITES_PATH : null, takeSites);
-  const { again: watchesAgain, ...watched } = useHeld(send, can.code && isSettled ? WATCHES_PATH : null, takeWatches);
+  const { again: sitesAgain, ...named } = useHeld(send, can.sites ? SITES_PATH : null, takeSites);
+  const { again: watchesAgain, ...watched } = useHeld(send, can.code ? WATCHES_PATH : null, takeWatches);
   const [activity, sites] = [readOf(can.activity, recent), readOf(can.sites, named)];
   const sv = ready(readOf(mayList, listed));
   /* The service knows an account by its connection, which the list of repositories names. */
   const connectionId = view.account === null ? null : sv?.repositories.find(one => isOfAccount(view, one.fullName))?.connectionId ?? null;
   const isAskable = can.findings && (view.account === null || connectionId !== null);
-  const { again: pastAgain, ...past } = useHeld(send, isAskable && isSettled ? trendsPath(view, today, Intl.DateTimeFormat().resolvedOptions().timeZone, connectionId) : null, takeTrends);
+  const { again: pastAgain, ...past } = useHeld(send, isAskable ? trendsPath(view, today, Intl.DateTimeFormat().resolvedOptions().timeZone, connectionId) : null, takeTrends);
   const readAll = useCallback((): void => { [again, listAgain, tellAgain, sitesAgain, pastAgain, watchesAgain].forEach(read => read()); }, [again, listAgain, tellAgain, sitesAgain, pastAgain, watchesAgain]);
   /* What was recorded is told by the latest records; what else it may have changed goes by what it is about. How often it was told is what asking again begins anew by. */
   const [told, setTold] = useState(0);
@@ -288,6 +286,8 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const isWhole = view.assetId === null && view.account === null;
   /* Until something has been read, the way there comes first. */
   const isNew = isWhole && (!can.findings || (counted !== null && counted.scanned === 0));
+  /* What comes later on the page is drawn once what comes first is, so that nothing moves under a reader. */
+  const isSettled = !can.findings || held.read.kind !== 'loading';
 
   const [part, setPart] = useState<CoveragePart | null>(null);
   const showPart = (next: CoveragePart): void => { setPart(next); document.getElementById('wsReposTitle')?.focus(); };
@@ -345,7 +345,6 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
           <p className="ws-text ws-muted">Findings are not available in this workspace. Nothing has been checked here, which is not a clean result.</p>
         </Panel>
       ) : null}
-      {/* What comes later on the page is drawn once what comes first is, so that nothing moves under a reader. */}
       {isSettled ? (
         <div className="ws-grid ws-grid-halves">
           {isWhole && sites?.kind === 'ready' ? <SitesPanel list={sites.value} link={link} /> : null}

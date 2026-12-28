@@ -51,6 +51,7 @@ crate `time` 0.1.43. If they do not know of that one, their silence about ours i
 | Caddy | Its GitHub advisories | **Unknown**; VPS profile only, a tag until a machine pins it | Read them when a machine is set up, then monthly |
 | PostgreSQL | postgresql.org/support/security | **Unknown**; the hosted one is patched by its provider | Read it at each quarterly minor release |
 | GitHub Actions | GitHub advisories, ecosystem Actions | **Unknown**; each is pinned by commit | Read them when a pin is changed |
+| Editions of standards | Each publisher's own page, read by a person: `config/standards.json` has the day and how often | **Unknown**: how long ago a page was read is told, not whether another edition is out | Read the pages that are due, then write down the day and what is current |
 | What is deployed | The deployment's own commit and image digest | **Unknown** here: the audit reads pins, not machines | Compare them with the pins. A new pin does not repair an old deployment |
 
 ## Who is told, and who looks

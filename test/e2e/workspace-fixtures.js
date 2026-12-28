@@ -323,7 +323,7 @@ const DEPENDENCIES = {
 };
 const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], known: null, ...DEPENDENCIES[repo.assetId] });
 const sbom = one => ({
-  bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 1,
+  bomFormat: 'CycloneDX', specVersion: '1.7', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 2,
   metadata: { component: { type: 'application', 'bom-ref': 'asset', name: one.fullName, version: one.scan.commitSha } },
   components: one.components.map(c => ({ type: 'library', 'bom-ref': `component-${c.ordinal}`, name: c.name, version: c.version, purl: c.purl }))
 });

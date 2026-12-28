@@ -1011,6 +1011,8 @@ test('a finding opened by its address survives a reload, side by side with the l
   await expect(detail).toContainText('GET /files/:name');
   await expect(detail).toContainText('CWE-22');
   await expect(detail).toContainText('OWASP A01:2021');
+  /* The fixture's stored rank is 5 and has no year. What is told is each edition's own place of the weakness. */
+  await expect(detail).toContainText('CWE Top 25: 2026 #7, 2025 #6');
   /* Identifiers are kept to a disclosure with copy controls. */
   await expect(detail.getByText('5a1b2c3d-0000-4000-8000-000000000001', { exact: true })).toBeHidden();
   await detail.getByText('Identifiers').click();
@@ -1094,7 +1096,7 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await page.goto('/workspace/reports');
   /* The bill of materials is Dependencies' CycloneDX download, never "not available yet". */
   const sbom = page.getByRole('region', { name: 'Software bill of materials' });
-  await expect(sbom).toContainText('CycloneDX 1.5');
+  await expect(sbom).toContainText('CycloneDX 1.7');
   await expect(sbom).not.toContainText('Not available yet');
   await expect(sbom.getByRole('link', { name: 'Go to Dependencies' })).toHaveAttribute('href', '/workspace/security/code/dependencies');
   const report = page.getByRole('region', { name: 'What the report covers' });
@@ -1241,7 +1243,7 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   const [bom] = await Promise.all([page.waitForEvent('download'), payments.getByRole('button', { name: /^Download SBOM/ }).click()]);
   /* A name of fixed words and the commit: nothing a repository or a person named. */
   expect(bom.suggestedFilename()).toBe('nebulavisory-sbom-3f9a1c2.cdx.json');
-  expect(JSON.parse(fs.readFileSync(await bom.path(), 'utf8'))).toMatchObject({ bomFormat: 'CycloneDX', specVersion: '1.5' });
+  expect(JSON.parse(fs.readFileSync(await bom.path(), 'utf8'))).toMatchObject({ bomFormat: 'CycloneDX', specVersion: '1.7' });
   const website = packages.getByRole('region', { name: 'octo-owner/website' });
   await expect(website).toContainText('No consent has been given');
   await expect(website).toContainText('The scan did not read the whole repository (files past the budget not read), so packages may be missing.');
@@ -1472,7 +1474,7 @@ test('dependencies, consent, the SBOM and what changed say when an answer failed
   await expect(section).not.toContainText(/Consent (recorded|withdrawn)/);
   await expect(section.getByRole('button', { name: 'Withdraw consent' })).toBeVisible();
 
-  /* The SBOM failed, then in no form CycloneDX 1.5 has: nothing is saved either time. */
+  /* The SBOM failed, then in no form CycloneDX has: nothing is saved either time. */
   const sbom = section.getByRole('button', { name: /^Download SBOM/ });
   answers.set(`${base}/dependencies/sbom`, 'failed');
   await sbom.click();

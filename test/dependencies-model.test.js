@@ -167,7 +167,8 @@ assert.equal(isGranted(read.consent), true);
 assert.equal(dependenciesPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies`);
 assert.equal(sbomPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies/sbom`);
 assert.equal(consentPath('a/b'), '/api/code-security/v1/assets/a%2Fb/dependencies/consent');
-assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: '1.5' }), true);
+for (const edition of ['1.7', '1.5']) assert.equal(isCycloneDx(require(`./fixtures/sbom/cyclonedx-${edition}.json`)), true, `what a plane of ${edition} writes is read`);
+for (const other of ['1.4', '1.6', '2.0', 1.7, null]) assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: other }), false, `${other} is written by no plane of ours`);
 assert.equal(isCycloneDx({ code: 'SBOM_UNAVAILABLE' }), false);
 assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'nothing a repository or a person named');
 

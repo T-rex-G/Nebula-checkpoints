@@ -266,6 +266,23 @@
       "reviewEveryDays": 180
     },
     {
+      "id": "in-toto-attestation",
+      "name": "in-toto Attestation Framework, in a DSSE envelope",
+      "edition": "1.0",
+      "released": null,
+      "source": "https://in-toto.io/docs/specs/",
+      "checkedOn": "2026-12-28",
+      "licence": null,
+      "use": "reads",
+      "statedIn": [
+        { "path": "native/apps/nv-control-plane/src/envelope.rs", "text": "https://in-toto.io/Statement/v1" },
+        { "path": "scripts/qualification-record.js", "text": "https://in-toto.io/Statement/v1" }
+      ],
+      "note": "The form of a signed record of a build (ADR-127). The page calls 1.0 the stable version and gives neither its day nor a licence; the texts are on GitHub, where they were not read. The envelope is DSSE 1.0, as the framework has it.",
+      "requalifyWhen": "Another version is called stable, or a builder signs in another form.",
+      "reviewEveryDays": 180
+    },
+    {
       "id": "slsa",
       "name": "SLSA",
       "edition": "1.2",

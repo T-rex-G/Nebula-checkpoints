@@ -60,6 +60,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.equal(one.evidence.kind, 'traced');
   assert.deepEqual(one.evidence.trace.map(step => step.role), ['entrypoint', 'sink']);
   assert.equal(one.evidence.standards.top25, 7);
+  assert.deepEqual(model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z')).findings[0].cweTop25, [{ edition: '2026', rank: 2 }, { edition: '2025', rank: 9 }], 'each edition by name');
   assert.equal(model.readStanding(answer([finding(), finding({ severity: 'info' })])), null, 'one finding Uranus could not write refuses the answer');
   assert.equal(model.readStanding(answer([finding({ trend: 'maybe' })])), null);
   assert.equal(model.readStanding({ tracked: [] }), null, 'no denominator, no answer');

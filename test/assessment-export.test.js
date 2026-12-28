@@ -18,6 +18,7 @@
 const assert = require('node:assert/strict');
 const standingModel = require('../apps/web/src/features/code-security/standing-model.ts');
 const exported = require('../apps/web/src/features/code-security/assessment-export.ts');
+const { refusals } = require('./helpers/official-schemas');
 
 const NOW = new Date('2026-12-20T12:00:00Z');
 const DIGEST = 'b'.repeat(64);
@@ -88,6 +89,7 @@ function checkLocation(location, bases, where) {
 }
 
 function checkSarif(log) {
+  assert.deepEqual(refusals('sarif', log), [], 'the schema refuses nothing');
   assert.equal(log.version, '2.1.0', 'sarifLog.version is "2.1.0" (3.13.2)');
   assert(isText(log.$schema));
   assert(Array.isArray(log.runs), 'sarifLog.runs is an array (3.13.4)');
@@ -315,6 +317,10 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.deepEqual(sarif.runs.map(run => [run.automationDetails.guid, run.invocations[0].executionSuccessful]), [[uuid(1), true], [uuid(2), false]]);
   assert.deepEqual(sarif.runs[0].properties.staleReasons, ['newer_scan_unsuccessful'], 'the older result\'s run says it is not current');
   assert.equal(json.findings[0].engine, 'uranus', 'a finding names the engine of the scan that found it');
+  assert.deepEqual(json.findings[0].cweTop25, [], 'a finding without a weakness has no place in a list');
+  const standards = { cwe: 'CWE-352', cweName: 'Cross-Site Request Forgery', owasp: null, owaspName: null, top25: 3 };
+  const known = exportsOf({ ...body, tracked: [finding(1, 1, 'f-1', { evidence: { v: 1, kind: 'pattern', trace: [], standards } })] }).json.findings[0];
+  assert.deepEqual([known.evidence.standards.top25, known.cweTop25], [3, [{ edition: '2026', rank: null }, { edition: '2025', rank: 3 }]], 'the stored rank is of 2025, and each edition is told by name');
   assert.equal(json.counts.stale, 1);
 }
 

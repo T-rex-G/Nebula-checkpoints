@@ -1,0 +1,21 @@
+# Where these files are from
+
+The JSON schema of CycloneDX 1.7 and the three files it refers to, byte for byte as `https://cyclonedx.org/schema/` served
+them on 27 December 2026, each without a redirect. Tests read them. Nothing fetches them again, and no part of the product
+reads them. `config/standards.json` holds the digests, and `test/helpers/official-schemas.js` compares them before it reads a
+file.
+
+| File | Address | Bytes | SHA-256 | Licence, as the file states it |
+|---|---|---|---|---|
+| `bom-1.7.schema.json` | `https://cyclonedx.org/schema/bom-1.7.schema.json` | 229,588 | `71152f97948eeeca2fd4a1434a9d29aab35d377be11828b504d029dfeeb1925a` | "Apache License 2.0" |
+| `spdx.schema.json`, the SPDX licence list 3.29.0 | `https://cyclonedx.org/schema/spdx.schema.json` | 54,225 | `33863a360fc4d348e183d89c1ca7aa0877f481e7eb55be2d4102a30386188a10` | not stated |
+| `jsf-0.82.schema.json` | `https://cyclonedx.org/schema/jsf-0.82.schema.json` | 5,017 | `2faf5eb3651f2ae5f46091a131770d8d847bbd121139d19c85fc7051bfa58c46` | "Apache License 2.0" |
+| `cryptography-defs.schema.json` | `https://cyclonedx.org/schema/cryptography-defs.schema.json` | 10,280 | `95897594e42f7229523fd7a03272da284e0591b1c49550a8b62a355df6357249` | not stated |
+
+- `LICENSE-APACHE-2.0.txt` is the text of that licence, which asks that it goes with a copy.
+- **Two of the files state no licence of their own.** They are published beside the two that do, by the same project. The
+  licence file of its source repository, on GitHub, was not read: that could not be reached.
+- **What is served changes under one name.** `cryptography-defs` is dated 5 March 2026, after the release of 1.7, and the
+  licence list grows. So a copy is known by its digest and not by its address, and another copy is a change to be looked at.
+- The schema takes any text as `specVersion` and does not follow a reference to a component. Both are asserted beside it, in
+  `test/standards-documents.test.js`.

@@ -27,6 +27,10 @@
     "version": 17,
     "shape": "79abd4a2d97bcd34ae69137786f162e1833680befba074dc8f55ebd2d4e7cd00"
   },
+  "cwe-top25.ts": {
+    "version": 1,
+    "shape": "5a5f5090122f91e3176447a48a5d3685eeb67a3c975f603069cc3384207b98a0"
+  },
   "evidence.ts": {
     "version": 1,
     "shape": "f845eeb027f7ce97b3ae402edf6fcb2047e50d5d91e2c0eaf45f77e69e53c19b"

@@ -15,6 +15,7 @@
  * failures, and SARIF with one run per scan -- is assessment-export.ts's.
  * Neither carries source text, because the answer holds none.
  */
+import { top25Of } from '../../../../../packages/contracts/src/cwe-top25.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { readKnownCount } from './known-model.ts';
 import type { KnownCount } from './known-model.ts';
@@ -1037,7 +1038,8 @@ export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: rea
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
     summary: shown ? Object.fromEntries(Object.entries(summary).filter(([key]) => !UNSEEN_COUNTS.has(key))) : summary,
-    findings: held.tracked.map(one => ({ ...one, ...findingFacts(standing, one, generatedAt) })),
+    /* The rank in the evidence has no year and is of 2025. cweTop25 is each edition's, by name. */
+    findings: held.tracked.map(one => ({ ...one, ...findingFacts(standing, one, generatedAt), cweTop25: top25Of(one.evidence?.standards?.cwe ?? '') })),
     ...(shown ? {} : { notSeenInLatestScan: standing.resolved })
   };
 }

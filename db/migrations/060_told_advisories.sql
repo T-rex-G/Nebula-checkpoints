@@ -14,10 +14,10 @@
 -- public. What a workspace was told is kept with the workspace, in the words
 -- that it was told in, and its own pages read that and never the feed.
 --
--- Additive: six tables, columns on three, row security on three that had none,
--- and one foreign key and one index that take the place of others. No row is
--- removed and no text is changed. A feed that was taken before names no list:
--- it covers nothing for anybody until one that does is taken.
+-- Additive: seven tables, columns on five, row security on three that had none,
+-- and two foreign keys, two primary keys and two indexes that take the place of
+-- others. No row is removed and no text is changed. A feed that was taken before
+-- names no list: it covers nothing for anybody until one that does is taken.
 
 -- 1. The lists that were given out. A package has its turn in each workspace
 -- that names it: the first of every workspace, then the second of each. Where
@@ -91,9 +91,24 @@ CREATE TABLE nv_advisory_snapshots (
 );
 
 -- 5. From here on an advisory that names its source is the word of the feed as
--- it is now: what a source states no more goes with the feed that leaves it
--- out, and each workspace that was told of it keeps what it was told (6). One
--- of a file that names no source stays as before (057).
+-- it is now, in the words of that one: what a source states no more goes with
+-- the feed that leaves it out, and each workspace that was told of it keeps what
+-- it was told (6). One of a file that names no source stays as before (057), and
+-- beside what a source has of it: a source's is there since somebody here names
+-- a package of it, and everybody would see it in the place of the other. So
+-- whose text one is belongs to its key (6a), `''` for a file that names none.
+--
+-- And the records that a source's own list has and its archives do not have as
+-- they are listed: of when the text is that they have, or missing where they
+-- have nothing. All of them, whatever they are about, so that none says what
+-- anybody here uses. Whoever was told a later text of one knows by it that the
+-- record was lost, and was not corrected.
+CREATE TABLE nv_advisory_lacks (
+  source text NOT NULL CHECK (source ~ '^[a-z][a-z0-9-]{0,31}$'),
+  advisory_id text NOT NULL CHECK (advisory_id ~ '^[A-Za-z][A-Za-z0-9._-]{2,63}$'),
+  has timestamptz,
+  PRIMARY KEY (source, advisory_id)
+);
 
 -- 6. An advisory as a workspace was last told of it: the text that was judged
 -- by, which of its packages that was about, by which state of the feed (none,
@@ -182,6 +197,21 @@ ALTER TABLE nv_asset_advisories
 CREATE INDEX nv_asset_advisories_told_idx ON nv_asset_advisories(workspace_id, advisory_id, asset_id);
 DROP INDEX nv_asset_advisories_advisory_idx;
 
+-- 6a. Nothing of a workspace refers to an advisory of the feed any more, so that
+-- two may state one, each in its own words (5).
+ALTER TABLE nv_advisories ADD COLUMN of_source text GENERATED ALWAYS AS (COALESCE(source, '')) STORED NOT NULL;
+ALTER TABLE nv_advisory_packages
+  ADD COLUMN of_source text NOT NULL DEFAULT '',
+  DROP CONSTRAINT nv_advisory_packages_advisory_id_fkey,
+  DROP CONSTRAINT nv_advisory_packages_pkey;
+UPDATE nv_advisory_packages p SET of_source = a.source FROM nv_advisories a WHERE a.advisory_id = p.advisory_id AND a.source IS NOT NULL;
+ALTER TABLE nv_advisories DROP CONSTRAINT nv_advisories_pkey, ADD PRIMARY KEY (advisory_id, of_source);
+DROP INDEX nv_advisory_packages_advisory_idx;
+CREATE INDEX nv_advisory_packages_advisory_idx ON nv_advisory_packages(advisory_id, of_source);
+ALTER TABLE nv_advisory_packages
+  ADD PRIMARY KEY (ecosystem, name, advisory_id, of_source),
+  ADD FOREIGN KEY (advisory_id, of_source) REFERENCES nv_advisories(advisory_id, of_source) ON DELETE CASCADE;
+
 -- A match may end since its source says nothing of it any more (`silent`),
 -- which is not that its advisory was corrected. And of one it may only be known
 -- in which release it was mended, and not since which there was something to
@@ -212,6 +242,7 @@ ALTER TABLE nv_advisories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_advisory_packages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_advisory_feed_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_advisory_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_advisory_lacks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_advisory_lists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_advisory_list_names ENABLE ROW LEVEL SECURITY;
 CREATE POLICY nv_advisories_system ON nv_advisories
@@ -221,6 +252,8 @@ CREATE POLICY nv_advisory_packages_system ON nv_advisory_packages
 CREATE POLICY nv_advisory_feed_history_system ON nv_advisory_feed_history
   USING ((SELECT current_setting('nv.asset_scope', true) = 'system')) WITH CHECK ((SELECT current_setting('nv.asset_scope', true) = 'system'));
 CREATE POLICY nv_advisory_snapshots_system ON nv_advisory_snapshots
+  USING ((SELECT current_setting('nv.asset_scope', true) = 'system')) WITH CHECK ((SELECT current_setting('nv.asset_scope', true) = 'system'));
+CREATE POLICY nv_advisory_lacks_system ON nv_advisory_lacks
   USING ((SELECT current_setting('nv.asset_scope', true) = 'system')) WITH CHECK ((SELECT current_setting('nv.asset_scope', true) = 'system'));
 CREATE POLICY nv_advisory_lists_system ON nv_advisory_lists
   USING ((SELECT current_setting('nv.asset_scope', true) = 'system')) WITH CHECK ((SELECT current_setting('nv.asset_scope', true) = 'system'));
@@ -245,9 +278,10 @@ CREATE POLICY nv_assurance_doubts_scope ON nv_assurance_doubts
 
 -- The native writer's role holds SELECT, INSERT and UPDATE on what a workspace
 -- was told and on the snapshots; SELECT and INSERT on its earlier texts, on the
--- doubts and on the names of a list; and SELECT, INSERT, UPDATE and DELETE on
--- the lists (role-grants.ts): run its statements after this file and before the
--- plane starts, or the plane refuses to. The runtime role holds nothing on them.
+-- doubts and on the names of a list; SELECT, INSERT and DELETE on what the
+-- archives lack; and SELECT, INSERT, UPDATE and DELETE on the lists
+-- (role-grants.ts): run its statements after this file and before the plane
+-- starts, or the plane refuses to. The runtime role holds nothing on them.
 --
 -- It is not undone by hand: a plane starts only on the record of migrations it
 -- was built for. The way back is a backup taken before this file

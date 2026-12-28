@@ -6,11 +6,12 @@
 //! record in the OSV schema. One of that form does not say where it is from,
 //! and then no package is known to have been asked about. The other form has
 //! `schema`, `madeAt` and `sources`: of each source what was read and when, its
-//! advisories, and which packages those are all of (`covers`) or only some of
-//! (`partly`); and by `list` and `cut` which list of packages it was made for
-//! and from where on it had no room, so that it speaks to each workspace of its
-//! own (NX-9). The form between the two (NX-8) said what it covers to everybody
-//! at once. It is read no more: such a feed is made again.
+//! advisories, which packages those are all of (`covers`) or only some of
+//! (`partly`), and which records its own list has and its archives do not as
+//! they are listed (`lacks`); and by `list` and `cut` which list of packages it
+//! was made for and from where on it had no room, so that it speaks to each
+//! workspace of its own (NX-9). The form between the two (NX-8) said what it
+//! covers to everybody at once. It is read no more: such a feed is made again.
 //!
 //! The plane reads the file and asks nobody anything: how it comes to be there
 //! is the operator's, who may have this program make it
@@ -36,14 +37,13 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use tokio::sync::Notify;
 
+use crate::assurance::{AGAIN, Failed, aside, fails};
 use crate::mint_correlation_id;
 
 /// How often the plane asks what is to be judged.
 pub const EVERY: Duration = Duration::from_secs(5);
 /// How often the file is looked at.
 const LOOK: Duration = Duration::from_secs(15);
-/// How long a repository that could not be judged is left before it is tried again.
-const AGAIN: Duration = Duration::from_secs(60);
 /// How many repositories are asked for at once.
 const AT_ONCE: i64 = 100;
 /// The largest file that is read, and the most advisories in one.
@@ -52,6 +52,8 @@ pub(crate) const MOST: usize = 10_000;
 /// The longest name a feed may have, and the longest id of its source.
 const LONGEST_NAME: usize = 80;
 const LONGEST_SOURCE: usize = 32;
+/// Of how many records it may say that their source's archives lack them.
+pub(crate) const MOST_LACKED: usize = 20_000;
 /// What the form that says where it is from calls itself.
 pub const SCHEMA: &str = "nebulavisory.advisory-feed/3";
 /// What is read of a record here. A file may leave any other field out of its
@@ -87,11 +89,11 @@ pub(crate) fn absolute(name: &str, setting: Option<&str>) -> Result<Option<PathB
 }
 
 /// What the plane remembers between two looks: the file it saw last and what
-/// came of it, and which repositories it could not judge, and when.
+/// came of it, and which repositories it could not judge by that.
 #[derive(Debug)]
 pub struct Seen {
     file: Option<(String, Option<&'static str>)>,
-    failed: HashMap<String, Instant>,
+    failed: Failed,
     at_once: i64,
     again: Duration,
     round: Duration,
@@ -105,13 +107,14 @@ impl Default for Seen {
 
 impl Seen {
     /// Nothing seen yet; so many repositories are asked for at once, one that
-    /// could not be judged is left for so long, and a round takes no longer
-    /// than that before it lets the next look have its turn.
+    /// could not be judged is left for so long, and longer each time after, and
+    /// a round takes no longer than that before it lets the next look have its
+    /// turn.
     #[must_use]
     pub fn paced(at_once: i64, again: Duration, round: Duration) -> Self {
         Self {
             file: None,
-            failed: HashMap::new(),
+            failed: Failed::new(),
             at_once,
             again,
             round,
@@ -168,7 +171,13 @@ pub async fn look(store: &AssetStore, path: &Path, seen: &mut Seen) {
         Err(problem) => store.feed_checked(Some(problem)).await,
         Ok((digest, found)) => {
             let came = match found {
-                Found::Other(Ok(feed)) => store.take_feed(feed).await.map(|taken| said(&taken)),
+                Found::Other(Ok(feed)) => store.take_feed(feed).await.map(|taken| {
+                    if matches!(taken, Taken::New { .. }) {
+                        // What could not be judged by the one before may be by this one, and does not wait for it.
+                        seen.failed.clear();
+                    }
+                    said(&taken)
+                }),
                 Found::Same(came) => store.feed_checked(came).await.map(|()| came),
                 Found::Other(Err(problem)) => {
                     let kept = store.feed_checked(Some(problem)).await;
@@ -202,17 +211,14 @@ fn said(taken: &Taken) -> Option<&'static str> {
 /// Judges repositories that are due. One that cannot be is left for a while,
 /// and holds up no other.
 pub async fn judge(store: &AssetStore, seen: &mut Seen) -> Round {
-    let (begun, again) = (Instant::now(), seen.again);
+    let begun = Instant::now();
     let mut round = Round {
         judged: 0,
         more: false,
     };
-    seen.failed.retain(|_, at| at.elapsed() < again);
-    let left = seen.failed.len();
-    let most = seen
-        .at_once
-        .saturating_add(i64::try_from(left).unwrap_or(i64::MAX));
-    let due = match store.to_judge(most).await {
+    let (aside, most) = (aside(&mut seen.failed, seen.again), seen.at_once);
+    let mut failed = false;
+    let due = match store.to_judge(aside, most).await {
         Ok(due) => due,
         Err(error) => {
             tracing::warn!(?error, "what is to be judged by advisories is not known");
@@ -225,31 +231,32 @@ pub async fn judge(store: &AssetStore, seen: &mut Seen) -> Round {
             round.more = true;
             return round;
         }
-        if seen.failed.contains_key(&asset) {
-            continue;
-        }
         match store.judge(&asset, &mint_correlation_id()).await {
             Ok(Some(one)) => {
                 round.judged = round.judged.saturating_add(1);
+                seen.failed.remove(&asset);
                 let (begun, ended) = (one.begun, one.ended);
                 if begun > 0 || ended > 0 {
                     tracing::info!(begun, ended, "a repository was judged by advisories");
                 }
             }
             // Judged by another plane, or no longer due.
-            Ok(None) => {}
+            Ok(None) => {
+                seen.failed.remove(&asset);
+            }
             Err(error @ (StoreError::Migrating | StoreError::Schema(_))) => {
                 tracing::warn!(?error, "nothing is judged on another schema");
                 return round;
             }
             Err(error) => {
                 tracing::warn!(?error, asset, "a repository could not be judged");
-                seen.failed.insert(asset, Instant::now());
+                fails(&mut seen.failed, asset);
+                failed = true;
             }
         }
     }
     // Where none of a full list was got through, another plane is at it.
-    round.more = listed >= most && (round.judged > 0 || seen.failed.len() > left);
+    round.more = listed >= most && (round.judged > 0 || failed);
     round
 }
 
@@ -313,6 +320,11 @@ struct Part {
     covers: Vec<Covered>,
     partly: Vec<Covered>,
     advisories: Vec<Record>,
+    /// The records that its list has and its archives do not have as they are
+    /// listed, by their ids: of when the text is that is there, or `null` where
+    /// nothing is. Left out where there is none.
+    #[serde(default)]
+    lacks: BTreeMap<String, Option<String>>,
 }
 
 /// Packages of an ecosystem, each with how much of a feed it takes; or all of
@@ -457,11 +469,21 @@ fn source(part: Part, ids: &mut HashSet<String>) -> Result<Source, String> {
             }
         }
     }
+    let mut lacks = part.lacks.iter();
+    let sound = lacks.all(|(one, at)| {
+        advisory::is_id(one) && at.as_deref().is_none_or(|at| instant(at).is_some())
+    });
+    if !sound || part.lacks.len() > MOST_LACKED {
+        return Err(format!(
+            "what it says that {id} lacks is not as a feed has it"
+        ));
+    }
     Ok(Source {
         advisories: advisories(part.advisories, true, ids)?,
         id,
         snapshots: part.snapshots,
         covers,
+        lacks: part.lacks,
     })
 }
 
@@ -722,6 +744,11 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // a row for each way to be wrong
     fn a_feed_that_says_what_it_covers_says_all_of_it_or_is_refused() {
+        let lost = |many: usize| -> Value {
+            let each = (0..many).map(|n| (format!("GHSA-made-made-{n:04}"), DAY.into()));
+            Value::Object(each.collect())
+        };
+        assert!(read(&with("/sources/0/lost", lost(178))).is_ok());
         let one = json!([{ "id": "GHSA-made-0001", "modified": DAY, "affected": [] }]);
         let mut in_both = with("/sources/0/advisories", one.clone());
         in_both
@@ -779,6 +806,15 @@ mod tests {
                 "what is read left out",
                 with("/sources/0/without", json!(["affected"])),
             ),
+            (
+                "lost, and changed at no instant",
+                with("/sources/0/lost", json!({ "GHSA-made-0001": "before" })),
+            ),
+            (
+                "lost, and not said when it was changed",
+                with("/sources/0/lost", json!(["GHSA-made-0001"])),
+            ),
+            ("more lost than is kept", with("/sources/0/lost", lost(179))),
             (
                 "one ecosystem twice",
                 with("/sources/0/snapshots/1/ecosystem", "npm".into()),

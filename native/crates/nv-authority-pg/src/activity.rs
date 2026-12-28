@@ -262,11 +262,13 @@ fn events() -> String {
 /// The instant before which nothing more can be recorded, in microseconds:
 /// read by the transaction's own clock, which is no later than its snapshot,
 /// and no later than the oldest writer still at work began ([`AssetStore::writing`]).
+/// That one may write for another workspace, so the second before is said, and
+/// not the moment.
 async fn settled(c: &mut sqlx::PgConnection, writing: Option<i64>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT (extract(epoch FROM greatest(
+        "SELECT (extract(epoch FROM date_trunc('second', greatest(
                    least(now() - $1 * interval '1 second', timestamptz 'epoch' + $2::int8 * interval '1 microsecond'),
-                   now() - $3 * interval '1 second')) * 1000000)::int8",
+                   now() - $3 * interval '1 second'))) * 1000000)::int8",
     )
     .bind(SETTLED_SECONDS)
     .bind(writing)

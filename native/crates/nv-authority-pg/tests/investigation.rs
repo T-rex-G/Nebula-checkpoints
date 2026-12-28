@@ -147,7 +147,7 @@ impl World {
 
     /// Everything is judged and asked about again that waits for it.
     async fn settle(&self) -> Outcome {
-        for asset in self.store.to_judge(100).await.map_err(fail)? {
+        for asset in self.store.to_judge(Vec::new(), 100).await.map_err(fail)? {
             self.store.judge(&asset, CORRELATION).await.map_err(fail)?;
         }
         let due = self.store.to_review(Vec::new(), 100).await;

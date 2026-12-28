@@ -260,6 +260,12 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             row_security: true,
         },
         TableGrant {
+            table: "nv_advisory_lacks",
+            // DELETE: what the archives of the feed before lacked.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
             table: "nv_advisory_lists",
             // DELETE: a list that no feed was made for in its time.
             writes: &[Write::Insert, Write::Update, Write::Delete],
@@ -433,15 +439,16 @@ pub enum Refused {
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
-    /// The repository keeps as many qualification records as it may
-    /// ([`crate::assurance::RECORDS_PER_ASSET`]).
+    /// The repository keeps as many qualification records of this kind, signed
+    /// or not, as it may ([`crate::assurance::RECORDS_PER_ASSET`]).
     RecordsFull,
-    /// The repository's records claim as many different checks as they may
-    /// ([`crate::assurance::CHECKS_PER_ASSET`]).
+    /// The repository's records of this kind claim as many different checks as
+    /// they may ([`crate::assurance::CHECKS_PER_ASSET`]).
     ChecksFull,
     /// A qualification record says that it was observed in the future.
     RecordAhead,
-    /// A record that nobody signed claims what a signed one claims here.
+    /// A record that nobody signed claims what a signed one claims here, and is
+    /// not later or says no worse.
     ClaimedSigned,
     /// Which signers are trusted changed while a signed record was judged by those before.
     TrustChanged,

@@ -644,7 +644,7 @@ function namedText(story: Story, when: When): readonly Part[] {
 /* What is said of results that had it among their reasons before, by how they stand now: of one, and of more. */
 const FORMER: Readonly<Record<string, Counted>> = Object.freeze({
   current: ['earlier result was in doubt because of it, and is no longer', 'earlier results were in doubt because of it, and are no longer'],
-  replaced: ['earlier result was in doubt because of it, and a newer check has taken its place', 'earlier results were in doubt because of it, and newer checks have taken their place'],
+  replaced: ['earlier result was in doubt because of it, and another check has taken its place', 'earlier results were in doubt because of it, and other checks have taken their place'],
   unasked: ['earlier result was in doubt because of it, and is being asked about', 'earlier results were in doubt because of it, and are being asked about'],
   other: ['earlier result had it among its reasons, and does not stand now for other reasons', 'earlier results had it among their reasons, and do not stand now for other reasons']
 });

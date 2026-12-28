@@ -8,10 +8,13 @@
 //! by tomorrow. Its number stays its own.
 //!
 //! Every signature that counts here does by this file. So nobody but the
-//! operator may have a part in it: one that others may write is not taken, and
-//! neither is one that has a private key in it, which is a mistake to be told
-//! of. It is taken whole or not at all, and what was taken last stays until
-//! then. Where it could not be read for minutes, no signature counts.
+//! operator may have a part in it: one that its group or everybody may write is
+//! not taken, and neither is one that has a private key in it, which is a
+//! mistake to be told of. Who owns it, and who may write to the folders above
+//! it, is not looked at. It is taken whole or not at all, and what was taken
+//! last stays until then. Where it could not be read for minutes, no signature
+//! counts. A key that a file took back stays taken back, whatever a later one
+//! says of it.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -24,7 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nv_authority::provenance::Term;
 use nv_authority_pg::assets::AssetStore;
-use nv_authority_pg::provenance::{Signer, Trust};
+use nv_authority_pg::provenance::{KEYS_PER_REPOSITORY, Signer, Trust};
 use nv_github::codec;
 use serde::Deserialize;
 use tokio::sync::Notify;
@@ -40,10 +43,8 @@ const LOOK: Duration = Duration::from_secs(15);
 /// The largest file that is read, and the most signers in one.
 const LARGEST: u64 = 1 << 20;
 const MOST_SIGNERS: usize = 1000;
-/// The most repositories of one key, and the most keys of one repository: every
-/// signature that is handed in for it is tried with each of those.
+/// The most repositories of one key.
 const MOST_REPOSITORIES: usize = 100;
-const MOST_KEYS: usize = 20;
 const LONGEST_NAME: usize = 80;
 const LONGEST_REASON: usize = 300;
 
@@ -75,8 +76,10 @@ pub async fn run(store: AssetStore, path: PathBuf, first: Arc<Notify>) {
     }
 }
 
-/// Reads the file, and hands in the signers that it names when it is another
-/// than before.
+/// Reads the file, and hands in the signers that it names. The store takes them
+/// where another file was the last one that it took: this plane's own of before,
+/// or that of another plane. So what is in force is what a plane reads now, and
+/// where two planes have two files, both say so at each look.
 pub async fn look(store: &AssetStore, path: &Path, seen: &mut Seen) {
     let (path, before) = (path.to_owned(), std::mem::take(seen));
     let last = before.problem;
@@ -84,27 +87,41 @@ pub async fn look(store: &AssetStore, path: &Path, seen: &mut Seen) {
     let read = tokio::task::spawn_blocking(move || {
         let bytes = file(&path)?;
         let digest = codec::sha256_hex(&bytes);
-        let found = if before.digest.as_ref() == Some(&digest) {
-            before.problem.map_or(Ok(None), Err)
-        } else {
-            parse(&bytes, digest.clone()).map(Some)
+        let same = before.digest.as_ref() == Some(&digest);
+        // Why it is not taken is told once.
+        let found = match before.problem.filter(|_| same) {
+            Some(problem) => Err(problem),
+            None => parse(&bytes, digest.clone()),
         };
-        Ok((digest, found))
+        Ok((digest, same, found))
     });
     let read = read.await.unwrap_or(Err("trust_unreadable"));
-    let (digest, found) = match read {
-        Ok((digest, found)) => (Some(digest), found),
-        Err(problem) => (None, Err(problem)),
+    let (digest, same, found) = match read {
+        Ok((digest, same, found)) => (Some(digest), same, found),
+        Err(problem) => (None, false, Err(problem)),
     };
     let problem = found.as_ref().err().copied();
     if let Some(problem) = problem.filter(|_| problem != last) {
         tracing::warn!(problem, "the file of trusted builders was not taken");
     }
     let kept = match found {
-        Ok(Some(trust)) => store.take_trust(trust).await.map(|new| {
-            tracing::info!(new, "the file of trusted builders was taken");
+        Ok(trust) => store.take_trust(trust).await.map(|took| {
+            let new = took.new;
+            if same && new {
+                tracing::warn!(
+                    "another file of trusted builders was in force: another plane has one, or the database is of before. The file of this plane was taken again"
+                );
+            } else if !same {
+                tracing::info!(new, "the file of trusted builders was taken");
+            }
+            for key_id in took.stay_taken_back {
+                tracing::warn!(
+                    key_id,
+                    "a key that was taken back stays so, whatever the file of trusted builders says of it now"
+                );
+            }
         }),
-        Ok(None) | Err(_) => store.trust_checked(problem).await,
+        Err(_) => store.trust_checked(problem).await,
     };
     match kept {
         Ok(()) => *seen = Seen { digest, problem },
@@ -214,7 +231,8 @@ fn signer(one: Named) -> Result<(Signer, Vec<i64>), &'static str> {
 /// The signers that the file names, or why it is not taken. What is told of
 /// that is where in it, and never what stands there.
 fn parse(bytes: &[u8], digest: String) -> Result<Trust, &'static str> {
-    if String::from_utf8_lossy(bytes).contains("PRIVATE KEY") {
+    // As a key is written, and not as a reason may name one.
+    if String::from_utf8_lossy(bytes).contains("PRIVATE KEY-----") {
         return Err("trust_private_key");
     }
     let unreadable = "trust_unreadable";
@@ -233,7 +251,7 @@ fn parse(bytes: &[u8], digest: String) -> Result<Trust, &'static str> {
         digest,
         signers: Vec::with_capacity(stated.signers.len()),
     };
-    let (mut ids, mut keys): (HashSet<String>, HashMap<i64, usize>) = Default::default();
+    let (mut ids, mut keys): (HashSet<String>, HashMap<i64, i64>) = Default::default();
     for (place, one) in stated.signers.into_iter().enumerate() {
         let read = signer(one).and_then(|one| {
             let new = ids.insert(one.0.key_id.clone());
@@ -246,7 +264,7 @@ fn parse(bytes: &[u8], digest: String) -> Result<Trust, &'static str> {
         for id in &repositories {
             let of = keys.entry(*id).or_default();
             *of = of.saturating_add(1);
-            if *of > MOST_KEYS {
+            if *of > KEYS_PER_REPOSITORY {
                 return Err("trust_too_large");
             }
         }
@@ -262,11 +280,11 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use nv_authority::provenance::Term;
-    use nv_authority_pg::provenance::Signer;
+    use nv_authority_pg::provenance::{KEYS_PER_REPOSITORY, Signer};
     use nv_github::codec;
     use serde_json::{Value, json};
 
-    use super::{LARGEST, MOST_KEYS, configured, file, parse};
+    use super::{LARGEST, configured, file, parse};
 
     /// A public key of Ed25519, whose own bytes are all this one: nobody needs to sign by it.
     fn der(byte: u8) -> Vec<u8> {
@@ -390,6 +408,13 @@ mod tests {
             let read = parse(pem(what, b"x").as_bytes(), String::new());
             assert_eq!(read.map(|_| ()), Err("trust_private_key"));
         }
+        // Why a key is taken back may say of what.
+        let why = json!({ "since": "2026-12-10T00:00:00Z", "why": "The PRIVATE KEY was stolen." });
+        let mut stolen = self::one(1);
+        if let Some(fields) = stolen.as_object_mut() {
+            fields.insert("revoked".to_owned(), why);
+        }
+        assert_eq!(read(&json!([stolen])), Ok(1));
     }
 
     #[test]
@@ -398,8 +423,9 @@ mod tests {
             let bytes = (0_u8..).take(many);
             read(&bytes.map(one).collect())
         };
-        assert_eq!(keys(MOST_KEYS), Ok(MOST_KEYS));
-        assert_eq!(keys(MOST_KEYS + 1), Err("trust_too_large"));
+        let most = usize::try_from(KEYS_PER_REPOSITORY).unwrap_or(0);
+        assert_eq!(keys(most), Ok(20));
+        assert_eq!(keys(most + 1), Err("trust_too_large"));
     }
 
     #[test]

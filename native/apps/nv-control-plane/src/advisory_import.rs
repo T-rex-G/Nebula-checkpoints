@@ -15,12 +15,19 @@
 //! that, and where a record that names a package cannot be read here, what
 //! there is is told, and the package is not said to be covered.
 //!
-//! A list says when a record was changed, and not whether it is new. So one that
-//! the last feed had, and that an archive has lost though its list still has it,
-//! is taken over as it was, and the packages that it names are not covered. Of
-//! any other that is listed alone it is said how many there are.
+//! A list says when a record was changed, and not whether it is new. So the feed
+//! names every record that a list has and that no archive has as it is listed,
+//! and says of when the text is that is there, if there is one (`lacks`).
+//! Whoever was told of one in a later text knows that it was lost, and the plane
+//! goes on with that; nobody else is told. All of them are named, whatever they
+//! are about: a list is public, and which of them somebody here was told of is
+//! not. Nothing is remembered from the last feed for it, since that one had a
+//! record because somebody here names a package of it.
 //!
-//! **It tells no workspace of another.** The packages are of a list that the
+//! **It tells no workspace of another.** Each archive that the operator names is
+//! read, whether or not somebody here names a package of it, and the latest text
+//! that any of them has of a record is the one that speaks. So what an owner is
+//! told does not hang on what others use. The packages are of a list that the
 //! deployment gave out, with a turn for each workspace. A package stands at its
 //! turn, and as many further as others take of a feed what it takes. Where
 //! there is no room for all, those that stand at one place are in it together
@@ -34,10 +41,11 @@
 //! many records it had, and one that is older, or has fewer by more than a few,
 //! is not taken.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::io::{ErrorKind, Read as _, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -52,7 +60,9 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use nv_authority_pg::advisories::{EVERY, Feed, LONGEST_RECORD, MOST_NAMED, OLD_DAYS, Snapshot};
+use nv_authority_pg::advisories::{
+    EVERY, Feed, LONGEST_RECORD, MOST_NAMED, OLD_DAYS, Snapshot, Source,
+};
 use nv_github::{Base, codec};
 use nv_manifests::advisory::{self, Advisory, Affected, instant, package_key};
 use serde::Serialize;
@@ -86,7 +96,9 @@ nv-control-plane serves when it is given no arguments. Its commands:
 
       --from       https://storage.googleapis.com/osv-vulnerabilities, another
                    https address, or a folder of this machine
-      --ecosystem  npm, pypi, go, maven, packagist, rubygems, cargo or nuget
+      --ecosystem  npm, pypi, go, maven, packagist, rubygems, cargo or nuget.
+                   The archive of each is read, whether or not a package of it
+                   is named, and one that is not right ends the run
       --packages   what it is to hold: the lines that the command above prints,
                    and cargo/* for all of one. Without it that command's
                    database is asked
@@ -95,8 +107,9 @@ nv-control-plane serves when it is given no arguments. Its commands:
       --as-of      when what does not say so itself was made, such as
                    2026-12-26T00:00:00Z: a folder, and the copy of Node's list
       --first      there is no feed of OSV.dev at --out yet
-      --fewer      this ecosystem's archive is right, though it has fewer
-                   records than the last one by more than one in a hundred
+      --fewer      this ecosystem's archive, and with npm the copy of Node's
+                   list, is right, though it has fewer records than the last
+                   one by more than one in a hundred
       --loose      the folder has the records of each ecosystem as files of
                    their own, <Ecosystem>/<id>.json, and no archive
 ";
@@ -123,8 +136,6 @@ const ROOM: usize = (8 << 20) - (16 << 10);
 const SHARE: usize = ROOM.div_ceil(advisory_feed::MOST);
 /// What stands in the file beside a package's name: how much of it that takes.
 const BESIDE: usize = ":2147483647".len();
-/// The most that is held at once of the records about what is asked for.
-const HELD: usize = 256 << 20;
 /// How many of the packages that there is no room for are told by name.
 const TOLD: usize = 20;
 /// What the source has some advisories of, and not all. The Node runtime goes by
@@ -177,6 +188,8 @@ pub struct Bounds {
     /// How long nothing may arrive of it, and how long all of it may take.
     pub quiet: Duration,
     pub whole: Duration,
+    /// The most bytes that are held at once of the records about what is asked for, of all archives.
+    pub held: usize,
 }
 
 impl Bounds {
@@ -184,6 +197,7 @@ impl Bounds {
         largest: 1 << 30,
         quiet: Duration::from_secs(30),
         whole: Duration::from_mins(30),
+        held: 256 << 20,
     };
 }
 
@@ -319,23 +333,30 @@ struct Gathered {
     asked: Vec<Wanted>,
     /// Their places in that order, by ecosystem.
     places: BTreeMap<String, Places>,
-    /// Each record about one of them, by its id, and how long all of them are.
+    /// Each record about one of them, by its id; how long all of them are, and may be.
     heard: BTreeMap<String, Heard>,
     size: usize,
-    /// What is asked for and cannot be covered, and the first record that it is so for.
-    missed: BTreeMap<(String, String), Missed>,
-    /// The ids of what the last feed had of the first source, less those that an archive has now.
-    had: BTreeSet<String>,
+    held: usize,
+    /// What is asked for and cannot be covered, and the first record that is about it and cannot be read here.
+    missed: BTreeMap<(String, String), String>,
+    /// The latest text that an archive has of each record, whatever that names.
+    newest: HashMap<Box<str>, Text>,
+    /// The records whose latest text does not say what it is about, and with them
+    /// those that are about what is asked for and cannot be read here.
+    open: BTreeSet<Box<str>>,
+    unread: BTreeSet<Box<str>>,
+    /// The records that an archive does not have as its list has them, each with the second of the change that is listed.
+    listed: BTreeMap<Box<str>, i64>,
+    /// The places of what weighs more than can be held at once.
+    heavy: BTreeSet<usize>,
     /// The latest instant that a record may have been changed at.
     latest: i64,
 }
 
-/// Why a package cannot be covered: this record is about it, and cannot be read
-/// here; or an archive has nothing of it any more, though its list does.
-enum Missed {
-    Unread(String),
-    Lost(String),
-}
+/// Which of two texts of one record is the later: by when it was changed. Of
+/// two of one instant the text itself decides, before it is asked what they
+/// name: else what others ask for would say which of them is heard.
+type Text = (i64, u64);
 
 /// A package by the key of its name, with its turn in each workspace that has
 /// it; or all of its ecosystem ([`EVERY`]), which is of no list and before
@@ -352,11 +373,10 @@ struct Places {
     named: BTreeMap<String, usize>,
 }
 
-/// A record: whose it is, when it was last changed, its text, and the places of
-/// what it is about and is asked for.
+/// A record: whose it is, its latest text, and the places of what it is about
+/// and is asked for.
 struct Heard {
     of: &'static str,
-    changed: i64,
     text: String,
     about: BTreeSet<usize>,
 }
@@ -380,12 +400,18 @@ struct Counted<'n, 'a> {
     size: usize,
 }
 
-/// What a feed that was read has of the first source.
-fn had(before: Option<&Feed>) -> impl Iterator<Item = &(Advisory, String)> {
-    let sources = before.and_then(|feed| feed.provenance.as_ref());
-    let sources = sources.into_iter().flat_map(|one| &one.sources);
-    let ours = sources.filter(|one| one.id == SOURCE);
-    ours.flat_map(|one| &one.advisories)
+/// What a feed that was read has of a source.
+fn part<'a>(before: Option<&'a Feed>, source: &str) -> Option<&'a Source> {
+    let mut sources = before?.provenance.as_ref()?.sources.iter();
+    sources.find(|one| one.id == source)
+}
+
+/// What tells the texts of one record apart. In one run the same bytes have the
+/// same.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 /// What a name or a record takes of a feed's file, with the comma after it.
@@ -440,8 +466,13 @@ impl Gathered {
             places: BTreeMap::new(),
             heard: BTreeMap::new(),
             size: 0,
+            held: Bounds::DEFAULT.held,
             missed: BTreeMap::new(),
-            had: BTreeSet::new(),
+            newest: HashMap::new(),
+            open: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            listed: BTreeMap::new(),
+            heavy: BTreeSet::new(),
             latest: now_micros().saturating_add(AHEAD),
         };
         for (before, line) in lines.lines().enumerate() {
@@ -535,17 +566,39 @@ impl Gathered {
         for field in WITHOUT {
             fields.remove(field);
         }
-        self.had.remove(stem);
+        let changed = record.get("modified").and_then(Value::as_str);
+        let changed = changed.and_then(instant).and_then(codec::rfc3339_micros);
         if let Some(list) = list {
-            let changed = record.get("modified").and_then(Value::as_str);
-            list.has(
-                stem,
-                changed.and_then(instant).and_then(codec::rfc3339_micros),
-            );
+            list.has(stem, changed);
         }
+        // One that was changed ahead of the clock would keep every later word of it out.
+        let changed = changed.filter(|changed| *changed <= self.latest);
         // What does not say which packages it is about may be about any of them. So is what names all of them at once,
         // which nothing here can compare with a version.
         let named: Option<Vec<(&str, String)>> = advisory::named(&record);
+        let named = named.filter(|all| !all.is_empty() || !advisory::leaves_open(&record));
+        let was = self.heard.get(stem).map(|was| was.about.clone());
+        if self.is_said_later(stem, changed.map(|at| (at, hash(bytes)))) {
+            // What an earlier text is about, a later one that does not say it may be about still.
+            if self.open.contains(stem) {
+                self.misses_all(named.into_iter().flatten(), stem);
+            }
+            return Ok(false);
+        }
+        if changed.is_some() {
+            self.open.remove(stem);
+            self.unread.remove(stem);
+        }
+        if named.is_none() {
+            self.open.insert(stem.into());
+            self.unread.insert(stem.into());
+            let was = was.into_iter().flatten();
+            let was = was.filter_map(|place| self.asked.get(place));
+            let was: Vec<(String, String)> = was
+                .map(|one| (one.ecosystem.clone(), one.name.clone()))
+                .collect();
+            self.misses_all(was.iter().map(|(of, name)| (&**of, name.clone())), stem);
+        }
         let mut named = named.unwrap_or_else(|| vec![(ecosystem, EVERY.to_owned())]);
         named.retain(|(of, name)| !self.at(of, name).is_empty());
         if named.is_empty() {
@@ -554,106 +607,164 @@ impl Gathered {
         let text = record.to_string();
         let plain = named.iter().all(|(_, name)| name != EVERY) && text.len() <= LONGEST_RECORD;
         let read = Advisory::read(&record).filter(|one| plain && one.id == stem);
-        let read = read.and_then(|one| Some((codec::rfc3339_micros(&one.modified)?, one.id)));
-        // One that was changed ahead of the clock would keep every later word of it out.
-        let Some((changed, id)) = read.filter(|(changed, _)| *changed <= self.latest) else {
-            for (of, name) in named {
-                self.misses(of, name, Missed::Unread(stem.to_owned()));
-            }
+        let Some(Advisory { id, .. }) = read.filter(|_| changed.is_some()) else {
+            self.misses_all(named, stem);
+            self.unread.insert(stem.into());
             return Ok(true);
         };
         let about = named.iter().flat_map(|(of, name)| self.at(of, name));
+        let about = about.filter(|place| !self.heavy.contains(place)).collect();
         let one = Heard {
             of: SOURCE,
-            changed,
-            about: about.collect(),
+            about,
             text,
         };
-        self.keep(id, one).map(|()| false)
+        // One about nothing but what weighs too much is left out with the others about it.
+        let left_out = one.about.is_empty();
+        if !left_out {
+            self.keep(id, one);
+        }
+        Ok(left_out)
+    }
+
+    /// Has those of these packages that are asked for be ones that cannot be
+    /// covered, since of what this record says of them nothing is known.
+    fn misses_all<'n>(&mut self, named: impl IntoIterator<Item = (&'n str, String)>, record: &str) {
+        for (of, name) in named {
+            if !self.at(of, &name).is_empty() {
+                self.misses(of, name, record);
+            }
+        }
     }
 
     /// Has a package that is asked for be one that cannot be covered.
-    fn misses(&mut self, ecosystem: &str, name: String, why: Missed) {
+    fn misses(&mut self, ecosystem: &str, name: String, record: &str) {
         // Where all of an ecosystem is asked for, one record leaves none of it covered.
         let places = self.places.get(ecosystem);
         let all = places.is_some_and(|one| one.named.contains_key(EVERY));
         let name = if all { EVERY.to_owned() } else { name };
         self.missed
             .entry((ecosystem.to_owned(), name))
-            .or_insert(why);
+            .or_insert_with(|| record.to_owned());
     }
 
-    /// Takes over from the last feed each record that this ecosystem's list
-    /// still has and its archive has nothing of any more, as it was then, and
-    /// says how many those are. It was lost, and is not new: left out, it would
-    /// read as one that its source has nothing against any more.
-    fn take_over(
-        &mut self,
-        ecosystem: &str,
-        list: &Index,
-        before: Option<&Feed>,
-    ) -> Result<u64, String> {
-        let mut count = 0_u64;
-        for (one, text) in had(before).filter(|(one, _)| list.is_absent(&one.id)) {
-            self.had.remove(&one.id);
-            let of = one.affected.iter();
-            let asked = of.filter(|of| !self.at(of.ecosystem, &of.name).is_empty());
-            let asked: Vec<(&str, String)> =
-                asked.map(|of| (of.ecosystem, of.name.clone())).collect();
-            let about = asked.iter().flat_map(|(of, name)| self.at(of, name));
-            let about: BTreeSet<usize> = about.collect();
-            let changed = codec::rfc3339_micros(&one.modified);
-            let Some(changed) = changed.filter(|_| !about.is_empty()) else {
-                continue;
-            };
-            for (of, name) in asked.into_iter().filter(|(of, _)| *of == ecosystem) {
-                self.misses(of, name, Missed::Lost(one.id.clone()));
+    /// Whether an archive that was read before has a later text of this record.
+    /// If not, what is there of an earlier one is over. So the latest speaks for
+    /// every ecosystem, whatever it names: else it would hang on what others
+    /// ask for which of two is heard.
+    fn is_said_later(&mut self, id: &str, text: Option<Text>) -> bool {
+        let Some(text) = text else {
+            return false;
+        };
+        match self.newest.get_mut(id) {
+            Some(newest) if *newest > text => return true,
+            Some(newest) if *newest == text => return false,
+            Some(newest) => *newest = text,
+            None => {
+                self.newest.insert(id.into(), text);
             }
-            let taken = Heard {
-                of: SOURCE,
-                changed,
-                text: text.clone(),
-                about,
-            };
-            self.keep(one.id.clone(), taken)?;
-            count = count.saturating_add(1);
         }
-        Ok(count)
+        let was = self.heard.remove(id).map_or(0, |was| was.text.len());
+        self.size = self.size.saturating_sub(was);
+        false
     }
 
-    /// Says how many records the last feed had about what is asked for that no
-    /// archive has now, nor its list: what they said is over.
-    fn tell_gone(&self, before: Option<&Feed>, told: &mut String) {
-        let is_asked = |of: &Affected| !self.at(of.ecosystem, &of.name).is_empty();
-        let gone = had(before).filter(|(one, _)| self.had.contains(&one.id));
-        let gone = gone.filter(|(one, _)| one.affected.iter().any(is_asked));
-        let gone: Vec<&str> = gone.map(|(one, _)| one.id.as_str()).collect();
-        if let Some(first) = gone.first() {
+    /// The records that a list has and no archive as it is listed, by their ids:
+    /// of when the text is that is there, or none where nothing is.
+    fn lacks(&self, told: &mut String) -> Result<BTreeMap<&str, Option<String>>, String> {
+        let mut lacks = BTreeMap::new();
+        for (id, listed) in &self.listed {
+            let there = self.newest.get(id);
+            let there = there.map(|(at, _)| at.div_euclid(SECOND));
+            if there.is_none_or(|there| there < *listed) {
+                let there = there.and_then(|at| codec::rfc3339_text(at.saturating_mul(SECOND)));
+                lacks.insert(&**id, there);
+            }
+        }
+        if lacks.len() > advisory_feed::MOST_LACKED {
+            return Err(format!(
+                "the lists have {} records that the archives do not have as they are listed. A feed can say it of {}: do this again once there are newer archives",
+                lacks.len(),
+                advisory_feed::MOST_LACKED
+            ));
+        }
+        if let Some(first) = lacks.keys().next() {
             let _ = writeln!(
                 told,
-                "{} records of the last feed are in no archive any more, nor in its list, {first} the first: their source says nothing of them",
-                gone.len()
+                "{} records are in a list and in no archive as they are listed, {first} the first: whoever was told of a later text of one is told of it still, and that what it names is not covered",
+                lacks.len()
             );
+        }
+        Ok(lacks)
+    }
+
+    /// Says of how many records that the last feed had about what is asked for
+    /// their source says nothing any more, or nothing about it.
+    fn over(
+        &self,
+        before: Option<&Feed>,
+        lacks: &BTreeMap<&str, Option<String>>,
+        told: &mut String,
+    ) {
+        let is_asked = |of: &Affected| !self.at(of.ecosystem, &of.name).is_empty();
+        let had = part(before, SOURCE).map_or(&[][..], |one| &one.advisories);
+        let had = had
+            .iter()
+            .filter(|(one, _)| one.affected.iter().any(is_asked))
+            .map(|(one, _)| one.id.as_str())
+            .filter(|id| !lacks.contains_key(id) && !self.heard.contains_key(*id))
+            .filter(|id| !self.unread.contains(*id));
+        let (moved, gone): (Vec<&str>, Vec<&str>) =
+            had.partition(|id| self.newest.contains_key(*id));
+        for (which, says, why) in [
+            (
+                gone,
+                "are in no archive any more, nor in its list",
+                "their source says nothing of them",
+            ),
+            (
+                moved,
+                "name nothing that is asked for any more",
+                "what they said of it is over",
+            ),
+        ] {
+            if let Some(first) = which.first() {
+                let _ = writeln!(
+                    told,
+                    "{} records of the last feed {says}, {first} the first: {why}",
+                    which.len()
+                );
+            }
         }
     }
 
-    /// Keeps a record, unless what is there of its id is the later word: one
-    /// about packages of two ecosystems is in both archives, which may be of two
-    /// hours.
-    fn keep(&mut self, id: String, one: Heard) -> Result<(), String> {
-        let was = self.heard.get(&id);
-        if was.is_some_and(|was| (was.changed, &was.text) >= (one.changed, &one.text)) {
-            return Ok(());
-        }
+    /// Keeps a record. Where all of them are more than is held, what weighs most
+    /// of what is asked for goes, and what is about nothing else with it: so
+    /// nobody's one package keeps a feed from everybody.
+    fn keep(&mut self, id: String, one: Heard) {
         self.size = self.size.saturating_add(one.text.len());
         let was = self.heard.insert(id, one).map_or(0, |was| was.text.len());
         self.size = self.size.saturating_sub(was);
-        if self.size > HELD {
-            return Err(format!(
-                "is one more about these packages than {HELD} bytes hold: ask for fewer"
-            ));
+        while self.size > self.held {
+            let mut weights = BTreeMap::<usize, usize>::new();
+            for one in self.heard.values() {
+                for place in &one.about {
+                    let weight = weights.entry(*place).or_default();
+                    *weight = weight.saturating_add(one.text.len());
+                }
+            }
+            let heaviest = weights.into_iter().max_by_key(|(_, weight)| *weight);
+            let Some((heaviest, _)) = heaviest else {
+                return;
+            };
+            self.heavy.insert(heaviest);
+            self.heard.retain(|_, one| {
+                one.about.remove(&heaviest);
+                !one.about.is_empty()
+            });
+            let sizes = self.heard.values().map(|one| one.text.len());
+            self.size = sizes.fold(0, usize::saturating_add);
         }
-        Ok(())
     }
 
     /// What a feed has room for. A package stands at its turn, and as many
@@ -664,7 +775,7 @@ impl Gathered {
     /// workspace what others have there. Each is counted with all that it takes
     /// for every workspace that has it, though the file has it once. So the end
     /// says how much is named here, and not that two name the same.
-    fn fit(&self) -> Fitting<'_> {
+    fn fit(&self, room: usize) -> Fitting<'_> {
         let mut named: Vec<Vec<(&str, &Heard)>> = vec![Vec::new(); self.asked.len()];
         for (id, one) in &self.heard {
             for place in &one.about {
@@ -698,7 +809,7 @@ impl Gathered {
                 advisories = advisories.saturating_add(one.by.len());
                 bytes = bytes.saturating_add(one.size);
             }
-            if lines > MOST_NAMED || advisories > advisory_feed::MOST || bytes > ROOM {
+            if lines > MOST_NAMED || advisories > advisory_feed::MOST || bytes > room {
                 fitting.cut = Some(at);
                 return fitting;
             }
@@ -731,6 +842,7 @@ impl Gathered {
                         || IN_PART.contains(&(ecosystem, name))
                 }
             };
+            let left_out = left_out || self.heavy.contains(place);
             let (all, named) = if whole && !left_out {
                 &mut covers
             } else {
@@ -761,16 +873,18 @@ impl Gathered {
                 );
             }
         }
-        for ((ecosystem, name), why) in &self.missed {
-            let why = match why {
-                Missed::Unread(record) => {
-                    format!("{record:?} is about it and cannot be read here")
-                }
-                Missed::Lost(record) => format!(
-                    "{record:?} is about it, its list has it, and its archive has nothing of it any more; what the last feed had of it is in the feed"
-                ),
-            };
-            let _ = writeln!(told, "{ecosystem}/{name} is not covered: {why}");
+        for ((ecosystem, name), record) in &self.missed {
+            let _ = writeln!(
+                told,
+                "{ecosystem}/{name} is not covered: {record:?} is about it and cannot be read here"
+            );
+        }
+        for one in self.heavy.iter().filter_map(|place| self.asked.get(*place)) {
+            let _ = writeln!(
+                told,
+                "{}/{} is not covered: with the records about it, all of them are more than {} bytes",
+                one.ecosystem, one.name, self.held
+            );
         }
         let left = self.asked.iter().enumerate();
         let left: Vec<String> = left
@@ -804,28 +918,30 @@ struct Written<'a> {
     list: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cut: Option<i32>,
-    sources: Vec<Part>,
+    sources: Vec<Part<'a>>,
 }
 
 /// What it has of one source.
 #[derive(Serialize)]
-struct Part {
+struct Part<'a> {
     id: &'static str,
     without: &'static [&'static str],
     snapshots: Vec<Snapshot>,
     covers: Vec<Value>,
     partly: Vec<Value>,
     advisories: Vec<Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    lacks: BTreeMap<&'a str, Option<String>>,
 }
 
-/// What the feed has of each source, of these snapshots of the first and this
-/// one of Node's.
-fn parts(
+/// What the feed has of each source, of these snapshots of the first, which
+/// lack these records, and this one of Node's.
+fn parts<'a>(
     gathered: &Gathered,
     fitting: &Fitting<'_>,
-    osv: Vec<Snapshot>,
+    (osv, lacks): (Vec<Snapshot>, BTreeMap<&'a str, Option<String>>),
     node: Option<Snapshot>,
-) -> Result<Vec<Part>, String> {
+) -> Result<Vec<Part<'a>>, String> {
     let advisories = |of: &str| {
         let records = fitting.records.values().filter(|one| one.of == of);
         let records = records.map(|one| serde_json::from_str(&one.text));
@@ -845,6 +961,7 @@ fn parts(
         covers,
         partly,
         advisories: advisories(SOURCE)?,
+        lacks,
     }];
     if let Some(snapshot) = node {
         let (ecosystem, name) = node_releases::PACKAGE;
@@ -859,6 +976,7 @@ fn parts(
             covers: Vec::new(),
             partly: shares.map(holds).into_iter().collect(),
             advisories: advisories(node_releases::SOURCE)?,
+            lacks: BTreeMap::new(),
         });
     }
     Ok(parts)
@@ -873,16 +991,23 @@ pub async fn import(asked: &Import, packages: &str, bounds: &Bounds) -> Result<S
     let before = before(asked)?;
     let mut told = String::new();
     let mut gathered = Gathered::of(packages, &asked.ecosystems, &mut told)?;
-    gathered.had = had(before.as_ref())
-        .map(|(one, _)| one.id.clone())
-        .collect();
+    if gathered.asked.is_empty() {
+        return Err(
+            "no package of an ecosystem that was asked for is named, so there is nothing to cover"
+                .to_owned(),
+        );
+    }
+    gathered.held = bounds.held;
     let osv = gather(asked, before.as_ref(), &mut gathered, bounds, &mut told).await?;
-    gathered.tell_gone(before.as_ref(), &mut told);
-    let node = node(asked, &mut gathered, &mut told)?;
+    let node = node(asked, before.as_ref(), &mut gathered, &mut told)?;
+    let lacks = gathered.lacks(&mut told)?;
+    gathered.over(before.as_ref(), &lacks, &mut told);
     let all: Vec<&Snapshot> = osv.iter().chain(&node).collect();
     let as_of = as_of(&all, before.as_ref())?;
     let made_at = made_at(&as_of, before.as_ref())?;
-    let fitting = gathered.fit();
+    // What the archives lack takes of the feed what it takes, whoever asks for what.
+    let of_lacks = json!(&lacks).to_string();
+    let fitting = gathered.fit(ROOM.saturating_sub(of_lacks.len()));
     if fitting.holds.is_empty() {
         return Err(format!(
             "a feed holds {} advisories in {} bytes, and what stands first of these packages does not fit: ask for others",
@@ -898,10 +1023,10 @@ pub async fn import(asked: &Import, packages: &str, bounds: &Bounds) -> Result<S
         made_at: &made_at,
         list: gathered.list.as_deref(),
         cut: fitting.cut.filter(|_| gathered.list.is_some()),
-        sources: parts(&gathered, &fitting, osv, node)?,
+        sources: parts(&gathered, &fitting, (osv, lacks), node)?,
     };
     let bytes = serde_json::to_vec(&written).map_err(|_| "it could not be written as JSON")?;
-    let feed = put(&asked.out, &bytes)?;
+    let feed = put(&asked.out, &bytes, before.as_ref())?;
     let sources = feed.provenance.map_or_else(Vec::new, |one| one.sources);
     let covered = sources.iter().flat_map(|one| one.covers.values());
     let covered = covered.filter(|one| one.complete).count();
@@ -960,15 +1085,12 @@ async fn gather(
     told: &mut String,
 ) -> Result<Vec<Snapshot>, String> {
     let mut snapshots = Vec::new();
+    // One that nobody here names a package of is read as well. A record may be about packages of two ecosystems, and
+    // the later archive speaks for both: read for some alone, it would tell an owner of the one that others use the other.
     for ecosystem in &asked.ecosystems {
-        let Some(count) = gathered.places.get(ecosystem).map(|one| one.named.len()) else {
-            let _ = writeln!(
-                told,
-                "{ecosystem}: no package of it is named, so nothing of it was read"
-            );
-            continue;
-        };
-        let read = snapshot(asked, before, ecosystem, gathered, bounds).await;
+        let places = gathered.places.get(ecosystem);
+        let count = places.map_or(0, |one| one.named.len());
+        let read = snapshot(asked, ecosystem, gathered, bounds).await;
         let (
             Read {
                 snapshot,
@@ -979,7 +1101,7 @@ async fn gather(
         ) = read
             .and_then(|read| {
                 let fewer = asked.fewer.contains(ecosystem);
-                let had = is_not_behind(&read.snapshot, before, fewer)?;
+                let had = is_not_behind(SOURCE, &read.snapshot, before, fewer)?;
                 Ok((read, had))
             })
             .map_err(|why| format!("{ecosystem}: {why}"))?;
@@ -1004,12 +1126,6 @@ async fn gather(
         );
         snapshots.push(snapshot);
     }
-    if snapshots.is_empty() {
-        return Err(
-            "no package of an ecosystem that was asked for is named, so there is nothing to cover"
-                .to_owned(),
-        );
-    }
     Ok(snapshots)
 }
 
@@ -1017,6 +1133,7 @@ async fn gather(
 /// handed in and the runtime is asked for.
 fn node(
     asked: &Import,
+    before: Option<&Feed>,
     gathered: &mut Gathered,
     told: &mut String,
 ) -> Result<Option<Snapshot>, String> {
@@ -1042,21 +1159,22 @@ fn node(
         return Err(unread(format!("it is larger than {most} bytes")));
     }
     let read = node_releases::read(&bytes, as_of).map_err(unread)?;
+    let fewer = asked.fewer.contains(ecosystem);
+    is_not_behind(node_releases::SOURCE, &read.snapshot, before, fewer).map_err(unread)?;
     let _ = writeln!(
         told,
         "{ecosystem}/{name}: {} security releases among the {} of Node's own list, as of {as_of}; it does not mark all that mended something, so it covers nothing",
         read.records.len(),
         read.snapshot.records
     );
-    for (changed, record) in read.records {
+    for record in read.records {
         let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
         let one = Heard {
             of: node_releases::SOURCE,
-            changed,
             text: record.to_string(),
             about: BTreeSet::from([place]),
         };
-        gathered.keep(id.to_owned(), one).map_err(unread)?;
+        gathered.keep(id.to_owned(), one);
     }
     Ok(Some(read.snapshot))
 }
@@ -1082,34 +1200,44 @@ fn as_of(snapshots: &[&Snapshot], before: Option<&Feed>) -> Result<String, Strin
     Ok(oldest.as_of.clone())
 }
 
-/// Refuses what is behind the archive that the feed that is there was made
-/// from: older, which the plane would refuse; or with fewer records by more
+/// Refuses what this source has of an ecosystem where it is ahead of the clock,
+/// since every right one until then would be older; and where it is behind what
+/// the feed that is there was made from: older, or with fewer records by more
 /// than one in a hundred, unless that is said to be right, since what an
-/// archive and its list lost alike neither tells. And whether there was one.
-fn is_not_behind(snapshot: &Snapshot, before: Option<&Feed>, fewer: bool) -> Result<bool, String> {
-    let sources = before.and_then(|feed| feed.provenance.as_ref());
-    let sources = sources.into_iter().flat_map(|one| &one.sources);
-    let had = sources
-        .filter(|one| one.id == SOURCE)
-        .flat_map(|one| &one.snapshots)
-        .find(|one| one.ecosystem == snapshot.ecosystem);
-    let holds = snapshot.records;
-    if holds == 0 {
-        return Err("its archive holds no record".to_owned());
+/// archive and its list lost alike neither tells. The plane would refuse the
+/// first two. And whether there was one before.
+fn is_not_behind(
+    source: &str,
+    snapshot: &Snapshot,
+    before: Option<&Feed>,
+    fewer: bool,
+) -> Result<bool, String> {
+    let (as_of, holds) = (&snapshot.as_of, snapshot.records);
+    let at = |one: &Snapshot| codec::rfc3339_micros(&one.as_of);
+    if at(snapshot) > Some(now_micros().saturating_add(AHEAD)) {
+        return Err(format!(
+            "it is as of {as_of}, which is ahead of this machine's clock"
+        ));
     }
-    let Some(had) = had else {
+    if holds == 0 {
+        return Err("it holds no record".to_owned());
+    }
+    let had = part(before, source)
+        .into_iter()
+        .flat_map(|one| &one.snapshots);
+    let mut had = had.filter(|one| one.ecosystem == snapshot.ecosystem);
+    let Some(had) = had.next() else {
         return Ok(false);
     };
-    let at = |one: &Snapshot| codec::rfc3339_micros(&one.as_of);
     if at(snapshot) < at(had) {
         return Err(format!(
-            "its archive is as of {}, and the one that the feed that is there was made from as of {}",
-            snapshot.as_of, had.as_of
+            "it is as of {as_of}, and the one that the feed that is there was made from as of {}",
+            had.as_of
         ));
     }
     if !fewer && holds.saturating_mul(100) < had.records.saturating_mul(99) {
         return Err(format!(
-            "its archive holds {holds} records, and the one that the feed that is there was made from held {}. If that is right, say --fewer {}",
+            "it holds {holds} records, and the one that the feed that is there was made from held {}. If that is right, say --fewer {}",
             had.records, snapshot.ecosystem
         ));
     }
@@ -1124,11 +1252,6 @@ fn made_at(as_of: &str, before: Option<&Feed>) -> Result<String, String> {
     let clock = "this machine's clock cannot be read";
     let (at, now) = (codec::rfc3339_micros, now_micros());
     let (dated, latest) = (at(as_of).ok_or(clock)?, now.saturating_add(AHEAD));
-    if dated > latest {
-        return Err(format!(
-            "its archives are dated {as_of}, which is ahead of this machine's clock"
-        ));
-    }
     let whole = |at: i64| at.saturating_sub(at.rem_euclid(SECOND));
     let mut made = whole(now).max(dated);
     let same = before.filter(|one| at(&one.as_of) == Some(dated));
@@ -1156,7 +1279,6 @@ struct Read {
 /// Reads what there is of an ecosystem.
 async fn snapshot(
     asked: &Import,
-    before: Option<&Feed>,
     ecosystem: &str,
     gathered: &mut Gathered,
     bounds: &Bounds,
@@ -1224,7 +1346,12 @@ async fn snapshot(
             "there is no list of its records, so it covers nothing".to_owned(),
         ),
         Some((index, sha256, listed, still)) => {
-            left_out = left_out.saturating_add(gathered.take_over(ecosystem, &index, before)?);
+            // One that is about packages of two ecosystems is in the lists of both. What no advisory can go by, nobody was
+            // told of.
+            for (id, at) in index.lacking().filter(|(id, _)| advisory::is_id(id)) {
+                let listed = gathered.listed.entry(id.into()).or_insert(at);
+                *listed = at.max(*listed);
+            }
             let compared = index.compared();
             let (up_to, all, mut words) = whole(&compared, dated, listed)?;
             if let Some(latest) = still.and_then(codec::rfc3339_text) {
@@ -1435,8 +1562,9 @@ fn beside(out: &Path) -> Result<(PathBuf, File), String> {
 }
 
 /// Puts the feed in its place, once the plane's own reader has read it from
-/// the disk, and says what that reads.
-fn put(out: &Path, bytes: &[u8]) -> Result<Feed, String> {
+/// the disk, and says what that reads. What lies there has to be the one that it
+/// was compared with: another run may have been quicker, with newer archives.
+fn put(out: &Path, bytes: &[u8], before: Option<&Feed>) -> Result<Feed, String> {
     let (path, mut file) = beside(out)?;
     let mut place = || {
         let unwritten = |error| unwritten(out, &error);
@@ -1444,6 +1572,13 @@ fn put(out: &Path, bytes: &[u8]) -> Result<Feed, String> {
         file.sync_all().map_err(unwritten)?;
         let read = advisory_feed::read(&path);
         let feed = read.map_err(|why| format!("the feed that was made would be refused: {why}"))?;
+        let there = advisory_feed::read(out).ok();
+        if there.map(|one| one.digest).as_ref() != before.map(|one| &one.digest) {
+            return Err(format!(
+                "{} is another feed than when this run began, so nothing was put there: do this again",
+                out.display()
+            ));
+        }
         std::fs::rename(&path, out).map_err(unwritten)?;
         // The name is the folder's to keep. Where it does not, a machine that stops now comes back with the old file,
         // which is whole too.

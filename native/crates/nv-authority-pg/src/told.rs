@@ -11,14 +11,16 @@
 //! goes there and never to the feed: row security has the feed's own tables be
 //! the service's alone (060).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nv_manifests::advisory::Advisory;
 use serde_json::{Value, json};
 use sqlx::Row;
 
+use crate::advisories::AHEAD_MINUTES;
+
 /// How many records are held in memory at once while they are read.
-const RECORDS_AT_ONCE: i64 = 100;
+const RECORDS_AT_ONCE: usize = 100;
 
 /// Of which packages the feed as it is now speaks to a workspace, which
 /// sources have something of each in it, and of when their copies are.
@@ -33,9 +35,32 @@ pub(crate) struct Hears {
     dates: HashMap<(String, String), i64>,
     /// The date of a feed that does not say where it is from: there is no other.
     dated: Option<i64>,
+    /// The advisories of which the source's copies do not have what this
+    /// workspace was told.
+    lost: HashSet<String>,
 }
 
+/// An advisory that was lost: its id, whose it is, and which packages it was
+/// about for the workspace, each as `ecosystem/name`.
+type Lost = (String, String, Vec<String>);
+
 impl Hears {
+    /// Has what was lost be no answer here. What the feed has of one is an
+    /// earlier text than the workspace was told, or nothing. So it is not heard
+    /// of one, what stands by it goes on, and what it is about is not covered.
+    fn go_on_without(&mut self, all: impl IntoIterator<Item = Lost>) {
+        for (id, source, about) in all {
+            for (ecosystem, name) in about.iter().filter_map(|one| one.split_once('/')) {
+                let names = self.by.get_mut(ecosystem);
+                let of = names.and_then(|names| names.get_mut(name));
+                for (_, complete) in of.into_iter().flatten().filter(|(by, _)| *by == source) {
+                    *complete = false;
+                }
+            }
+            self.lost.insert(id);
+        }
+    }
+
     fn sources(&self, (ecosystem, name): (&str, &str)) -> Option<&Vec<(String, bool)>> {
         self.by.get(ecosystem)?.get(name)
     }
@@ -61,6 +86,14 @@ impl Hears {
     pub(crate) fn heard_out(&self, package: (&str, &str), source: Option<&str>) -> bool {
         let mut of = self.sources(package).into_iter().flatten();
         of.any(|(by, complete)| *complete && Some(by.as_str()) == source)
+    }
+
+    /// The same of an advisory whose text the source changed at that microsecond:
+    /// a copy that is of before it may not have known it.
+    fn is_over(&self, package: (&str, &str), source: Option<&str>, at: Option<i64>) -> bool {
+        let of = source.map(|source| (source.to_owned(), package.0.to_owned()));
+        let copy = of.and_then(|of| self.dates.get(&of).copied());
+        copy.is_some_and(|copy| Some(copy) >= at) && self.heard_out(package, source)
     }
 
     /// Up to when the feed knows what there is of the package, by the latest of
@@ -113,6 +146,29 @@ async fn dates(c: &mut sqlx::PgConnection) -> Result<Dates, sqlx::Error> {
     Ok((copies, own))
 }
 
+/// Which advisories the source's copies do not have as this workspace was told
+/// them, though the source's own list has them: they have nothing of one, or
+/// only an earlier text, whatever that names.
+///
+/// What the copies lack is anybody's to know, for the list is public, and none
+/// of it says who here was told of what. So this rests on that and on what the
+/// workspace was told, and on nothing that a feed had before: that one had an
+/// advisory since somebody here named a package of it.
+async fn lost(c: &mut sqlx::PgConnection, workspace: &str) -> Result<Vec<Lost>, sqlx::Error> {
+    // A text that was dated ahead of the clock is no later one than what there is.
+    sqlx::query_as(
+        "SELECT w.advisory_id, w.source, w.about
+           FROM nv_workspace_advisories w JOIN nv_advisory_lacks l ON l.source = w.source AND l.advisory_id = w.advisory_id
+          WHERE w.workspace_id = $1::uuid
+            AND (l.has >= date_trunc('second', w.modified) OR (l.has IS NOT NULL AND w.modified > clock_timestamp() + $2 * interval '1 minute')) IS NOT TRUE
+            AND NOT EXISTS (SELECT 1 FROM nv_advisories a WHERE a.advisory_id = w.advisory_id AND a.source IS NULL AND a.modified >= w.modified)",
+    )
+    .bind(workspace)
+    .bind(AHEAD_MINUTES)
+    .fetch_all(&mut *c)
+    .await
+}
+
 /// What the feed as it is now may say to the workspace of these packages, each
 /// an ecosystem and the key of a name in it.
 pub(crate) async fn hears(
@@ -149,6 +205,7 @@ pub(crate) async fn hears(
         by: HashMap::new(),
         dates: copies,
         dated: own,
+        lost: HashSet::new(),
     };
     for row in &rows {
         hears.says = row.try_get("says")?;
@@ -160,6 +217,7 @@ pub(crate) async fn hears(
             of.entry(name).or_default().push(by);
         }
     }
+    hears.go_on_without(lost(c, workspace).await?);
     Ok(hears)
 }
 
@@ -206,33 +264,95 @@ impl Known {
     }
 }
 
+/// A text that names something that was asked about: the advisory's id; whose
+/// text it is, `""` where a file did not say; the ecosystems and names of what
+/// it names of that; and, where the workspace was told a later text of the
+/// advisory, that one's source and microsecond, and which packages it was about.
+type Naming = (
+    String,
+    String,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+    Option<i64>,
+    Option<Vec<String>>,
+);
+
 /// The advisories of the feed that name one of these packages, each an
 /// ecosystem and the key of a name in it, as far as the workspace that
 /// [`Hears`] is of may be told; those too that were withdrawn.
+///
+/// Where there are two texts of one, by a source and by a file that did not
+/// say, the later speaks. One that is earlier than what the workspace was told
+/// is no word that this was corrected. Where the same source has gone back to
+/// it, whatever its list says, the later one is as lost as if the copy had
+/// nothing of it. One of elsewhere is heard once the source of the later one,
+/// which covers the packages, says nothing of it any more.
 pub(crate) async fn naming(
     c: &mut sqlx::PgConnection,
+    workspace: &str,
     packages: &HashSet<(&str, &str)>,
-    hears: &Hears,
+    hears: &mut Hears,
 ) -> Result<Vec<Known>, sqlx::Error> {
     let (ecosystems, names): (Vec<&str>, Vec<&str>) = packages.iter().copied().unzip();
     let spoken: Vec<bool> = packages.iter().map(|one| hears.speaks(*one)).collect();
-    let (mut known, mut after): (Vec<Known>, String) = (Vec::new(), String::new());
-    loop {
-        // A part at a time: a record is far larger than what is read of it.
-        let part = sqlx::query(
-            "SELECT a.advisory_id, a.record, a.revision, a.source, array_agg(p.ecosystem) AS ecosystems, array_agg(p.name) AS names
-               FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
-               JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND (a.source IS NULL OR w.heard)
-              WHERE p.advisory_id > $4 GROUP BY a.advisory_id ORDER BY a.advisory_id LIMIT $5",
+    // Which they are is asked once, for all of the packages. That goes through every package that they name, and asked
+    // again for each part it had a repository of thousands never judged in time.
+    let found: Vec<Naming> = sqlx::query_as(
+        "WITH found AS MATERIALIZED (
+           SELECT a.advisory_id, a.of_source, a.modified, array_agg(p.ecosystem) AS ecosystems, array_agg(p.name) AS names
+             FROM unnest($1::text[], $2::text[], $3::bool[]) AS w(ecosystem, name, heard) JOIN nv_advisory_packages p USING (ecosystem, name)
+             JOIN nv_advisories a ON a.advisory_id = p.advisory_id AND a.of_source = p.of_source AND (a.of_source = '' OR w.heard)
+            GROUP BY a.advisory_id, a.of_source, a.modified)
+         SELECT DISTINCT ON (f.advisory_id) f.advisory_id, f.of_source, f.ecosystems, f.names, t.source, (extract(epoch FROM t.modified) * 1000000)::int8, t.about
+           FROM found f LEFT JOIN nv_workspace_advisories t ON t.workspace_id = $4::uuid AND t.advisory_id = f.advisory_id
+                 AND t.modified > f.modified AND t.modified <= clock_timestamp() + $5 * interval '1 minute'
+          WHERE NOT EXISTS (SELECT 1 FROM nv_advisories o WHERE o.advisory_id = f.advisory_id AND o.of_source = '' AND o.modified > f.modified)
+          ORDER BY f.advisory_id, f.modified DESC, f.of_source DESC",
+    )
+    .bind(&ecosystems)
+    .bind(&names)
+    .bind(&spoken)
+    .bind(workspace)
+    .bind(AHEAD_MINUTES)
+    .fetch_all(&mut *c)
+    .await?;
+    let gone_back = found
+        .iter()
+        .filter(|(_, by, .., told_by, _, _)| told_by.as_deref() == Some(&**by));
+    let gone_back: Vec<Lost> = gone_back
+        .filter_map(|(id, by, .., about)| Some((id.clone(), by.clone(), about.clone()?)))
+        .collect();
+    hears.go_on_without(gone_back);
+    let is_heard = |(id, _, of, names, told_by, told_at, about): &&Naming| {
+        let mut packages = of.iter().zip(names);
+        let is_over = |(of, name): (&String, &String)| {
+            hears.is_over((of.as_str(), name.as_str()), told_by.as_deref(), *told_at)
+        };
+        !hears.lost.contains(id) && (about.is_none() || packages.all(is_over))
+    };
+    let still = found.iter().filter(is_heard);
+    let still: BTreeMap<(&str, &str), HashSet<(&str, &str)>> = still
+        .map(|(id, by, of, names, ..)| {
+            let of = of.iter().map(String::as_str);
+            let of = of.zip(names.iter().map(String::as_str));
+            ((&**id, &**by), of.collect())
+        })
+        .collect();
+    let ids: Vec<(&str, &str)> = still.keys().copied().collect();
+    let mut known = Vec::with_capacity(ids.len());
+    // A part at a time: a record is far larger than what is read of it.
+    for part in ids.chunks(RECORDS_AT_ONCE) {
+        let (ids, by): (Vec<&str>, Vec<&str>) = part.iter().copied().unzip();
+        let rows = sqlx::query(
+            "SELECT a.advisory_id, a.of_source, a.record, a.revision, a.source, COALESCE(a.withdrawn > clock_timestamp(), false) AS stands_yet
+               FROM unnest($1::text[], $2::text[]) AS s(advisory_id, of_source) JOIN nv_advisories a USING (advisory_id, of_source) ORDER BY a.advisory_id",
         )
-        .bind(&ecosystems)
-        .bind(&names)
-        .bind(&spoken)
-        .bind(&after)
-        .bind(RECORDS_AT_ONCE)
+        .bind(ids)
+        .bind(by)
         .fetch_all(&mut *c)
         .await?;
-        for row in &part {
+        for row in &rows {
             // It was read before it was kept. One this build cannot read has the
             // judgement fail: what stood stays, and is said to be of before.
             let record: String = row.try_get("record")?;
@@ -240,27 +360,23 @@ pub(crate) async fn naming(
                 .ok()
                 .and_then(|record: Value| Advisory::read(&record))
                 .ok_or_else(|| sqlx::Error::Decode("an advisory".into()))?;
-            let of: Vec<String> = row.try_get("ecosystems")?;
-            let names: Vec<String> = row.try_get("names")?;
-            let still: HashSet<(&str, &str)> = of
-                .iter()
-                .map(String::as_str)
-                .zip(names.iter().map(String::as_str))
-                .collect();
-            advisory
-                .affected
-                .retain(|one| still.contains(&(one.ecosystem, one.name.as_str())));
+            if row.try_get("stands_yet")? {
+                // It is to be withdrawn, and was not yet.
+                advisory.withdrawn = None;
+            }
+            let of = (row.try_get("advisory_id")?, row.try_get("of_source")?);
+            let of = still.get(&of);
+            advisory.affected.retain(|one| {
+                of.is_some_and(|of| of.contains(&(one.ecosystem, one.name.as_str())))
+            });
             known.push(Known {
                 advisory,
                 revision: row.try_get("revision")?,
                 source: row.try_get("source")?,
             });
-            after = row.try_get("advisory_id")?;
-        }
-        if i64::try_from(part.len()).unwrap_or(i64::MAX) < RECORDS_AT_ONCE {
-            return Ok(known);
         }
     }
+    Ok(known)
 }
 
 /// Those of `known` that name each package, by its ecosystem and the key of its name.

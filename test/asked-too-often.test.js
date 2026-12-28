@@ -114,6 +114,18 @@ async function main() {
     assert.ok(asked.every(one => one.method === 'GET'));
   }
 
+  /* Of two that were under way at once each was told another wait: the longer one holds, whichever comes last. */
+  for (const waits of [['100', '5'], ['5', '100']]) {
+    const { gate, service, pass, reads } = world();
+    Object.defineProperty(service, 'retryAfter', { get: () => waits.shift() ?? '5' });
+    ['/a', '/b'].forEach(path => { void gate.api('GET', path); });
+    await pass(99_000);
+    assert.equal(reads(), 2, 'nothing is asked before the longer one is past');
+    assert.ok(gate.waiting().until >= NOON + 100_000);
+    await pass(30_000);
+    assert.ok(reads() > 2, 'and then it is');
+  }
+
   /* Once it has stopped, each time that the reader presses something is one question, and what asks by itself meanwhile is none. */
   {
     const { gate, pass, reads } = world();

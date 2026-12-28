@@ -559,8 +559,12 @@ async fn a_correction_gives_back_and_silence_is_no_answer() -> Outcome {
             reviewed(0, 1),
             "server.tests pass current",
         ),
-        // The source gives an earlier text again, though by the feed's date it had withdrawn that: it is its word now.
-        (runtime(2, "26.15.1"), reviewed(1, 0), affected),
+        // The source has an earlier text again. It is no word that the withdrawal was a mistake, nor that it stands.
+        (
+            runtime(2, "26.15.1"),
+            reviewed(1, 0),
+            "server.tests pass unknown not_covered(26.15.0)",
+        ),
         (runtime(6, "26.15.1"), reviewed(0, 0), affected),
     ];
     for (n, (record, changed, says)) in (2_u32..).zip(steps) {
@@ -2022,7 +2026,7 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     sqlx::query(
         "INSERT INTO nv_assurance_records(record_id, workspace_id, asset_id, digest, name, revision, policy_id, policy_version, observed_at, submitted_by, document)
          SELECT gen_random_uuid(), workspace_id, asset_id, lpad(to_hex(n), 64, '0'), name, revision, policy_id, policy_version, observed_at, submitted_by, '{}'
-           FROM nv_assurance_records, generate_series(1, 499) n",
+           FROM nv_assurance_records, generate_series(1, 249) n",
     )
     .execute(&mut world.owner)
     .await?;
@@ -2035,7 +2039,8 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     assert!(again.again, "what is kept is still answered");
 
     // As many different checks as its records may claim, each resting on what one may rest on at the most: all are
-    // asked about again within the time a transaction has. One more is refused, and one that is there is not.
+    // asked about again within the time a transaction has. One more is refused, and one that is there is not. Half of
+    // them are of records that came signed, which have a room of their own.
     let many: Vec<Value> = (0..50)
         .map(|n| part("installed", "npm", &format!("p{n}"), Some("1.0.0")))
         .collect();
@@ -2052,7 +2057,17 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
         let of = build(&world.ago(40).await?, "26.15.1", &five);
         full.push(with(of, "/components", many.clone().into()));
     }
-    for document in &full {
+    let (signed, stated) = full.split_at(20);
+    for document in signed {
+        world.submit(&alice, b, document).await?.map_err(fail)?;
+    }
+    for came_signed in [
+        "UPDATE nv_assurance_records SET envelope = '{}' WHERE asset_id = $1::uuid",
+        "UPDATE nv_assurance_claims SET signed = true WHERE asset_id = $1::uuid",
+    ] {
+        world.run(came_signed, b).await?;
+    }
+    for document in stated {
         world.submit(&alice, b, document).await?.map_err(fail)?;
     }
     let of = build(&world.ago(39).await?, "26.15.1", &claims);
@@ -2071,7 +2086,7 @@ async fn what_is_kept_is_bounded_and_never_rewritten() -> Outcome {
     assert_eq!(world.review(b).await?, reviewed(200, 0));
     let read = world.of(&alice, b).await?;
     assert_eq!((read.claims.len(), read.truncated), (200, false));
-    let last = full.first().ok_or("one")?;
+    let last = stated.first().ok_or("one")?;
     let newer = with(last.clone(), "/observedAt", world.ago(1).await?.into());
     world.submit(&alice, b, &newer).await?.map_err(fail)?;
 
@@ -2563,16 +2578,21 @@ async fn no_owner_reads_what_others_have_the_feed_cover() -> Outcome {
     let states = [("of-another", "1.0.0", "lock")];
     world.scan(&alice, &a, 1, true, &states).await?;
     let record = advisory("GHSA-0f-another", 1, "of-another", "0", "9.0.0");
-    world
-        .feed_saying(1, &[record], of(&[("npm", "of-another")]))
-        .await?;
+    let says = |made_at: &str| {
+        let mut from = of(&[("npm", "of-another")])(made_at)?;
+        for one in &mut from.sources {
+            one.lacks.insert("GHSA-1acked".to_owned(), None);
+        }
+        Some(from)
+    };
+    world.feed_saying(1, &[record], says).await?;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname LIKE 'nv\\_advisor%'
             AND relname <> 'nv_advisory_feed' ORDER BY relname",
     )
     .fetch_all(&mut world.owner)
     .await?;
-    assert_eq!(tables.len(), 7, "{tables:?}");
+    assert_eq!(tables.len(), 8, "{tables:?}");
     let role = world.scratch.role(&common::ASSET_WRITES).await?;
     let mut service = sqlx::postgres::PgConnection::connect(&role).await?;
     for (setting, value, seen) in [

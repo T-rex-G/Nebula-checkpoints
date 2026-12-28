@@ -4,7 +4,8 @@
 //! has: in the first that one uses ten thousand private packages, each named by
 //! an advisory of its own, and the runtime, and one of `PyPI`, whose archive stood
 //! still for years; and an advisory that named this workspace's package was
-//! corrected since to name one of those. A plane serves each world, and is
+//! corrected since to name one of those; and a build of that one was signed, by a
+//! builder whom the operator names there alone. A plane serves each world, and is
 //! asked the same. What comes back has to be the same: the status, the headers,
 //! the length and the text, but for ids and times of now; and how long it takes
 //! may not tell the two worlds apart.
@@ -214,7 +215,7 @@ fn questions(asset: &str) -> Vec<(&'static str, String)> {
         ("its packages as a file", format!("{one}/dependencies/sbom")),
         ("what changed", format!("{one}/changes")),
         ("findings", format!("{code}/findings")),
-        ("scans", format!("{code}/scans")),
+        ("its scans", format!("{code}/scans?assetId={asset}")),
         ("earlier results", format!("{code}/assurance")),
         ("its earlier results", format!("{one}/assurance")),
         ("posture", format!("{code}/posture")),
@@ -288,7 +289,7 @@ async fn both() -> Result<[Served; 2], Failure> {
             first.lived.ago(90).await?
         }
     };
-    for Served { lived, .. } in &mut worlds {
+    for (Served { lived, .. }, too) in worlds.iter_mut().zip([true, false]) {
         lived.built.clone_from(&built);
         let states = [
             ("lodash", "4.17.20", "lock"),
@@ -296,6 +297,21 @@ async fn both() -> Result<[Served; 2], Failure> {
         ];
         lived.scan(1, &states).await?;
         lived.build("our-parser").await?;
+        // Each has a build that was signed, and in the first world the other workspace has one as well.
+        let (who, ours) = (lived.who.clone(), lived.asset.clone());
+        let (other, theirs) = lived.other.clone();
+        let named = [&*ours, &*theirs];
+        lived.trust(if too { &named } else { &named[..1] }).await?;
+        lived
+            .sign((&who, &ours), "our-parser")
+            .await?
+            .map_err(fail)?;
+        if too {
+            lived
+                .sign((&other, &theirs), PRIVATE)
+                .await?
+                .map_err(fail)?;
+        }
         lived.import(&archive).await?;
         lived.import(&after).await?;
         sqlx::raw_sql("ANALYZE")
@@ -308,6 +324,8 @@ async fn both() -> Result<[Served; 2], Failure> {
             .fetch_one(&mut served.lived.world.owner)
             .await?;
         assert_eq!(usize::try_from(held)?, has, "the feeds are not alike");
+        let told = served.ask("/api/code-security/v1/assurance")?.text;
+        assert!(told.contains(r#""standing":"trusted""#), "{told}");
     }
     Ok(worlds)
 }

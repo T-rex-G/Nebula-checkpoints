@@ -832,8 +832,11 @@ no recorded migration, is refused, and the first names of what it holds are said
 2. **Role parity.** On the VPS, create the same four roles as on Neon (read them with
    `\du` there), with the attributes and in the way of §8, "First install", and new passwords.
    Then `CREATE DATABASE nebulavisory OWNER <owner>`: a database is made for an owner that is
-   there. Write the three URL files, and run the block that sets owners and modes at the end of
-   §1 again. No Neon password moves.
+   there. Under `secrets/env/` write `DATABASE_URL` and `NV_NATIVE_AUTHORITY_DATABASE_URL`, and
+   leave `NV_NATIVE_ASSETS_DATABASE_URL` empty until connected assets are turned on, after
+   step 6: with it the plane asks for the GitHub App's settings as well, and does not start
+   without them (§1, "What is served"). Then run the block that sets owners and modes at the
+   end of §1 again. No Neon password moves.
    Ownership is checked by role, not by name (`pg_has_role(current_user, relowner, …)`
    in the migrations), and the grant statements take the names, so keeping the names keeps
    the procedure the same. The grants wait for the tables (step 5).

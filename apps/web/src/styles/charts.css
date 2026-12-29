@@ -76,6 +76,8 @@
 .ws-chart-table summary{min-height:24px}
 .ws-chart-rows{max-height:15rem;margin-top:var(--space-1);overflow:auto}
 .ws-chart-table thead th{top:0}
+/* It scrolls, so a word that a column is too narrow for is left whole. */
+.ws-chart-table tbody :is(th,td){overflow-wrap:normal}
 .ws-keys{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:0;font-size:var(--font-size-xs);color:var(--text-secondary)}
 .ws-keys span{display:inline-flex;align-items:center;gap:6px}
 @media (pointer:coarse){.ws-legend-one{min-height:44px}}

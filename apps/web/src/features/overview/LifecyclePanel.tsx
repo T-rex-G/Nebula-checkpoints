@@ -33,14 +33,14 @@ const LIFE: readonly Series<How>[] = [
 const OPEN: readonly Series<Severity>[] = SEVERITIES.map(key => ({ key, label: severityLabel(key), side: 'up', fill: key }));
 
 const results = (count: number): string => `${count} ${count === 1 ? 'result' : 'results'}`;
-/* `isCut` where not every result that changed something was looked at: which day those were of nobody says, so each is told as at least that, and one on which nothing was seen as not known. */
+/* `isCut` where not every result that changed something was looked at: which day those were of nobody says, so each is told as at least that, one kind of which nothing was seen as not known, and none is said to have no result. */
 function lifeBucket(name: BucketName, life: Life | null, isCut: boolean): ColumnBucket<How> {
   if (!life) return { ...name, values: null, note: 'Not known' };
   const apart = life.results - life.compared;
-  if (!life.results) return { ...name, values: null, note: 'No scan finished with a result' };
-  const isSeen = life.compared > 0 && (!isCut || life.new + life.back + life.gone > 0);
-  const note = [apart ? `${apart} of ${results(life.results)} not comparable` : '', isCut && life.compared ? 'Not all were looked at' : ''].filter(Boolean).join('. ');
-  return { ...name, values: isSeen ? life : null, isRinged: apart > 0, note: note || null };
+  if (!life.results && !isCut) return { ...name, values: null, note: 'No scan finished with a result' };
+  const known = lifeKnown(life, isCut);
+  const note = [apart ? `${apart} of ${results(life.results)} not comparable` : '', isCut ? 'Not all were looked at' : ''].filter(Boolean).join('. ');
+  return { ...name, values: LIFE.some(one => known[one.key] !== null) ? known : null, isRinged: apart > 0, note: note || null };
 }
 const openBucket = (name: BucketName, open: Backlog | null): ColumnBucket<Severity> => ({ ...name, values: open, note: open ? null : 'No result by then' });
 
@@ -68,6 +68,8 @@ function Chart<K extends string>({ name, series, buckets, totals, extra, first, 
 function LastingRows({ history, view }: { readonly history: History; readonly view: OverviewView }): ReactElement {
   const all = history.trends.lasting.filter(one => !view.severities.length || view.severities.includes(one.severity));
   const most = Math.max(1, ...all.map(one => one.p90Hours ?? 0));
+  /* Where not every history was looked through, that there is none in what was says nothing of the rest. */
+  const noneText = (isBegun: boolean): string => (isBegun ? 'None with both ends known' : 'None with a known beginning');
   return (
     <>
       <p className="ws-row-meta">How long findings were there that were verified resolved {history.within}. The dot is the median, the bar ends at p90. Only findings with a known beginning are counted: when those of a first result began, nobody knows.</p>
@@ -75,14 +77,14 @@ function LastingRows({ history, view }: { readonly history: History; readonly vi
         {SEVERITIES.filter(severity => !view.severities.length || view.severities.includes(severity)).map(severity => {
           const one = all.find(each => each.severity === severity);
           const isKnown = one && one.p50Hours !== null && one.p90Hours !== null;
-          const isBegun = one && one.count + one.open > 0;
+          const isBegun = Boolean(one && one.count + one.open > 0);
           return (
             <li key={severity} className="ws-line">
               <span className="ws-line-label"><SeverityMark severity={severity}>{severityLabel(severity)}</SeverityMark></span>
-              {isKnown ? <Range half={one.p50Hours ?? 0} most={one.p90Hours ?? 0} of={most} /> : <span className="ws-muted">{isBegun ? 'None with both ends known' : 'None with a known beginning'}</span>}
+              {isKnown ? <Range half={one.p50Hours ?? 0} most={one.p90Hours ?? 0} of={most} /> : <span className="ws-muted">{history.trends.lastingCut ? 'Unknown' : noneText(isBegun)}</span>}
               <span className="ws-lasting-said">
                 <span>{isKnown ? <>Median <b>{hoursText(one.p50Hours ?? 0)}</b></> : null}</span><span>{isKnown ? <>p90 <b>{hoursText(one.p90Hours ?? 0)}</b></> : null}</span>
-                <span>{isBegun ? `${one.count} resolved, ${one.open} still found` : null}</span>
+                <span>{one && isBegun ? `${one.count} resolved, ${one.open} still found` : null}</span>
               </span>
             </li>
           );
@@ -112,7 +114,7 @@ export function LifecyclePanel({ posture, view, history, isBusy, said, retry, on
   const first = history?.trends.bucket === 'week' ? 'Week' : 'Day';
   const apart = sum.results - sum.compared;
   return (
-    <Panel id="wsLifecycleTitle" title="Finding lifecycle" className="ws-lifecycle" metrics={['Finding lifecycle']} about={told ? <p>{changeSentence(told)}</p> : null} isBusy={isBusy}
+    <Panel id="wsLifecycleTitle" title="Finding lifecycle" className="ws-lifecycle" metrics={['Finding lifecycle']} about={told ? <p>{changeSentence(told, isCut)}</p> : null} isBusy={isBusy}
       end={<Segmented name="Show" options={VIEWS} chosen={shown} onChoose={setShown} />}>
       {history ? null : <NoHistory said={said} retry={retry} />}
       {history && shown === 'life' ? (

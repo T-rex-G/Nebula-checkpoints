@@ -476,12 +476,13 @@ async fn read(
            FROM nv_code_scan_lookups l
            JOIN nv_code_scans s ON s.scan_id = l.scan_id
            LEFT JOIN nv_dependency_lookup_cache k
-             ON k.workspace_id = l.workspace_id AND k.source = l.source AND k.request_key = l.request_key
+             ON k.workspace_id = $2::uuid AND k.source = l.source AND k.request_key = l.request_key
             AND k.body_sha256 = l.body_sha256
-          WHERE l.scan_id = $1::uuid
+          WHERE l.scan_id = $1::uuid AND l.workspace_id = $2::uuid
           ORDER BY l.asked_at, l.lookup_id"
     )))
     .bind(&scan_id)
+    .bind(workspace)
     .fetch_all(&mut *c)
     .await?
     .iter()

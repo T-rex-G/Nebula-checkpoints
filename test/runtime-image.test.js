@@ -93,13 +93,19 @@ process.exitCode = 1;
     assert.deepEqual(['bin/nv-control-plane.sources', 'bin/nv-control-plane'].map(shouldIncludeReleasePath), [true, false], 'the sources are counted, and the program is not');
 
     /* ---- What the list is read from has no line that is passed over: whatever else comes into the image is an error ---- */
-    const reading = line => `const fs = require('node:fs'); const { readFileSync } = fs;
-      fs.readFileSync = (file, ...how) => { const text = readFileSync(file, ...how); return String(file).endsWith('Dockerfile') ? text.replace(/^EXPOSE/m, ${JSON.stringify(`${line}\nEXPOSE`)}) : text; };
+    const reading = (...changes) => `const fs = require('node:fs'); const { readFileSync } = fs;
+      fs.readFileSync = (file, ...how) => { const text = readFileSync(file, ...how); return String(file).endsWith('Dockerfile') ? ${JSON.stringify(changes)}.reduce((all, [from, to]) => all.replace(from, to), text) : text; };
       require('./scripts/image-tree.js');`;
-    for (const line of ['COPY docs ./docs', 'ADD https://example.com/tool /app/bin/tool', 'COPY --from=native /build/native ./native', 'COPY --chown=nv-server --from=web /app/docs ./docs']) {
-      assert.throws(() => execFileSync(process.execPath, ['-e', reading(line)], { cwd: ROOT, stdio: 'pipe' }), /in a way this file does not read/, line);
-    }
-    execFileSync(process.execPath, ['-e', reading('# nothing more')], { cwd: ROOT });
+    const refuses = (...changes) => assert.throws(() => execFileSync(process.execPath, ['-e', reading(...changes)], { cwd: ROOT, stdio: 'pipe' }), /in a way this file does not read/, JSON.stringify(changes));
+    for (const line of ['COPY docs ./docs', 'ADD https://example.com/tool /app/bin/tool', 'COPY --from=native /build/native ./native', 'COPY --chown=nv-server --from=web /app/docs ./docs']) refuses(['\nEXPOSE', `\n${line}\nEXPOSE`]);
+    /* The same of what the plane is built from, and of what its stage makes the digest of: more in the one, more in the other, and a folder whose files land beside it. */
+    const more = ['COPY native ./native\n', 'COPY native ./native\nCOPY scripts ./scripts\n'];
+    const counted = ['RUN find Cargo.toml Cargo.lock rust-toolchain.toml native ', 'RUN find Cargo.toml Cargo.lock rust-toolchain.toml native scripts '];
+    refuses(more);
+    refuses(counted);
+    refuses(['COPY native ./native\n', 'COPY native ./native\nCOPY scripts ./\n'], counted);
+    refuses(['COPY native ./native\n', 'COPY native ./native\nADD https://example.com/crate ./crate\n']);
+    for (const changes of [[], [more, counted]]) execFileSync(process.execPath, ['-e', reading(...changes)], { cwd: ROOT });
 
     /* ---- What the image starts, what that starts, and what the guides have an operator run in it (DEPLOY_VPS.md) ---- */
     const [, host] = /^CMD \["node", "([\w./-]+)"\]$/m.exec(read('deploy/genesis/Dockerfile'));

@@ -134,7 +134,7 @@ test('of many repositories, those that an advisory names have their packages sho
   const base = fixtures.STANDING.assets.find(one => one.assetId === payments.assetId);
   const id = n => `5a1b2c3d-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
   const name = n => `octo-owner/service-${String(n).padStart(2, '0')}`;
-  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, ofLatest: true, all: true, compared: 'all' } : null }));
+  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, ofLatest: true, all: true, compared: 'all', packages: 3 } : null }));
   await page.route(url => url.pathname === '/api/code-security/v1/findings', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fixtures.STANDING, tracked: [], resolved: [], assets }) }));
   await page.goto('/workspace/security/code/dependencies');
   const packages = page.getByRole('region', { name: 'Packages by repository' });
@@ -1637,6 +1637,38 @@ test('without a feed, and without a match, Dependencies says which of the two it
   await expect(figures).not.toContainText(/All of them|None in what was compared|Nothing was compared/);
 });
 
+/* What an earlier scan listed was judged, and the feed is not said to cover what is listed now: in the figures, in the list and in the repository opened alike. */
+test('of what is listed since a judgement Dependencies says that nobody knows it, beside what is known not to be covered', async ({ page }) => {
+  const { answer } = workspace('dense');
+  const payments = answer(`${FINDINGS_PATH}`).body.assets.find(one => one.fullName === 'octo-owner/payments-api');
+  let others = judged => ({ uncovered: Array.from({ length: judged.components }, (_, place) => place) });
+  await openCounted(page, '/workspace');
+  await page.route(url => /^\/api\/.+\/dependencies$/.test(url.pathname), async route => {
+    const { body } = answer(route.request().url());
+    const judged = body.known?.judged;
+    const over = body.assetId === payments.assetId ? { ofLatest: false, current: false, uncovered: [] } : judged && others(judged);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...body, known: judged ? { ...body.known, found: [], ended: [], judged: { ...judged, found: 0, kept: 0, ...over } } : body.known }) });
+  });
+  const listed = answer(`/api/code-security/v1/assets/${payments.assetId}/dependencies`).body.components.length;
+  const matches = page.getByRole('region', { name: 'Advisory matches' });
+  const compared = page.getByRole('list', { name: 'Key figures', exact: true }).getByRole('listitem').filter({ hasText: 'Compared with the feed' });
+  /* None of the others is covered, and of these nobody knows it: that is no nought. */
+  await page.goto('/workspace/security/code/dependencies');
+  await expect(compared.locator('.ws-kpi-figure')).toHaveText('Unknown');
+  await expect(compared).toContainText('Not known what was compared');
+  await expect(matches).toContainText(`${listed} of 605 packages not known to have been compared`);
+  /* Most were compared: what was not, and what is not known, are each told. */
+  others = () => ({});
+  await page.reload();
+  await expect(compared).toContainText(`2 not compared, ${listed} not known`);
+  const section = page.getByRole('region', { name: 'Packages by repository' }).getByRole('region', { name: payments.fullName });
+  await section.locator('summary.ws-dep-line').click();
+  await expect(section).toContainText('The feed was last compared with the packages of an earlier scan, and named none of them.');
+  await expect(section).toContainText('packages of an earlier scan');
+  await expect(section).not.toContainText('the feed covers');
+  await noSidewaysScroll(page);
+});
+
 test('the engine is named once over the repositories, and in a row only where another made its result', async ({ page }) => {
   await openCounted(page, '/workspace');
   await page.route(url => url.pathname === '/api/code-security/v1/findings', async route => {
@@ -1740,6 +1772,42 @@ test('Code Security asks again for a count that is not by the latest scan yet', 
   await page.clock.runFor(60_000);
   await settled(page);
   expect(reads, 'and no more').toBe(before + 1);
+});
+test('what is counted of a repository by an earlier scan is told as that, and in part is said of what was compared in part alone', async ({ page }) => {
+  const [payments] = fixtures.REPOSITORIES;
+  const standing = answered(FINDINGS_PATH);
+  let over = { current: false, ofLatest: false };
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets: standing.assets.map(one => (one.known ? { ...one, known: { ...one.known, ...over } } : one)) }) }));
+  const row = page.getByRole('row').filter({ hasText: payments.fullName });
+  const count = row.getByRole('link', { name: /^1 advisory names a version this repository uses, and 1 more may\./ });
+  await page.goto('/workspace/security/code');
+  await expect(count).toHaveAccessibleName(/more may\. That is by the packages of an earlier scan: what the latest lists was not compared\. See the packages/);
+  await expect(row).toContainText('by an earlier scan');
+  await expect(row).not.toContainText('in part');
+  over = { compared: 'some' };
+  await page.goto('/workspace/security/code');
+  await expect(row).toContainText('+1 may, in part');
+  /* None is named, and there is no package: a nought, and why. Whether there is one is not said by a service of before: no figure. */
+  over = { affected: 0, possible: 0, packages: 0 };
+  await page.goto('/workspace/security/code');
+  await expect(row).toContainText('0 no package listed');
+  over = { affected: 0, possible: 0, packages: undefined };
+  await page.goto('/workspace/security/code');
+  await expect(row).toContainText('no package compared');
+});
+/* A CSV says what it holds in the row of each finding: where it has none, the page says what it cannot. */
+test('beside a findings export without a finding stands what was left out of the results', async ({ page }) => {
+  const standing = answered(FINDINGS_PATH);
+  const assets = standing.assets.map(one => (one.latestSucceeded ? { ...one, latestSucceeded: { ...one.latestSucceeded, coverage: { ...one.latestSucceeded.coverage, waived: false } } } : one));
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === FINDINGS_PATH, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...standing, assets, tracked: [], resolved: [] }) }));
+  for (const address of ['/workspace/findings', '/workspace/reports']) {
+    await page.goto(address);
+    await expect(page.locator('#wsMain')).toContainText(/With no finding listed the CSV has no row\. The JSON says that in 2 repositories, findings waived in the code were left out: a new scan lists them\./);
+    await expect(page.locator('#wsMain')).not.toContainText('Nothing is open');
+    await noSidewaysScroll(page);
+  }
 });
 test('a judgement that is due is asked for a few times, and what goes from the page gives its focus on', async ({ page }) => {
   const [payments] = fixtures.REPOSITORIES;

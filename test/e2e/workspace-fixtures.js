@@ -214,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, ofLatest: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, ofLatest: true, all: true, compared: 'all', packages: 3 } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }

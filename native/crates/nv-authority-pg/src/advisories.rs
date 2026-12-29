@@ -211,6 +211,9 @@ pub struct KnownCount {
     pub of_latest: bool,
     /// Whether every match found is kept, and so counted.
     pub all: bool,
+    /// How many packages the inventory that was judged lists: of none, `compared`
+    /// is all where it is whole, and nothing was compared for all that.
+    pub packages: i64,
     pub compared: Compared,
 }
 
@@ -583,7 +586,7 @@ pub(crate) async fn unsettled(
 /// result is `ss`, as its last judgement left it: the count beside its findings.
 pub(crate) fn counted() -> String {
     format!(
-        "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all,
+        "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all, j.components::int8 AS known_packages,
                 CASE WHEN j.whole AND COALESCE(cardinality(j.uncovered) = 0, j.components = 0) THEN 'all'
                      WHEN cardinality(j.uncovered) < j.components THEN 'some' ELSE 'none' END AS known_compared,
                 j.scan_id = ss.scan_id AS known_of_latest, j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current

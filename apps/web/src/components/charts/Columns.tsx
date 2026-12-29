@@ -16,8 +16,8 @@ import { axisFor, bucketAt, columnsPlan, namedOf, type ColumnsPlan, type Size, t
 export interface Series<K extends string> { readonly key: K; readonly label: string; readonly side: 'up' | 'down'; readonly fill: string; readonly texture?: 'striped' }
 export interface ColumnBucket<K extends string> {
   readonly short: string; readonly full: string;
-  /* Null where nothing is known of it, and `note` then says why. */
-  readonly values: Readonly<Record<K, number>> | null;
+  /* Null where nothing is known of it, or not how much there is of one kind, and `note` then says why. */
+  readonly values: Totals<K>;
   readonly isRinged?: boolean; readonly note?: string | null;
 }
 interface ColumnsProps<K extends string> {
@@ -50,10 +50,11 @@ type By = 'pointer' | 'touch' | 'keys';
 const OPENS: Readonly<Record<By, string>> = Object.freeze({ pointer: 'Click to narrow the page', touch: 'Tap again to narrow the page', keys: 'Enter narrows the page' });
 interface Reading { readonly at: number; readonly by: By }
 
-const valueText = (value: number): string => value.toLocaleString('en');
-/* All of a bucket in words: "Wed, Dec 9: 2 new, 1 reappeared, 8 verified resolved." */
+const valueText = (value: number | null | undefined): string => (typeof value === 'number' ? value.toLocaleString('en') : 'Unknown');
+/* All of a bucket in words: "Wed, Dec 9: 2 new, reappeared unknown, 8 verified resolved." */
 function saidOf<K extends string>({ full, values, note }: ColumnBucket<K>, series: readonly Series<K>[]): string {
-  const counts = values ? [series.map(one => `${valueText(values[one.key])} ${one.label.toLowerCase()}`).join(', ')] : [];
+  const said = ({ key, label }: Series<K>): string => (values?.[key] === null ? `${label.toLowerCase()} unknown` : `${valueText(values?.[key])} ${label.toLowerCase()}`);
+  const counts = values ? [series.map(said).join(', ')] : [];
   return `${full}: ${[...counts, note ?? (values ? null : 'Unknown')].filter(Boolean).join('. ')}.`;
 }
 
@@ -189,12 +190,11 @@ export type Totals<K extends string> = Readonly<Record<K, number | null>> | null
 export function Legend<K extends string>({ series, totals, off, onToggle }: {
   readonly series: readonly Series<K>[]; readonly totals: Totals<K>; readonly off: ReadonlySet<K>; readonly onToggle: (key: K) => void;
 }): ReactElement {
-  const said = (value: number | null | undefined): string => (typeof value === 'number' ? valueText(value) : 'Unknown');
   return (
     <>
       {series.map(({ key, label, fill, texture }) => (
         <button key={key} type="button" className="ws-legend-one" aria-pressed={!off.has(key)} onClick={() => onToggle(key)}>
-          <Swatch fill={fill} texture={texture} />{label}<b>{said(totals?.[key])}</b>
+          <Swatch fill={fill} texture={texture} />{label}<b>{valueText(totals?.[key])}</b>
         </button>
       ))}
     </>

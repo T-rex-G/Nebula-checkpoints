@@ -91,7 +91,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 ## Finding lifecycle
 
 **On the page:** New: in a result, and in none before it. Reappeared: found again after a result without it. Verified resolved: in one result, and not in the next that can be compared. One that comes and goes is counted each time.
-**Out of:** Results in the period that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.
+**Out of:** Results in the period that can be compared with the one before: both read everything and list what is waived, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.
 **When:** By the day on which the result was finished.
 **Does not say:** Why a finding went, or that anybody repaired it. A renamed file or a changed line gives a finding another name.
 
@@ -99,10 +99,10 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | --- | --- |
 | Counts | "New": a result has it and no earlier one had. "Reappeared": a result has it, the one before had not, and an earlier one had. "Verified resolved": the one before had it, and this one has it no more. A finding that comes and goes is counted each time. |
 | Source | `coverage.change` of each result, which is written when it is published, and the findings of the two results. |
-| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key, with the same sources asked and none of them left without a whole answer, and both already kept what they changed. First results and those that cannot be compared are counted beside it. |
+| Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key, with the same sources asked and none of them left without a whole answer, both list what the repository waives, and both already kept what they changed. A result that is silent of waived findings can be compared with none, not even with another such one. First results and those that cannot be compared are counted beside it. |
 | Time | The days chosen, by the day on which a result was finished. |
 | Freshness | Today is one of the days and is not over. |
-| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor verified resolved. The repository's row says so, and its findings list it as not seen. Where no result in these days can be compared, what came and went is "not known", not 0; nor is a 0 told where not every result that changed something was looked at. |
+| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor verified resolved. The repository's row says so, and its findings list it as not seen. Where no result in these days can be compared, what came and went is "not known", not 0; nor is a 0 told where not every result that changed something was looked at (`changesCut`): not in the figure, and not for a day. A day of which no result was looked at is then "not known", and is not said to have had none. |
 | Does not say | That a finding was repaired. A renamed file or a changed line gives a finding another id. Decisions are counted apart, and a decision is not a repair. |
 
 ## Monitored repositories
@@ -153,7 +153,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`), less those that the feed does not cover (`nv_asset_advisory_judgements.uncovered`) and of which no earlier feed stated an advisory that stands. A feed that does not say what it covers may name any of them, and is not known to have been asked about one that it does not name. |
 | Time | What stands is as of `asOf`. What began and what ended is in the days chosen; why each ended is in the first answer (`advisories.ended`) and not on the page. One began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended for as long as more is found there than is kept: it may name what it did. Withdrawn, it has ended. |
 | Freshness | The oldest date of the sources that had something of these repositories' packages, whether that is over a week ago, whether anything still reads the feed, and where a later file was not taken, why. The feed's own date is of what others use as well, and is not told. |
-| Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan, and of how many of those not every package was: the feed does not cover it, or the inventory is not whole. A comparison by an earlier scan's packages is not one of the latest scan's (`known.ofLatest`). Where no package is known to have been compared and none is named there is no figure, and neither is there one of what began and ended. Where more was found in a repository than is kept, the figure, its panel and the repository's row say "at least". |
+| Coverage | Of how many repositories packages of the latest scan were compared with the feed as it is now, or with the one taken last where nobody reads it any more, and of how many of those not every package was ("in part"): the feed does not cover it, or the inventory is not whole. One of which no package is known to have been compared is in neither. A comparison by an earlier scan's packages is not one of the latest scan's (`known.ofLatest`), and is told as such. Where no package is known to have been compared and none is named there is no figure, and neither is there one of what began and ended. An inventory without a package (`known.packages`) leaves nothing to compare: that makes a 0 only where every repository with a result has a whole one that lists none, and says nothing of the others. Where more was found in a repository than is kept, the figure, its panel and the repository's row say "at least". |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |
 
 ## Current assurance
@@ -209,8 +209,9 @@ follow at the end.
 The word of the finding lifecycle, and of the activity for what one result changed. Of two results of one repository, one
 after the other, that can be compared, the first has the finding and the second does not. Two results can be compared when
 both read every eligible file, under the same rules, with credentials named by the same key, with the same sources asked and
-each of them answered in full (`coverage.change.alike`). A result that lists what the repository waives, as every one does since
-NX-9, and one from before that ran under other rules, whatever the digest says (ADR-130).
+each of them answered in full (`coverage.change.alike`), and both list what the repository waives, as every one does since NX-9.
+One from before can be compared with none, whatever the digest of its rules says (ADR-130): not with one that lists it, and not
+with another that is silent of it, since a finding that is missing there may only have been waived.
 
 It says that a scan looked for the finding again in the same way and did not find it. It does not say that anybody repaired it:
 a file that was renamed, a line that was changed, or code that was removed gives the same. It does not say that it stays away:
@@ -255,7 +256,7 @@ and of no period. One whose latest result ran other rules, or did not look for i
 | Unit and grain | Times that a finding came or went, by severity and verdict; one entry for each bucket. A finding that comes and goes is counted each time. |
 | Out of | `compared` of the `results` of the bucket. `first` had none before them. |
 | Source | `coverage.change` of each result, and the findings of those that changed something. |
-| Left out | Results that cannot be compared: they are in `results`, and in no other count. `changesSame` is of the repositories with a compared result in both periods, and `null` where a repository's history was not looked through. |
+| Left out | Results that cannot be compared: they are in `results`, and in no other count. Where `changesCut` is true, those of a repository whose history was not looked through are not in `results` either. `changesSame` is of the repositories with a compared result in both periods, and `null` where a repository's history was not looked through. |
 | Does not say | Why a finding went. Summed over 7, 30 or 90 days of UTC it is what the first page says of them; where the first page stops at 500 results, this goes on. |
 
 ### How long findings were there
@@ -303,7 +304,7 @@ and of no period. One whose latest result ran other rules, or did not look for i
 | --- | --- |
 | Field | `advisories`, `advisoriesFrom` |
 | Purpose | How many known advisories named a version in use. |
-| Counts | At the end of each bucket, advisories that named a version which a repository states, each once however many it names: `affected` by at least one, or only `possible`. `began` and `ended` in the bucket, as the first page counts them. Every ending is one, whatever its reason: also that the source says nothing of an advisory any more, which is neither a correction nor a withdrawal. The first answer tells the reasons apart, and no page shows them. |
+| Counts | At the end of each bucket, advisories that named a version which a repository states, each once however many it names: `affected` by at least one, or only `possible`. `began` and `ended` in the bucket, as the first page counts them. Every ending is one, whatever its reason: also that the source says nothing of an advisory any more, which is neither a correction nor a withdrawal. The first answer counts them by reason, which the Overview does not show; Dependencies names the reason of each match that ended. |
 | Unit and grain | Advisories, by the severity that the advisory's own database gives it now (`null` where it gives none); one entry for each bucket. |
 | Out of | Nothing: how many packages were compared on an earlier day is not kept. |
 | Source | `nv_asset_advisories`, `nv_workspace_advisories`, `nv_asset_advisory_judgements`. |

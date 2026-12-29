@@ -12,6 +12,9 @@ playwright-report
 **/.env
 **/.env.*
 **/*.pem
+# What a Mac writes into a folder that somebody opens: it would change the digest of the plane's sources.
+**/.DS_Store
+**/._*
 # The VPS profile's secrets and settings: its compose file builds the app from
 # the repository root, so they are inside the context (deploy/vps/compose.yaml).
 deploy/vps/secrets

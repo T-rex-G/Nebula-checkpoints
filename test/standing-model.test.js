@@ -343,13 +343,17 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const aside = over => model.nothingOpenText(model.assess(model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('aside', done(0, { limits: ['secrets_not_listed'], ...over }))])), NOW));
   assert.equal(aside(), 'Nothing is open in 2 repositories scanned, each read in full. In 1 of them, values that look like credentials were found and set aside.');
   assert.match(aside({ complete: false, read: 10 }), /not a clean result\. In 1 of them, values that look like credentials were found and set aside\.$/);
-  /* A result from before scans listed what the repository itself waives left it out without a word: it is not of now, and each page and export says why. One that does not say whether it is so is taken for one. */
+  /* A result from before scans listed what the repository itself waives left it out without a word: it is not of now, and each page and export says why, or the page beside one that cannot. One that does not say whether it is so is taken for one. */
   for (const waived of [false, undefined]) {
     const older = model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('older', done(0, { waived }))]));
     assert.deepEqual(older.assets.map(one => model.assetStanding(one, NOW).staleReasons), [[], ['waived_not_listed']]);
-    assert.equal(model.nothingOpenText(model.assess(older, NOW)), 'Nothing is open in 2 repositories scanned, each read in full. In 1 of them, findings waived in the code were left out: a new scan lists them.');
+    assert.equal(model.nothingOpenText(model.assess(older, NOW)), 'No open finding is listed in 2 repositories scanned, each read in full. In 1 of them, findings waived in the code were left out: a new scan lists them.', 'one that was waived is open here until somebody decides');
     assert.equal(model.coverageCaveat(model.assess(older, NOW)), 'In 1 of 2 repositories, findings waived in the code were left out: a new scan lists them.');
     assert.match(model.toEvidenceJson(older, NOW).scope, /^findings only: every finding the service returned \(in 1 repository, findings waived in the code were left out: a new scan lists them\)\./);
+    /* A CSV says it in the row of each finding, so of one without a row it is said beside the button. */
+    assert.equal(model.toCsv(older, [], 'all', NOW).trim().split('\r\n').length, 1);
+    assert.equal(model.emptyCsvText(older, []), 'With no finding listed the CSV has no row. The JSON says that in 1 repository, findings waived in the code were left out: a new scan lists them.');
+    assert.deepEqual([model.emptyCsvText(older, [{}]), model.emptyCsvText(model.readStanding(answer([], [], 1, false, [asset('clean', done(0))])), [])], [null, null]);
   }
   assert.ok(model.STALE_REASONS.every(reason => model.staleLabel(reason) && /^Not current: \S/.test(model.staleShort([reason]))), 'each reason has its words');
   const cut = model.assess({ ...model.readStanding(answer([], [], 1, false, [asset('clean', done(0))])), assetsTruncated: true }, NOW);

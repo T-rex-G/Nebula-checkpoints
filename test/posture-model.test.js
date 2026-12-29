@@ -165,7 +165,7 @@ assert.match(model.changeSentence({ ...changed, results: 0, leftOut: 2 }), /^No 
 assert.match(model.changeSentence({ ...changed, results: 1, compared: 1, first: 0, notCompared: 0 }), /^1 of 1 result was compared with the one before\. Verified resolved/);
 /* Where not every result was looked at, that none of those that were is of these days does not say that no scan finished. */
 assert.equal(model.changeSentence({ ...changed, results: 0, leftOut: 0 }, true), 'Not all results were looked at, and none that was is of these days, so nothing is known to have changed or not.');
-assert.match(model.changeSentence(changed, true), /^12 of 15 results .* Not all that they changed was looked at, so more may have come and gone than is told here\. Verified resolved/);
+assert.match(model.changeSentence(changed, true), /^12 of 15 results .* Not all results, or not all that they changed, were looked at, so more may have come and gone than is told here\. Verified resolved/);
 
 /* Of one repository alone, and of fewer days. */
 const week = model.readPosture(answerOf(`?days=7&assetId=${website.assetId}`));
@@ -193,7 +193,9 @@ assert.equal(judgedOf(by({ compared: 'none' })).isKnown, true, 'a feed that does
   /* It is not one of those of which a package was compared, and the feed is not said to cover what was: nothing was. */
   assert.deepEqual([figured('empty', 'all'), figured('empty', 'empty')].map(one => [one.asked, one.empty]), [[1, 1], [0, 2]]);
   const sentence = (...each) => model.feedSentence(posture, figured(...each), at);
-  assert.match(sentence('empty', null), /1 of 2 repositories has yet to be compared with it as of the latest scan\. No repository that was judged lists a package, so nothing was compared with it\.$/);
+  assert.match(sentence('empty', null), /1 of 2 repositories has yet to be compared with it as of the latest scan\. 1 of 2 repositories lists no package, so there was nothing of it to compare\.$/);
+  /* Another was compared before, and is named by what that found: of all that was judged nothing is said. */
+  assert.match(sentence('empty', 'earlier'), / 1 of 2 repositories lists no package, so there was nothing of it to compare\.$/);
   assert.match(sentence('empty', 'all'), / It covers every package that was compared with it\.$/);
   assert.deepEqual([isKnown('empty', 'none'), isKnown('empty', 'earlier'), isKnown('empty', null), isKnown('empty', 'some'), isKnown('empty', 'all'), isKnown('empty', 'empty')], [false, false, false, true, true, true]);
 }

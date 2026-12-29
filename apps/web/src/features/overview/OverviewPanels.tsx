@@ -57,7 +57,8 @@ export function ActionsPanel({ posture, view, rows, link }: PanelProps): ReactEl
   const { open } = openFigures(posture);
   /* What the repository waives is open here until somebody decides about it, and an older result left it out. */
   const without = rows.filter(one => one.stale.includes('waived_not_listed')).length;
-  const none = without ? `No finding that is listed asks for action. Findings waived in the code were left out in ${things(without, 'repository', 'repositories')}: a new scan lists them.` : 'Nothing that was read asks for action.';
+  const all = without ? 'No finding that is listed asks for action.' : 'Nothing that was read asks for action.';
+  const none = `${kindsText(view) ? 'Nothing of what is chosen asks for action.' : all}${without ? ` Findings waived in the code were left out in ${things(without, 'repository', 'repositories')}: a new scan lists them.` : ''}`;
   return (
     <Panel id="wsActionsTitle" title="Priority actions" className="ws-actions-card" end={items.length > SHOWN_ACTIONS ? (
       <button type="button" className="ws-reset" aria-haspopup="dialog" onClick={() => setIsOpen(true)}>View all<span className="ws-sr"> {items.length} priority actions</span></button>

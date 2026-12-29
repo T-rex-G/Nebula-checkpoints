@@ -151,6 +151,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/LOAD_PROFILE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/architecture/mission/NX7_HANDOFF.md",
       "lifecycle": "architecture",
       "authority": "architecture-mission-record",

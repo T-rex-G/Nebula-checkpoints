@@ -380,8 +380,8 @@ body[data-view="workspace"] .acct-shell{display:none}
   box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem;overflow-wrap:anywhere}
 .ws-field{display:grid;gap:var(--space-1);max-width:28rem}
-/* WebKit counts the words of a choice that is longer than the select as the page's width, though it cuts them. Contained, they count for the select alone. */
-.ws-select{contain:layout;appearance:auto;min-height:36px;width:100%;max-width:100%;padding:0 var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-sm);
+/* WebKit counts the words of a choice that is longer than the select as the page's width, though it cuts them. Contained, they count for the select alone; by paint and not by layout, which would take its baseline from the row that it stands in. */
+.ws-select{contain:paint;appearance:auto;min-height:36px;width:100%;max-width:100%;padding:0 var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-sm);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
 /* A disclosure with a caret of its own, drawn in ink: pointing at what it holds, turned down once open. The browser's marker, in either engine's way of drawing it, is not drawn. */
 :is(.ws-commit,.ws-ids)>summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs);list-style:none}

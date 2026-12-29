@@ -22,22 +22,28 @@ const NAMES_IT: &str = "t.because @> jsonb_build_array(jsonb_build_object('advis
 /// Joins the package `p` to the repository `r` where a record of it that is
 /// anybody's word states that part. It is looked up in one repository at a
 /// time: the index of the parts begins with that, and else those of every
-/// workspace are read.
+/// workspace are read. The record comes second, one at a time (`OFFSET 0`): the
+/// planner would choose the order by the rows of all workspaces together, and
+/// so by what another one has.
 fn stated_there() -> String {
     let heeded = heeded("said");
     format!(
-        "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o JOIN nv_assurance_records said USING (record_id)
-           WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid AND {heeded} LIMIT 1) there"
+        "CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_components o
+            CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_records said WHERE said.record_id = o.record_id AND {heeded} OFFSET 0) said
+           WHERE o.asset_id = r.asset_id AND o.kind = p.ecosystem AND o.part = p.name AND o.workspace_id = $1::uuid LIMIT 1) there"
     )
 }
 
 /// Whether the doubt `d` is about a result that is anybody's word: one of a
 /// scan, or one of a record that was not signed by a taken-back key alone.
-/// Which advisory is followed would else be a thief's to choose.
+/// Which advisory is followed would else be a thief's to choose. It is asked of
+/// one doubt at a time, and in this order, as [`stated_there`] is.
 fn is_of_a_word() -> String {
     let heeded = heeded("said");
     format!(
-        "NOT EXISTS (SELECT 1 FROM nv_assurance_claims o JOIN nv_assurance_records said USING (record_id) WHERE o.claim_id = d.claim_id AND NOT {heeded})"
+        "NOT EXISTS (SELECT 1 FROM nv_assurance_claims o
+            CROSS JOIN LATERAL (SELECT 1 FROM nv_assurance_records said WHERE said.record_id = o.record_id AND NOT {heeded} OFFSET 0) said
+           WHERE o.claim_id = d.claim_id OFFSET 0)"
     )
 }
 
@@ -465,8 +471,11 @@ pub(super) async fn told_of(
               AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id AND {is_of_a_word})
                    OR EXISTS (SELECT 1 FROM nv_workspace_advisories a {ABOUT} {stated_there} WHERE a.workspace_id = $1::uuid AND a.advisory_id = $2)))
          SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
-           SELECT min(CASE t.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place FROM nv_assurance_doubts d JOIN nv_assurance_standings t USING (claim_id)
-            WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = stated.asset_id AND {NAMES_IT} AND {is_of_a_word}) doubted
+           SELECT min(CASE d.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place
+             FROM (SELECT d.claim_id, t.state FROM nv_assurance_doubts d
+                    CROSS JOIN LATERAL (SELECT t.state FROM nv_assurance_standings t WHERE t.claim_id = d.claim_id AND {NAMES_IT} OFFSET 0) t
+                    WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = stated.asset_id OFFSET 0) d
+            WHERE {is_of_a_word}) doubted
           ORDER BY stated.access DESC, doubted.place NULLS LAST, stated.full_name, stated.asset_id LIMIT $4"
     )))
     .bind(workspace)

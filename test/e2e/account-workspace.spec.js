@@ -1910,6 +1910,8 @@ test('a judgement that is due is asked for a few times, and what goes from the p
     expect(reads, `not before ${wait}`).toBe(nth + 1);
     await page.clock.runFor(1000);
     await expect.poll(() => reads).toBe(nth + 2);
+    /* The next wait begins with the answer, not with the question. */
+    await settled(page);
     await expect(section).toContainText(due);
     await expect(section.getByText('What is shown below is as last updated.')).toHaveCount(down ? 1 : 0);
   }

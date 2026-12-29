@@ -47,8 +47,13 @@ fn is_of_a_word() -> String {
     )
 }
 
-/// Of the advisory `a`, each package of the workspace that it was told to be about.
-const ABOUT: &str = "CROSS JOIN LATERAL (SELECT split_part(one, '/', 1) AS ecosystem, substr(one, strpos(one, '/') + 1) AS name FROM unnest(a.about) AS one) p";
+/// Of the advisory `a`, each package of the workspace that it was told to be
+/// about. `OFFSET 0`: what is worked out here would else be written into each
+/// lookup of a part, and there the index does not take it, since the table's
+/// policy has to be asked before it. Over 2,000 repositories with a build of
+/// fifty parts each, an answer about an advisory of fifty packages took nine to
+/// eleven seconds, and takes less than one.
+const ABOUT: &str = "CROSS JOIN LATERAL (SELECT split_part(one, '/', 1) AS ecosystem, substr(one, strpos(one, '/') + 1) AS name FROM unnest(a.about) AS one OFFSET 0) p";
 
 /// An advisory as the workspace was told of it last.
 pub(super) struct AdvisoryRow {
@@ -282,7 +287,10 @@ pub(super) struct Joined {
     pub about: HashSet<(String, String)>,
 }
 
-/// How each of these advisories is joined, by its id.
+/// How each of these advisories is joined, by its id. What each `EXISTS` asks
+/// is asked of one advisory at a time (`OFFSET 0`): the planner may else read
+/// all that the workspace has once and for all, and whether it does goes by the
+/// rows of others, as with [`stated_there`].
 pub(super) async fn joined(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -293,9 +301,9 @@ pub(super) async fn joined(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH r AS MATERIALIZED (SELECT asset_id FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND ($2::uuid IS NULL OR asset_id = $2::uuid))
          SELECT a.advisory_id, a.about,
-                EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid)) AS names,
+                EXISTS (SELECT 1 FROM nv_asset_advisories o WHERE o.workspace_id = $1::uuid AND o.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR o.asset_id = $2::uuid) OFFSET 0) AS names,
                 EXISTS (SELECT 1 FROM r {ABOUT} {stated_there}) AS is_of_a_part,
-                EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR d.asset_id = $2::uuid) AND {is_of_a_word}) AS doubted
+                EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = a.advisory_id AND ($2::uuid IS NULL OR d.asset_id = $2::uuid) AND {is_of_a_word} OFFSET 0) AS doubted
            FROM nv_workspace_advisories a WHERE a.workspace_id = $1::uuid AND a.advisory_id = ANY($3::text[])"
     )))
     .bind(workspace)
@@ -468,7 +476,7 @@ pub(super) async fn told_of(
         "WITH stated AS MATERIALIZED (
            SELECT r.asset_id, r.full_name, {ACCESS} AS access FROM nv_asset_repositories r
             WHERE r.workspace_id = $1::uuid AND ($3::uuid IS NULL OR r.asset_id = $3::uuid)
-              AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id AND {is_of_a_word})
+              AND (EXISTS (SELECT 1 FROM nv_assurance_doubts d WHERE d.workspace_id = $1::uuid AND d.advisory_id = $2 AND d.asset_id = r.asset_id AND {is_of_a_word} OFFSET 0)
                    OR EXISTS (SELECT 1 FROM nv_workspace_advisories a {ABOUT} {stated_there} WHERE a.workspace_id = $1::uuid AND a.advisory_id = $2)))
          SELECT stated.asset_id::text FROM stated CROSS JOIN LATERAL (
            SELECT min(CASE d.state WHEN 'replaced' THEN 1 ELSE 0 END) AS place

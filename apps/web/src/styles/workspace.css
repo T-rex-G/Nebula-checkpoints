@@ -263,10 +263,11 @@ body[data-view="workspace"] .acct-shell{display:none}
   border-radius:var(--radius-sm);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem;overflow-wrap:anywhere}
 
 /* Settings-style sections: what a section is for beside what it holds, a hairline between sections, no card. */
-.ws-sections{display:grid}
+.ws-sections{container:ws-sections/inline-size;display:grid}
 .ws-section{display:grid;gap:var(--space-3) var(--space-8);padding:var(--space-6) 0;border-top:1px solid var(--border-default)}
 .ws-sections>.ws-section:first-child{padding-top:var(--space-2);border-top:0}
-@media (min-width:880px){.ws-section{grid-template-columns:13rem minmax(0,1fr)}}
+/* On a wide screen, unless larger letters leave no room beside the head. */
+@media (min-width:880px){@container ws-sections (min-width:40rem){.ws-section{grid-template-columns:13rem minmax(0,1fr)}}}
 .ws-section-head{display:grid;gap:var(--space-1);align-content:start}
 .ws-section-title{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
 .ws-section-text{margin:0;font-size:var(--font-size-sm);color:var(--text-secondary);max-width:36rem}

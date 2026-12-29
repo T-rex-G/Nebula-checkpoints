@@ -62,7 +62,8 @@ async function noGraveViolation(page) {
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.filter(one => ['critical', 'serious'].includes(one.impact || '')).map(one => `${one.id}: ${one.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
 }
-const noSidewaysScroll = page => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+/* Against the size that was asked for, as in workspace-page.js: on a phone the window itself grows with a page that is too wide. */
+const noSidewaysScroll = page => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
 
 /* ---- The map is the middle of the page ---- */
 

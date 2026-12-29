@@ -3,6 +3,7 @@
 
 const path = require('path');
 const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { STAGING_TOKEN_HEADER } = require('../apps/api/src/platform/config/staging-access.ts');
 const { identityMismatches, isCandidateIdentity } = require('../apps/api/src/platform/release/deployment-identity.ts');
 
 // This read-only gate is run from the frozen candidate against a deployment
@@ -19,6 +20,11 @@ const { identityMismatches, isCandidateIdentity } = require('../apps/api/src/pla
 // API that maintenance leaves open, and requires health to say maintenance,
 // readiness to say not-ready for that reason, and the account to be closed.
 // Neither can pass on a deployment the other passes on.
+//
+// Where the staging access boundary keeps a deployment closed (ADR-103), it
+// answers nothing but its liveness without a credential. The operator's is
+// sent to that deployment alone, in the header the boundary reads, and what
+// comes of it is told in fixed words: neither it nor an answer is printed.
 const PURPOSES = Object.freeze(['open', 'maintenance']);
 
 function validateBaseUrl(raw) {
@@ -36,20 +42,21 @@ function validateBaseUrl(raw) {
   return url;
 }
 
-async function checkDeployment({ baseUrl, expected, purpose = 'open', timeoutMs = 10000 }) {
+async function checkDeployment({ baseUrl, expected, purpose = 'open', stagingCredential = '', timeoutMs = 10000 }) {
   const base = validateBaseUrl(baseUrl);
   if (!isCandidateIdentity(expected)) throw new Error('An exact candidate fingerprint and served-assets digest are required');
   if (!PURPOSES.includes(purpose)) throw new Error('Invalid deployment purpose');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error('Invalid request deadline');
   const migration = loadMigrations(path.join(__dirname, '../db/migrations')).at(-1).id;
   const checks = [];
+  const headers = stagingCredential ? { [STAGING_TOKEN_HEADER]: stagingCredential } : {};
   async function request(route, predicate, status = 200) {
     let ok = false;
     let reason = 'request failed';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(new URL(route, base), { redirect: 'error', signal: controller.signal });
+      const response = await fetch(new URL(route, base), { redirect: 'error', signal: controller.signal, headers });
       const reader = response.body?.getReader();
       if (!reader) throw new Error('empty response');
       const chunks = [];
@@ -63,8 +70,11 @@ async function checkDeployment({ baseUrl, expected, purpose = 'open', timeoutMs 
           chunks.push(Buffer.from(value));
         }
       } finally { await reader.cancel().catch(() => {}); }
-      ok = response.status === status && predicate(JSON.parse(Buffer.concat(chunks).toString('utf8'))) === true;
-      reason = ok ? 'matched' : 'deployment does not match the required state';
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      ok = response.status === status && predicate(body) === true;
+      const held = [401, 403].includes(response.status) && /^STAGING_ACCESS_/.test(body.code);
+      reason = ok ? 'matched' : !held ? 'deployment does not match the required state'
+        : stagingCredential ? 'the staging access boundary refuses this credential' : 'the staging access boundary is closed, and no credential was given';
     } catch { /* Report no remote response text, secrets, or supplied URL. */ }
     finally { clearTimeout(timer); }
     checks.push({ route, ok, reason });
@@ -89,7 +99,8 @@ async function main(env = process.env) {
       servedAssetsSha256: env.NV_EXPECTED_SERVED_ASSETS_SHA256,
       serverBuildSha256: env.NV_EXPECTED_SERVER_BUILD_SHA256 || null
     },
-    purpose: env.NV_DEPLOYMENT_CHECK_PURPOSE || 'open' });
+    purpose: env.NV_DEPLOYMENT_CHECK_PURPOSE || 'open',
+    stagingCredential: String(env.NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL || '').trim() });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;
 }

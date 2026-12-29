@@ -1454,12 +1454,23 @@ impl AssetStore {
     }
 }
 
+/// What this scan kept of what it changed ([`CHANGE`]), in one opening of its
+/// coverage, which is long. Two results that are both silent of what the
+/// repository waives were held alike when they were published. What either
+/// lacks says nothing, so such a one is told as alike to none.
+pub(crate) fn changed(scan: &str) -> String {
+    format!(
+        "(SELECT k.change || CASE WHEN k.waived = 'listed' THEN '{{}}'::jsonb ELSE '{{\"alike\": false}}'::jsonb END
+            FROM jsonb_to_record({scan}.coverage) AS k(change jsonb, waived text))"
+    )
+}
+
 /// Keeps beside a result's coverage what it changed ([`crate::activity::Change`]),
 /// once the scan has succeeded: against the asset's result before it, chosen as
 /// findings.rs chooses the previous one. The worker has no say in it. A result
 /// without one is of a release whose worker could not say which sources were
-/// asked, and nothing is alike to it. Nor is one that lists what the
-/// repository waives (`waived`) to one of before that was listed.
+/// asked, and nothing is alike to it. Nor is anything to one that does not list
+/// what the repository waives (`waived`): what it lacks says nothing.
 const CHANGE: &str = "WITH this AS (
         SELECT * FROM nv_code_scans WHERE scan_id = $1::uuid
      ), before AS (
@@ -1478,7 +1489,7 @@ const CHANGE: &str = "WITH this AS (
               'alike', COALESCE((this.coverage ->> 'complete')::boolean AND (before.coverage ->> 'complete')::boolean
                           AND this.ruleset_digest = before.ruleset_digest AND before.coverage ? 'change'
                           AND (this.coverage -> 'secrets' ->> 'scheme') IS NOT DISTINCT FROM (before.coverage -> 'secrets' ->> 'scheme')
-                          AND (this.coverage ->> 'waived') IS NOT DISTINCT FROM (before.coverage ->> 'waived')
+                          AND this.coverage ->> 'waived' = 'listed' AND before.coverage ->> 'waived' = 'listed'
                           AND NOT EXISTS (
                              SELECT 1 FROM unnest(ARRAY['advisories', 'licences', 'registry']) AS source
                               WHERE this.coverage -> 'limits' ? ('dependency_' || source || '_incomplete') OR before.coverage -> 'limits' ? ('dependency_' || source || '_incomplete')

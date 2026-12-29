@@ -134,7 +134,7 @@ test('of many repositories, those that an advisory names have their packages sho
   const base = fixtures.STANDING.assets.find(one => one.assetId === payments.assetId);
   const id = n => `5a1b2c3d-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
   const name = n => `octo-owner/service-${String(n).padStart(2, '0')}`;
-  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, all: true, compared: 'all' } : null }));
+  const assets = Array.from({ length: 15 }, (_, n) => ({ ...base, assetId: id(n), fullName: name(n), known: n === 14 ? { affected: 1, possible: 0, current: true, ofLatest: true, all: true, compared: 'all' } : null }));
   await page.route(url => url.pathname === '/api/code-security/v1/findings', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fixtures.STANDING, tracked: [], resolved: [], assets }) }));
   await page.goto('/workspace/security/code/dependencies');
   const packages = page.getByRole('region', { name: 'Packages by repository' });
@@ -1632,8 +1632,9 @@ test('without a feed, and without a match, Dependencies says which of the two it
   await page.reload();
   await expect(matches).toContainText('None of these packages is known to have been compared with the feed. That is not a clean result.');
   await expect(figures.locator('.ws-kpi-figure')).toHaveText(['Unknown', 'Unknown', 'Unknown', '605', 'Unknown', /./]);
-  await expect(figures.getByRole('listitem').filter({ hasText: 'Compared with the feed' })).toContainText('Nothing was compared');
-  await expect(figures).not.toContainText(/All of them|None in what was compared/);
+  await expect(figures.getByRole('listitem').filter({ hasText: 'Compared with the feed' })).toContainText('Not known what was compared');
+  await expect(matches).toContainText('605 of 605 packages not known to have been compared');
+  await expect(figures).not.toContainText(/All of them|None in what was compared|Nothing was compared/);
 });
 
 test('the engine is named once over the repositories, and in a row only where another made its result', async ({ page }) => {

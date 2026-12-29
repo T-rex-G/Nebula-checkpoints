@@ -21,6 +21,7 @@ use sqlx::query::Query;
 use sqlx::{Postgres, Row};
 
 use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Scope};
+use crate::scans::changed;
 
 mod days;
 
@@ -310,7 +311,7 @@ fn events(more: &str, rows: &str) -> String {
         "SELECT {more}to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason, {attributed} AS actor,
                 a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
-                CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change, a.advisories_begun, a.advisories_ended,
+                CASE WHEN a.reason = 'published' THEN {change}::text END AS change, a.advisories_begun, a.advisories_ended,
                 a.claims_recalled, a.claims_restored, a.claims_changed,
                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
            FROM {rows} a
@@ -319,6 +320,7 @@ fn events(more: &str, rows: &str) -> String {
            LEFT JOIN nv_code_scans n ON n.scan_id = a.job_id AND n.workspace_id = $1::uuid
           WHERE a.workspace_id = $1::uuid",
         attributed = attributed(),
+        change = changed("n"),
     )
 }
 

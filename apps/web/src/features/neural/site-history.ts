@@ -69,7 +69,7 @@ function graphAt(tries: Tries, moment: string): AssessmentGraph {
 }
 
 /* The instants at which what is known of a check changed: another set of findings, a try that came to nothing, and the first read after one. */
-function stepsOf({ of }: Tries): readonly Step[] {
+function stepsOf({ of, cut }: Tries): readonly Step[] {
   const said = [...of].flatMap(([one, tries]) => {
     const done = tries.filter(each => each.state !== 'under_way').reverse(), name = classLabel(one);
     let shown: ReadonlySet<string> | null = null, isLost = false;
@@ -78,8 +78,8 @@ function stepsOf({ of }: Tries): readonly Step[] {
       if (!isRead(each)) { const isNew = !isLost; isLost = true; return isNew ? [{ at, said: `${name}: could not be read`, came: 0, went: 0 }] : []; }
       const now = new Set(each.findings.map(found => found.findingId)), before = shown, wasLost = isLost;
       [shown, isLost] = [now, false];
-      /* Whether what the oldest read shows began with it, or was there before, no try that is kept says. */
-      if (!before) return [{ at, said: `${name}: the oldest read kept, ${now.size ? `with ${now.size} found` : 'with nothing found'}`, came: 0, went: 0 }];
+      /* Whether what the oldest read shows began with it, or was there before, no try that is read here says; and older ones may be kept. */
+      if (!before) return [{ at, said: `${name}: the oldest read ${cut.includes(one) ? 'here' : 'kept'}, ${now.size ? `with ${now.size} found` : 'with nothing found'}`, came: 0, went: 0 }];
       const came = [...now].filter(id => !before.has(id)).length, went = [...before].filter(id => !now.has(id)).length;
       if (!came && !went) return wasLost ? [{ at, said: `${name}: read again, and the same`, came: 0, went: 0 }] : [];
       const parts = [came > 0 && `${came} appeared`, went > 0 && `${went} ended`].filter(Boolean).join(', ');
@@ -92,13 +92,13 @@ function stepsOf({ of }: Tries): readonly Step[] {
 
 /*
  * What became of a record between two moments. That one is there or not is known only where its check had been read by
- * then, and not where a try since came to nothing: what a later read shows may have been there already.
+ * then, and not where a try since came to nothing: what a later read shows may have been there already, and what one no
+ * longer shows may have gone before.
  */
-function changeOf(before: AssessmentNode | undefined, after: AssessmentNode | undefined, [first, second]: readonly [Known | undefined, Known | undefined]): Change {
-  const [then, now] = [first ? isSure(first) : true, second ? isSure(second) : true];
-  if (!before) return then ? 'began' : 'untold';
+function changeOf(before: AssessmentNode | undefined, after: AssessmentNode | undefined, moments: readonly (Known | undefined)[]): Change {
+  if (moments.some(one => one && !isSure(one))) return 'untold';
+  if (!before) return 'began';
   if (!after) return 'ended';
-  if (!then || !now) return 'untold';
   return before.status === after.status ? 'same' : 'changed';
 }
 function compared(tries: Tries, first: string, second: string): SiteComparison {

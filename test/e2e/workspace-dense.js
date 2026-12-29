@@ -233,13 +233,13 @@ const OWN_SLA = { critical: 3, serious: 14, warning: 60, source: 'repository' };
 const slaOf = ({ spec }) => (spec.name === 'payments-api' ? OWN_SLA : SLA);
 const briefOf = (repository, one) => ({
   complete: one.isWhole, limits: one.isWhole ? [] : ['skipped_budget'], eligible: repository.spec.files, read: one.read, unsupported: Math.round(repository.spec.files / 24),
-  oversize: repository.spec.files > 1000 ? 2 : 0, unreadable: 0, sla: slaOf(repository)
+  oversize: repository.spec.files > 1000 ? 2 : 0, unreadable: 0, sla: slaOf(repository), waived: true
 });
 const coverageOf = (repository, one) => {
   const { eligible, read, limits, unsupported, oversize } = briefOf(repository, one);
   const inTree = Math.round(eligible * 1.6);
   return {
-    filesInTree: inTree, eligible, read, unreadable: 0, skipped: { excluded: inTree - eligible - unsupported, ...(read < eligible ? { budget: eligible - read } : {}), oversize }, treeTruncated: false, complete: one.isWhole, limits,
+    filesInTree: inTree, eligible, read, unreadable: 0, skipped: { excluded: inTree - eligible - unsupported, ...(read < eligible ? { budget: eligible - read } : {}), oversize }, treeTruncated: false, complete: one.isWhole, limits, waived: 'listed',
     classes: { manifests: { inTree: 4, released: 4 }, application_source: { inTree: eligible - 4, released: read - 4 } }, ineligible: { excluded: inTree - eligible - unsupported, unsupported },
     broker: {
       filesListed: inTree, entriesNotFollowed: 0, filesReserved: read, filesReleased: read, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0, filesUnanswered: 0, bytesReserved: read * 4096, bytesReleased: read * 4096,
@@ -310,7 +310,7 @@ function knownOf(repository) {
 const ids = list => new Set(list.map(one => one.advisoryId)).size;
 function countOf(known) {
   const affected = known.found.filter(one => one.state === 'affected');
-  return { affected: ids(affected), possible: ids(known.found) - ids(affected), current: known.judged.current, all: true, compared: known.judged.uncovered.length ? 'some' : 'all' };
+  return { affected: ids(affected), possible: ids(known.found) - ids(affected), current: known.judged.current, ofLatest: known.judged.ofLatest, all: true, compared: known.judged.uncovered.length ? 'some' : 'all' };
 }
 function dependenciesOf(repository) {
   const [latest, known, ecosystem] = [repository.results.at(-1), knownOf(repository), ECOSYSTEM[repository.spec.code]];

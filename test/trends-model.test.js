@@ -55,6 +55,10 @@ assert.deepEqual([figures.happenedIn(unlooked, plain, null), figures.happenedIn(
   const uncompared = { ...history, trends: { ...trends, changes: trends.changes.map(one => one && { ...one, compared: 0, moved: [] }) } };
   const unread = { ...posture, changes: { ...posture.changes, moved: [], days: posture.changes.days.map(one => ({ ...one, compared: 0, added: 0, gone: 0 })) } };
   const quiet = { ...posture, changes: { ...posture.changes, moved: [] } };
+  assert.deepEqual(figures.lifeKnown(figures.lifeTotal(figures.lifeOf(uncompared.trends, plain)), false), { new: null, back: null, gone: null });
+  /* Where not every result was looked at, what was seen is at least that, and none seen is not known. */
+  assert.deepEqual(figures.lifeKnown({ new: 2, back: 0, gone: 1, results: 9, compared: 8 }, true), { new: 2, back: null, gone: 1 });
+  assert.deepEqual(figures.lifeKnown({ new: 2, back: 0, gone: 1, results: 9, compared: 8 }, false), { new: 2, back: 0, gone: 1 });
   assert.deepEqual([figures.happenedIn(posture, plain, uncompared), figures.happenedIn(unread, plain, null), figures.happenedIn(quiet, plain, null)].map(({ fresh, back }) => [fresh, back]), [[null, null], [null, null], [0, 0]]);
 }
 for (const severity of ['critical', 'serious', 'warning']) {
@@ -84,6 +88,11 @@ assert.ok(figures.isHistoryOf(history, { ...views.datesOf(plain, TODAY), assetId
 assert.deepEqual(['2026-12-17T23:30:00Z', trends.from, '2026-01-01T00:00:00Z', null].map(from => figures.sinceText(history, from)), ['since Dec 17', null, null, null]);
 assert.equal(figures.sinceText({ trends: { ...trends, zone: 'Europe/Paris' } }, '2026-12-17T23:30:00Z'), 'since Dec 18');
 assert.equal(figures.sinceText(quarter, quarter.trends.advisoriesFrom), 'since Sep 30');
+/* Of a period that has ended both ends are named: what came since is not in it. */
+const ended = figures.historyOf(readTrends(body(pathOf({ ...plain, dates: { from: '2026-12-01', to: '2026-12-09' } }))), TODAY);
+assert.deepEqual([figures.sinceText(ended, '2026-12-05T08:00:00Z'), figures.sinceText(ended, '2026-11-05T08:00:00Z')], ['Dec 5 – Dec 9', null]);
+/* What the answer of now tells of its days is told of a view of the same days alone. */
+assert.deepEqual([plain, { ...plain, account: 'octo-platform' }, { ...plain, dates: { from: '2026-12-01', to: '2026-12-09' } }, { ...plain, days: 7 }].map(view => figures.isOfDays(posture, view)), [true, false, false, false]);
 
 /* What advisories name now: of all repositories as the answer of now says, and of one account as its history does, where that ends today. */
 {
@@ -131,6 +140,16 @@ const { repositories, complete, partial, unsuccessful, running, never, current, 
 assert.deepEqual([byRows.repositories, byRows.complete, byRows.partial, byRows.unsuccessful, byRows.running, byRows.never, byRows.current, byRows.notCurrent], [repositories, complete, partial, unsuccessful, running, never, current, notCurrent]);
 assert.deepEqual(byRows.files, { eligible: files.eligible, read: files.read, of: files.of });
 assert.deepEqual(byRows.ages, posture.coverage.ages);
+/* The files are of the results that say how many of each kind there were: in how many repositories is said where that is not all of them, and nothing where it is none. */
+{
+  const unsaid = count => rows.map((row, at) => (row.result && at < count ? { ...row, result: { ...row.result, coverage: { ...row.result.coverage, unsupported: null } } } : row));
+  const said = count => figures.coverageOf({ ...posture, coverage: null }, unsaid(count), plain);
+  const one = rows.findLast(row => row.result).result.coverage;
+  assert.equal(figures.filesText(posture.coverage, ' files'), '4,820 of 4,907 files');
+  assert.deepEqual([said(rows.length).files, figures.filesText(said(rows.length))], [{ eligible: 0, read: 0, of: 0 }, null]);
+  const last = rows.findLastIndex(row => row.result);
+  assert.equal(figures.filesText(said(last)), `${one.read.toLocaleString('en')} of ${one.eligible.toLocaleString('en')}, in 1 repository`);
+}
 assert.deepEqual(['2026-12-20T09:39:00Z', '2026-12-20T02:20:00Z', '2026-12-18T10:20:00Z', '2026-10-10T10:20:00Z'].map(at => figures.agoText(at, '2026-12-20T10:20:00Z')), ['41 min', '8 h', '2 d', '71 d']);
 
 /* ---- The activity: its days in the address, and counted by day -------------------------------------------------------------------- */

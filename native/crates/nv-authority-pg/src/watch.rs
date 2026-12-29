@@ -697,7 +697,9 @@ async fn held(c: &mut sqlx::PgConnection, look: &Look) -> Result<bool, sqlx::Err
 
 /// What the repository's scans say of `sha`, of those the engine and the rules
 /// on offer made: after either changes, a commit is read again. So is one whose
-/// result is from before what a repository waives was listed (ADR-130).
+/// result is from before what a repository waives was listed (ADR-130), which
+/// does not count among the tries either. One whose last scan somebody ended is
+/// left alone all the same: when that was, by which release, nothing says.
 async fn known(
     c: &mut sqlx::PgConnection,
     look: &Look,
@@ -735,7 +737,8 @@ async fn known(
     let tries = sqlx::query_scalar(
         "SELECT count(*) FROM nv_code_scans
           WHERE asset_id = $1::uuid AND commit_sha = $2 AND trigger <> 'person' AND requested_at > clock_timestamp() - interval '1 day'
-            AND engine_version = $3 AND ruleset = $4 AND ($5::text IS NULL OR ruleset_digest IS NULL OR ruleset_digest = $5)",
+            AND engine_version = $3 AND ruleset = $4 AND ($5::text IS NULL OR ruleset_digest IS NULL OR ruleset_digest = $5)
+            AND (state <> 'succeeded' OR coverage ->> 'waived' = 'listed')",
     )
     .bind(&look.asset_id)
     .bind(sha)

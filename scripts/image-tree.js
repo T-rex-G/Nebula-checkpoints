@@ -5,14 +5,16 @@
  * stage takes out again. A test then runs what production runs without building the image, and a file the list leaves
  * out is missing here first.
  *
- *   npm ci && npm run build:web && node scripts/image-tree.js
+ *   npm ci --include=dev && npm run build:web && node scripts/image-tree.js
  *
  * says, in the unpacked archive of a release, by which digests a deployment of its image is known at /api/version: what
  * scripts/check-deployment-readiness.js is given. A checkout's own are others, since the image holds a part of it.
  *
  * Only the forms the Dockerfile uses are read, and any other is an error: a line misread would prove nothing. The
- * plane's program is made by another stage and is not here, and no digest counts it (release-fingerprint.ts).
+ * plane's program is made by another stage and is not here, and no digest counts it (release-fingerprint.ts). The one
+ * of its sources, which that stage writes beside it, is worked out here from the checkout, and is counted.
  */
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -25,8 +27,15 @@ const within = (folder, name) => name === folder || name.startsWith(`${folder}/`
 /* Each stage's instructions, one line each. */
 const stages = read('deploy/genesis/Dockerfile').replace(/^#.*\n/gm, '').replace(/\s*\\\n\s*/g, ' ').split(/^FROM /m).slice(1).map(stage => stage.split('\n'));
 
+/* What the plane is built from, where that is said, and the lines by which its program and that come into the image. */
+const PLANE_SOURCES = Object.freeze(['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native']);
+const SOURCES_SAID = 'bin/nv-control-plane.sources';
+const OF_THE_PLANE = Object.freeze(['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane', `COPY --from=native /build/plane.sources /app/${SOURCES_SAID}`]);
+const last = stages.at(-1).filter(line => /^\s*(?:COPY|ADD)\b/i.test(line) && !OF_THE_PLANE.includes(line));
+
 /* What the last stage copies: each file and folder to the place it has here, because the programs find their files by where they are themselves. */
-const COPIED = Object.freeze(stages.at(-1).filter(line => line.startsWith('COPY --from=web ')).flatMap(line => {
+const COPIED = Object.freeze(last.flatMap(line => {
+  if (!line.startsWith('COPY --from=web ')) throw new Error(`deploy/genesis/Dockerfile brings something into the image in a way this file does not read: ${line}`);
   const [to, ...from] = line.split(/\s+/).slice(2).reverse();
   return from.map(source => {
     const name = source.replace(/^\/app\//, '');
@@ -54,6 +63,21 @@ const ignored = name => RULES.some(rule => rule.test(name));
 const packagesKept = () => Object.entries(JSON.parse(read('package-lock.json')).packages)
   .filter(([name, entry]) => name && !entry.dev && !REMOVED.some(folder => within(folder, name))).map(([name]) => name);
 
+/* The digest of the plane's sources, as the image's build works it out: of `sha256sum`'s line for each file, in the order of their bytes. */
+function planeSources() {
+  const files = [];
+  const visit = name => {
+    if (ignored(name)) return;
+    const file = path.join(ROOT, name);
+    if (fs.lstatSync(file).isDirectory()) for (const entry of fs.readdirSync(file)) visit(`${name}/${entry}`);
+    else if (fs.lstatSync(file).isFile()) files.push(name);
+  };
+  PLANE_SOURCES.forEach(visit);
+  const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const lines = files.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).map(name => `${sha256(fs.readFileSync(path.join(ROOT, name)))}  ${name}\n`);
+  return sha256(lines.join(''));
+}
+
 /* Puts the folder together in a new temporary one, and says where: the caller removes it. */
 function imageTree() {
   const image = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-image-'));
@@ -67,6 +91,8 @@ function imageTree() {
     else if (within('dist', name)) take(name);
     else take(name, from => !ignored(path.relative(ROOT, from)));
   }
+  fs.mkdirSync(path.join(image, 'bin'));
+  fs.writeFileSync(path.join(image, SOURCES_SAID), `${planeSources()}\n`);
   return image;
 }
 
@@ -78,4 +104,4 @@ if (require.main === module) {
   } finally { fs.rmSync(image, { recursive: true, force: true }); }
 }
 
-module.exports = { COPIED, REMOVED, ignored, imageTree, packagesKept, within };
+module.exports = { COPIED, PLANE_SOURCES, REMOVED, ignored, imageTree, packagesKept, planeSources, within };

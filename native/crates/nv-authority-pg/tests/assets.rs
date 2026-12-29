@@ -2072,12 +2072,12 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         );
         let mut claim = serde_json::json!({
             "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
-            "limits": [limit], "change": { "findings": 99, "added": 99 }
+            "limits": [limit], "waived": "listed", "change": { "findings": 99, "added": 99 }
         });
-        // The last two list what the repository waives.
-        if key >= "change-0010" {
+        // One as a release of before NX-9 made it: silent of what the repository waives.
+        if key == "change-0010" {
             let fields = claim.as_object_mut().ok_or("a coverage")?;
-            fields.insert("waived".to_owned(), "listed".into());
+            fields.remove("waived");
         }
         let verdict = store
             .publish_scan(
@@ -2119,8 +2119,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             .map(|(_, change)| change.clone())
             .collect::<Vec<_>>(),
         [
-            of(2, true, 1, 1, true),  // Both list what the repository waives.
-            of(2, true, 1, 1, false), // The one before said nothing of that.
+            of(2, true, 1, 1, false), // The one before was silent of what the repository waives.
+            of(2, true, 1, 1, false), // This one is.
             of(2, true, 1, 1, false), // The one before does not say what it asked.
             of(2, true, 1, 1, false), // Registries left a question unanswered.
             of(2, true, 1, 1, true),  // Neither asked for licences.
@@ -2144,6 +2144,29 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (Some(COMMIT), None, 0, 0, false),
         "the first has nothing before it"
     );
+    // Two that are both silent of what the repository waives were held alike by the release that made them. They are told as
+    // what they are, with the same numbers, and as alike to none.
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET coverage = coverage - 'waived'")
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let silent = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let silent: Vec<Change> = silent
+        .events
+        .into_iter()
+        .filter(|event| event.reason == "published" && event.decision == "allow")
+        .filter_map(|event| event.change)
+        .collect();
+    let unlike = changes.into_iter().map(|(_, change)| Change {
+        alike: false,
+        ..change
+    });
+    assert_eq!(silent, unlike.collect::<Vec<_>>());
     scratch.drop().await
 }
 

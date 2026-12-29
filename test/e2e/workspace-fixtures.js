@@ -82,7 +82,7 @@ const SCANS = {
 };
 
 const coverage = ({ inTree, eligible, read, skipped = {}, complete, limits = [], classes, ineligible }) => ({
-  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, ...(classes ? { classes, ineligible } : {}),
+  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, waived: 'listed', ...(classes ? { classes, ineligible } : {}),
   broker: {
     filesListed: inTree, entriesNotFollowed: 0, filesReserved: read, filesReleased: read, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
     filesUnanswered: 0, bytesReserved: read * 4096, bytesReleased: read * 4096, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: RULESET
@@ -205,7 +205,7 @@ const record = one => ({
 const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60, source: 'repository' } };
 const brief = (c, assetId) => ({
   complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
-  unreadable: c.unreadable, sla: SLA[assetId] ?? null
+  unreadable: c.unreadable, sla: SLA[assetId] ?? null, waived: c.waived === 'listed'
 });
 /* Where each default branch was when it was last checked: payments-api's at the commit of its result, the rest not checked. */
 const HEADS = { [id(1)]: { branch: 'main', sha: COMMIT.payments, checkedAt: '2026-12-20T10:15:00Z' } };
@@ -214,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, ofLatest: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }

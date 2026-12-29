@@ -7,17 +7,21 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 ## What holds for all of them
 
-- **One moment.** All figures come from one answer, `GET /api/code-security/v1/posture`
-  (`native/crates/nv-authority-pg/src/posture.rs`), read in one repeatable-read snapshot. `asOf` is its clock. No two
-  figures speak of different moments.
+- **Two answers, each of one moment.** What stands now comes from `GET /api/code-security/v1/posture`
+  (`native/crates/nv-authority-pg/src/posture.rs`), read in one repeatable-read snapshot. `asOf` is its clock, and no two
+  figures of it speak of different moments. What is of a period comes from a second answer, described below, with a
+  moment of its own: "New in period", the finding lifecycle, each change and small chart beside a figure, what was
+  recalled, and how scans ended and how long they took. Where that one could not be read, the page says so, and tells of
+  new, reappeared and advisory matches what the first answer knows of the same days.
 - **Whose.** The caller's session names the workspace. The database transaction sets that scope first, and row-level
   security applies to every table read, so nothing of another workspace is there to be counted. A repository that the
   workspace does not hold is refused (404) before anything is counted. Someone who is not the owner is refused (403).
 - **Which repositories.** Those that are selected and that their installation still lists. One that was given up keeps
   its history and is in no figure; how many had results in the days shown and are counted no more is said (`leftOut`).
   The Assurance page counts the same ones (`counted`), and tells of the others below its figures.
-- **Days.** 7, 30 or 90, each a day of UTC, today included. Times on the page are in the reader's own time zone, which
-  the page names. Figures of what stands now do not depend on the days chosen.
+- **Days.** The last 7, 30 or 90, today included, or days named one by one. The first answer counts its last days as days
+  of UTC, the second as days of the reader's own time zone, which the page names. Figures of what stands now do not
+  depend on the days chosen.
 - **Not known is not nought.** A repository without a result has no counts. A day without a result has no bar. A feed that
   was never taken gives no advisory figure. Each is said in words.
 - **No score.** How grave a finding would be, how sure the engine is, what was decided, how much was read and how old the
@@ -46,7 +50,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Source | `nv_code_scan_findings` of the latest `nv_code_scans` row that succeeded, and the latest `nv_code_finding_decisions` row of each finding. |
 | Out of | All findings of those results. Each finding has one id in a repository, so scanning again does not count it twice. |
 | Time | As of `asOf`. The days chosen do not change it. |
-| Freshness | The result's own time, on each repository's row. A repository is "not current" when a newer scan did not finish or is under way, the branch has moved, or the result is over 30 days old. |
+| Freshness | The result's own time, on each repository's row. A repository is "not current" when a newer scan did not finish or is under way, the branch has moved, the result is over 30 days old, or it is from before scans listed the findings that the repository itself waives (`coverage.waived`). |
 | Coverage | A result that read part of a repository counts for what it read. The row says how many of the eligible files that were, and that what it did not reach is not counted. |
 | Does not say | How likely it is that a finding is used. Severity is how grave it would be; confirmed or needing validation is how sure the engine is. |
 
@@ -71,7 +75,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 **On the page:** Selected repositories whose latest scan read every eligible file.
 **Out of:** Repositories that are selected and still listed.
-**When:** At the latest scan of each. One that is over 30 days old, or older than its branch, is counted as not current.
+**When:** At the latest scan of each. One that is over 30 days old, older than its branch, or from before waived findings were listed is counted as not current.
 **Does not say:** Files that no rule reads, and what a repository does not hold.
 
 | | |
@@ -81,7 +85,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Out of | Repositories that are selected and listed. Each is in one part: read in full, read in part, last scan did not finish, waiting or running, never scanned. |
 | Time | The latest scan of each. |
 | Freshness | How many of the results shown may not be current is counted beside it. |
-| Coverage | It is the coverage. |
+| Coverage | It is the coverage. The files beside it are of the results that say how many of each kind there were (`files.of`): in how many repositories is said where that is fewer than have a result, and where none says so they are "unknown". |
 | Does not say | Anything of files that no rule reads. |
 
 ## Finding lifecycle
@@ -98,7 +102,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key, with the same sources asked and none of them left without a whole answer, and both already kept what they changed. First results and those that cannot be compared are counted beside it. |
 | Time | The days chosen, by the day on which a result was finished. |
 | Freshness | Today is one of the days and is not over. |
-| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor verified resolved. The repository's row says so, and its findings list it as not seen. Where no result in these days can be compared, what came and went is "not known", not 0. |
+| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor verified resolved. The repository's row says so, and its findings list it as not seen. Where no result in these days can be compared, what came and went is "not known", not 0; nor is a 0 told where not every result that changed something was looked at. |
 | Does not say | That a finding was repaired. A renamed file or a changed line gives a finding another id. Decisions are counted apart, and a decision is not a repair. |
 
 ## Monitored repositories
@@ -127,11 +131,11 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 | | |
 | --- | --- |
-| Counts | Seconds from when a scan was asked for to its result: the most that half of them took, and the most that 95 of 100 took. |
-| Source | `requested_at` and `finished_at` of `nv_code_scans`. |
+| Counts | Seconds from when a scan was asked for to when it was first started ("Queued"), and from then to its result ("Running"): of each the most that half of them took, and the most that 95 of 100 took. |
+| Source | `scanTimes` of the second answer: `requested_at`, `started_at` and `finished_at` of `nv_code_scans`. The first answer has the seconds from asking to result as well (`p50Seconds`, `p95Seconds`), which no page shows. |
 | Out of | Scans that finished with a result in these days. How many there were is said with it. |
 | Time | The days chosen. |
-| Freshness | As of `asOf`. |
+| Freshness | As of the second answer's `asOf`. |
 | Coverage | Failed and stopped scans are counted beside it and are not in the times. |
 | Does not say | How long the next scan will take. |
 
@@ -144,12 +148,12 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 | | |
 | --- | --- |
-| Counts | Advisories of this deployment's own feed that name a version which a repository states, each once, however many versions and repositories it names; how many repositories those are is said beside it. "May be affected" is kept apart: a range alone names the version, or it cannot be read. One that an earlier feed stated counts as well while it stands: it is of another source, or about a package that the feed as it is now does not cover (ADR-125, addendum, point 4). |
+| Counts | Advisories of this deployment's own feed that name a version which a repository states, each once, however many versions and repositories it names. "May be affected" is kept apart: a range alone names the version, or it cannot be read. One that an earlier feed stated counts as well while it stands: it is of another source, or about a package that the feed as it is now does not cover (ADR-125, addendum, point 4). |
 | Source | `nv_asset_advisories` that have not ended, and `nv_workspace_advisories` for the severity that its database gave it when the workspace was last told of it. The feed itself is read by no page (ADR-125, second addendum). |
 | Out of | Packages that each repository's latest scan listed (`nv_code_scan_components`), less those that the feed does not cover (`nv_asset_advisory_judgements.uncovered`) and of which no earlier feed stated an advisory that stands. A feed that does not say what it covers may name any of them, and is not known to have been asked about one that it does not name. |
-| Time | What stands is as of `asOf`. What began and what ended is in the days chosen, with why it ended: one began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended for as long as more is found there than is kept: it may name what it did. Withdrawn, it has ended. |
+| Time | What stands is as of `asOf`. What began and what ended is in the days chosen; why each ended is in the first answer (`advisories.ended`) and not on the page. One began when it first named any of the repositories, and ended when it names none of them any more. One that is only no longer kept, since graver ones took its place, is not told as ended for as long as more is found there than is kept: it may name what it did. Withdrawn, it has ended. |
 | Freshness | The oldest date of the sources that had something of these repositories' packages, whether that is over a week ago, whether anything still reads the feed, and where a later file was not taken, why. The feed's own date is of what others use as well, and is not told. |
-| Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan, and of how many of those not every package was: the feed does not cover it, or the inventory is not whole. Where no package is known to have been compared and none is named there is no figure. |
+| Coverage | How many repositories have been compared with the feed as it is now, as of their latest scan, and of how many of those not every package was: the feed does not cover it, or the inventory is not whole. A comparison by an earlier scan's packages is not one of the latest scan's (`known.ofLatest`). Where no package is known to have been compared and none is named there is no figure, and neither is there one of what began and ended. Where more was found in a repository than is kept, the figure, its panel and the repository's row say "at least". |
 | Does not say | That a package without an advisory is safe, or that the fault can be reached. Critical, high, moderate and low are the database's words and are not turned into our severities. |
 
 ## Current assurance
@@ -260,7 +264,7 @@ and of no period. One whose latest result ran other rules, or did not look for i
 | --- | --- |
 | Field | `lasting`, `lastingCut` |
 | Purpose | How long a finding stays from when a scan first has it until one no longer does. |
-| Counts | Of the findings that were verified resolved in the period, the hours from the first of the results in a row that had one to the result that no longer did: the most that half of them took (`p50Hours`) and nine of ten (`p90Hours`). `open` are those that the latest result still has and of which the beginning is known alike. |
+| Counts | Of the findings that were verified resolved in the period, the hours from the first of the results in a row that had one to the result that no longer did: the most that half of them took (`p50Hours`) and nine of ten (`p90Hours`). `open` are those that the latest result up to the end of the period still has, whatever was decided of them, and of which the beginning is known alike: the page calls them "still found". |
 | Unit and grain | Hours, a part of one counted as a whole; one row for each severity, of the whole period. |
 | Out of | `count`. Only findings whose first result could be compared with one before it, and whose last with the one after. |
 | Source | As for what changed. |
@@ -299,7 +303,7 @@ and of no period. One whose latest result ran other rules, or did not look for i
 | --- | --- |
 | Field | `advisories`, `advisoriesFrom` |
 | Purpose | How many known advisories named a version in use. |
-| Counts | At the end of each bucket, advisories that named a version which a repository states, each once however many it names: `affected` by at least one, or only `possible`. `began` and `ended` in the bucket, as the first page counts them. Every ending is one, whatever its reason: also that the source says nothing of an advisory any more, which is neither a correction nor a withdrawal. The first page tells the reasons apart. |
+| Counts | At the end of each bucket, advisories that named a version which a repository states, each once however many it names: `affected` by at least one, or only `possible`. `began` and `ended` in the bucket, as the first page counts them. Every ending is one, whatever its reason: also that the source says nothing of an advisory any more, which is neither a correction nor a withdrawal. The first answer tells the reasons apart, and no page shows them. |
 | Unit and grain | Advisories, by the severity that the advisory's own database gives it now (`null` where it gives none); one entry for each bucket. |
 | Out of | Nothing: how many packages were compared on an earlier day is not kept. |
 | Source | `nv_asset_advisories`, `nv_workspace_advisories`, `nv_asset_advisory_judgements`. |
@@ -325,7 +329,7 @@ and of no period. One whose latest result ran other rules, or did not look for i
 | --- | --- |
 | Field | `coverage`, `inventory`, `components` of `nv.posture/1` |
 | Purpose | How much of the code the figures rest on, and how old it is. |
-| Counts | Each counted repository in one part, by its latest scan: `complete`, `partial`, `unsuccessful`, `running`, `never`. Of those with a result, `current` and `notCurrent`: not current where its access ended, a newer scan did not finish or is under way, the branch was seen at another commit since, or the result is over 30 days old. Files of the latest results. The ages of those results, each in the first band that holds it: 1, 7, 30 days, and older. Packages that the latest inventories list and keep. Versions that a standing advisory names, each once for a repository: `affected`, or `possible` only; and of both together those a manifest asks for itself (`direct`) and those for development alone (`dev`); `fixable` are the affected ones of which every advisory that affects them names a version that mends it. |
+| Counts | Each counted repository in one part, by its latest scan: `complete`, `partial`, `unsuccessful`, `running`, `never`. Of those with a result, `current` and `notCurrent`: not current where its access ended, a newer scan did not finish or is under way, the branch was seen at another commit since, the result is over 30 days old, or it is from before scans listed what the repository waives. Files of the latest results. The ages of those results, each in the first band that holds it: 1, 7, 30 days, and older. Packages that the latest inventories list and keep. Versions that a standing advisory names, each once for a repository: `affected`, or `possible` only; and of both together those a manifest asks for itself (`direct`) and those for development alone (`dev`); `fixable` are the affected ones of which every advisory that affects them names a version that mends it. |
 | Unit and grain | Repositories; files; packages; versions in a repository. |
 | Out of | `coverage.repositories`; `coverage.files.of`, the repositories whose result says how many files of each kind there were; `inventory.of`, those with an inventory. |
 | Time | As of `asOf`. The days chosen do not change it. |

@@ -101,7 +101,8 @@ fn whole(result: &Succeeded) -> bool {
 /// Whether a result may be told as one of now, as the pages say it
 /// (`assetStanding`, `standing-model.ts`): its repository can be read, no later
 /// scan took its place without a result, the branch was not found at another
-/// commit since it was asked for, and it is not old.
+/// commit since it was asked for, it is not old, and it is not silent of what
+/// the repository waives, as every result from before that was listed is.
 fn is_current(one: &Assessed, result: &Succeeded, age: Option<i64>) -> bool {
     let last = one.latest_scan.as_ref();
     let moved = one.head.as_ref().is_some_and(|head| {
@@ -112,6 +113,7 @@ fn is_current(one: &Assessed, result: &Succeeded, age: Option<i64>) -> bool {
     one.authority_current
         && last.is_some_and(|scan| scan.state == "succeeded")
         && !moved
+        && result.coverage.waived
         && age.is_some_and(|age| age <= OLD_DAYS.saturating_mul(DAY_MICROS))
 }
 

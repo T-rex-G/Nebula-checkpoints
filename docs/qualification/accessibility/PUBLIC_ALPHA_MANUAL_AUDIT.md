@@ -38,8 +38,9 @@ response. Do the same when finished. Both go in the candidate binding.
 3. Open the candidate URL in Safari and sign in. The form is the identity
    provider's: note what is announced for a wrong code and for the right one.
 4. On the Overview, read the key figures one after another. Each should say its
-   name, its number, what it is out of, and that a double-tap opens the list it
-   counts. Where nothing is known it should say "Unknown", never nought.
+   name, its number, what it is out of where it is a part of something, and where
+   a double-tap leads. Where nothing is known it should say "Unknown", never
+   nought.
 5. Move to "Finding lifecycle". The chart should be announced once, with one day
    as its value; swipe up and down to go from day to day. Open "Show as table"
    and read a row of it: it should have the same numbers.
@@ -115,7 +116,7 @@ how bad it is. A failure is recorded as a failure, not left blank.
 - [ ] VoiceOver enabled and version recorded: ____________________
 - [ ] Sign-in completed, with a wrong and a right answer announced, without touch-only gestures.
   - Evidence/notes: ____________________
-- [ ] Each key figure of the Overview says its name, its number, what it is out of and where it leads; what is unknown is said as that.
+- [ ] Each key figure of the Overview says its name, its number, what it is out of where it is a part of something, and where it leads; what is unknown is said as that.
   - Evidence/notes: ____________________
 - [ ] The lifecycle chart is read by day, and its table has the same numbers.
   - Evidence/notes: ____________________

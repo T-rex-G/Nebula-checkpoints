@@ -144,10 +144,11 @@ export interface Sla extends Readonly<Record<Severity, number>> { readonly sourc
 /*
  * What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were;
  * sla is null when the scan was published before days were kept, or did not read the repository's audit policy file.
+ * waived is whether its findings are with those that the repository waives: a scan of before left those out.
  */
 export interface CoverageSummary {
   readonly complete: boolean; readonly limits: readonly string[]; readonly eligible: number; readonly read: number;
-  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number; readonly sla: Sla | null;
+  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number; readonly sla: Sla | null; readonly waived: boolean;
 }
 export interface SucceededScan extends ScanRecord { readonly coverage: CoverageSummary }
 /* The commit the default branch was at when GitHub was last asked, by its owner: an answer at a time, not the branch now. */
@@ -312,7 +313,7 @@ function readCoverageSummary(one: unknown): CoverageSummary | null {
   if (!isCount(eligible) || !isCount(read) || !countOrNull(unsupported) || !isCount(oversize) || !isCount(unreadable)) return null;
   const sla = readSla(one.sla);
   if (sla === undefined) return null;
-  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable, sla };
+  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable, sla, waived: one.waived === true };
 }
 
 /* The branch's commit as last asked, null when it was not, or undefined when it is not what the plane writes, which refuses the answer. */
@@ -369,9 +370,10 @@ export type AssetStatus = (typeof ASSET_STATUSES)[number];
  * Why what is shown for an asset may not be current: it is no longer selected or listed, no authority covers it now though
  * it is selected (its installation is suspended or could not be proven again, so no scan may read it), a newer scan did not
  * succeed or is still going (what is shown is from an older one), the default branch was at another commit when it was
- * last asked about, or its result is older than STALE_AFTER_DAYS.
+ * last asked about, its result is older than STALE_AFTER_DAYS, or that is from before scans listed what the repository
+ * itself waives, and left it out without a word. The service counts by the same reasons (posture/coverage.rs, is_current).
  */
-export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'authority_lapsed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'head_moved', 'aged'] as const);
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'authority_lapsed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'head_moved', 'aged', 'waived_not_listed'] as const);
 export type StaleReason = (typeof STALE_REASONS)[number];
 export const STALE_AFTER_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -442,7 +444,8 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
     [Boolean(result && latest?.state === 'queued'), 'scan_queued'],
     [Boolean(result && latest?.state === 'running'), 'scan_in_progress'],
     [headState(asset) === 'moved', 'head_moved'],
-    [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged']
+    [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged'],
+    [Boolean(result && !result.coverage.waived), 'waived_not_listed']
   ];
   const staleReasons = reasons.filter(([applies]) => applies).map(([, reason]) => reason);
   return { asset, status: statusOfAsset(asset), counted: isCounted(asset), stale: staleReasons.length > 0, staleReasons };
@@ -472,7 +475,8 @@ const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed by its installation',
   authority_lapsed: 'its GitHub connection is suspended or not proven now, so no scan can read it', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
   scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress',
-  head_moved: 'its default branch was at a newer commit when last checked', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
+  head_moved: 'its default branch was at a newer commit when last checked', aged: `its result is more than ${STALE_AFTER_DAYS} days old`,
+  waived_not_listed: 'its result was made before findings waived in the code were listed'
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
 /* A counted result is 'from an earlier scan' only when a later scan has not given one; otherwise it is the latest, just not current. */
@@ -483,7 +487,8 @@ export const staleLine = (reasons: readonly StaleReason[], earlierPrefix: string
 /* The same in a few words, for a row of a table: what is newer is told as it was last known. */
 const STALE_SHORT: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed', authority_lapsed: 'GitHub access not proven now', newer_scan_unsuccessful: 'newer scan without a result',
-  scan_queued: 'newer scan queued', scan_in_progress: 'newer scan in progress', head_moved: 'newer commit when last checked', aged: `result over ${STALE_AFTER_DAYS} days old`
+  scan_queued: 'newer scan queued', scan_in_progress: 'newer scan in progress', head_moved: 'newer commit when last checked', aged: `result over ${STALE_AFTER_DAYS} days old`,
+  waived_not_listed: 'waived findings not listed'
 });
 export const staleShort = (reasons: readonly StaleReason[]): string => `Not current: ${reasons.map(one => STALE_SHORT[one]).join(', ')}`;
 
@@ -496,8 +501,9 @@ export interface Assessment {
   readonly byStatus: Readonly<Record<AssetStatus, number>>;
   /* The counted assets with no result read in full (counted - complete), by status: a last scan that failed after one read in full is not here. */
   readonly shortByStatus: Readonly<Record<AssetStatus, number>>;
-  /* The counted assets whose result found credentials it did not list. */
+  /* The counted assets whose result found credentials it did not list, and those whose result left out what the repository waives. */
   readonly setAside: number;
+  readonly waivedOut: number;
   /* Selected before, or scanned, and no longer selected or listed: shown with their status, not counted. */
   readonly notCounted: number;
   readonly truncated: boolean;
@@ -512,7 +518,8 @@ export function assess(standing: Standing, now: Date): Assessment {
   const short = counted.filter(one => !one.asset.latestSucceeded || !coverageComplete(one.asset.latestSucceeded.coverage));
   return {
     counted: counted.length, withResult: withResult.length, complete: counted.length - short.length,
-    byStatus: tally(counted), shortByStatus: tally(short), setAside: counted.filter(one => setsAside(one.asset.latestSucceeded?.coverage.limits ?? [])).length, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
+    byStatus: tally(counted), shortByStatus: tally(short), setAside: counted.filter(one => setsAside(one.asset.latestSucceeded?.coverage.limits ?? [])).length,
+    waivedOut: counted.filter(one => one.staleReasons.includes('waived_not_listed')).length, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
   };
 }
 
@@ -565,30 +572,32 @@ export function withAnswers(standing: Standing, answers: ReadonlyMap<string, Sta
 
 const repositories = (count: number): string =>`${count} ${count === 1 ? 'repository' : 'repositories'}`;
 
+const WAIVED_OUT = 'findings waived in the code were left out: a new scan lists them.';
 /*
  * What to say when nothing is open: "nothing is open" only when every counted repository's latest result read it in
  * full (and the list was not cut short); otherwise that nothing open was found in what was read, which is not clean.
- * Either way, with the credentials that were found and are in no list.
+ * Either way, with the credentials that were found and are in no list, and what an older result left out.
  */
 export function nothingOpenText(assessment: Assessment): string {
-  const { counted, withResult, complete, setAside, truncated } = assessment;
+  const { counted, withResult, complete, setAside, waivedOut, truncated } = assessment;
   if (withResult === 0) return 'No repository has a finished scan, so nothing can be called open or clean.';
-  const aside = setAside > 0 ? ` In ${setAside} of them, values that look like credentials were found and set aside.` : '';
+  const aside = `${setAside > 0 ? ` In ${setAside} of them, values that look like credentials were found and set aside.` : ''}${waivedOut > 0 ? ` In ${waivedOut} of them, ${WAIVED_OUT}` : ''}`;
   if (!truncated && counted > 0 && complete === counted) return `Nothing is open in ${repositories(counted)} scanned, each read in full.${aside}`;
   const short = counted - complete;
   return `No open findings in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.${aside}`;
 }
 
-/* What is missing from the numbers, or null when every counted repository was read in full. */
+/* What is missing from the numbers, or null when every counted repository was read in full and all that was found there is listed. */
 export function coverageCaveat(assessment: Assessment): string | null {
-  const { shortByStatus, counted, complete } = assessment;
-  if (counted === complete && !assessment.truncated) return null;
+  const { shortByStatus, counted, complete, waivedOut } = assessment;
+  const older = waivedOut > 0 ? `In ${waivedOut} of ${repositories(counted)}, ${WAIVED_OUT}` : '';
+  if (counted === complete && !assessment.truncated) return older || null;
   /* Only the statuses of the repositories short of a full read, so the parts add up to the count they explain. */
   const parts = ASSET_STATUSES.filter(status => shortByStatus[status] > 0)
     .map(status => `${shortByStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   const which = parts.length ? ` (${parts.join(', ')})` : '';
   const cut = assessment.truncated ? ' Only the first 1,000 repositories were assessed.' : '';
-  return `${counted - complete} of ${repositories(counted)} not read in full${which}: findings there may be missing.${cut}`;
+  return `${counted - complete} of ${repositories(counted)} not read in full${which}: findings there may be missing.${cut}${older ? ` ${older}` : ''}`;
 }
 
 /* When no counted repository has a result: what happened instead, so a failed scan never reads as nothing to see. */
@@ -604,7 +613,7 @@ export function noResultText(assessment: Assessment): string {
 const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freeze({
   no_longer_found: 'A scan since then read the repository in full, under the same rules, and did not find it. That does not say why it went.',
   rules_changed: 'The latest scan read the repository in full under other rules, which do not report it: that does not say it was fixed.',
-  not_seen: 'The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
+  not_seen: 'The latest scan did not read the repository in full, or is from before findings waived in the code were listed, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
 });
 export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
 /* "Verified resolved" is the word of the first page's lifecycle, whose rule is stricter: of two results, one after the other, that can be compared. */
@@ -1031,9 +1040,12 @@ export type FindingsExportScope = 'shown' | 'all';
 const FINDINGS_SCOPES: Readonly<Record<FindingsExportScope, string>> = Object.freeze({
   shown: 'findings only: those shown under the page\'s filters', all: 'findings only: every finding the service returned'
 });
-/* What an export holds, and that it is not all of it when the service's list was cut short. */
-const scopeWords = (scope: FindingsExportScope, standing: Standing): string =>
-  `${FINDINGS_SCOPES[scope]}${standing.trackedTruncated ? ' (its list was cut short, most severe first, so some are missing)' : ''}`;
+/* What an export holds, and that it is not all of it when the service's list was cut short, or when a result is from before waived findings were listed. */
+function scopeWords(scope: FindingsExportScope, standing: Standing): string {
+  const without = standing.assets.filter(one => isCounted(one) && one.latestSucceeded?.coverage.waived === false).length;
+  return `${FINDINGS_SCOPES[scope]}${standing.trackedTruncated ? ' (its list was cut short, most severe first, so some are missing)' : ''}`
+    + (without ? ` (in ${repositories(without)}, ${WAIVED_OUT.slice(0, -1)})` : '');
+}
 
 export function toCsv(standing: Standing, findings: readonly Tracked[], scope: FindingsExportScope, now: Date): string {
   const rows = findings.map(one => ({ one, facts: findingFacts(standing, one, now) })).map(({ one, facts }) => [

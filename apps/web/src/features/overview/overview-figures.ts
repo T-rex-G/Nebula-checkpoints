@@ -4,7 +4,7 @@
  * What the answer does not know stays unknown (null) and is never nought. No DOM here.
  */
 import { SEVERITIES, type Severity } from '../code-security/scan-model.ts';
-import { DAY_MS, WINDOWS, type Coverage, type How, type Posture, type PostureRow } from './posture-model.ts';
+import { DAY_MS, WINDOWS, repositories, type Coverage, type How, type Posture, type PostureRow } from './posture-model.ts';
 import type { Counted, Trends } from './trends-model.ts';
 import { coverageSplit } from './workspace-overview.ts';
 import { datesText, dayText, daysIn, isChosen, type Dates, type OverviewView } from './overview-view.ts';
@@ -43,9 +43,13 @@ export function historyOf(trends: Trends, today: string): History {
 /* Whether a history is of what the view asks for. */
 export const isHistoryOf = ({ trends, dates }: History, asked: Dates & Pick<Trends, 'assetId' | 'connectionId'>): boolean =>
   dates.from === asked.from && dates.to === asked.to && trends.assetId === asked.assetId && trends.connectionId === asked.connectionId;
-/* "since Dec 17", of what is known from a later moment on than the period began; null where it is of the whole period. */
-export const sinceText = ({ trends }: Pick<History, 'trends'>, from: string | null): string | null =>
-  (from !== null && Date.parse(from) > Date.parse(trends.from) ? `since ${dayText(calendarOf(trends).format(Date.parse(from)))}` : null);
+/* "since Dec 17", of what is known from a later moment on than the period began, and "Dec 5 – Dec 9" where that has ended; null where it is of the whole period. */
+export function sinceText({ trends }: Pick<History, 'trends'>, from: string | null): string | null {
+  if (from === null || Date.parse(from) <= Date.parse(trends.from)) return null;
+  const [calendar, end] = [calendarOf(trends), Date.parse(trends.to)];
+  const day = calendar.format(Date.parse(from));
+  return end > Date.parse(trends.asOf) ? `since ${dayText(day)}` : datesText({ from: day, to: calendar.format(end - 1) });
+}
 
 /* ---- What came, went and stood ------------------------------------------------------------------- */
 
@@ -112,14 +116,20 @@ export const recalledOf = ({ assurance }: Pick<Trends, 'assurance'>): readonly (
  * same days and repositories; null where neither knows. What came is not known where no result could be compared, nor is none among those that were looked at, where not all were.
  */
 const amongLooked = (count: number, isCut: boolean, compared: number): number | null => (!compared || (isCut && !count) ? null : count);
+export const lifeKnown = (life: Life, isCut: boolean): Readonly<Record<How, number | null>> => {
+  const known = (how: How): number | null => amongLooked(life[how], isCut, life.compared);
+  return { new: known('new'), back: known('back'), gone: known('gone') };
+};
+/* Whether what the answer of now tells of its days is of the view's: it is of the last so many, and of the whole workspace or one repository. */
+export const isOfDays = (posture: Posture, view: OverviewView): boolean => !view.dates && view.account === null && posture.days === view.days;
 export interface Happened { readonly fresh: number | null; readonly back: number | null; readonly began: number | null; readonly ended: number | null; readonly recalled: number | null; readonly within: string }
 export function happenedIn(posture: Posture, view: OverviewView, history: History | null): Happened {
   if (history) {
     const { trends, within } = history;
-    const life = lifeTotal(lifeOf(trends, view));
-    return { fresh: amongLooked(life.new, trends.changesCut, life.compared), back: amongLooked(life.back, trends.changesCut, life.compared), began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
+    const life = lifeKnown(lifeTotal(lifeOf(trends, view)), trends.changesCut);
+    return { fresh: life.new, back: life.back, began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
   }
-  const isOfSame = !view.dates && view.account === null && posture.days === view.days;
+  const isOfSame = isOfDays(posture, view);
   const compared = total(posture.changes.days.map(one => one.compared));
   const moved = (how: How): number | null => (isOfSame && view.verdict === null
     ? amongLooked(countOf(posture.changes.moved.filter(one => one.how === how && (!view.severities.length || view.severities.includes(one.severity)))), posture.changes.movedTruncated, compared) : null);
@@ -137,11 +147,19 @@ export function coverageOf({ coverage, asOf }: Posture, rows: readonly PostureRo
   const results = rows.flatMap(one => (one.result ? [one.result] : []));
   const days = results.map(one => (Date.parse(asOf) - Date.parse(one.finishedAt ?? one.requestedAt)) / DAY_MS);
   const notCurrent = rows.filter(one => one.result && one.stale.length).length;
+  /* As the service adds them up: of the results that say how many files of each kind there were. */
+  const counted = results.filter(one => one.coverage.unsupported !== null);
   return {
     ...coverageSplit(rows), repositories: rows.length, current: results.length - notCurrent, notCurrent,
-    files: { eligible: total(results.map(one => one.coverage.eligible)), read: total(results.map(one => one.coverage.read)), of: results.length },
+    files: { eligible: total(counted.map(one => one.coverage.eligible)), read: total(counted.map(one => one.coverage.read)), of: counted.length },
     ages: [...DAY_AGES, null].map((upToDays, at) => ({ upToDays, count: days.filter(one => one > (DAY_AGES[at - 1] ?? -1) && (upToDays === null || one <= upToDays)).length }))
   };
+}
+
+/* "4,820 of 4,907 files", and in how many repositories where not every result says how many there were; null where none does. */
+export function filesText({ files, current, notCurrent }: Pick<ReturnType<typeof coverageOf>, 'files' | 'current' | 'notCurrent'>, unit = ''): string | null {
+  const [read, eligible] = [files.read, files.eligible].map(value => value.toLocaleString('en'));
+  return files.of ? `${read} of ${eligible}${unit}${files.of < current + notCurrent ? `, in ${repositories(files.of)}` : ''}` : null;
 }
 
 /* A small chart says which way a figure goes, and two readings say nothing of that. */

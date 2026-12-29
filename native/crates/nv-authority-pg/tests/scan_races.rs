@@ -4035,7 +4035,7 @@ async fn scanned(
         "INSERT INTO nv_code_scans
          SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
                    'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
-                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb)
+                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb, 'waived', 'listed')
                                || CASE WHEN $7::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('secrets', jsonb_build_object('scheme', $7::text)) END,
                    'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
            FROM nv_code_scans s WHERE scan_id = $1::uuid",
@@ -4450,26 +4450,40 @@ async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_see
         (0, 0, true, true)
     );
     assert_eq!(none.assets, last.assets, "every asset stays");
-    // The same digest, and a scan that lists what the repository waives after one that left it out without a word.
-    succeed(7, true, RULESET, &["a", "x"]).await?;
-    succeed(8, true, RULESET, &["a", "w"]).await?;
-    for (listing, trend, went) in [
-        ("none", "new", "x no_longer_found 07-07 08"),
-        ("08", "first_reported", "x rules_changed 07-07 never"),
-        ("07", "new", "x no_longer_found 07-07 08"),
+    // Scans of before NX-9 left out what the repository waives, without a word and under the same digest. So of what such a
+    // one lacks nothing is said: not that it is gone, nor, where the next has it, that it is new or came back.
+    succeed(7, true, RULESET, &["a", "r", "x"]).await?;
+    succeed(8, true, RULESET, &["a"]).await?;
+    succeed(9, true, RULESET, &["a", "r", "w"]).await?;
+    for (silent, [back, fresh], went) in [
+        ("none", ["returned", "new"], "x no_longer_found 07-07 08"),
+        ("07", ["returned", "new"], "x no_longer_found 07-07 08"),
+        (
+            "0[78]",
+            ["first_reported", "first_reported"],
+            "x no_longer_found 07-07 09",
+        ),
+        (
+            "0[789]",
+            ["first_reported", "first_reported"],
+            "x rules_changed 07-07 never",
+        ),
     ] {
-        sqlx::query("UPDATE nv_code_scans SET coverage = coverage || '{\"waived\": \"listed\"}' WHERE scan_id::text LIKE '%' || $1")
-            .bind(listing)
-            .execute(&mut owner)
-            .await?;
+        sqlx::query(
+            "UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE scan_id::text ~ ($1 || '$')",
+        )
+        .bind(silent)
+        .execute(&mut owner)
+        .await?;
         let standing = read().await?;
         assert_eq!(
             trends(&standing),
-            said(&[("a", "persisting"), ("w", trend)])
+            said(&[("a", "persisting"), ("r", back), ("w", fresh)]),
+            "{silent}"
         );
         assert!(
             gone(&standing).contains(&went.to_owned()),
-            "{listing}: {:?}",
+            "{silent}: {:?}",
             gone(&standing)
         );
     }

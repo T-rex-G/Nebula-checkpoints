@@ -67,7 +67,8 @@ pub struct Tracked {
     /// not), `new` (never found, and the scan before read the whole commit
     /// under the same rules, and looked for it), or `first_reported` (never
     /// found, and the scan before read less, under other rules, or without the
-    /// source it comes from, so since when is not known).
+    /// source it comes from; or found or not, and the scan before was silent of
+    /// what the repository waives: so since when is not known).
     pub trend: String,
     pub disposition: Option<Disposition>,
 }
@@ -142,6 +143,9 @@ pub struct ScanRecord {
 pub struct CoverageSummary {
     /// As published, which the store refused to let overstate what was released.
     pub complete: bool,
+    /// Whether what the repository waives is among its findings. A result from
+    /// before that was listed (ADR-130) left it out without a word.
+    pub waived: bool,
     pub limits: Vec<String>,
     pub eligible: i64,
     pub read: i64,
@@ -326,6 +330,7 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
             scan,
             coverage: CoverageSummary {
                 complete: row.try_get("complete")?,
+                waived: row.try_get("lists_waived")?,
                 limits: row.try_get("limits")?,
                 eligible: row.try_get("eligible")?,
                 read: row.try_get("read")?,
@@ -414,7 +419,8 @@ const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 /// is made under the scan's own scheme (`secret_scheme`: its key and its
 /// detectors, ADR-120; none before there was a key), so what two scans say of
 /// one compares only under the same scheme, as every finding does only under
-/// the same [`RULES`]. `limits` says what a scan could not look for ([`looked`]).
+/// the same ruleset. `limits` says what a scan could not look for ([`looked`]),
+/// and `lists_waived` whether that it is silent means anything ([`LISTS_WAIVED`]).
 ///
 /// Which scans those are is found first, in the index alone: what a scan kept
 /// of its coverage is long, and is not opened of all that ever were. Each step
@@ -426,7 +432,7 @@ pub(crate) fn scopes() -> String {
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), latest AS MATERIALIZED (
-        SELECT s.scan_id, s.asset_id, s.commit_sha, s.finished_at, {RULES} AS rules,
+        SELECT s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest, {LISTS_WAIVED} AS lists_waived,
                {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM newest JOIN nv_code_scans s ON s.scan_id = newest.scan_id AND s.workspace_id = $1::uuid
@@ -435,7 +441,7 @@ pub(crate) fn scopes() -> String {
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), previous AS MATERIALIZED (
-        SELECT s.scan_id, s.asset_id, s.finished_at, {RULES} AS rules,
+        SELECT s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest, {LISTS_WAIVED} AS lists_waived,
                {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM older JOIN nv_code_scans s ON s.scan_id = older.scan_id AND s.workspace_id = $1::uuid
@@ -448,11 +454,12 @@ pub(crate) fn scopes() -> String {
     )
 }
 
-/// The rules that the scan `s` reported by: the digest of its ruleset, and
-/// whether it lists what the repository waives. A result from before that was
-/// listed (ADR-130) left such findings out without a word, under the same
-/// digest, so what a scan since then lists besides is no news of the code.
-const RULES: &str = "s.ruleset_digest || COALESCE(' ' || (s.coverage ->> 'waived'), '')";
+/// Whether the scan `s` lists what the repository waives. A result from before
+/// that was listed (ADR-130) left such findings out without a word, under the
+/// ruleset that is still in force. What it has, it found; that it has not a
+/// finding says nothing: neither that this is gone, nor, where a later scan has
+/// it, that this is new or came back.
+const LISTS_WAIVED: &str = "COALESCE(s.coverage ->> 'waived' = 'listed', false)";
 
 /// The limits of the scan `s`. A result that does not say what it changed is
 /// of a release whose worker could not say that licences or registries were
@@ -644,7 +651,7 @@ pub(crate) async fn assessed(
                            AND c.state = 'verified') AS authority_current,
                 {HEAD_COLUMNS},
                 {latest}, {succeeded},
-                COALESCE((ss.coverage ->> 'complete')::boolean, false) AS complete,
+                COALESCE((ss.coverage ->> 'complete')::boolean, false) AS complete, COALESCE(ss.coverage ->> 'waived' = 'listed', false) AS lists_waived,
                 ARRAY(SELECT jsonb_array_elements_text(COALESCE(ss.coverage -> 'limits', '[]'::jsonb))) AS limits,
                 COALESCE((ss.coverage ->> 'eligible')::int8, 0) AS eligible,
                 COALESCE((ss.coverage ->> 'read')::int8, 0) AS read,
@@ -705,7 +712,7 @@ pub(crate) async fn tracked(
              GROUP BY s.asset_id, h.finding_id
             HAVING bool_or(n.scan_id IS NOT NULL)
          ), listed AS MATERIALIZED (
-            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.rules, l.secret_scheme, r.full_name, seen.first, seen.scans,
+            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, l.secret_scheme, r.full_name, seen.first, seen.scans,
                    row_number() OVER (ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
                                                f.path NULLS LAST, f.line NULLS LAST, f.finding_id) AS place
               FROM seen
@@ -722,8 +729,9 @@ pub(crate) async fn tracked(
                 CASE WHEN p.scan_id IS NULL THEN 'first_scan'
                      WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
                      WHEN f.rule_id = 'SCR-001' AND p.secret_scheme IS DISTINCT FROM g.secret_scheme THEN 'first_reported'
+                     WHEN NOT p.lists_waived THEN 'first_reported'
                      WHEN g.scans > 1 THEN 'returned'
-                     WHEN p.complete AND p.rules = g.rules AND {looked}
+                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest AND {looked}
                           AND (f.rule_id <> 'SCR-001' OR p.secret_scheme IS NOT DISTINCT FROM g.secret_scheme) THEN 'new'
                      ELSE 'first_reported' END AS trend,
                 d.disposition, d.reason AS decided_reason,
@@ -768,7 +776,7 @@ pub(crate) async fn gone(
             SELECT l.asset_id, l.complete AS latest_complete, l.limits AS latest_limits, b.*
               FROM latest l
              CROSS JOIN LATERAL (
-               SELECT s.scan_id, s.finished_at, {RULES} AS rules, {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+               SELECT s.scan_id, s.finished_at, s.ruleset_digest, {LISTS_WAIVED} AS lists_waived, {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                       COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
                       row_number() OVER (ORDER BY s.finished_at DESC, s.scan_id) AS place
                  FROM nv_code_scans s
@@ -780,7 +788,7 @@ pub(crate) async fn gone(
              GROUP BY b.asset_id, pf.finding_id
             HAVING min(b.place) > 1
          ), listed AS MATERIALIZED (
-            SELECT b.asset_id, b.finished_at, b.rules, b.secret_scheme, b.latest_complete, b.latest_limits, b.place, r.full_name,
+            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_complete, b.latest_limits, b.place, r.full_name,
                    f.finding_id, f.rule_id, f.severity, f.title, f.path,
                    CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END AS rank
               FROM gone g
@@ -798,7 +806,7 @@ pub(crate) async fn gone(
          ), ended AS MATERIALIZED (
             SELECT g.asset_id, g.finding_id, min(n.finished_at) AS at
               FROM recent n JOIN listed g ON g.asset_id = n.asset_id
-             WHERE n.place < g.place AND n.complete AND n.rules = g.rules AND {looked}
+             WHERE n.place < g.place AND n.complete AND n.lists_waived AND n.ruleset_digest = g.ruleset_digest AND {looked}
                AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
              GROUP BY g.asset_id, g.finding_id
          )

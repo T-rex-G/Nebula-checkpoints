@@ -383,18 +383,23 @@ async fn read_for_the_pages(
     lived.read_alone().await?;
     let after = lived.read_so_far().await?;
     lived.world.end().await?;
-    let since = |now: &BTreeMap<String, [i64; 2]>, then: &BTreeMap<String, [i64; 2]>| {
-        let read = now.iter().map(|(table, [rows, found])| {
-            let [rows_then, found_then] = then.get(table).copied().unwrap_or_default();
-            let read = [
-                rows.saturating_sub(rows_then),
-                found.saturating_sub(found_then),
-            ];
-            (table.clone(), read)
-        });
-        read.collect()
-    };
     Ok([since(&between, &before), since(&after, &between)])
+}
+
+/// What was read of each table between two counts.
+fn since(
+    now: &BTreeMap<String, [i64; 2]>,
+    then: &BTreeMap<String, [i64; 2]>,
+) -> BTreeMap<String, [i64; 2]> {
+    let read = now.iter().map(|(table, [rows, found])| {
+        let [rows_then, found_then] = then.get(table).copied().unwrap_or_default();
+        let read = [
+            rows.saturating_sub(rows_then),
+            found.saturating_sub(found_then),
+        ];
+        (table.clone(), read)
+    });
+    read.collect()
 }
 
 /// Both worlds, and what may be told in each: the same.
@@ -898,6 +903,69 @@ async fn an_owner_s_pages_ask_about_no_row_of_others() -> Outcome {
         lived.world.end().await?;
     }
     Ok(())
+}
+
+/// Which lookup of a statement goes first is planned by the rows of all
+/// workspaces together, and so by what another one has. What an investigation
+/// asks about results in doubt was planned one way beside a build that somebody
+/// else had signed, and another way without it: the answer was the same, and
+/// took more reading in the one world. So the order is written into those
+/// statements, and as much is read in both of the results, of what made them
+/// doubtful, and of how they stand. Other tables are left out: of the few rows
+/// that they have here all are read where that is as short, a few more or less.
+#[tokio::test]
+async fn an_investigation_reads_as_much_of_results_whatever_others_have() -> Outcome {
+    let mut both = Both::new().await?;
+    let ours = [("our-parser", "1.0.0", "lock")];
+    let of = |day, name| {
+        let named = [(name, "2.0.0")];
+        advisory(WEAK, day, "Synthetic: of a package", "MODERATE", &named)
+    };
+    let mut read = Vec::new();
+    for lived in &mut both.0 {
+        lived.scan(1, &ours).await?;
+        lived.build("our-parser").await?;
+        let (who, asset) = (lived.who.clone(), lived.asset.clone());
+        let signed = lived.sign((&who, &asset), "our-parser").await?;
+        signed.map_err(fail)?;
+        lived.import(&[of(1, "our-parser")]).await?;
+        lived.import(&[of(2, PRIVATE)]).await?;
+        sqlx::raw_sql("VACUUM ANALYZE")
+            .execute(&mut lived.world.owner)
+            .await?;
+        // By a store of its own, which plans each statement anew.
+        lived.read_alone().await?;
+        let before = lived.read_so_far().await?;
+        let start = Start::Advisory {
+            id: WEAK,
+            asset: None,
+        };
+        let store = &lived.world.store;
+        let told = store.investigation(&who.principal, &who.workspace, start);
+        let told = told.await.map_err(fail)?.map_err(fail)?;
+        assert!(
+            told.nodes.iter().any(|node| node.kind == "claim"),
+            "it is followed to a result"
+        );
+        lived.read_alone().await?;
+        let mut one = since(&lived.read_so_far().await?, &before);
+        one.retain(|table, _| {
+            [
+                "nv_assurance_claims",
+                "nv_assurance_doubts",
+                "nv_assurance_standings",
+            ]
+            .contains(&table.as_str())
+        });
+        assert_eq!(one.len(), 3, "each of them is counted");
+        assert!(one.values().flatten().sum::<i64>() > 0, "{one:?}");
+        read.push(one);
+    }
+    let [with, without] = read.as_slice() else {
+        return Err("two worlds".into());
+    };
+    assert_eq!(with, without, "with another's build and without");
+    both.end().await
 }
 
 /// Nor is a long history of one's own gone through for its newest part: of

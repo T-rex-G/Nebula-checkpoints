@@ -264,6 +264,36 @@ impl Lived {
             .map(|(table, rows, found)| (table, [rows, found]))
             .collect())
     }
+
+    /// How much an investigation of this advisory reads of the results, of what
+    /// made them doubtful, and of how they stand: by a store of its own, which
+    /// plans each statement anew, by what the tables hold now.
+    async fn read_of_results(&mut self, id: &str) -> Result<BTreeMap<String, [i64; 2]>, Failure> {
+        sqlx::raw_sql("VACUUM ANALYZE")
+            .execute(&mut self.world.owner)
+            .await?;
+        self.read_alone().await?;
+        let before = self.read_so_far().await?;
+        let (p, w) = (&self.who.principal, &self.who.workspace);
+        let start = Start::Advisory { id, asset: None };
+        let told = self.world.store.investigation(p, w, start).await;
+        let told = told.map_err(fail)?.map_err(fail)?;
+        assert!(
+            told.nodes.iter().any(|node| node.kind == "claim"),
+            "it is followed to a result"
+        );
+        self.read_alone().await?;
+        let mut read = since(&self.read_so_far().await?, &before);
+        let of = [
+            "nv_assurance_claims",
+            "nv_assurance_doubts",
+            "nv_assurance_standings",
+        ];
+        read.retain(|table, _| of.contains(&table.as_str()));
+        assert_eq!(read.len(), of.len(), "each of them is counted");
+        assert!(read.values().flatten().sum::<i64>() > 0, "{read:?}");
+        Ok(read)
+    }
 }
 
 /// A row for each scan or repository there is, those of the one that asks among
@@ -915,41 +945,22 @@ async fn an_investigation_reads_as_much_of_results_whatever_others_have() -> Out
         signed.map_err(fail)?;
         lived.import(&[of(1, "our-parser")]).await?;
         lived.import(&[of(2, PRIVATE)]).await?;
-        sqlx::raw_sql("VACUUM ANALYZE")
-            .execute(&mut lived.world.owner)
-            .await?;
-        // By a store of its own, which plans each statement anew.
-        lived.read_alone().await?;
-        let before = lived.read_so_far().await?;
-        let start = Start::Advisory {
-            id: WEAK,
-            asset: None,
-        };
-        let store = &lived.world.store;
-        let told = store.investigation(&who.principal, &who.workspace, start);
-        let told = told.await.map_err(fail)?.map_err(fail)?;
-        assert!(
-            told.nodes.iter().any(|node| node.kind == "claim"),
-            "it is followed to a result"
-        );
-        lived.read_alone().await?;
-        let mut one = since(&lived.read_so_far().await?, &before);
-        one.retain(|table, _| {
-            [
-                "nv_assurance_claims",
-                "nv_assurance_doubts",
-                "nv_assurance_standings",
-            ]
-            .contains(&table.as_str())
-        });
-        assert_eq!(one.len(), 3, "each of them is counted");
-        assert!(one.values().flatten().sum::<i64>() > 0, "{one:?}");
-        read.push(one);
+        read.push(lived.read_of_results(WEAK).await?);
     }
-    let [with, without] = read.as_slice() else {
-        return Err("two worlds".into());
+    // And where the other has forty times the builds, all in doubt because of the same advisory.
+    let [with, _] = &mut both.0;
+    with.of_others_more(40).await?;
+    let in_doubt = "INSERT INTO nv_assurance_doubts(workspace_id, advisory_id, claim_id, asset_id)
+         SELECT workspace_id, $2, claim_id, asset_id FROM nv_assurance_claims WHERE workspace_id <> $1::uuid ON CONFLICT DO NOTHING";
+    let in_doubt = sqlx::query(in_doubt).bind(&with.who.workspace).bind(WEAK);
+    let in_doubt = in_doubt.execute(&mut with.world.owner).await?;
+    assert!(in_doubt.rows_affected() > 40, "there are more of them");
+    read.push(with.read_of_results(WEAK).await?);
+    let [with, without, with_more] = read.as_slice() else {
+        return Err("three of them".into());
     };
     assert_eq!(with, without, "with another's build and without");
+    assert_eq!(with, with_more, "with one and with many");
     both.end().await
 }
 

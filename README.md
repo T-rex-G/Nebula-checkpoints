@@ -105,7 +105,7 @@ the rules that stay, and what waits for the owner.
 2. [NX-6 record](docs/architecture/mission/NX6_GENESIS.md), section 16, and [NX-7 handoff](docs/architecture/mission/NX7_HANDOFF.md): the open gates, and the backlog.
 3. [Architecture](docs/architecture/ARCHITECTURE.md) and [its decisions](docs/architecture/ARCHITECTURE_DECISIONS.md), from ADR-107 on for the present product.
 4. [Ownership map](docs/current/OWNERSHIP_MAP.md): who owns each module, table and database role.
-5. [Roadmap](docs/current/ROADMAP.md): what the last milestone, NX-8, added and what it left. [Founder vision](docs/vision/FOUNDER_VISION.md), and the [index of all documents](docs/README.md).
+5. [Roadmap](docs/current/ROADMAP.md): what the last milestone, NX-9, added and what it left. [Founder vision](docs/vision/FOUNDER_VISION.md), and the [index of all documents](docs/README.md).
 
 Release: [public-alpha contract](docs/release/PUBLIC_ALPHA.md) and
 [release gates](docs/release/RELEASE_SECURITY_GATES.md). What changed:

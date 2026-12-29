@@ -7,7 +7,7 @@ The last immutable automated baseline is recorded in
 must be frozen, qualified, and reviewed externally before any live-provider dispatch; this roadmap
 does not convert planned work into release evidence.
 
-**Current scope (26 December 2026): NX-8, intelligence and investigation.**
+**Current scope (28 December 2026): NX-9, one product.**
 NX-1 to NX-6 made the present product: accounts, repositories connected read
 only, scans of one commit with their evidence, and domains and sites. NX-7 made
 it follow what changes, and is in `main` since 26 December: scans by a push or a
@@ -17,40 +17,46 @@ result asked about again when something it rests on changes (ADR-123 to ADR-127
 of the [decisions](../architecture/ARCHITECTURE_DECISIONS.md)). All of it was
 shown on local processes, and none of it has run on a host.
 
-NX-8 is to find more exactly and to explain better. Its five parts are in this
-tree, by pull requests 100 to 107. Each was shown on local processes, a
-simulated GitHub and made data, and none of them has run on a host:
+NX-8 was to find more exactly and to explain better: figures that each say what
+they count, an advisory or a finding followed through its records, advisories
+from a source that is named, records of a build, a candidate for the engine and
+contracts for governed agents (pull requests 100 to 107, ADR-125, ADR-127 to
+ADR-129).
 
-1. The engine: candidate 3.2.0 beside 3.0.0, which stays in force. On programs
-   that nobody here had read it finds 52 of 64 weak ones, where 3.0.0 finds 26
-   ([its record](../architecture/mission/URANUS_3.2.0_CANDIDATE.md)). Only the
-   owner can put it in force.
-2. Where a workspace stands: figures that each say what they count, out of what
-   and what they do not say. Those of what is open lead to the list they count
-   (ADR-128, and the [metric contracts](../reference/METRIC_CONTRACTS.md)).
-3. An investigation of the evidence: one advisory or one finding followed
-   through the records it touches, since when, and what changed (ADR-129).
-4. Advisories from a source that is named, with what it covers (ADR-125,
-   addendum), and records of a build made from what the build left behind
-   (ADR-127, addendum).
-5. A foundation for governed agents, inert and off: no model runs, and no tool
-   reaches anything ([its contracts](../architecture/mission/GOVERNED_AGENTS.md)).
+NX-9 makes one product of it. Its parts are in this tree, by pull request 109
+and those on top of it. Each was shown on local processes, a simulated GitHub
+and made data, and none of them has run on a host:
+
+1. What NX-8 left open is closed: a workspace is told nothing by the list of
+   another, an archive of advisories that lost a record ends no match, and a
+   record of a build counts as signed only by a key that is trusted now (ADR-125
+   and ADR-127, addenda).
+2. The earlier product, a Git workbench, is deleted, and its addresses answer
+   410 (ADR-130). Its tables stand, and what becomes of them is the owner's.
+3. The first page is a dashboard to work from, and Neural a workbench for one
+   investigation (ADR-131, and the
+   [metric contracts](../reference/METRIC_CONTRACTS.md)).
+4. What is handed to others follows CycloneDX 1.7, CWE's list of 2026 and ASVS
+   5.0.0, and [one file](../../config/standards.json) says which editions are in
+   use (ADR-132). The server runs on Express 5 (ADR-095, amendment).
+5. Candidate 3.3.0 of the engine finds 58 of 64 weak programs that nobody here
+   had read, where 3.0.0 finds 30, and misses its gate on two lines. It is
+   [not proposed](../architecture/mission/URANUS_3.3.0_CANDIDATE.md), and 3.0.0
+   stays in force. What one server bears is
+   [measured](../architecture/mission/LOAD_PROFILE.md).
 
 What it leaves for later:
 
-- When a finding was first seen is not kept beside each result, so no page can
-  say how long a repair takes.
-- 43 tests that the engine's candidate lacks, and two faults that both engines
-  have. Its record names them.
-- The native tests leave no report that the record of a build can read, and no
-  workflow makes such a record.
+- Eight readers at once of a workspace with 1,000 repositories are mostly
+  refused.
+- What the next candidate of the engine has to do better is known by its kind,
+  filters of a database and addresses that are fetched. 35 of 177 sampled changes
+  to its code are noticed by no test.
+- No workflow makes a record of a build, and no key of a builder is trusted
+  anywhere.
 - No archive of the public source of advisories was imported: its terms wait for
   the owner. No source that this service can be given has all of Node.js's own
-  advisories: the public one has some, and the project's list of its releases
-  does not mark each that mended something. So no result that rests on the
-  runtime is known to hold, a build's own two among them.
-- One advisory in a very large workspace is looked up without an index of its
-  own.
+  advisories, so no result that rests on the runtime is known to hold.
 - A real phone, VoiceOver and another screen reader, and WebKit beyond what CI
   runs.
 

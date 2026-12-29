@@ -352,6 +352,7 @@ function feedTile({ feed, asOf }: DependencyFigures, now: string): { readonly va
 }
 /* As many severities as a tile has room to name; its bar has all of them. */
 const GRAVEST = 2;
+const NOTHING_COMPARED = 'Nothing was compared';
 /* What the workspace depends on, in six figures; each leads to what it counts on this page. */
 function Figures({ figures, matches, all, onMatches, onRepositories }: {
   readonly figures: DependencyFigures; readonly matches: readonly Match[]; readonly all: number; readonly onMatches: (state: Narrowing['state']) => void; readonly onRepositories: (isAffected: boolean) => void;
@@ -362,17 +363,19 @@ function Figures({ figures, matches, all, onMatches, onRepositories }: {
   const said = grave.filter(one => one.count).slice(0, GRAVEST).map(one => `${one.count} ${one.label.toLowerCase()}`).join(', ');
   const { value: age, change } = feedTile(figures, new Date().toISOString());
   const left = (packages ?? 0) - (compared ?? 0);
+  const none = compared ? 'None in what was compared' : 'None for certain';
+  const uncompared = left ? `${count(left)} not compared` : 'All of them';
   return (
     <Tiles name="Key figures">
-      <Tile label="Advisory matches" value={affected} isAtLeast={isAtLeast && affected !== null} opens={affected ? press(() => onMatches('certain')) : null} see="See them in the list" change={said || (affected === null ? 'Nothing was compared' : 'None in what was compared')}
+      <Tile label="Advisory matches" value={affected} isAtLeast={isAtLeast && affected !== null} opens={affected ? press(() => onMatches('certain')) : null} see="See them in the list" change={said || (affected === null ? NOTHING_COMPARED : none)}
         about={<MetricText names={['Advisory matches']} />} drawing={affected ? <span className="ws-kpi-parts"><Parts parts={grave.map(one => ({ key: one.key, count: one.count, fill: one.look.severity ?? 'none' }))} /></span> : null} />
-      <Tile label="May match" value={possible} isAtLeast={isAtLeast && possible !== null} opens={possible ? press(() => onMatches('possible')) : null} see="See them in the list" change={possible === null ? 'Nothing was compared' : 'Version not certain'}
+      <Tile label="May match" value={possible} isAtLeast={isAtLeast && possible !== null} opens={possible ? press(() => onMatches('possible')) : null} see="See them in the list" change={possible === null ? NOTHING_COMPARED : 'Version not certain'}
         about={<p>Advisories that may name a version in use, and none for certain: only a range is declared, or a version or a range is written in a form that is not compared here.</p>} />
       <Tile label="Repositories affected" value={affectedIn} isAtLeast={isAtLeast && affectedIn !== null} of={affectedIn === null ? undefined : all} opens={affectedIn ? press(() => onRepositories(true)) : null} see="See these repositories" change={`${count(inventories)} with an inventory`}
         about={<p>Repositories with a version that an advisory names for certain, out of those selected and still listed.</p>} />
       <Tile label="Packages" value={packages} opens={packages ? press(() => onRepositories(false)) : null} see="See them by repository" change={packages !== null && packages < listed ? `of ${count(listed)} listed` : `in ${count(inventories)} ${inventories === 1 ? 'repository' : 'repositories'}`}
         about={<p>The packages that each repository&apos;s latest successful scan listed from its manifests and lockfiles, added up over the repositories. None of them is seen installed or deployed.</p>} />
-      <Tile label="Compared with the feed" value={compared} of={compared === null ? undefined : packages ?? 0} opens={compared ? press(() => onRepositories(false)) : null} see="See by repository how many were" change={left ? `${count(left)} not compared` : 'All of them'}
+      <Tile label="Compared with the feed" value={compared} of={compared === null ? undefined : packages ?? 0} opens={compared ? press(() => onRepositories(false)) : null} see="See by repository how many were" change={compared ? uncompared : NOTHING_COMPARED}
         drawing={compared === null ? null : <span className="ws-kpi-parts"><Parts of={packages ?? 0} parts={[{ key: 'compared', count: compared, fill: 'ink' }]} /></span>}
         about={<p>Packages that the feed of advisories covers and was asked about. Of the others it is silent, and that is no good news.</p>} />
       <Tile label="Feed age" value={age} change={change} opens={figures.feed ? press(() => openFold(SOURCES_ID)) : null} see="See its sources and dates"

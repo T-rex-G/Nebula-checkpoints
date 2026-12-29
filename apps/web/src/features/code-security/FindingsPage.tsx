@@ -263,8 +263,11 @@ export function Posture({ standing, link, see = seeThrough(link) }: { readonly s
         <NewSince standing={standing} summary={summary} see={see} />
         <PastDue standing={standing} open={summary.open} see={see} />
         <Decided standing={standing} summary={summary} see={see} of={`of ${count(standing.tracked.length)} tracked`} />
-        <Tile label="Verified resolved" value={summary.resolved} isAtLeast={standing.resolvedTruncated} opens={standing.resolved.length ? see('gone') : null} see="See what is no longer in the latest results"
-          change={others.length ? `${others.join(', ')}` : 'in the last 20 results'} about={RESOLVED_STATES.map(state => <p key={state}><b>{resolvedLabel(state)}.</b> {resolvedSentence(state)}</p>)} />
+        <Tile label={resolvedLabel('no_longer_found')} value={summary.resolved} isAtLeast={standing.resolvedTruncated} opens={standing.resolved.length ? see('gone') : null} see="See what is no longer in the latest results"
+          change={others.length ? `${others.join(', ')}` : 'in the last 20 results'} about={<>
+            {RESOLVED_STATES.map(state => <p key={state}><b>{resolvedLabel(state)}.</b> {resolvedSentence(state)}</p>)}
+            <p>For no longer found, any later scan of that kind is enough, whatever scans came between. Verified resolved, on the Overview, is stricter: it compares each result with the next one alone.</p>
+          </>} />
       </Tiles>
       <SeveritySplit standing={standing} summary={summary} see={see} />
       {caveat && summary.open > 0 ? <p className="ws-row-meta">{caveat} {link('/workspace/security/code', 'Code review')}</p> : null}

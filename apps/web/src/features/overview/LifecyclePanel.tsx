@@ -61,24 +61,25 @@ function Chart<K extends string>({ name, series, buckets, totals, extra, first, 
   );
 }
 
-/* How long findings were there, from the first result that had one to the first comparable one that did not. */
+/* How long findings were there, from the first result that had one to the first comparable one that did not. Both counts are of those whose beginning is known, which is said above them, and where there is none there is no count. */
 function LastingRows({ history, view }: { readonly history: History; readonly view: OverviewView }): ReactElement {
   const all = history.trends.lasting.filter(one => !view.severities.length || view.severities.includes(one.severity));
   const most = Math.max(1, ...all.map(one => one.p90Hours ?? 0));
   return (
     <>
-      <p className="ws-row-meta">How long findings were there that were verified resolved {history.within}. The dot is the median, the bar ends at p90.</p>
+      <p className="ws-row-meta">How long findings were there that were verified resolved {history.within}. The dot is the median, the bar ends at p90. Only findings with a known beginning are counted: when those of a first result began, nobody knows.</p>
       <ul className="ws-lines ws-lasting">
         {SEVERITIES.filter(severity => !view.severities.length || view.severities.includes(severity)).map(severity => {
           const one = all.find(each => each.severity === severity);
           const isKnown = one && one.p50Hours !== null && one.p90Hours !== null;
+          const isBegun = one && one.count + one.open > 0;
           return (
             <li key={severity} className="ws-line">
               <span className="ws-line-label"><SeverityMark severity={severity}>{severityLabel(severity)}</SeverityMark></span>
-              {isKnown ? <Range half={one.p50Hours ?? 0} most={one.p90Hours ?? 0} of={most} /> : <span className="ws-muted">None with both ends known</span>}
+              {isKnown ? <Range half={one.p50Hours ?? 0} most={one.p90Hours ?? 0} of={most} /> : <span className="ws-muted">{isBegun ? 'None with both ends known' : 'None with a known beginning'}</span>}
               <span className="ws-lasting-said">
                 <span>{isKnown ? <>Median <b>{hoursText(one.p50Hours ?? 0)}</b></> : null}</span><span>{isKnown ? <>p90 <b>{hoursText(one.p90Hours ?? 0)}</b></> : null}</span>
-                <span>{one?.count ?? 0} resolved, {one?.open ?? 0} still open</span>
+                <span>{isBegun ? `${one.count} resolved, ${one.open} still open` : null}</span>
               </span>
             </li>
           );
@@ -90,7 +91,7 @@ function LastingRows({ history, view }: { readonly history: History; readonly vi
   );
 }
 
-export function LifecyclePanel({ posture, view, history, isBusy, said, retry, onDates }: Omit<PanelProps, 'rows' | 'link'> & {
+export function LifecyclePanel({ posture, view, history, isBusy, said, retry, onDates }: Omit<PanelProps, 'rows' | 'named' | 'link'> & {
   readonly isBusy: boolean; readonly said: string | null; readonly retry: () => void; readonly onDates: (dates: Dates) => void;
 }): ReactElement {
   const [shown, setShown] = useState<Shown>('life');
@@ -109,7 +110,7 @@ export function LifecyclePanel({ posture, view, history, isBusy, said, retry, on
       end={<Segmented name="Show" options={VIEWS} chosen={shown} onChoose={setShown} />}>
       {history ? null : <NoHistory said={said} retry={retry} />}
       {history && shown === 'life' ? (
-        <Chart key="life" name={`New, reappeared and verified resolved findings ${history.within}, by ${first.toLowerCase()}`} series={LIFE} first={first} totals={sum} onOpen={open}
+        <Chart key="life" name={`New, reappeared and verified resolved findings ${history.within}, by ${first.toLowerCase()}`} series={LIFE} first={first} totals={sum.compared ? sum : null} onOpen={open}
           buckets={history.names.map((name, at) => lifeBucket(name, life[at] ?? null))}
           extra={apart ? <span className="ws-legend-ring"><span className="ws-ring-mark" aria-hidden="true" />Not comparable <b>{apart}</b></span> : null} />
       ) : null}

@@ -172,8 +172,11 @@ const total = (counts: readonly number[]): number => counts.reduce((sum, one) =>
 const bySeverity = (of: (severity: Severity) => number): Readonly<Record<Severity, number>> => ({ critical: of('critical'), serious: of('serious'), warning: of('warning') });
 export const CONFIRMED = 'confirmed';
 
-/* A repository's row, as the tables and the coverage bar have it, and how much of what is open there is past due. */
-export interface PostureRow extends RepositoryRow { readonly overdue: number; readonly relied: Relied | null }
+/* A count of open findings by their day to act: null where some are open and the day of none of them is known, which is no nought. */
+const byDay = (count: number, open: number, undated: number): number | null => (open && undated === open ? null : count);
+
+/* A repository's row, as the tables and the coverage bar have it, how much of what is open there is past due, and of how much of it no day is known. */
+export interface PostureRow extends RepositoryRow { readonly overdue: number | null; readonly undated: number; readonly relied: Relied | null }
 /* The gravest first, and then by name. One with no result has no counts, and is not said to have none open. */
 export function postureRows({ assets, open, assurance }: Posture, now: Date): readonly PostureRow[] {
   return assets.filter(isCounted).map((asset): PostureRow => {
@@ -181,9 +184,10 @@ export function postureRows({ assets, open, assurance }: Posture, now: Date): re
     const own = open.filter(one => one.assetId === asset.assetId);
     const counts = bySeverity(severity => total(own.filter(one => one.severity === severity).map(one => one.open)));
     const result = asset.latestSucceeded;
+    const [openTotal, undated] = [total(Object.values(counts)), total(own.map(one => one.undated))];
     return {
       assetId: asset.assetId, fullName: asset.fullName, status, stale: staleReasons, latest: asset.latestScan, result, complete: Boolean(result && coverageComplete(result.coverage)),
-      open: result ? counts : null, openTotal: total(Object.values(counts)), known: asset.known, overdue: total(own.map(one => one.overdue)),
+      open: result ? counts : null, openTotal, known: asset.known, overdue: byDay(total(own.map(one => one.overdue)), openTotal, undated), undated,
       relied: assurance.find(one => one.assetId === asset.assetId) ?? null
     };
   }).sort((a, b) => SEVERITIES.map(severity => (b.open?.[severity] ?? 0) - (a.open?.[severity] ?? 0)).find(Boolean) ?? a.fullName.localeCompare(b.fullName));
@@ -193,14 +197,17 @@ export function postureRows({ assets, open, assurance }: Posture, now: Date): re
 
 export interface OpenFigures {
   readonly bySeverity: Readonly<Record<Severity, number>>; readonly confirmedBySeverity: Readonly<Record<Severity, number>>;
-  readonly open: number; readonly confirmed: number; readonly decided: number; readonly overdue: number; readonly soon: number; readonly undated: number;
+  readonly open: number; readonly confirmed: number; readonly decided: number;
+  /* Null where no day to act is known of any that is open; `undated` are those of which none is. */
+  readonly overdue: number | null; readonly soon: number | null; readonly undated: number;
 }
 export function openFigures({ open }: Posture): OpenFigures {
   const sum = (of: keyof Pick<OpenCount, 'open' | 'decided' | 'overdue' | 'soon' | 'undated'>, is: (one: OpenCount) => boolean = () => true): number => total(open.filter(is).map(one => one[of]));
+  const due = (of: 'overdue' | 'soon'): number | null => byDay(sum(of), sum('open'), sum('undated'));
   return {
     bySeverity: bySeverity(severity => sum('open', one => one.severity === severity)),
     confirmedBySeverity: bySeverity(severity => sum('open', one => one.severity === severity && one.verdict === CONFIRMED)),
-    open: sum('open'), confirmed: sum('open', one => one.verdict === CONFIRMED), decided: sum('decided'), overdue: sum('overdue'), soon: sum('soon'), undated: sum('undated')
+    open: sum('open'), confirmed: sum('open', one => one.verdict === CONFIRMED), decided: sum('decided'), overdue: due('overdue'), soon: due('soon'), undated: sum('undated')
   };
 }
 
@@ -246,16 +253,17 @@ export interface AdvisoryFigures {
   readonly atLeast: boolean;
 }
 const GRAVE: ReadonlySet<string | null> = new Set(['critical', 'high']);
-export function advisoryFigures({ advisories }: Posture, rows: readonly RepositoryRow[]): AdvisoryFigures {
+/* `open` is what is named of these repositories, where the page is of one account and not of all that the answer counts. */
+export function advisoryFigures({ advisories }: Posture, rows: readonly RepositoryRow[], open: readonly AdvisoryCount[] = advisories.open): AdvisoryFigures {
   const known = rows.filter(one => one.result).map(one => one.known);
   const current = known.filter(one => one?.current);
   /* While the feed is read, what was compared with the one before says nothing of what this one covers. */
   const byThis = advisories.feed?.lookedAt ? current : known;
   return {
-    affected: total(advisories.open.map(one => one.affected)), possible: total(advisories.open.map(one => one.possible)),
-    grave: total(advisories.open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
+    affected: total(open.map(one => one.affected)), possible: total(open.map(one => one.possible)),
+    grave: total(open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
     begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: current.length,
-    partly: byThis.filter(one => one && one.compared !== 'all').length, isKnown: advisories.open.length > 0 || known.some(one => one && one.compared !== 'none'), atLeast: known.some(one => one?.all === false)
+    partly: byThis.filter(one => one && one.compared !== 'all').length, isKnown: open.length > 0 || known.some(one => one && one.compared !== 'none'), atLeast: known.some(one => one?.all === false)
   };
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
@@ -359,7 +367,7 @@ function findingItem(one: FirstFinding, { assets, asOf }: Posture, rows: readonl
   };
 }
 const many = (count: number, one: string, more: string): string => `${count} ${count === 1 ? one : more}`;
-const repositories = (count: number): string => many(count, 'repository', 'repositories');
+export const repositories = (count: number): string => many(count, 'repository', 'repositories');
 /* A reason as the records have it, at the beginning of a line. */
 export const reasonText = (reason: string): string => { const said = reasonLabel(reason); return `${said.charAt(0).toUpperCase()}${said.slice(1)}`; };
 /* Why the service stopped monitoring one that its owner had it monitor. */
@@ -367,9 +375,10 @@ const ENDINGS: Readonly<Record<string, string>> = Object.freeze({ expired: 'Appr
 /*
  * What asks for a person, in an order that is always the same: critical findings that are confirmed; then what keeps the
  * figures from being of now; then what others say of what is in use, and earlier results that no longer stand; then
- * whatever else is open, the gravest first.
+ * whatever else is open, the gravest first. Of one account alone the answer tells neither the monitoring nor how grave
+ * the advisories are, so neither is asked for there, and the page says so.
  */
-export function lookFirst(posture: Posture, view: View, rows: readonly PostureRow[]): readonly LookItem[] {
+export function lookFirst(posture: Posture, view: View & { readonly account?: string | null }, rows: readonly PostureRow[]): readonly LookItem[] {
   const [{ grave, affected, atLeast: isMoreNamed }, { failed, again, atLeast: isMoreRelied }, { lost, failing }] = [advisoryFigures(posture, rows), assuranceFigures(posture), followedFigures(posture, rows)];
   const lapsed = rows.filter(one => one.stale.includes('authority_lapsed'));
   const inPart = (part: CoveragePart): readonly PostureRow[] => rows.filter(one => coveragePart(one) === part);
@@ -384,6 +393,8 @@ export function lookFirst(posture: Posture, view: View, rows: readonly PostureRo
   const isSure = (one: FirstFinding): boolean => one.severity === 'critical' && one.verdict === CONFIRMED;
   const items = (is: (one: FirstFinding) => boolean): readonly LookItem[] => posture.first.filter(is).map(one => findingItem(one, posture, rows));
   const group = (count: number, id: string, to: string, title: string, why: string, since: string | null = null): readonly LookItem[] => (count ? [{ id, to, title, why, severity: null, since }] : []);
+  /* A count that the answer gives for the whole workspace alone. */
+  const ofAll = (count: number): number => (view.account ? 0 : count);
   const least = (isMore: boolean, title: string): string => (isMore ? `At least ${title}` : title);
   const relied = (state: 'again' | 'failed'): string => assuranceLink(of(rows.filter(one => one.relied?.[state])), state);
   const [unfinished, endings] = [only(unsuccessful)?.latest, posture.followed.ended.filter(one => one.what !== 'owner')];
@@ -392,13 +403,13 @@ export function lookFirst(posture: Posture, view: View, rows: readonly PostureRo
     ...group(lapsed.length, 'access', '/workspace/management/integrations', 'Repository access lapsed', `What is shown of ${which(lapsed)} grows old`),
     ...group(unsuccessful.length, 'unsuccessful', of(unsuccessful).assetId ? reviewLink(of(unsuccessful)) : `${CODE}/scans`, 'Last scan did not finish',
       `${unfinished ? `${reasonText(unfinished.reason)} · ` : ''}${which(unsuccessful)}`, unfinished?.finishedAt ?? null),
-    ...group(lost, 'followed', view.assetId ? reviewLink(view) : activityLink(view, 'watch'), 'Monitoring ended',
+    ...group(ofAll(lost), 'followed', view.assetId ? reviewLink(view) : activityLink(view, 'watch'), 'Monitoring ended',
       `${(endings.length === 1 ? ENDINGS[endings[0]?.what ?? ''] : null) ?? 'Not by its owner'} · ${repositories(lost)}`),
-    ...group(posture.looks ? failing : 0, 'unanswered', reviewLink(view), 'Branch check failed', `A push may be missed until the next · ${repositories(failing)}`),
-    ...group(grave, 'advisories', dependenciesLink(of(named)), least(isMoreNamed, `${many(grave, 'critical or high advisory matches', 'critical or high advisories match')}`),
+    ...group(posture.looks ? ofAll(failing) : 0, 'unanswered', reviewLink(view), 'Branch check failed', `A push may be missed until the next · ${repositories(failing)}`),
+    ...group(ofAll(grave), 'advisories', dependenciesLink(of(named)), least(isMoreNamed, `${many(grave, 'critical or high advisory matches', 'critical or high advisories match')}`),
       isSpread ? `By version, in ${named.length} repositories` : 'By version, not by whether it can be reached'),
     ...group(again, 'again', relied('again'), least(isMoreRelied, many(again, 'result requires requalification', 'results require requalification')), 'Something under them has changed'),
-    ...group(failed, 'failed', relied('failed'), least(isMoreRelied, many(failed, 'assurance check failed', 'assurance checks failed')), 'At their newest results'),
+    ...group(failed, 'failed', relied('failed'), least(isMoreRelied, many(failed, 'assurance check failed', 'assurance checks failed')), 'Checked here or stated by a record'),
     ...items(one => !isSure(one)),
     ...group(never.length, 'never', reviewLink(of(never)), 'Never scanned', `Nothing is known of ${which(never)}`)
   ];

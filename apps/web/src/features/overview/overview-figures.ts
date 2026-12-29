@@ -16,9 +16,11 @@ const countOf = (rows: readonly { readonly count: number }[]): number => total(r
 /* ---- A bucket by its days ----------------------------------------------------------------------- */
 
 export interface BucketName { readonly dates: Dates; readonly short: string; readonly full: string }
-/* The days of each bucket by the calendar of the answer's own zone: the end of one is not in it. */
+/* By the calendar of the answer's own zone. */
+const calendarOf = ({ zone }: Pick<Trends, 'zone'>): Intl.DateTimeFormat => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+/* The days of each bucket: the end of one is not in it. */
 export function bucketNames({ buckets, zone }: Pick<Trends, 'buckets' | 'zone'>): readonly BucketName[] {
-  const calendar = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const calendar = calendarOf({ zone });
   return buckets.map(({ from, to }): BucketName => {
     const dates = { from: calendar.format(Date.parse(from)), to: calendar.format(Date.parse(to) - 1) };
     return { dates, short: dayText(dates.from), full: dates.from === dates.to ? dayText(dates.from, { weekday: 'short' }) : datesText(dates) };
@@ -41,6 +43,9 @@ export function historyOf(trends: Trends, today: string): History {
 /* Whether a history is of what the view asks for. */
 export const isHistoryOf = ({ trends, dates }: History, asked: Dates & Pick<Trends, 'assetId' | 'connectionId'>): boolean =>
   dates.from === asked.from && dates.to === asked.to && trends.assetId === asked.assetId && trends.connectionId === asked.connectionId;
+/* "since Dec 17", of what is known from a later moment on than the period began; null where it is of the whole period. */
+export const sinceText = ({ trends }: Pick<History, 'trends'>, from: string | null): string | null =>
+  (from !== null && Date.parse(from) > Date.parse(trends.from) ? `since ${dayText(calendarOf(trends).format(Date.parse(from)))}` : null);
 
 /* ---- What came, went and stood ------------------------------------------------------------------- */
 
@@ -86,6 +91,15 @@ export function newDifference({ changesSame }: Pick<Trends, 'changesSame'>, { se
 
 /* How many advisories named a version in use at the end of each bucket: null before the first was kept. */
 export const matchesOf = ({ advisories }: Pick<Trends, 'advisories'>): readonly (number | null)[] => advisories.map(one => one && total(one.counts.map(each => each.affected)));
+/*
+ * What advisories name now, by their severity. One of them may name several repositories, so those of one account are as
+ * its history counts them at the end of today, and never a sum of its rows: null where that history ends before, or was not
+ * read. That none is named says nothing by itself: whether anything was compared is advisoryFigures' to say.
+ */
+export const namedNow = ({ advisories }: Posture, { account }: Pick<OverviewView, 'account'>, history: History | null, today: string): Posture['advisories']['open'] | null => {
+  if (account === null) return advisories.open;
+  return history?.dates.to === today ? history.trends.advisories.at(-1)?.counts ?? [] : null;
+};
 /* What was counted in the buckets that something is known of; null where nothing is of any of them. */
 const sumOf = <T,>(buckets: readonly (T | null)[], of: (one: T) => number): number | null => {
   const known = buckets.filter(one => one !== null);
@@ -95,19 +109,20 @@ export const recalledOf = ({ assurance }: Pick<Trends, 'assurance'>): readonly (
 
 /*
  * What happened in the period: as the history tells it, and without one as the answer of now does, where that is of the
- * same days and repositories; null where neither knows. None among the results that were looked at, where not all were, is not known either.
+ * same days and repositories; null where neither knows. What came is not known where no result could be compared, nor is none among those that were looked at, where not all were.
  */
-const amongLooked = (count: number, isCut: boolean): number | null => (isCut && !count ? null : count);
+const amongLooked = (count: number, isCut: boolean, compared: number): number | null => (!compared || (isCut && !count) ? null : count);
 export interface Happened { readonly fresh: number | null; readonly back: number | null; readonly began: number | null; readonly ended: number | null; readonly recalled: number | null; readonly within: string }
 export function happenedIn(posture: Posture, view: OverviewView, history: History | null): Happened {
   if (history) {
     const { trends, within } = history;
     const life = lifeTotal(lifeOf(trends, view));
-    return { fresh: amongLooked(life.new, trends.changesCut), back: amongLooked(life.back, trends.changesCut), began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
+    return { fresh: amongLooked(life.new, trends.changesCut, life.compared), back: amongLooked(life.back, trends.changesCut, life.compared), began: sumOf(trends.advisories, one => one.began), ended: sumOf(trends.advisories, one => one.ended), recalled: sumOf(trends.assurance, one => one.recalled), within };
   }
   const isOfSame = !view.dates && view.account === null && posture.days === view.days;
+  const compared = total(posture.changes.days.map(one => one.compared));
   const moved = (how: How): number | null => (isOfSame && view.verdict === null
-    ? amongLooked(countOf(posture.changes.moved.filter(one => one.how === how && (!view.severities.length || view.severities.includes(one.severity)))), posture.changes.movedTruncated) : null);
+    ? amongLooked(countOf(posture.changes.moved.filter(one => one.how === how && (!view.severities.length || view.severities.includes(one.severity)))), posture.changes.movedTruncated, compared) : null);
   const { begun, ended } = posture.advisories;
   return { fresh: moved('new'), back: moved('back'), began: isOfSame ? begun : null, ended: isOfSame ? countOf(ended) : null, recalled: null, within: `in ${posture.days} days` };
 }
@@ -117,12 +132,13 @@ export function happenedIn(posture: Posture, view: OverviewView, history: Histor
 /* So many days old at the most: a day, a week, thirty days; and older. */
 const DAY_AGES = Object.freeze([1, ...WINDOWS.slice(0, -1)]);
 /* How much of the repositories was read: as the answer counts them all; of one account's, from their rows. */
-export function coverageOf({ coverage, asOf }: Posture, rows: readonly PostureRow[], { account }: Pick<OverviewView, 'account'>): Pick<Coverage, 'repositories' | 'complete' | 'partial' | 'unsuccessful' | 'running' | 'never' | 'notCurrent' | 'ages'> & { readonly files: Pick<Coverage['files'], 'eligible' | 'read' | 'of'> } {
+export function coverageOf({ coverage, asOf }: Posture, rows: readonly PostureRow[], { account }: Pick<OverviewView, 'account'>): Pick<Coverage, 'repositories' | 'complete' | 'partial' | 'unsuccessful' | 'running' | 'never' | 'current' | 'notCurrent' | 'ages'> & { readonly files: Pick<Coverage['files'], 'eligible' | 'read' | 'of'> } {
   if (coverage && account === null) return coverage;
   const results = rows.flatMap(one => (one.result ? [one.result] : []));
   const days = results.map(one => (Date.parse(asOf) - Date.parse(one.finishedAt ?? one.requestedAt)) / DAY_MS);
+  const notCurrent = rows.filter(one => one.result && one.stale.length).length;
   return {
-    ...coverageSplit(rows), repositories: rows.length, notCurrent: rows.filter(one => one.result && one.stale.length).length,
+    ...coverageSplit(rows), repositories: rows.length, current: results.length - notCurrent, notCurrent,
     files: { eligible: total(results.map(one => one.coverage.eligible)), read: total(results.map(one => one.coverage.read)), of: results.length },
     ages: [...DAY_AGES, null].map((upToDays, at) => ({ upToDays, count: days.filter(one => one > (DAY_AGES[at - 1] ?? -1) && (upToDays === null || one <= upToDays)).length }))
   };

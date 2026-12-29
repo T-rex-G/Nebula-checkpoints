@@ -98,6 +98,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     assert.equal(model.readStanding(answer([], [{ ...standing.resolved[0], ...bad }])), null, `not what the plane writes: ${JSON.stringify(bad)}`);
   }
   for (const state of model.RESOLVED_STATES) assert.ok(model.resolvedLabel(state) && /\.$/.test(model.resolvedSentence(state)));
+  assert.equal(model.resolvedLabel('no_longer_found'), 'No longer found', 'by its own name: verified resolved is the lifecycle\'s, which compares each result with the next one alone');
   assert.match(model.resolvedSentence('not_seen'), /not said to be fixed/);
   assert.match(model.resolvedSentence('rules_changed'), /does not say it was fixed/);
   /* A credential gone from the commit is not a credential made safe. */

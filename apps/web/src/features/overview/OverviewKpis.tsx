@@ -15,10 +15,10 @@ import { MetricText, NotNarrowed } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
 import { Tile as Figure, count } from './Tile.tsx';
 import type { TileProps } from './Tile.tsx';
-import { agoText, backlogOf, backlogTotal, coverageOf, happenedIn, isDrawable, lifeOf, matchesOf, newDifference, openDifference, recalledOf } from './overview-figures.ts';
+import { agoText, backlogOf, backlogTotal, coverageOf, happenedIn, isDrawable, lifeOf, matchesOf, newDifference, openDifference, recalledOf, sinceText } from './overview-figures.ts';
 import type { Difference, History } from './overview-figures.ts';
 import { isBySeverity, kindsText, openLink, scansLink, severitiesText } from './overview-view.ts';
-import { advisoryFigures, assuranceFigures, assuranceLink, dependenciesLink, openFigures, reviewLink } from './posture-model.ts';
+import { advisoryFigures, assuranceFigures, assuranceLink, dependenciesLink, openFigures, repositories, reviewLink } from './posture-model.ts';
 import type { MetricName, Posture } from './posture-model.ts';
 
 /* How old the feed is by what these repositories were compared with; where that was nothing, how long ago it was taken. */
@@ -30,12 +30,13 @@ type MetricProps = Omit<TileProps, 'about' | 'opens'> & { readonly metric: Metri
 const Tile = ({ metric, link, to, ...figure }: MetricProps): ReactElement =>
   <Figure {...figure} about={<MetricText names={[metric]} />} opens={(shown, name, className) => link(to, shown, name, className)} />;
 
-/* How much more or less there is than there was, by an arrow and in words, and never by a colour: fewer findings are not always good news. */
-function Change({ difference, than }: { readonly difference: Difference | null; readonly than: string }): ReactElement {
+/* How much more or less there is than there was, by an arrow and in words, and never by a colour: fewer findings are not always good news. In how many repositories is said where that is not all `of` those with a result, which the figure above it is of. */
+function Change({ difference, than, of }: { readonly difference: Difference | null; readonly than: string; readonly of: number }): ReactElement {
   if (!difference) return <>No comparison</>;
   const { by } = difference;
-  if (!by) return <>No change {than}</>;
-  return <><span aria-hidden="true">{by > 0 ? '↑' : '↓'} </span>{count(Math.abs(by))}<span className="ws-sr"> {by > 0 ? 'more' : 'fewer'}</span> {than}</>;
+  const where = difference.repositories < of ? `${than}, in ${repositories(difference.repositories)}` : than;
+  if (!by) return <>No change {where}</>;
+  return <><span aria-hidden="true">{by > 0 ? '↑' : '↓'} </span>{count(Math.abs(by))}<span className="ws-sr"> {by > 0 ? 'more' : 'fewer'}</span> {where}</>;
 }
 const NO_HISTORY = 'History unavailable';
 const NOT_KEPT = 'No history yet';
@@ -45,43 +46,44 @@ function drawn(history: History | null, valuesOf: (history: History) => readonly
   return isDrawable(values) ? <Spark values={values} isCounted={isCounted} /> : null;
 }
 
-export function Kpis({ posture, view, rows, history, link, today }: PanelProps & { readonly today: string }): ReactElement {
+export function Kpis({ posture, view, rows, history, named, link, today }: PanelProps & { readonly today: string }): ReactElement {
   const open = openFigures(posture);
   const kind = { severities: isBySeverity(view) ? view.severities : GRAVE, verdict: view.verdict };
   const happened = happenedIn(posture, view, history);
   const { within } = happened;
   const coverage = coverageOf(posture, rows, view);
-  const advisories = advisoryFigures(posture, rows);
-  /* One advisory may name several repositories, so those of an account are counted by the service and not by adding up its rows. */
-  const matches = history ? matchesOf(history.trends).at(-1) ?? null : null;
-  const named = view.account === null ? advisories.affected : matches;
+  const withResult = history?.trends.scope.withResult ?? 0;
+  const advisories = advisoryFigures(posture, rows, named ?? []);
+  const advised = (history && sinceText(history, history.trends.advisoriesFrom)) ?? within;
   const assurance = assuranceFigures(posture);
+  /* Of a result that is still to be asked about again nobody knows whether it stands: how many those are is said, and where it is all of them there is no figure. */
+  const pending = assurance.unasked ? `${count(assurance.unasked)} pending reassessment` : null;
+  const isAsked = assurance.unasked < assurance.all;
   const { feed } = posture.advisories;
   const unknown = history ? NOT_KEPT : NO_HISTORY;
   const inPeriod = (value: number | null, said: (value: number) => string): string => (value === null ? unknown : `${said(value)} ${within}`);
-  const undated = open.open > 0 && open.undated === open.open;
   return (
     <div className="ws-kpis-block">
       <ul className="ws-kpis" aria-label="Key figures">
         <Tile label={`${severitiesText(kind.severities)} open`} metric="Open findings" link={link} value={kind.severities.reduce((sum, one) => sum + open.bySeverity[one], 0)}
-          change={history ? <Change difference={openDifference(history.trends, kind)} than={within} /> : NO_HISTORY}
+          change={history ? <Change difference={openDifference(history.trends, kind)} than={within} of={withResult} /> : NO_HISTORY}
           note={<>{kind.severities.map(one => <SeverityMark key={one} severity={one} zero={!open.bySeverity[one]}>{open.bySeverity[one]}<span className="ws-sr"> {severityLabel(one).toLowerCase()}</span></SeverityMark>)}<span>of {count(open.open)} open</span></>}
           drawing={drawn(history, ({ trends }) => backlogOf(trends, kind).map(backlogTotal))} to={openLink(view, { severity: severityChoice(kind.severities) })} see="See these findings" />
         <Tile label="New in period" metric="Finding lifecycle" link={link} value={happened.fresh} isAtLeast={history?.trends.changesCut ?? posture.changes.movedTruncated}
-          change={history ? <Change difference={newDifference(history.trends, view)} than={`vs ${history.before}`} /> : NO_HISTORY}
+          change={history ? <Change difference={newDifference(history.trends, view)} than={`vs ${history.before}`} of={withResult} /> : NO_HISTORY}
           note={happened.back === null ? 'Reappeared: unknown' : `${count(happened.back)} reappeared`}
           drawing={drawn(history, ({ trends }) => lifeOf(trends, view).map(one => one && (one.compared ? one.new : null)), true)} to={scansLink(view, today)} see="See the scans that found them" />
-        <Tile label="Overdue" metric="Overdue" link={link} value={undated ? null : open.overdue} change={undated ? 'No days to act are known' : `${count(open.soon)} due soon`}
-          note={open.undated && !undated ? `of ${count(open.open)} open, ${count(open.undated)} undated` : `of ${count(open.open)} open`} to={openLink(view, { due: 'overdue' })} see="See these findings" />
+        <Tile label="Overdue" metric="Overdue" link={link} value={open.overdue} change={open.soon === null ? 'No days to act are known' : `${count(open.soon)} due soon`}
+          note={open.undated && open.soon !== null ? `of ${count(open.open)} open, ${count(open.undated)} undated` : `of ${count(open.open)} open`} to={openLink(view, { due: 'overdue' })} see="See these findings" />
         <Tile label="Repositories covered" metric="Repositories covered" link={link} value={coverage.complete} of={coverage.repositories}
           change={`${count(coverage.files.read)} of ${count(coverage.files.eligible)} files`} note={coverage.notCurrent ? `${count(coverage.notCurrent)} not current` : 'All current'}
           drawing={<span className="ws-kpi-parts"><Parts of={coverage.repositories} parts={[{ key: 'complete', count: coverage.complete, fill: 'ink' }, { key: 'partial', count: coverage.partial, fill: 'ink', texture: 'striped' }]} /></span>}
           to={reviewLink(view)} see="See Code review" />
-        <Tile label="Advisory matches" metric="Advisory matches" link={link} value={feed?.takenAt && advisories.isKnown ? named : null} isAtLeast={advisories.atLeast}
-          change={happened.began === null || happened.ended === null ? unknown : `+${count(happened.began)} −${count(happened.ended)} ${within}`} note={feedAge(posture)}
+        <Tile label="Advisory matches" metric="Advisory matches" link={link} value={feed?.takenAt && named && advisories.isKnown ? advisories.affected : null} isAtLeast={advisories.atLeast}
+          change={happened.began === null || happened.ended === null ? unknown : `+${count(happened.began)} −${count(happened.ended)} ${advised}`} note={feedAge(posture)}
           drawing={drawn(history, ({ trends }) => matchesOf(trends))} to={dependenciesLink(view)} see="See Dependencies" />
-        <Tile label="Requalification required" metric="Current assurance" link={link} value={assurance.all ? assurance.again : null} isAtLeast={assurance.atLeast}
-          change={inPeriod(happened.recalled, value => `${count(value)} recalled`)} note={assurance.all ? `of ${count(assurance.all)} results` : 'Nothing was checked yet'}
+        <Tile label="Requalification required" metric="Current assurance" link={link} value={isAsked ? assurance.again : null} isAtLeast={assurance.atLeast}
+          change={inPeriod(happened.recalled, value => `${count(value)} recalled`)} note={assurance.all ? [`of ${count(assurance.all)} results`, pending].filter(Boolean).join(', ') : 'Nothing was checked yet'}
           drawing={drawn(history, ({ trends }) => recalledOf(trends), true)} to={assuranceLink(view, 'again')} see="See them in Assurance" />
       </ul>
       <NotNarrowed by={kindsText(view)} what="Coverage, advisories and assurance" />

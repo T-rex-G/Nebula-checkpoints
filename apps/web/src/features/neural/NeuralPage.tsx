@@ -308,7 +308,8 @@ function AssessmentNeural({ deps, link, head }: { readonly deps: PageDeps; reado
   const site = useMemo(() => sites?.sites.find(one => one.assetId === timeOf) ?? null, [sites, timeOf]);
   const tries = useTries(send, site), past = tries.read?.kind === 'ready' ? tries.read.value : null;
   const whole = useMemo(() => buildAssessmentGraph(site ? [site] : sites?.sites ?? []), [sites, site]);
-  const now = list.at ?? '', moments = useMemo(() => (past && against ? bothMoments(now, at, against) : null), [past, now, at, against]);
+  /* The tries are read after the sites are, and one of them may have ended in between: it is part of now. */
+  const now = [list.at ?? '', past?.steps.at(-1)?.at ?? ''].sort().at(-1) ?? '', moments = useMemo(() => (past && against ? bothMoments(now, at, against) : null), [past, now, at, against]);
   const comparison = useMemo(() => (past && moments ? past.between(...moments) : null), [past, moments]);
   const graph = useMemo(() => comparison ?? (past && at ? past.at(at) : whole), [comparison, past, at, whole]);
   useRecordAddress(assessmentsSearch(shown), shown.node, nodeIn, sideBySide);

@@ -231,6 +231,10 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   /* Nobody compared anything: there is no figure, and no nought either. */
   const unfed = dependencyFigures([of('one', null)], 1);
   assert.deepEqual([unfed.affected, unfed.possible, unfed.affectedIn, unfed.compared, unfed.feed, unfed.packages], [null, null, null, null, null, 4]);
+  /* Nor where one was judged by a feed that covers none of its packages, does not say what it covers, or was asked about an earlier inventory; what is named all the same is counted. */
+  const silent = [{ uncovered: [0, 1, 2, 3] }, { uncovered: null }, { ofLatest: false }].map(over => [[], [found]].map(matches => dependencyFigures([of('one', { feed, judged: { ...judged, found: matches.length, kept: matches.length, ...over }, found: matches, ended: [] })], 1)));
+  assert.deepEqual(silent.map(both => both.map(one => [one.affected, one.possible, one.affectedIn])), Array(3).fill([[null, null, null], [1, 0, 1]]));
+  assert.deepEqual(silent.map(([none]) => none.compared), [0, null, null]);
   const unscanned = dependencyFigures([{ ...never, known: null }], 1);
   assert.deepEqual([unscanned.packages, unscanned.inventories, unscanned.affected], [null, 0, null]);
   /* What is not read, not covered, not listed or due is told, and the figure is then the least that there is. */

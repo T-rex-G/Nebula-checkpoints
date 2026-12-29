@@ -1538,7 +1538,7 @@ impl AssetStore {
                 if ended == 0 {
                     return Ok(Err(Refused::Unknown));
                 }
-                let assets = revoke(c, &id, &Revoke::Every, "disconnected").await?;
+                let assets = revoke(c, [&w, &id], &Revoke::Every, "disconnected").await?;
                 end_watches(c, &assets, "access_ended", Some(&p), &k).await?;
                 audit(c, Some(&w), "disconnect", "record", "disconnected", &k, Some(&p), Some(&id), None).await?;
                 Ok(Ok(()))
@@ -1960,11 +1960,12 @@ async fn observe(
                                       ELSE GREATEST(g.expires_at, (SELECT LEAST(now() + interval '30 days', w.expires_at) FROM nv_asset_watches w
                                                                     WHERE w.asset_id = g.asset_id AND w.ended_at IS NULL AND w.paused_at IS NULL)) END
                FROM nv_asset_repositories r, nv_asset_connections c
-              WHERE g.asset_id = r.asset_id AND r.connection_id = c.connection_id AND c.connection_id = $1::uuid
+              WHERE g.workspace_id = $3::uuid AND g.asset_id = r.asset_id AND r.connection_id = c.connection_id AND c.connection_id = $1::uuid
                 AND g.state = 'verified' AND r.presence = 'listed' AND ($2 OR g.expires_at > now())",
         )
         .bind(connection)
         .bind(by_owner)
+        .bind(workspace)
         .execute(&mut *c)
         .await?;
         // Not after a look's own: two that fail in turn would keep waking each
@@ -1980,7 +1981,7 @@ async fn observe(
 /// the repositories that had one.
 async fn revoke(
     c: &mut sqlx::PgConnection,
-    connection: &str,
+    [workspace, connection]: [&str; 2],
     which: &Revoke,
     reason: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
@@ -2004,13 +2005,14 @@ async fn revoke(
     sqlx::query_scalar(
         "UPDATE nv_asset_grants g SET state = 'revoked', revoked_at = now(), revoked_reason = $3
            FROM nv_asset_repositories r
-          WHERE g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
+          WHERE g.workspace_id = $4::uuid AND g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
             AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))
       RETURNING g.asset_id::text",
     )
     .bind(connection)
     .bind(ids)
     .bind(reason)
+    .bind(workspace)
     .fetch_all(&mut *c)
     .await
 }
@@ -2027,7 +2029,7 @@ async fn revoke_for_provider(
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     const REASON: &str = "provider_removed";
-    let assets = revoke(c, connection, which, REASON).await?;
+    let assets = revoke(c, [workspace, connection], which, REASON).await?;
     end_watches(c, &assets, "access_ended", None, correlation).await?;
     for asset in assets {
         audit(

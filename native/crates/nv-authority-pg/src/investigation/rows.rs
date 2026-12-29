@@ -652,7 +652,7 @@ pub(super) async fn about(
     let mut asked = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH f AS MATERIALIZED (
            SELECT f.finding_id, f.severity, f.path, f.line, f.evidence -> 'subject' AS subject,
-                  EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.scan_id = f.scan_id AND n.finding_id = f.finding_id
+                  EXISTS (SELECT 1 FROM nv_code_scan_finding_advisories n WHERE n.workspace_id = $1::uuid AND n.scan_id = f.scan_id AND n.finding_id = f.finding_id
                              AND (n.advisory_id = ANY($3::text[]) OR n.cve = ANY($3::text[]))) AS cites
              FROM nv_code_scan_findings f WHERE f.workspace_id = $1::uuid AND f.scan_id = $2::uuid)
          SELECT f.finding_id, f.cites, (f.subject ->> 'ecosystem') || '/' || (f.subject ->> 'package') || '@' || (f.subject ->> 'version') AS subject

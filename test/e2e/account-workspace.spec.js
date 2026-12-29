@@ -516,6 +516,50 @@ for (const { path: address } of WORKSPACE_PAGES) {
   });
 }
 
+/* A page that is no wider than the window may still break "Show scans" by the letter, or lay one cell over the next. */
+for (const [set, open] of [['twelve repositories', openCounted], ['a few', openPopulated]]) {
+  test(`with ${set} no button, head or state is broken within a word on a phone, and no cell lies over the next`, async ({ page }, info) => {
+    test.skip(!isPhone(info), 'a phone\'s');
+    for (const address of ['', '/assets', '/security/code', '/security/code/dependencies', '/security/code/assurance', '/management/workspace']) {
+      await open(page, `/workspace${address}`);
+      await expect(heading(page)).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      await page.evaluate(() => document.querySelectorAll('.ws-main details').forEach(one => { one.open = true; }));
+      for (const width of [320, 390, 430]) {
+        await page.setViewportSize({ width, height: 844 });
+        const wrong = await page.evaluate(() => {
+          const main = document.querySelector('.ws-main'), all = [];
+          /* The words of a part that are seen, each with the boxes that it is drawn in: not what is for a screen reader, and no head that is put out of sight. */
+          const words = one => {
+            const walk = document.createTreeWalker(one, NodeFilter.SHOW_TEXT), found = [];
+            while (walk.nextNode()) {
+              if (walk.currentNode.parentElement.closest('.ws-sr') || one.closest('thead')?.offsetWidth === 1) continue;
+              for (const word of walk.currentNode.data.matchAll(/\S+/g)) {
+                const range = document.createRange();
+                range.setStart(walk.currentNode, word.index);
+                range.setEnd(walk.currentNode, word.index + word[0].length);
+                found.push({ word: word[0], isName: Boolean(walk.currentNode.parentElement.closest('.ws-mono, .ws-repo')), boxes: [...range.getClientRects()].filter(box => box.width) });
+              }
+            }
+            return found;
+          };
+          for (const one of main.querySelectorAll('button, th, .ws-chip')) {
+            for (const { word, isName, boxes } of words(one)) if (!isName && new Set(boxes.map(box => Math.round(box.top))).size > 1) all.push(`broken: ${word} in ${one.innerText}`);
+          }
+          const isOver = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4;
+          for (const row of main.querySelectorAll('tr')) {
+            const cells = [...row.cells].map(one => [one, words(one).flatMap(({ boxes }) => boxes)]);
+            cells.forEach(([one, a], at) => cells.slice(at + 1).forEach(([other, b]) => { if (a.some(box => b.some(next => isOver(box, next)))) all.push(`over each other: ${one.innerText} | ${other.innerText}`); }));
+          }
+          return all;
+        });
+        expect(wrong, `/workspace${address} at ${width}`).toEqual([]);
+      }
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  });
+}
+
 test('a repository\'s long name wraps at 320 CSS pixels instead of running past the page', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   /* A name as long as GitHub allows a part to be, with no hyphen in it: nothing but a break inside it keeps it on the page. */

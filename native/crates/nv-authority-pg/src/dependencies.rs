@@ -441,7 +441,7 @@ async fn read(
                 to_char(i.published_at AT TIME ZONE 'UTC', {TIME}) AS published_text
            FROM nv_code_scans s
            -- The succeeded attempt's own inventory: one a lapsed attempt published is not it.
-           LEFT JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
+           LEFT JOIN nv_code_scan_inventories i ON i.workspace_id = s.workspace_id AND i.scan_id = s.scan_id AND i.attempt = s.attempts
           WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'
           ORDER BY s.finished_at DESC, s.scan_id LIMIT 1"
     )))

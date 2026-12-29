@@ -24,6 +24,14 @@ function mistakes(page) {
   return all;
 }
 
+/* Nothing, or how wide the page is and what stands past its side: this engine is in CI alone, so a failure has to say what it saw. */
+const past = page => page.evaluate(asked => {
+  const wide = document.documentElement.scrollWidth;
+  if (wide <= asked) return [];
+  const parts = [...document.querySelectorAll('.ws *')].map(one => ({ one, box: one.getBoundingClientRect() })).filter(({ one, box }) => box.right > asked + 1 && !one.closest('.ws-sr'));
+  return [`${wide} wide, asked ${asked}`, ...parts.slice(0, 12).map(({ one, box }) => `${one.tagName}.${one.getAttribute('class')} ${Math.round(box.left)} to ${Math.round(box.right)}: ${one.textContent.slice(0, 40)}`)];
+}, page.viewportSize().width);
+
 for (const { path: address } of WORKSPACE_PAGES) {
   test(`${address} opens, stays within its sides and says nothing wrong`, async ({ page }) => {
     const wrong = mistakes(page);
@@ -31,10 +39,10 @@ for (const { path: address } of WORKSPACE_PAGES) {
     await expect(heading(page)).toBeVisible();
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
-    await noSidewaysScroll(page);
+    expect(await past(page)).toEqual([]);
     await noGraveViolation(page);
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
-    await noSidewaysScroll(page);
+    expect(await past(page), 'with letters twice as large').toEqual([]);
     expect(wrong).toEqual([]);
   });
 }

@@ -26,10 +26,12 @@ const child = spawn(process.execPath, [serverEntry()], {
 let output = '';
 child.stdout.on('data', c => { output += c.toString(); });
 child.stderr.on('data', c => { output += c.toString(); });
-const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-child.on('exit', code => {
+/* Against a server that never ends, and no measure of how fast this one starts: 5 seconds were too few on a busy machine, and what was killed read as a refusal without a word. */
+const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+child.on('exit', (code, signal) => {
   clearTimeout(timer);
   try {
+    assert.strictEqual(signal, null, `it had not ended after 30 seconds:\n${output}`);
     assert.notStrictEqual(code, 0);
     assert.match(output, /at least 32 bytes/);
     console.log('production configuration tests passed');

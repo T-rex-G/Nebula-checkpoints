@@ -240,7 +240,7 @@ export function changeSentence(figures: Pick<ChangeFigures, 'results' | 'compare
     figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, named credentials by another key, or is from before changes were kept or waived findings were listed` : ''
   ].filter(Boolean);
   const compared = `${figures.compared} of ${figures.results} ${figures.results === 1 ? 'result was' : 'results were'} compared with the one before`;
-  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}.${isCut ? ' Not all that they changed was looked at, so more may have come and gone than is told here.' : ''} Verified resolved does not say that anybody repaired it.${without}`;
+  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}.${isCut ? ' Not all results, or not all that they changed, were looked at, so more may have come and gone than is told here.' : ''} Verified resolved does not say that anybody repaired it.${without}`;
 }
 
 export interface AdvisoryFigures {
@@ -296,7 +296,7 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   const left = [partly ? `Not every package of ${each(partly)} was compared with it` : '', unasked ? `No package of ${each(unasked)} is known to have been compared with it` : ''].filter(Boolean);
   /* What an earlier scan listed was judged by this feed, or by one before it: of what is listed now that says nothing. */
   const since = earlier ? ` ${each(earlier)} ${earlier === 1 ? 'was scanned again since: of what it lists' : 'were scanned again since: of what they list'} now no package is known to have been compared.` : '';
-  const none = empty ? ' No repository that was judged lists a package, so nothing was compared with it.' : '';
+  const none = empty ? ` ${each(empty)} ${empty === 1 ? 'lists' : 'list'} no package, so there was nothing of ${empty === 1 ? 'it' : 'them'} to compare.` : '';
   const all = since ? '' : (asked && ' It covers every package that was compared with it.') || none;
   const covers = left.length ? ` ${left.join('. ')}: of those nothing is said but what an earlier feed stated.` : all;
   const silent = `${feed.source === null || !(feed.lookedAt ? current : compared) ? ' A feed says nothing of what it does not hold.' : covers}${since}`;

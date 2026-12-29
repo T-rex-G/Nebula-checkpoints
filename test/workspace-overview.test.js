@@ -134,6 +134,8 @@ assert.deepEqual([nextSteps({ open: all, overview: assets, rows: whole, standing
 const aside = whole.map(row => ({ ...row, result: { ...row.result, coverage: { ...row.result.coverage, limits: ['secrets_not_listed'] } } }));
 const reviewed = nextSteps({ open: all, overview: assets, rows: aside, standing: decided })[3];
 assert.deepEqual([reviewed.state, reviewed.detail], ['attention', 'Nothing open at the latest scans, but values that look like credentials were set aside in 1 repository.']);
+/* Nor where an older result left out what is waived in the code: the page counts how many of its steps are done. */
+assert.equal(nextSteps({ open: all, overview: assets, rows: whole.map(row => ({ ...row, stale: ['waived_not_listed'] })), standing: decided })[3].state, 'attention');
 
 /* ---- Domains and sites: their own steps where they are served alone, and figures never called clean ------------- */
 const { siteFigures, siteSentence } = overview;

@@ -190,7 +190,7 @@ function Packages({ d, sought }: { readonly d: Dependencies; readonly sought: st
           </div>
         ) : null}
       </div>
-      <ShareBar name="Packages by whether an advisory names them" shares={namings(found, judged)} chosen={naming} onChoose={key => { setNaming(key); setMost(PACKAGES_SHOWN); }} />
+      <ShareBar name="Packages by whether an advisory names them" shares={namings(found, judged, Boolean(d.known?.judged))} chosen={naming} onChoose={key => { setNaming(key); setMost(PACKAGES_SHOWN); }} />
       <p className="ws-text ws-muted" role="status" ref={counted} tabIndex={-1}>
         {shown.length < chosen.length ? `The first ${shown.length} of ${chosen.length} are listed.` : `${chosen.length} of ${all.length} ${all.length === 1 ? 'package is' : 'packages are'} listed.`}
       </p>

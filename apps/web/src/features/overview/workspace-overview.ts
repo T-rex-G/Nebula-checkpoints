@@ -222,6 +222,8 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   if (rows.some(one => !one.complete)) return { ...look, detail: 'Nothing open in what was read; not every repository was read in full.' };
   const aside = rows.filter(one => setsAside(one.result?.coverage.limits ?? [])).length;
   if (aside) return { ...look, detail: `Nothing open at the latest scans, but values that look like credentials were set aside in ${plural(aside, 'repository', 'repositories')}.` };
+  /* What an older result left out is open here until somebody decides about it. */
+  if (rows.some(one => one.stale.includes('waived_not_listed'))) return { ...look, detail: 'No open finding is listed at the latest scans, and findings waived in the code were left out.' };
   return { ...look, state: 'done', detail: `Nothing open at the latest scans; ${decided} decided.` };
 }
 

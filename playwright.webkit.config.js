@@ -1,6 +1,6 @@
 'use strict';
 /*
- * The pages in WebKit, the engine of Safari and of every browser on an iPhone: `npm run test:webkit`.
+ * The pages in WebKit, the engine of Safari and of nearly every browser on an iPhone: `npm run test:webkit`.
  *
  * What the pages do is tested in Chromium, on a desktop and on a phone (playwright.config.js). This is one journey, to see
  * that they open, fit and work in the other engine as well. It is Playwright's build of WebKit, with the size, the touch
@@ -16,12 +16,12 @@ module.exports = {
   testDir: './test/integration',
   testMatch: 'webkit-pages.spec.js',
   outputDir: 'test-results/webkit',
-  timeout: 120_000,
   /* The slices and the path of a local Chromium are the other suite's. */
   shard: null,
   use: { ...suite.use, launchOptions: undefined },
   projects: [
-    { name: 'safari', use: { ...devices['Desktop Safari'] } },
+    /* As wide as the pages are laid out for: from 1440 pixels Neural has all its choices beside each other. */
+    { name: 'safari', use: { ...devices['Desktop Safari'], viewport: { width: 1440, height: 900 } } },
     { name: 'iphone', use: { ...devices['iPhone 14'] } }
   ]
 };

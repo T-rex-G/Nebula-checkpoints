@@ -62,13 +62,15 @@ node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACK
   calls the server's own configuration loaders rather than repeating their
   rules, so a pass is the answer the server will give at startup. It reports
   only whether a value is set, never the value. It is run from a checkout and
-  judges the Node server alone: the host of the image asks for more, and says
-  what it misses in its log (`host-refused`).
+  judges the Node server alone: the host of the image asks for more. The log
+  says who refused: the host itself in `host-refused`, the plane or the server
+  in its own line, marked `[plane]` or `[server]`, before `host-process-exited`.
 - Create and verify a fresh encrypted backup.
 - Record migration compatibility and rollback decision.
 - Tell nobody that it is open until the candidate-bound readiness gate passes.
   Obtain the expected digests from the reviewed frozen archive and not from the
-  running service. Unpack it and run `npm ci && npm run build:web` there. The
+  running service. Unpack it and run `npm ci --include=dev && npm run build:web`
+  there. The
   second command below then prints `NV_EXPECTED_RELEASE_TREE_SHA256` and
   `NV_EXPECTED_SERVED_ASSETS_SHA256` for a deployment of the image, which is what
   both guides make. One that runs from a checkout has other digests: the third
@@ -77,8 +79,11 @@ node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACK
   `npm run check:deployment` with `NV_ALPHA_BASE_URL` and those values. Its default `open` purpose requires
   the candidate's digests, its latest migration, a live database, no
   maintenance, and an account route that asks who has no session to sign in.
-  It presents no staging credential, so it cannot pass on a site that
-  `NV_STAGING_ACCESS` closes: there, read the same three addresses by hand.
+  On a site that `NV_STAGING_ACCESS` closes it needs the operator's `full`
+  credential, read from its file into that one command:
+  `NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL="$(cat <file>)" npm run check:deployment`.
+  It sends it to that site alone and never prints it. What refused is in each
+  check's `reason`.
 - A release deployed behind the maintenance switch is held to its candidate
   before the switch is lifted, using `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance`
   with the same values. It requires the candidate's digests, maintenance in

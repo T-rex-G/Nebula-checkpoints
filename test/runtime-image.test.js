@@ -17,9 +17,10 @@ const ts = require('typescript');
 const { accountSettings } = require('./helpers/account-settings');
 const { freePort } = require('./helpers/free-port');
 const { trackedPaths } = require('./helpers/tracked-paths');
-const { COPIED, REMOVED, imageTree, packagesKept, within } = require('../scripts/image-tree.js');
+const { COPIED, PLANE_SOURCES, REMOVED, ignored, imageTree, packagesKept, planeSources, within } = require('../scripts/image-tree.js');
 const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
 const { loadBaseline, loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { shouldIncludeReleasePath } = require('../apps/api/src/platform/release/release-fingerprint.ts');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8');
@@ -83,13 +84,29 @@ process.exitCode = 1;
     /* ---- The migrations: one that is missing says so only to a database, and a missing baseline says nothing at all ---- */
     for (const load of [loadMigrations, loadBaseline]) assert.deepEqual(load(path.join(image, 'db', 'migrations')), load(path.join(ROOT, 'db', 'migrations')));
 
+    /* ---- The plane's sources: the digest that the image's build writes beside the program, by the build's own line, is the one worked out here ---- */
+    const beside = path.join(image, 'tmp', 'native-stage');
+    for (const name of PLANE_SOURCES) fs.cpSync(path.join(ROOT, name), path.join(beside, name), { recursive: true, filter: from => !ignored(path.relative(ROOT, from)) });
+    const [, writes] = /^RUN (find .+) > plane\.sources$/m.exec(read('deploy/genesis/Dockerfile'));
+    const built = execFileSync('sh', ['-c', writes], { cwd: beside, encoding: 'utf8' });
+    assert.deepEqual([built, fs.readFileSync(path.join(image, 'bin/nv-control-plane.sources'), 'utf8')], [`${planeSources()}\n`, `${planeSources()}\n`]);
+    assert.deepEqual(['bin/nv-control-plane.sources', 'bin/nv-control-plane'].map(shouldIncludeReleasePath), [true, false], 'the sources are counted, and the program is not');
+
+    /* ---- What the list is read from has no line that is passed over: whatever else comes into the image is an error ---- */
+    const reading = line => `const fs = require('node:fs'); const { readFileSync } = fs;
+      fs.readFileSync = (file, ...how) => { const text = readFileSync(file, ...how); return String(file).endsWith('Dockerfile') ? text.replace(/^EXPOSE/m, ${JSON.stringify(`${line}\nEXPOSE`)}) : text; };
+      require('./scripts/image-tree.js');`;
+    for (const line of ['COPY docs ./docs', 'ADD https://example.com/tool /app/bin/tool', 'COPY --from=native /build/native ./native', 'COPY --chown=nv-server --from=web /app/docs ./docs']) {
+      assert.throws(() => execFileSync(process.execPath, ['-e', reading(line)], { cwd: ROOT, stdio: 'pipe' }), /in a way this file does not read/, line);
+    }
+    execFileSync(process.execPath, ['-e', reading('# nothing more')], { cwd: ROOT });
+
     /* ---- What the image starts, what that starts, and what the guides have an operator run in it (DEPLOY_VPS.md) ---- */
     const [, host] = /^CMD \["node", "([\w./-]+)"\]$/m.exec(read('deploy/genesis/Dockerfile'));
     assert.match(execFileSync(process.execPath, ['scripts/db-role-grants.js', 'statements', 'nv_runtime', 'nv_owner', 'nebulavisory'], { cwd: image, encoding: 'utf8' }), /GRANT /);
 
     /* ---- The scan worker, as the host of the image starts it: nobody answers where it asks for work, so it says that it is up and goes on asking ---- */
     const secretFile = path.join(image, 'tmp', 'worker-secret');
-    fs.mkdirSync(path.dirname(secretFile));
     fs.writeFileSync(secretFile, secret(), { mode: 0o600 });
     const worker = start(require(path.join(image, host)).workerArguments(), { NV_SCAN_BROKER_URL: `http://127.0.0.1:${freePort()}`, NV_SCAN_WORKER_SECRET_FILE: secretFile });
     await starts('scan worker', worker, said => said.includes('"event":"scan-worker-started"'));
@@ -98,7 +115,6 @@ process.exitCode = 1;
     const port = freePort();
     const base = `http://127.0.0.1:${port}`;
     /* The plane's program lies in the image and in no checkout: here something in its place, which no digest may count. */
-    fs.mkdirSync(path.join(image, 'bin'));
     fs.writeFileSync(path.join(image, 'bin', 'nv-control-plane'), secret());
     const boundary = issueStagingCredential({ keyId: 'image', scope: 'full', expiresAt: Date.now() + 86400000 });
     const server = start(['apps/api/src/main.ts'], { ...accountSettings({ port }), NODE_ENV: 'production', NV_STAGING_ACCESS: boundary.entry });

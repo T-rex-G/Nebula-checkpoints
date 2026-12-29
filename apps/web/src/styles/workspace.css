@@ -191,7 +191,12 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-status{color:var(--text-secondary)}
 .ws-facts{margin:0;display:grid;gap:var(--space-3)}
 .ws-fact{display:grid;gap:2px}
-@media (min-width:480px){.ws-fact{grid-template-columns:9rem minmax(0,1fr);gap:var(--space-3);align-items:baseline}}
+/* Beside its label where there is room for both, and under it where larger letters leave none. */
+@media (min-width:480px){
+  .ws-fact{display:flex;flex-wrap:wrap;gap:2px var(--space-3);align-items:baseline}
+  .ws-fact>.ws-fact-label{flex:0 1 9rem}
+  .ws-fact>.ws-fact-value{flex:1 1 10rem;min-width:0}
+}
 .ws-fact-label{color:var(--text-secondary);font-size:var(--font-size-sm)}
 .ws-fact-value{margin:0;font-size:var(--font-size-sm);overflow-wrap:anywhere}
 /* Mono a little smaller than the words around it, never under the 11px floor. */
@@ -297,6 +302,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-table td{font-variant-numeric:tabular-nums}
 .ws-table .ws-cell-end,.ws-table .ws-num{text-align:right}
 .ws-table .ws-cell-end{white-space:nowrap}
+/* With large letters on a small screen the action has no room on one line: it goes on under itself, and the page does not grow sideways. */
+.ws-block:has(>.ws-table){container:ws-block/inline-size}
+@container ws-block (max-width:14rem){.ws-table .ws-cell-end{white-space:normal}.ws-cell-end .ws-cell-action{flex-wrap:wrap}}
+.ws-row>.ws-cell-action{flex-wrap:wrap}
 .ws-cell-stack{display:grid;gap:2px;min-width:0}
 .ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
 
@@ -630,7 +639,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-history-bar{align-items:end}
 .ws-card-action{margin-left:auto}
 .ws-scan-list{list-style:none;margin:0;padding:0;display:grid}
-.ws-scan-entry{border-top:1px solid var(--border-subtle)}
+.ws-scan-entry{container:ws-scan/inline-size;border-top:1px solid var(--border-subtle)}
 .ws-scan-entry:first-child{border-top:0}
 .ws-scan-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:2px var(--space-3);padding:var(--space-3) 0 var(--space-3) var(--space-5);cursor:pointer;list-style:none;
   position:relative;border-radius:var(--radius-xs)}
@@ -638,7 +647,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-scan-summary::before{content:"";position:absolute;left:var(--space-1);top:calc(var(--space-3) + 6px);width:6px;height:6px;border-right:1.5px solid currentColor;
   border-bottom:1.5px solid currentColor;transform:rotate(-45deg);color:var(--text-secondary)}
 .ws-scan-entry details[open]>.ws-scan-summary::before{transform:rotate(45deg)}
-@media (min-width:720px){.ws-scan-summary{grid-template-columns:9rem 11rem minmax(0,1fr);align-items:baseline}}
+/* In rem, so that larger letters stack them as a narrow screen does. */
+@container ws-scan (min-width:39rem){.ws-scan-summary{grid-template-columns:9rem 11rem minmax(0,1fr);align-items:baseline}}
 .ws-scan-when{font-size:var(--font-size-sm);color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .ws-scan-facts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .ws-scan-body{display:grid;gap:var(--space-3);padding:0 0 var(--space-4) var(--space-5);min-width:0}

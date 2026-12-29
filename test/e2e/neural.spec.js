@@ -90,6 +90,38 @@ test('the map takes the middle of the page: most of the window, all the width, a
   await noGraveViolation(page);
 });
 
+test('on a narrow screen the search is its glass until it is used, and then has room for its hint and for what is typed', async ({ page }) => {
+  await openNeural(page, `/workspace/neural?open=${payments.assetId}&view=list&fold=none`);
+  const search = bench(page).getByRole('searchbox', { name: 'Search' }), filters = bench(page).getByRole('button', { name: /^Filters/ });
+  /* The room that the field has for text, less what its hint takes. */
+  const spare = () => search.evaluate(field => {
+    const style = getComputedStyle(field), pen = document.createElement('canvas').getContext('2d');
+    pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return field.offsetWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - pen.measureText(field.placeholder).width;
+  });
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 519, 520, 719, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    const tools = async () => (await filters.boundingBox()).y, before = await tools();
+    if (width < 520) expect((await search.boundingBox()).width, `at ${width} it is as wide as a button`).toBe(44);
+    else expect(await spare(), `at ${width} there is room for its hint`).toBeGreaterThanOrEqual(0);
+    await search.click();
+    expect(await spare(), `at ${width} there is room for its hint in use`).toBeGreaterThanOrEqual(0);
+    expect(await tools(), `at ${width} the tools stay where they are`).toBe(before);
+    /* The tools that it lies over are the next stop of the tab key, and then nothing lies over them. */
+    await page.keyboard.press('Tab');
+    await expect(filters).toBeFocused();
+    await filters.click({ trial: true });
+    await search.fill('lodash');
+    await filters.click({ trial: true });
+    expect(await spare(), `at ${width} there is room for what was typed`).toBeGreaterThanOrEqual(0);
+    await noSidewaysScroll(page);
+    await search.fill('');
+    await search.blur();
+  }
+  await noGraveViolation(page);
+});
+
 test('enlarged it takes the whole window, and Escape gives the page and the focus back', async ({ page }, info) => {
   await openNeural(page, following());
   await tool(page, 'Enlarge').click();
@@ -886,6 +918,8 @@ test('the hub narrows, searches and dates what was read, and says what a search 
   await search.fill('nothing-of-this-name');
   await expect(answer(page)).toHaveText('No record matches the search.');
   await search.fill('');
+  /* On a phone it lies over the filters for as long as it is in use. */
+  await search.blur();
   /* A kind hidden keeps its count, so it is not read as none. */
   await openChoices(page);
   const kinds = bench(page).getByRole('group', { name: 'Show' });

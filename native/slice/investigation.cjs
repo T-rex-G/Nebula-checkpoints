@@ -93,7 +93,9 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   const story = card(ADVISORY);
   const says = text => story.getByText(text, { exact: false }).first().waitFor();
   const row = id => story.locator(`[data-record="${id}"]`).first();
-  const goTo = about => page.goto(`/workspace/neural?investigate=${encodeURIComponent(about)}&view=list`);
+  /* Nothing folded: what is told of is all there to be found. */
+  const goTo = about => page.goto(`/workspace/neural?investigate=${encodeURIComponent(about)}&view=list&fold=none`);
+  const details = page.getByRole('complementary', { name: 'Details', exact: true });
 
   /* A scan of now, that no advisory is said of: its packages pass. */
   putInPlace(file, feed(ago(5.9), []));
@@ -120,14 +122,14 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   assert(named.edges.some(one => one.relation === 'made_from' && one.source === doubted.id && one.target === `scan:${asked.body.scanId}`), 'and that result is of the scan that listed it');
   assert(of(named, 'claim').some(one => one.facts.touched === 'never'), 'the results that it did not touch are told apart');
   await row(doubted.id).click();
-  const detail = story.getByRole('complementary', { name: doubted.label });
-  await detail.getByText('Requalification required', { exact: true }).first().waitFor();
-  await detail.getByRole('list', { name: /^Path in \d+ steps?$/ }).waitFor();
+  await details.getByRole('heading', { name: doubted.label, exact: true }).waitFor();
+  await details.getByText('Requalification required', { exact: true }).first().waitFor();
+  await details.getByRole('list', { name: /^Path in \d+ steps?$/ }).waitFor();
   await accessible(page, 'Neural, an advisory followed');
   await shoot(page, 'investigation-advisory');
   await story.getByRole('button', { name: 'Map', exact: true }).click();
-  await story.locator('.ws-neural-node[data-selected]').waitFor();
-  assert.equal(await story.locator('.ws-neural-node').count(), named.nodes.length, 'the map holds each record that is told');
+  await story.locator(`.ws-map-card[data-node="${doubted.id}"][aria-pressed="true"]`).waitFor();
+  assert.equal(await story.locator('.ws-map-card[data-node]').count(), named.nodes.length, 'the map holds each record that is told');
   await accessible(page, 'Neural, the map of an advisory');
   await shoot(page, 'investigation-map');
   await story.getByRole('button', { name: 'List', exact: true }).click();
@@ -142,13 +144,15 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   assert.equal(of(corrected, 'claim').find(one => one.id === doubted.id).state, 'current', 'and the same result, which holds again');
   assert.deepEqual(await work(), before, 'no scan was made for either, and no file read');
   /* What changed since the page was opened; and a moment gone back to says what was so then. */
-  await story.getByRole('button', { name: 'See what changed' }).click();
-  await story.getByRole('region', { name: /^Ended since/ }).locator(`[data-record="${version.id}"]`).waitFor();
+  await story.getByRole('button', { name: 'Changed since you opened it', exact: true }).click();
+  await story.getByRole('region', { name: /^Ended, \d+$/ }).locator(`[data-record="${version.id}"]`).waitFor();
   await shoot(page, 'investigation-compared');
-  await story.getByRole('combobox', { name: 'Compared with' }).selectOption('');
+  /* The moments stand behind the filters, where the row of tools has no room for them. */
   const stale = of(corrected, 'standing').find(one => one.facts.namesIt);
-  await story.getByRole('combobox', { name: 'As of' }).selectOption(stale.at);
-  await row(version.id).getByText(/^Affected · /).waitFor();
+  await story.getByRole('button', { name: /^Filters/ }).click();
+  for (const [name, moment] of [['Compare with', ''], ['As of', stale.at]]) await story.getByRole('combobox', { name, exact: true }).selectOption(moment);
+  await page.keyboard.press('Escape');
+  await row(version.id).getByText('Affected', { exact: true }).waitFor();
   await row(doubted.id).getByText('Requalification required', { exact: true }).waitFor();
   await accessible(page, 'Neural, a moment gone back to');
   await shoot(page, 'investigation-moment');
@@ -170,7 +174,8 @@ async function followInvestigation({ file, ask, cookie, stranger, asset, fullNam
   await card(root.label).getByText(`${held.length} of the latest ${of(found, 'scan').length} scans`, { exact: false }).first().waitFor();
   const [first] = of(found, 'place');
   await card(root.label).locator(`[data-record="${first.id}"]`).first().click();
-  await card(root.label).getByRole('complementary', { name: first.label }).getByText('Held by', { exact: false }).first().waitFor();
+  await details.getByRole('heading', { name: first.label, exact: true }).waitFor();
+  await details.getByText('held by', { exact: false }).first().waitFor();
   await accessible(page, 'Neural, a finding followed');
   await shoot(page, 'investigation-finding');
 

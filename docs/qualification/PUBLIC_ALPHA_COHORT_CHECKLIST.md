@@ -2,6 +2,10 @@
 
 Status: **Not executed**
 
+**Written for the earlier product**, whose invitations and purge of testers are
+deleted (ADR-130). It cannot be executed on the account workspace: a checklist
+for that has to be written before a cohort is opened.
+
 Execute this checklist only for an explicitly authorized, exact frozen
 candidate. Record operator, UTC time, source commit, archive filename, archive
 SHA-256, qualification-record hash, and external evidence reference for every

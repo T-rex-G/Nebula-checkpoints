@@ -2,10 +2,10 @@
 /*
  * What the image of deploy/genesis/Dockerfile holds is a list, the COPY lines of its last stage: a file the programs
  * come to need can be left out of it, and only a start of the image would say so. This is that start without the image.
- * The folder the list makes (helpers/image-tree.js) holds every file its own code loads, the packages that are loaded
+ * The folder the list makes (scripts/image-tree.js) holds every file its own code loads, the packages that are loaded
  * and no others, and the migrations; and from it, with nothing of the checkout beside it, the scan worker comes up, the
- * server answers with its page and a repository is analysed. native/slice/vertical-slice.cjs runs the whole product from
- * the same folder, the host with all of its programs.
+ * server answers with its page and by the digests that an operator is given for it, and a repository is analysed.
+ * native/slice/vertical-slice.cjs runs the whole product from the same folder, the host with all of its programs.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -16,8 +16,8 @@ const path = require('node:path');
 const ts = require('typescript');
 const { accountSettings } = require('./helpers/account-settings');
 const { freePort } = require('./helpers/free-port');
-const { COPIED, REMOVED, imageTree, packagesKept, within } = require('./helpers/image-tree');
 const { trackedPaths } = require('./helpers/tracked-paths');
+const { COPIED, REMOVED, imageTree, packagesKept, within } = require('../scripts/image-tree.js');
 const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
 const { loadBaseline, loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
@@ -88,7 +88,8 @@ process.exitCode = 1;
     assert.match(execFileSync(process.execPath, ['scripts/db-role-grants.js', 'statements', 'nv_runtime', 'nv_owner', 'nebulavisory'], { cwd: image, encoding: 'utf8' }), /GRANT /);
 
     /* ---- The scan worker, as the host of the image starts it: nobody answers where it asks for work, so it says that it is up and goes on asking ---- */
-    const secretFile = path.join(image, 'worker-secret');
+    const secretFile = path.join(image, 'tmp', 'worker-secret');
+    fs.mkdirSync(path.dirname(secretFile));
     fs.writeFileSync(secretFile, secret(), { mode: 0o600 });
     const worker = start(require(path.join(image, host)).workerArguments(), { NV_SCAN_BROKER_URL: `http://127.0.0.1:${freePort()}`, NV_SCAN_WORKER_SECRET_FILE: secretFile });
     await starts('scan worker', worker, said => said.includes('"event":"scan-worker-started"'));
@@ -96,14 +97,23 @@ process.exitCode = 1;
     /* ---- The server, from there: behind its staging boundary, as production has it, and with a database that is not there, which the page does not wait for ---- */
     const port = freePort();
     const base = `http://127.0.0.1:${port}`;
+    /* The plane's program lies in the image and in no checkout: here something in its place, which no digest may count. */
+    fs.mkdirSync(path.join(image, 'bin'));
+    fs.writeFileSync(path.join(image, 'bin', 'nv-control-plane'), secret());
     const boundary = issueStagingCredential({ keyId: 'image', scope: 'full', expiresAt: Date.now() + 86400000 });
     const server = start(['apps/api/src/main.ts'], { ...accountSettings({ port }), NODE_ENV: 'production', NV_STAGING_ACCESS: boundary.entry });
+    let told = '';
+    server.stdout.on('data', chunk => { told += chunk; });
     await starts('server', server, () => fetch(`${base}/healthz`).then(response => response.ok, () => false));
     assert.equal(worker.exitCode, null, 'the worker is still up');
     const got = async asked => (await fetch(base + asked, { headers: { 'x-nv-staging-token': boundary.token } })).text();
     const page = await got('/');
     const script = /<script type="module" crossorigin src="(\/build\/[^"]+\.js)">/.exec(page)[1];
     for (const [asked, file] of [[script, script], ['/licenses.txt', '/licenses.txt']]) assert.equal(await got(asked), read(`dist/web${file}`), asked);
+    /* An operator holds it to what the reviewed archive says of it, and by that it is known: as it says itself when it starts, and to whoever asks once it has its database. */
+    const { releaseTreeSha256, servedAssetsSha256 } = JSON.parse(told.split('\n').find(line => line.includes('"event":"release"')));
+    assert.equal(execFileSync(process.execPath, ['scripts/image-tree.js'], { cwd: ROOT, encoding: 'utf8' }),
+      `NV_EXPECTED_RELEASE_TREE_SHA256=${releaseTreeSha256}\nNV_EXPECTED_SERVED_ASSETS_SHA256=${servedAssetsSha256}\n`);
 
     /* ---- An analysis on its thread, which loads the compiler when it is asked and not before ---- */
     const files = [

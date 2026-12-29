@@ -2,6 +2,10 @@
 
 Status: **Release-blocking publication draft; qualification pending**
 
+**Written for the earlier product**, whose workbench, invitations and testers'
+data are deleted (ADR-130). It is no list of what the account workspace cannot
+do: one has to be written before anybody is invited to that.
+
 These limitations apply to the controlled `5.3.0-alpha.17.0` cohort. They must
 be published without dilution if the exact candidate qualifies. A limitation
 cannot conceal a failed gate, failed cleanup, or known critical/high defect.

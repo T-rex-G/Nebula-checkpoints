@@ -52,6 +52,7 @@ Vision describes intent; it never proves delivery or qualification.
 
 - [Product review remediation](qualification/PRODUCT_REVIEW_REMEDIATION.md) — PR #72 fixes, evidence and remaining release requirements
 - [Render and Neon deployment](operations/DEPLOY_RENDER_NEON.md)
+- [One Linux machine](operations/DEPLOY_VPS.md) — the image, its database and its backups on a server of one's own, and what an upgrade does in which order
 - [Security deployment](operations/SECURITY_DEPLOYMENT.md)
 - [Self-audit: what is publicly known of our own stack](operations/SELF_AUDIT.md)
 - [Operator runbooks](operations/runbooks/OPERATOR_CHECKLIST.md)
@@ -63,6 +64,9 @@ Vision describes intent; it never proves delivery or qualification.
 ## Reference, history, and development records
 
 - [Research registry](reference/RESEARCH_REGISTRY.md) — sources outside this repository, how far each was looked at, and what it touches
+- [Metric contracts](reference/METRIC_CONTRACTS.md) — what each figure counts, out of what, and when it is not known
+- [How a committed credential is told](reference/exposure-findings.md)
+- [Names of the product and what still has an older one](reference/NAMING_INVENTORY.md)
 - [Phase 1 historical roadmap](history/phase-1/ROADMAP.md)
 - [Approved public-alpha plans](history/public-alpha/approved-plans/2026-07-29-public-alpha-master-sequence.md)
 - [Development plans](superpowers/plans/2026-08-09-documentation-truth-architecture.md)

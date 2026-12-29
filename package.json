@@ -2,7 +2,7 @@
   "name": "nebulavisory",
   "version": "5.3.0-alpha.17.0",
   "private": true,
-  "description": "Nebulavisory — a security workspace for code repositories: account workspaces, read-only GitHub security, governance, audits and recovery evidence, with verified live intelligence.",
+  "description": "Nebulavisory — one workspace for the security of the code, domains and sites you control: read-only scans of the repositories you select, each finding with its evidence, and what may still be relied on.",
   "main": "apps/api/src/main.ts",
   "type": "commonjs",
   "engines": {

@@ -221,6 +221,7 @@ assert.equal(resultSummary(detail()), 'No findings. Every eligible file was read
   assert.equal(said.waived, false);
   assert.ok(coverageStatement(said).details.includes('Findings waived in the code were left out of this scan: a new one lists them.') && !coverageStatement({ ...said, waived: true }).details.some(one => /left out/.test(one)));
   assert.equal(resultSummary({ ...detail(), coverage: said }), 'No findings are listed. Every eligible file was read. Findings waived in the code were left out of this scan: a new one lists them.');
+  assert.equal(resultSummary({ ...detail(), coverage: { ...said, complete: false } }), 'No findings are listed in the files that were read. Coverage was incomplete, so this is not a clean result. Findings waived in the code were left out of this scan: a new one lists them.');
 }
 assert.equal(resultSummary(detail({ coverage: partial })), 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.');
 assert.match(resultSummary(detail({ coverage: null })), /not a clean result/);

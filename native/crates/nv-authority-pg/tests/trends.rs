@@ -1617,6 +1617,49 @@ async fn what_is_over_a_bound_is_told_as_cut() -> Outcome {
     world.end().await
 }
 
+/// A long history of results that can be compared with none, as those are from
+/// before what a repository waives was listed, holds what it changed and no
+/// more: a bound is not used up by results that found the same again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_history_is_no_longer_than_what_it_changed() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let now = world.clock().await?;
+    let today = now.div_euclid(DAY);
+    let short = Kept {
+        results: vec![
+            made(now - 60 * DAY, &[("a", "critical")]),
+            made(now - 4 * DAY, &[]),
+            made(now - 3 * DAY, &[("b", "serious")]),
+        ],
+        decided: Vec::new(),
+    };
+    world.keep(&alice, &hers[0], &short).await?;
+    let span = Span::of("UTC", [today - 6, today], now)?;
+    let before = world.told(&alice, &span).await?;
+    holds(&before, std::slice::from_ref(&short), &span, "by itself")?;
+    // Together they hold more findings than may be looked at.
+    world.set(format!(
+        "WITH s AS (INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine, engine_version, ruleset, ruleset_digest,
+                                   state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at, started_at, claimed_at, finished_at, coverage, finding_count)
+         SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, g.grantee_principal_id, 'old-results-' || n, repeat('a', 40), 'uranus', '3.0.0', 'test', repeat('0', 64), 'succeeded', 'published', 'finished',
+                1, 3, 10, 1000, 60, at, at, at, at, '{{\"complete\": true, \"change\": {{\"since\": \"x\", \"alike\": true, \"added\": 0, \"gone\": 0}}}}', 1000
+           FROM nv_asset_grants g, generate_series(0, {MOST_FOUND} / 1000) n CROSS JOIN LATERAL (SELECT now() - interval '50 days' + n * interval '1 minute' AS at) t WHERE g.asset_id = '{0}' AND g.state = 'verified'
+         RETURNING scan_id)
+         INSERT INTO nv_code_scan_findings
+         SELECT (jsonb_populate_record(NULL::nv_code_scan_findings, to_jsonb(f) || jsonb_build_object('scan_id', s.scan_id))).* FROM s, nv_code_scan_findings f WHERE f.asset_id = '{0}' AND f.severity = 'critical'",
+        hers[0]
+    )).await?;
+    let after = world.told(&alice, &span).await?;
+    assert!(!after.changes_cut && !after.lasting_cut);
+    let told = |trends: &Trends| {
+        let moved = trends.changes.iter().map(|one| one.moved.clone());
+        (moved.collect::<Vec<_>>(), trends.lasting.clone())
+    };
+    assert_eq!(told(&after), told(&before));
+    world.end().await
+}
+
 /// An answer is of one moment, whatever is published while it is read: every
 /// result here finds one more, so that how many there are of each says of which
 /// moment it is.

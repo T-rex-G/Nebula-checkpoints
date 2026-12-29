@@ -149,38 +149,57 @@ export function feedProblem(feed: Feed): string | null {
 
 /* How many advisories name a version of a repository for certain, and how many more may: each once, however many versions it names. */
 interface Counts { readonly affected: number; readonly possible: number }
-/* How many of a repository's packages the feed was asked about: all of them where its inventory is whole and the feed covers each. */
+/* How many of a repository's packages the feed was asked about, as the service says it: all of them where its inventory is whole and the feed covers each. */
 const COMPARED = Object.freeze(['all', 'some', 'none'] as const);
-type Compared = (typeof COMPARED)[number];
 /*
- * As the service counts them beside the findings, whether that is by the latest scan and the feed as it is now, whether it is of all that was found, and how
- * much of what the latest result lists was compared: nothing of it where the judgement is of an earlier one, or does not say that it is not.
+ * How much of what the latest result lists is known to have been compared. An inventory that is whole and lists no package leaves nothing to compare (`empty`),
+ * and a judgement of an earlier result's packages says nothing of these (`earlier`). Where the service does not say which result it is of, or how many packages
+ * that lists, nothing is known (`none`).
  */
+export type Compared = (typeof COMPARED)[number] | 'empty' | 'earlier';
+function comparedOf({ compared, ofLatest, packages }: { readonly compared: (typeof COMPARED)[number]; readonly ofLatest: unknown; readonly packages: number | null }): Compared {
+  if (ofLatest !== true) return ofLatest === false ? 'earlier' : 'none';
+  if (compared === 'all' && packages === 0) return 'empty';
+  return packages ? compared : 'none';
+}
+/* As the service counts them beside the findings, whether that is by the latest scan and the feed as it is now, whether it is of all that was found, and how much was compared. */
 export interface KnownCount extends Counts { readonly current: boolean; readonly all: boolean; readonly compared: Compared }
 export function readKnownCount(value: unknown): KnownCount | null | undefined {
   if (value === undefined || value === null) return null;
   if (!isRecord(value) || !isCount(value.affected) || !isCount(value.possible) || !isBool(value.current) || !isBool(value.all) || !oneOf(COMPARED, value.compared)) return undefined;
-  return { affected: value.affected, possible: value.possible, current: value.current, all: value.all, compared: value.ofLatest === true ? value.compared : 'none' };
+  const { affected, possible, current, all, compared, ofLatest, packages } = value;
+  if (packages !== undefined && packages !== null && !isCount(packages)) return undefined;
+  return { affected, possible, current, all, compared: comparedOf({ compared, ofLatest, packages: packages ?? null }) };
 }
+/* Whether what is named there is known: something is, or of what the latest result lists a package was compared, or it lists none. A nought is one only then. */
+const TOLD: ReadonlySet<Compared> = new Set(['all', 'some', 'empty']);
+export const isTold = ({ affected, possible, compared }: KnownCount): boolean => affected + possible > 0 || TOLD.has(compared);
+/* What such a count is short of, in a few words beside it; null where it is of every package that is listed. */
+const NOTES: Readonly<Record<Compared, string | null>> = Object.freeze({ all: null, some: 'in part', none: 'comparison unknown', empty: 'no package listed', earlier: 'by an earlier scan' });
+export const comparedNote = ({ compared }: KnownCount): string | null => NOTES[compared];
 /* Said of them in one sentence; null where there is none, which is not said to be clean. */
 function countsText({ affected, possible }: Counts): string | null {
   if (affected) return `${plural(affected, 'advisory names', 'advisories name')} a version this repository uses${possible ? `, and ${possible} more may` : ''}.`;
   return possible ? `${plural(possible, 'advisory', 'advisories')} may name a version this repository uses; none does for certain.` : null;
 }
-const PARTLY: Readonly<Record<Compared, string>> = Object.freeze({ all: '', some: ' Not every package of it was compared.', none: ' None of its packages is known to have been compared.' });
+const PARTLY: Readonly<Record<Compared, string>> = Object.freeze({
+  all: '', some: ' Not every package of it was compared.', none: ' None of its packages is known to have been compared.', empty: '',
+  earlier: ' That is by the packages of an earlier scan: what the latest lists was not compared.'
+});
 /* The same beside the repository's result, and what it is by where that is not the result shown. */
 export function countText(count: KnownCount): string | null {
   const counted = countsText(count);
   if (!counted) return null;
   const said = `${count.all ? '' : 'At least '}${counted}${PARTLY[count.compared]}`;
-  return count.current ? said : `${said} That is as it was last judged, and not by its latest scan and the feed as it is now.`;
+  return count.current || count.compared === 'earlier' ? said : `${said} That is as it was last judged, and not by its latest scan and the feed as it is now.`;
 }
 
 /* Whether a judgement is still to come, which nothing may tell of: one that changes nothing is not recorded. */
 export const isAwaited = (known: Known | null): boolean => Boolean(known?.feed?.lookedAt && known.feed.takenAt && !known.judged?.current);
 
 /* Where no advisory was found: of which packages that is known, and what was not compared, which is never left to be thought of as clean. */
-function noneNamed({ components, uncovered, whole }: Judgement): string {
+function noneNamed({ components, uncovered, whole, ofLatest }: Judgement): string {
+  if (!ofLatest) return 'The feed was last compared with the packages of an earlier scan, and named none of them. Nothing of the latest scan is known to have been compared, so this is not a clean result.';
   if (!components) return whole ? 'The inventory lists no package, so there is none that an advisory could name.' : 'The inventory lists no package, and it is not whole, so this is not a clean result.';
   const listed = plural(components, 'package', 'packages');
   if (!uncovered) return `No advisory the feed holds names a version of ${listed} listed. The feed does not say which packages it covers, so none is known to have been compared, and this is not a clean result.`;
@@ -203,7 +222,9 @@ export function knownVerdict({ feed, judged, found }: Known): string {
 }
 
 /* What the feed was not asked about, where something else is said of the repository first. */
-function leftOut({ components, uncovered }: Judgement): string | null {
+function leftOut({ components, uncovered, ofLatest, current }: Judgement): string | null {
+  /* Where the latest scan published no list, that is said by itself. */
+  if (!ofLatest) return current ? null : 'That is by the packages of an earlier scan: of what the latest lists none is known to have been compared.';
   if (!uncovered) return 'The feed does not say which packages it covers, so of those that no advisory names none is known to have been compared.';
   return uncovered.length ? `The feed does not cover ${uncovered.length} of its ${plural(components, 'package', 'packages')}: ${uncovered.length === 1 ? 'that one was' : 'those were'} not compared.` : null;
 }

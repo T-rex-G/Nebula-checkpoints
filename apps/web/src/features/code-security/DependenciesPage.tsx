@@ -251,7 +251,7 @@ function Inventory({ send, d, sought }: { readonly send: Send; readonly d: Depen
           <Stat label="Finished"><When at={scan.finishedAt} /></Stat>
           <Stat label="Repository read">{scan.coverageComplete ? 'In full' : 'In part'}</Stat>
           <Stat label="Packages kept" detail={`of ${scan.listed} listed`}>{scan.kept}</Stat>
-          {known?.feed ? <Stat label="Compared with the feed">{judged ? <When at={judged.judgedAt} /> : 'Not yet'}</Stat> : null}
+          {known?.feed ? <Stat label="Compared with the feed" detail={judged && !judged.ofLatest ? 'packages of an earlier scan' : undefined}>{judged ? <When at={judged.judgedAt} /> : 'Not yet'}</Stat> : null}
         </dl>
       ) : null}
       {/* Two sources, each under its own name: the deployment's feed, and whoever the scan asked. */}
@@ -354,12 +354,11 @@ function feedTile({ feed, asOf }: DependencyFigures, now: string): { readonly va
 const GRAVEST = 2;
 const NO_PACKAGE = 'No package is listed';
 /* Why there is no figure: nobody compared anything, or nobody says what was compared. */
-const uncomparedText = ({ compared, unsaid }: DependencyFigures): string => (compared === null && unsaid ? 'Not known what was compared' : 'Nothing was compared');
-/* How much of the packages the feed was not asked about, as far as that is known. */
+const uncomparedText = ({ compared, unsaid }: DependencyFigures): string => (!compared && unsaid ? 'Not known what was compared' : 'Nothing was compared');
+/* How many of the packages the feed was not asked about, and of how many nobody knows it. */
 function leftText({ packages, compared, unsaid }: DependencyFigures): string {
   const left = (packages ?? 0) - (compared ?? 0) - unsaid;
-  if (unsaid) return 'The rest is not known';
-  return left ? `${count(left)} not compared` : 'All of them';
+  return [left > 0 ? `${count(left)} not compared` : '', unsaid ? `${count(unsaid)} not known` : ''].filter(Boolean).join(', ') || 'All of them';
 }
 /* What the workspace depends on, in six figures; each leads to what it counts on this page. */
 function Figures({ figures, matches, all, onMatches, onRepositories }: {

@@ -242,6 +242,15 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   const emptied = known => dependencyFigures([of('one', known, { listed: 0, kept: 0 })], 1);
   assert.deepEqual([{ feed, judged: none, found: [], ended: [] }, { feed, judged: { ...none, whole: false }, found: [], ended: [] }, { feed, judged: null, found: [], ended: [] }].map(emptied).map(one => [one.affected, one.possible, one.affectedIn]),
     [[0, 0, 0], [null, null, null], [null, null, null]]);
+  /* That one repository lists no package says nothing of another: not of one judged by an earlier scan's list, not of one without an inventory, and not of one that was not read. */
+  const empty = of('empty', { feed, judged: none, found: [], ended: [] }, { listed: 0, kept: 0 });
+  const earlier = of('two', { feed, judged: { ...judged, ofLatest: false, found: 0, kept: 0 }, found: [], ended: [] });
+  const beside = [[earlier], [of('two', null, { inventory: false, listed: 0, kept: 0 })], [], [empty], [{ ...never, known: null }]].map((others, at) => dependencyFigures([empty, ...others], at === 2 ? 2 : 1 + others.length));
+  assert.deepEqual(beside.map(one => one.affected), [null, null, null, 0, 0]);
+  /* Of none that was compared and some of which nobody knows it there is no figure, and each part is told where there are both. */
+  assert.deepEqual([beside[0].compared, beside[0].unsaid, beside[0].limits], [null, 4, ['4 of 4 packages not known to have been compared']]);
+  const mixed = dependencyFigures([earlier, of('one', { feed, judged: { ...judged, uncovered: [1], found: 0, kept: 0 }, found: [], ended: [] })], 2);
+  assert.deepEqual([mixed.compared, mixed.unsaid, mixed.limits], [3, 4, ['1 of 8 packages not compared with the feed', '4 of 8 packages not known to have been compared']]);
   const unscanned = dependencyFigures([{ ...never, known: null }], 1);
   assert.deepEqual([unscanned.packages, unscanned.inventories, unscanned.affected], [null, 0, null]);
   /* What is not read, not covered, not listed or due is told, and the figure is then the least that there is. */

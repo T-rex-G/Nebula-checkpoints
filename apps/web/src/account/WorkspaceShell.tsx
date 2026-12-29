@@ -118,7 +118,7 @@ function usePreferences(): { readonly preferences: Preferences; readonly change:
       root.dataset.theme = dressed.theme;
       root.dataset.appearance = dressed.appearance;
       if (dressed.motion === null) delete root.dataset.motion; else root.dataset.motion = dressed.motion;
-      for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) meta.setAttribute('content', dressed.color);
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => meta.setAttribute('content', dressed.color));
     };
     apply();
     const device = window.matchMedia(LIGHT);
@@ -171,7 +171,7 @@ const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),
   title: 'Supply chain findings',
   lead: <p className="ws-row-meta">Found by Uranus in manifests, lockfiles and build pipelines: install steps, pinning and licences. Advisories are above.</p>,
-  none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
+  none: 'No finding is listed from the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
 });
 
 interface BodyProps {

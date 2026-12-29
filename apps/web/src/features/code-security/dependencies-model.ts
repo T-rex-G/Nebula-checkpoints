@@ -128,6 +128,8 @@ export interface DependencyFigures {
   readonly affected: number | null; readonly possible: number | null; readonly affectedIn: number | null; readonly isAtLeast: boolean;
   /* Packages listed and kept, in how many repositories, and how many of them the feed is known to have been asked about. */
   readonly packages: number | null; readonly listed: number; readonly inventories: number; readonly compared: number | null;
+  /* Those of a repository that was judged, of which nobody knows whether the feed was asked about them: it does not say what it covers, or that was by an earlier inventory. */
+  readonly unsaid: number;
   /* The feed, and the oldest date of what these repositories were compared with. */
   readonly feed: Feed | null; readonly asOf: string | null;
   /* What the list of matches lacks, in a few words each. */
@@ -139,18 +141,23 @@ export function dependencyFigures(read: readonly Dependencies[], all: number): D
   const inventories = read.flatMap(({ scan }) => (scan?.inventory ? [scan] : []));
   const asked = read.flatMap(one => { const judged = judgedOf(one); return judged?.uncovered ? [judged.components - judged.uncovered.length] : []; });
   const [packages, compared] = [inventories.length ? total(inventories.map(one => one.kept)) : null, asked.length ? total(asked) : null];
-  const isKnown = Boolean(compared) || matches.length > 0;
+  /* Where every inventory is known to be whole and empty there is nothing to compare, and that is known. */
+  const isEmpty = packages === 0 && read.every(one => !one.scan?.inventory || judgedOf(one)?.whole);
+  const isKnown = Boolean(compared) || isEmpty || matches.length > 0;
+  const unsaid = total(read.map(one => (one.known?.judged && !judgedOf(one)?.uncovered ? one.scan?.kept ?? 0 : 0)));
   const feed = read.find(one => one.known?.feed)?.known?.feed ?? null;
   const some = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'repository' : 'repositories'}`;
   const held = ALL_CONDITIONS.map(key => ({ key, count: read.filter(one => conditionsOf(one).includes(key)).length })).filter(one => one.count);
-  const left = (packages ?? 0) - (compared ?? 0);
+  const left = (packages ?? 0) - (compared ?? 0) - unsaid;
+  const ofPackages = (count: number): string => `${count.toLocaleString('en')} of ${(packages ?? 0).toLocaleString('en')} packages`;
   return {
     affected: isKnown ? matches.filter(certain).length : null, possible: isKnown ? matches.filter(one => !certain(one)).length : null,
     affectedIn: isKnown ? read.filter(one => matchesOf([one]).some(certain)).length : null,
     isAtLeast: read.length < all || held.some(one => one.key === 'cut'),
-    packages, listed: total(inventories.map(one => one.listed)), inventories: inventories.length, compared, feed, asOf: read.flatMap(one => one.known?.feed?.asOf ?? []).sort()[0] ?? null,
+    packages, listed: total(inventories.map(one => one.listed)), inventories: inventories.length, compared, unsaid, feed, asOf: read.flatMap(one => one.known?.feed?.asOf ?? []).sort()[0] ?? null,
     limits: [
-      ...(read.length < all ? [`${some(all - read.length)} not read here`] : []), ...(feed?.takenAt && left > 0 ? [`${left.toLocaleString('en')} of ${(packages ?? 0).toLocaleString('en')} packages not compared with the feed`] : []),
+      ...(read.length < all ? [`${some(all - read.length)} not read here`] : []), ...(feed?.takenAt && left > 0 ? [`${ofPackages(left)} not compared with the feed`] : []),
+      ...(unsaid ? [`${ofPackages(unsaid)} not known to have been compared`] : []),
       ...held.map(({ key, count }) => `${some(count)} ${CONDITIONS[key][1]}`), ...(feed?.old ? ['feed data over a week old'] : []), ...(feed && !feed.lookedAt ? ['feed no longer read by the service'] : [])
     ]
   };

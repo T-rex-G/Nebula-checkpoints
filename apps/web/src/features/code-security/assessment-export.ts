@@ -28,7 +28,7 @@
 import { SEVERITIES, limitShort, scanReasonText, stateSentence } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  assetStanding, coverageComplete, csvCell, findingFacts, headState, resolvedSentence, roleLabel, statusLabel, statusOf, waivedSentence
+  assetStanding, coverageComplete, csvCell, findingFacts, headState, resolvedSentence, roleLabel, staleLabel, statusLabel, statusOf, waivedSentence
 } from './standing-model.ts';
 import type { AssetStanding, FindingFacts, Resolved, ResolvedState, ScanRecord, Standing, Tracked } from './standing-model.ts';
 
@@ -348,6 +348,7 @@ function notifications(one: AssessedAsset, scan: ScanRecord): Record<string, unk
   const read = `read ${coverage.read} of ${coverage.eligible} eligible files`;
   const limits = coverage.limits.map(limit => ({ level, descriptor: { id: limit }, message: { text: `Coverage limit: ${limitShort(limit)} (${read}).` } }));
   if (!full && !limits.length) limits.push({ level, descriptor: { id: 'coverage_incomplete' }, message: { text: `Coverage incomplete: ${read}.` } });
+  if (!coverage.waived) limits.push({ level: 'warning', descriptor: { id: 'waived_not_listed' }, message: { text: `Results may be missing: ${staleLabel('waived_not_listed')}.` } });
   return limits;
 }
 

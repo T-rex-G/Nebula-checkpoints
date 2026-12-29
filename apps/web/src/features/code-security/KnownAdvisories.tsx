@@ -101,10 +101,11 @@ function MatchRow({ match: { advisoryId, first, places, matches, isCertain }, is
 }
 
 /* Where there is no match to list: why, and never that this is clean. */
-function noMatchText({ feed, affected, inventories, limits }: DependencyFigures): readonly [string, string] {
+function noMatchText({ feed, affected, packages, inventories, limits }: DependencyFigures): readonly [string, string] {
   if (!inventories) return ['No package inventory yet', 'A scan that finishes with a result lists the packages it finds. Until then nothing was compared.'];
   if (!feed) return ['No advisory feed', 'This deployment has none, so no package was compared. That is not a clean result.'];
   if (affected === null) return ['No package compared', `${feed.takenAt ? 'None of these packages is known to have been compared with the feed.' : 'No feed has been taken yet.'} That is not a clean result.`];
+  if (!packages && !limits.length) return ['No package is listed', 'Each inventory is whole and lists none, so there is none that an advisory could name.'];
   return ['No advisory of the feed names a version in use', limits.length ? 'Not everything was compared, so this is not a clean result.' : 'The feed says nothing of what its source did not know by then.'];
 }
 function NoMatch({ figures, link }: { readonly figures: DependencyFigures; readonly link: PageLinkOf }): ReactElement {

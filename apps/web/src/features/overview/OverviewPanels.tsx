@@ -21,7 +21,7 @@ import { SEVERITIES, secondsText, severityLabel } from '../code-security/scan-mo
 import type { Severity } from '../code-security/scan-model.ts';
 import { Line, NotNarrowed, Panel } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
-import { agoText, coverageOf, sinceText } from './overview-figures.ts';
+import { agoText, coverageOf, filesText, sinceText } from './overview-figures.ts';
 import type { History } from './overview-figures.ts';
 import { kindsText, openLink } from './overview-view.ts';
 import { advisoryFigures, assuranceFigures, assuranceLink, dependenciesLink, feedSentence, followedFigures, followedSentence, lookFirst, openFigures, reasonText, reviewLink } from './posture-model.ts';
@@ -93,8 +93,8 @@ export function SeverityPanel({ posture, view, link }: PanelProps): ReactElement
         ))}
       </ul>
       <ul className="ws-lines">
-        <Line mark={<Swatch fill="ink" />} label="Confirmed" isNone={!confirmed}>{see(confirmed, openLink(view, { verdict: 'confirmed' }), 'open and confirmed')}</Line>
-        <Line mark={<Swatch fill="ink" texture="striped" />} label="Needs validation" isNone={open === confirmed}>{see(open - confirmed, openLink(view, { verdict: 'needs-validation' }), 'open, need validation')}</Line>
+        {view.verdict === 'needs-validation' ? null : <Line mark={<Swatch fill="ink" />} label="Confirmed" isNone={!confirmed}>{see(confirmed, openLink(view, { verdict: 'confirmed' }), 'open and confirmed')}</Line>}
+        {view.verdict === 'confirmed' ? null : <Line mark={<Swatch fill="ink" texture="striped" />} label="Needs validation" isNone={open === confirmed}>{see(open - confirmed, openLink(view, { verdict: 'needs-validation' }), 'open, need validation')}</Line>}
         <Line mark={null} label="Overdue" isNone={!overdue}>{dated(overdue, openLink(view, { due: 'overdue' }), 'open and overdue')}</Line>
         <Line mark={null} label="Due soon" isNone={!soon}>{dated(soon, openLink(view, { due: 'due_soon' }), 'open and due soon')}</Line>
         <Line mark={null} label="Decided, not counted as open" isNone={!decided}>{count(decided)}</Line>
@@ -111,7 +111,7 @@ const ageWord = (upToDays: number | null, before: number): string => {
 };
 export function CoveragePanel({ posture, view, rows, link, onPart }: PanelProps & { readonly onPart: (part: CoveragePart) => void }): ReactElement {
   const coverage = coverageOf(posture, rows, view);
-  const { files, ages, current, notCurrent } = coverage;
+  const { ages, current, notCurrent } = coverage;
   return (
     <Panel id="wsCoverageTitle" title="Coverage and freshness" metrics={['Repositories covered']} end={link(reviewLink(view), 'Code review')}>
       <CoverageBar counts={coverage} />
@@ -121,7 +121,7 @@ export function CoveragePanel({ posture, view, rows, link, onPart }: PanelProps 
             {coverage[part] ? <button type="button" className="ws-line-link" aria-label={`${coverage[part]} ${partWord(part).toLowerCase()}: show them below`} onClick={() => onPart(part)}>{coverage[part]}</button> : 0}
           </Line>
         ))}
-        <Line mark={null} label="Eligible files read">{count(files.read)} of {count(files.eligible)}</Line>
+        <Line mark={null} label="Eligible files read">{filesText(coverage) ?? 'Unknown'}</Line>
         <Line mark={null} label="Results not current" isNone={!notCurrent}>{count(notCurrent)} of {count(current + notCurrent)}</Line>
       </ul>
       <p className="ws-row-meta">Latest results: {ages.flatMap((one, at) => (one.count ? [`${one.count} ${ageWord(one.upToDays, ages[at - 1]?.upToDays ?? 0)}`] : [])).join(', ') || 'none yet'}.</p>
@@ -171,6 +171,7 @@ export function AdvisoryPanel({ posture, view, rows, named, link }: PanelProps):
         {feed?.asOf ? <Line mark={null} label="Feed as of">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
         {isShown ? <Line mark={null} label="Repositories compared">{count(figures.current)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}</Line> : null}
       </ul>
+      {isShown && figures.atLeast ? <p className="ws-row-meta">At least: more was found in a repository than is kept.</p> : null}
       {/* A feed that something is wrong with is said to be so beside its figures. */}
       {isOff && isShown ? <p className="ws-row-meta">{feedSentence(posture, figures, formatInstant)}</p> : null}
       <NotNarrowed by={kindsText(view)} />
@@ -201,32 +202,35 @@ const REVIEWED: readonly Series<'restored' | 'recalled'>[] = [{ key: 'restored',
 export function AssurancePanel({ posture, view, history, link }: PanelProps): ReactElement {
   const figures = assuranceFigures(posture);
   const { all, holds, stated, signed, failed, again, open, unasked, atLeast } = figures;
-  const asked = posture.assurance.flatMap(one => (one.reviewedAt ? [one.reviewedAt] : [])).sort()[0];
+  const asked = posture.assurance.flatMap(one => (one.reviewedAt ? [one.reviewedAt] : [])).sort();
+  const never = asked.length ? 'Not all reassessed yet.' : 'Not reassessed yet.';
+  /* Until any is asked about again, nobody knows how many of them stand no more, or failed. */
+  const isAsked = unasked < all;
   const lines = [
     { key: 'holds', label: 'Current, checked here', value: holds - stated - signed, draw: { fill: 'ink' }, state: 'holds' },
     { key: 'signed', label: 'Current, signed', value: signed, draw: { fill: 'ink', texture: 'dashed' }, state: 'signed' },
     { key: 'stated', label: 'Current, author-stated', value: stated, draw: { fill: 'ink', texture: 'dotted' }, state: 'stated' },
-    { key: 'again', label: 'Requalification required', value: again, draw: { fill: 'ink', texture: 'striped' }, state: 'again' },
+    { key: 'again', label: 'Requalification required', value: isAsked ? again : null, draw: { fill: 'ink', texture: 'striped' }, state: 'again' },
     /* The answer does not tell a failure that a record states from one that was found here, so neither is said of it alone. */
-    { key: 'failed', label: 'Failed, checked or stated', value: failed, draw: { fill: 'track' }, state: 'failed' },
+    { key: 'failed', label: 'Failed, checked or stated', value: isAsked ? failed : null, draw: { fill: 'track' }, state: 'failed' },
     { key: 'unknown', label: 'Unknown', value: open, draw: { fill: 'ink', texture: 'outline' }, state: 'unknown' }
   ] as const;
   return (
     <Panel id="wsAssuranceTitle" title="Assurance" className="ws-tall" metrics={['Current assurance']} end={link(assuranceLink(view), 'All results')}>
       {all ? (
         <>
-          <Parts parts={lines.map(({ key, value, draw }) => ({ key, count: value, ...draw }))} />
+          <Parts parts={lines.map(({ key, value, draw }) => ({ key, count: value ?? 0, ...draw }))} />
           <ul className="ws-lines ws-lines-two">
             {lines.map(({ key, label, value, draw, state }) => (
               <Line key={key} mark={<Swatch fill={draw.fill} texture={'texture' in draw ? draw.texture : undefined} />} label={label} isNone={!value}>
-                {value ? link(assuranceLink(view, state), count(value), `${count(value)} ${label.toLowerCase()}: see them`, 'ws-line-link') : 0}
+                {value ? link(assuranceLink(view, state), count(value), `${count(value)} ${label.toLowerCase()}: see them`, 'ws-line-link') : value ?? 'Unknown'}
               </Line>
             ))}
           </ul>
           {history ? <SmallChart name={`Earlier results recalled and restored ${history.within}`} series={REVIEWED} history={history} valuesOf={at => history.trends.assurance[at] ?? null} /> : <NoTrend />}
           <p className="ws-row-meta">
             {atLeast ? `Of ${things(figures.repositories, 'repository', 'repositories')} alone: the answer has no room for the others. ` : ''}
-            {asked ? <>Last reassessed <When at={asked} /> or later.</> : 'Not reassessed yet.'}{unasked ? ` ${count(unasked)} pending reassessment.` : ''}
+            {asked[0] && asked.length === posture.assurance.length ? <>Last reassessed <When at={asked[0]} /> or later.</> : never}{unasked ? ` ${count(unasked)} pending reassessment.` : ''}
           </p>
         </>
       ) : <p className="ws-text ws-muted">{posture.assurance.every(one => one.asked) ? 'No check has a result yet.' : 'Checks were made, and their results are being recorded.'}</p>}
@@ -280,6 +284,7 @@ export function MonitoringPanel({ posture, view, rows, history, link }: PanelPro
           valuesOf={at => { const one = history.trends.scans[at]; return one ? { succeeded: one.succeeded, failed: one.failed, stopped: one.cancelled + one.fenced } : null; }} />
       ) : <NoTrend />}
       {times ? <ul className="ws-lines"><Took label="Queued" half={times.waitP50} most={times.waitP95} of={longest} /><Took label="Running" half={times.runP50} most={times.runP95} of={longest} /></ul> : null}
+      {times?.count ? <p className="ws-row-meta">Times of {things(times.count, 'scan', 'scans')} with a result.</p> : null}
       {reasons.length ? (
         <ul className="ws-lines ws-reasons" aria-label="Why scans ended without a result">
           {reasons.slice(0, SHOWN_REASONS).map(one => <Line key={`${one.state} ${one.stage ?? ''} ${one.reason}`} mark={null} label={reasonText(one.reason)}>{count(one.count)}</Line>)}

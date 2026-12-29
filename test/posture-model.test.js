@@ -180,6 +180,11 @@ assert.deepEqual([judgedOf(by({ current: false })), judgedOf(() => null), judged
 /* A nought is given where a package was compared, and none where none is known to have been: what is named all the same is counted. */
 assert.deepEqual(['all', 'some', 'none', null].map(compared => judgedOf(known => (compared ? { ...known, compared } : null), { open: [] }).isKnown), [true, true, false, false]);
 assert.equal(judgedOf(by({ compared: 'none' })).isKnown, true, 'a feed that does not say what it covers names one');
+/* A judgement of an earlier result's packages says nothing of those that the latest lists: 0 of them is no figure. */
+{
+  const told = ofLatest => model.readPosture({ ...body, advisories: { ...body.advisories, open: [] }, assets: body.assets.map(one => (one.known ? { ...one, known: { ...one.known, affected: 0, possible: 0, current: false, ofLatest } } : one)) });
+  assert.deepEqual([true, false, undefined].map(told).map(one => model.advisoryFigures(one, model.postureRows(one, now)).isKnown), [true, false, false]);
+}
 /* Of one account what is named is given apart, and what names another's packages makes nothing known of its own. */
 {
   const uncompared = rows.map(one => ({ ...one, known: null }));

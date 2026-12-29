@@ -98,8 +98,9 @@ repositories, each figure sortable.
 - One row of filters narrows all of it: the period, a repository or an account,
   severity, validation. They are in the address. A panel that cannot be narrowed
   by one of them says so.
-- Every figure leads to a list as long as it says, narrowed in the same way, and
-  Back is the view that was left. A bucket of the chart opens its days.
+- A figure of findings leads to a list as long as it says, narrowed in the same
+  way, and any other to the page that tells of it. Back is the view that was
+  left. A bucket of the chart opens its days.
 - Every chart is reached and read by the arrow keys, by touch and as a table, and
   has one line of nought. A day of which nothing can be told is a gap with a
   ring, and no nought.

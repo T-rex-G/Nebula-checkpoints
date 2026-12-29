@@ -819,7 +819,7 @@
   "playwright.integration.config.js": {
    "class": "ACTIVE",
    "owner": "repository",
-   "proof": "entrypoint: npm run test:integration"
+   "proof": "referenced by package.json and 2 more"
   },
   "public/alpha-ui.js": {
    "class": "ACTIVE",

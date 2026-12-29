@@ -548,8 +548,15 @@ test('on a phone the map is moved by one finger and zoomed by two, and the view 
   await touch('touchEnd');
   await expect.poll(zoomOf).toBeGreaterThan(zoom);
   await expect(page, 'neither chose anything').not.toHaveURL(/node=/);
-  await tool(page, 'List').tap();
-  await expect(page.locator('.ws-neural-list')).toBeVisible();
+  /*
+   * A tap a tenth of a second after two fingers have left is one that Chromium itself may take for the end of their
+   * gesture: it gives the button the press and no click, on a page of nothing but a button as well. So it is pressed
+   * until it is heard, as a reader would.
+   */
+  await expect(async () => {
+    await tool(page, 'List').tap();
+    await expect(page.locator('.ws-neural-list')).toBeVisible({ timeout: 1000 });
+  }).toPass();
   await page.goto('/workspace/neural');
   await expect(tool(page, 'List')).toHaveAttribute('aria-pressed', 'true');
 });

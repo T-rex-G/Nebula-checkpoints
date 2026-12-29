@@ -546,7 +546,21 @@ test('on a phone the details come from below at two heights, by the finger or by
   expect(small).toEqual([]);
 });
 
-test('on a phone the map is moved by one finger and zoomed by two, and the view chosen is the first one next time', async ({ page }, info) => {
+test('on a phone the view chosen is the first one next time', async ({ page }, info) => {
+  test.skip(!isPhone(info), 'a phone\'s');
+  await openNeural(page, ofMade(), saying(made.sized(100)));
+  await expect(tool(page, 'Map')).toHaveAttribute('aria-pressed', 'true');
+  await tool(page, 'List').tap();
+  await expect(page.locator('.ws-neural-list')).toBeVisible();
+  await page.goto('/workspace/neural');
+  await expect(tool(page, 'List')).toHaveAttribute('aria-pressed', 'true');
+});
+
+/*
+ * Nothing is tapped after it: for a third of a second after two fingers have left, Chromium itself may take a tap for a
+ * part of their gesture. The button then gets the press, and no click arrives even at the window.
+ */
+test('on a phone the map is moved by one finger and zoomed by two', async ({ page }, info) => {
   test.skip(!isPhone(info), 'a phone\'s');
   await openNeural(page, ofMade(), saying(made.sized(100)));
   await expect(tool(page, 'Map')).toHaveAttribute('aria-pressed', 'true');
@@ -571,17 +585,6 @@ test('on a phone the map is moved by one finger and zoomed by two, and the view 
   await touch('touchMove', [200, 520]);
   await touch('touchEnd');
   await expect.poll(at).not.toBe(pinched);
-  /*
-   * A tap a tenth of a second after two fingers have left may be taken for the end of their gesture by Chromium itself:
-   * the button gets the press, and no click arrives even at the window. So the next one is on the page opened anew,
-   * where a single tap has to do.
-   */
-  await page.reload();
-  await expect(tool(page, 'Map')).toHaveAttribute('aria-pressed', 'true');
-  await tool(page, 'List').tap();
-  await expect(page.locator('.ws-neural-list')).toBeVisible();
-  await page.goto('/workspace/neural');
-  await expect(tool(page, 'List')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('the details are as wide as they are dragged, by a pointer or by keys, and stay so', async ({ page }, info) => {

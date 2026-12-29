@@ -119,6 +119,12 @@ test('the tools stand in one row at every width of a desktop, with a filter set 
     await page.evaluate(to => { document.documentElement.style.fontSize = `${to}%`; }, percent);
     await noSidewaysScroll(page);
     expect(await search(), `at ${width} with letters of ${percent} %, the search`).toBeGreaterThan(140);
+    /* Nor does what they open run past it. */
+    await openChoices(page);
+    const panel = await page.getByRole('group', { name: 'Filters', exact: true }).boundingBox(), main = await page.locator('.ws-bench-main').boundingBox();
+    expect([panel.x >= main.x, panel.x + panel.width <= main.x + main.width], `at ${width} with letters of ${percent} %, the filters`).toEqual([true, true]);
+    await noSidewaysScroll(page);
+    await page.keyboard.press('Escape');
   }
 });
 
@@ -558,6 +564,13 @@ test('on a phone the map is moved by one finger and zoomed by two, and the view 
   await touch('touchEnd');
   await expect.poll(zoomOf).toBeGreaterThan(zoom);
   await expect(page, 'neither chose anything').not.toHaveURL(/node=/);
+  /* And one finger moves it again after the two. */
+  const pinched = await at();
+  await touch('touchStart', [100, 400]);
+  await touch('touchMove', [140, 450]);
+  await touch('touchMove', [200, 520]);
+  await touch('touchEnd');
+  await expect.poll(at).not.toBe(pinched);
   /*
    * A tap a tenth of a second after two fingers have left may be taken for the end of their gesture by Chromium itself:
    * the button gets the press, and no click arrives even at the window. So the next one is on the page opened anew,

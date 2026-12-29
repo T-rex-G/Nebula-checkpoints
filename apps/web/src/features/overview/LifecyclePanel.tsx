@@ -7,7 +7,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { ColumnTable, Columns, Legend } from '../../components/charts/Columns.tsx';
-import type { ColumnBucket, Series } from '../../components/charts/Columns.tsx';
+import type { ColumnBucket, Series, Totals } from '../../components/charts/Columns.tsx';
 import { Range } from '../../components/charts/marks.tsx';
 import { Segmented } from '../../components/controls.tsx';
 import type { Option } from '../../components/controls.tsx';
@@ -16,7 +16,7 @@ import { SEVERITIES, severityLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
 import { NoHistory, NotNarrowed, Panel } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
-import { backlogOf, backlogTotal, hoursText, lifeOf, lifeTotal } from './overview-figures.ts';
+import { backlogOf, backlogTotal, hoursText, isOfDays, lifeKnown, lifeOf, lifeTotal } from './overview-figures.ts';
 import type { Backlog, BucketName, History, Life } from './overview-figures.ts';
 import type { Dates, OverviewView } from './overview-view.ts';
 import { changeFigures, changeSentence } from './posture-model.ts';
@@ -33,17 +33,20 @@ const LIFE: readonly Series<How>[] = [
 const OPEN: readonly Series<Severity>[] = SEVERITIES.map(key => ({ key, label: severityLabel(key), side: 'up', fill: key }));
 
 const results = (count: number): string => `${count} ${count === 1 ? 'result' : 'results'}`;
-function lifeBucket(name: BucketName, life: Life | null): ColumnBucket<How> {
+/* `isCut` where not every result that changed something was looked at: which day those were of nobody says, so each is told as at least that, and one on which nothing was seen as not known. */
+function lifeBucket(name: BucketName, life: Life | null, isCut: boolean): ColumnBucket<How> {
   if (!life) return { ...name, values: null, note: 'Not known' };
   const apart = life.results - life.compared;
   if (!life.results) return { ...name, values: null, note: 'No scan finished with a result' };
-  return { ...name, values: life.compared ? life : null, isRinged: apart > 0, note: apart ? `${apart} of ${results(life.results)} not comparable` : null };
+  const isSeen = life.compared > 0 && (!isCut || life.new + life.back + life.gone > 0);
+  const note = [apart ? `${apart} of ${results(life.results)} not comparable` : '', isCut && life.compared ? 'Not all were looked at' : ''].filter(Boolean).join('. ');
+  return { ...name, values: isSeen ? life : null, isRinged: apart > 0, note: note || null };
 }
 const openBucket = (name: BucketName, open: Backlog | null): ColumnBucket<Severity> => ({ ...name, values: open, note: open ? null : 'No result by then' });
 
 /* One of the two charts: its legend, which puts a part out of sight, the chart, and the same in numbers. */
 function Chart<K extends string>({ name, series, buckets, totals, extra, first, onOpen }: {
-  readonly name: string; readonly series: readonly Series<K>[]; readonly buckets: readonly ColumnBucket<K>[]; readonly totals: Readonly<Record<K, number>> | null;
+  readonly name: string; readonly series: readonly Series<K>[]; readonly buckets: readonly ColumnBucket<K>[]; readonly totals: Totals<K>;
   readonly extra?: ReactElement | null; readonly first: string; readonly onOpen?: ((at: number) => void) | undefined;
 }): ReactElement {
   const [off, setOff] = useState<ReadonlySet<K>>(new Set());
@@ -61,7 +64,7 @@ function Chart<K extends string>({ name, series, buckets, totals, extra, first, 
   );
 }
 
-/* How long findings were there, from the first result that had one to the first comparable one that did not. Both counts are of those whose beginning is known, which is said above them, and where there is none there is no count. */
+/* How long findings were there, from the first result that had one to the first comparable one that did not. Both counts are of those whose beginning is known, which is said above them, and where there is none there is no count. What is still found is not said to be open: somebody may have decided about it. */
 function LastingRows({ history, view }: { readonly history: History; readonly view: OverviewView }): ReactElement {
   const all = history.trends.lasting.filter(one => !view.severities.length || view.severities.includes(one.severity));
   const most = Math.max(1, ...all.map(one => one.p90Hours ?? 0));
@@ -79,7 +82,7 @@ function LastingRows({ history, view }: { readonly history: History; readonly vi
               {isKnown ? <Range half={one.p50Hours ?? 0} most={one.p90Hours ?? 0} of={most} /> : <span className="ws-muted">{isBegun ? 'None with both ends known' : 'None with a known beginning'}</span>}
               <span className="ws-lasting-said">
                 <span>{isKnown ? <>Median <b>{hoursText(one.p50Hours ?? 0)}</b></> : null}</span><span>{isKnown ? <>p90 <b>{hoursText(one.p90Hours ?? 0)}</b></> : null}</span>
-                <span>{isBegun ? `${one.count} resolved, ${one.open} still open` : null}</span>
+                <span>{isBegun ? `${one.count} resolved, ${one.open} still found` : null}</span>
               </span>
             </li>
           );
@@ -97,26 +100,29 @@ export function LifecyclePanel({ posture, view, history, isBusy, said, retry, on
   const [shown, setShown] = useState<Shown>('life');
   const life = history ? lifeOf(history.trends, view) : [];
   const sum = lifeTotal(life);
+  const isCut = history?.trends.changesCut ?? false;
+  /* Without a history the answer of now tells of its own days, where the view is of those. */
+  const ofNow = isOfDays(posture, view) ? changeFigures(posture) : null;
   const told = history ? {
     ...sum, first: history.trends.changes.reduce((all, one) => all + (one?.first ?? 0), 0), leftOut: history.trends.scope.leftOut,
     notCompared: sum.results - sum.compared - history.trends.changes.reduce((all, one) => all + (one?.first ?? 0), 0)
-  } : changeFigures(posture);
+  } : ofNow;
   /* A period of one bucket is as narrow as it gets. */
   const open = history && history.names.length > 1 ? (at: number): void => { const name = history.names[at]; if (name) onDates(name.dates); } : undefined;
   const first = history?.trends.bucket === 'week' ? 'Week' : 'Day';
   const apart = sum.results - sum.compared;
   return (
-    <Panel id="wsLifecycleTitle" title="Finding lifecycle" className="ws-lifecycle" metrics={['Finding lifecycle']} about={<p>{changeSentence(told)}</p>} isBusy={isBusy}
+    <Panel id="wsLifecycleTitle" title="Finding lifecycle" className="ws-lifecycle" metrics={['Finding lifecycle']} about={told ? <p>{changeSentence(told)}</p> : null} isBusy={isBusy}
       end={<Segmented name="Show" options={VIEWS} chosen={shown} onChoose={setShown} />}>
       {history ? null : <NoHistory said={said} retry={retry} />}
       {history && shown === 'life' ? (
-        <Chart key="life" name={`New, reappeared and verified resolved findings ${history.within}, by ${first.toLowerCase()}`} series={LIFE} first={first} totals={sum.compared ? sum : null} onOpen={open}
-          buckets={history.names.map((name, at) => lifeBucket(name, life[at] ?? null))}
+        <Chart key="life" name={`New, reappeared and verified resolved findings ${history.within}, by ${first.toLowerCase()}`} series={LIFE} first={first} totals={lifeKnown(sum, isCut)} onOpen={open}
+          buckets={history.names.map((name, at) => lifeBucket(name, life[at] ?? null, isCut))}
           extra={apart ? <span className="ws-legend-ring"><span className="ws-ring-mark" aria-hidden="true" />Not comparable <b>{apart}</b></span> : null} />
       ) : null}
       {history && shown === 'open' ? <Backlogs history={history} view={view} first={first} onOpen={open} /> : null}
       {history && shown === 'lasting' ? <LastingRows history={history} view={view} /> : null}
-      {history?.trends.changesCut && shown === 'life' ? <p className="ws-row-meta">At least: more results changed something than were looked at.</p> : null}
+      {isCut && shown === 'life' ? <p className="ws-row-meta">At least: more results changed something than were looked at.</p> : null}
     </Panel>
   );
 }

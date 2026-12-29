@@ -33,7 +33,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::StoreError;
-use crate::assets::{AssetStore, Scope};
+use crate::assets::{AssetStore, Scope, selected};
 use crate::scans::digest;
 use crate::told::{self, Hears, Known as Heard};
 
@@ -206,6 +206,9 @@ pub struct KnownCount {
     pub possible: i64,
     /// Whether that is by its latest scan and the feed as it is now.
     pub current: bool,
+    /// Whether it is by its latest scan, whatever became of the feed since.
+    /// Else `compared` is of the packages that an earlier one listed.
+    pub of_latest: bool,
     /// Whether every match found is kept, and so counted.
     pub all: bool,
     pub compared: Compared,
@@ -519,7 +522,7 @@ async fn judge<'a>(stated: &'a [Stated], known: &'a [Heard]) -> Vec<Finding<'a>>
 /// The latest result of the repository `r` that published an inventory. One
 /// without says nothing of its packages, and does not take the one before it away.
 pub(crate) const LISTED: &str = "SELECT s.scan_id, s.attempts, s.coverage, i.listed, i.kept
-              FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
+              FROM nv_code_scans s JOIN nv_code_scan_inventories i ON i.workspace_id = s.workspace_id AND i.scan_id = s.scan_id AND i.attempt = s.attempts
              WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'
              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1";
 /// Whether that inventory, of the scan `s`, is whole: its scan says so of it,
@@ -536,10 +539,11 @@ fn due() -> String {
                 COALESCE(j.scan_id = s.scan_id, false) AS same_inventory, {WHOLE} AS whole
            FROM nv_advisory_feed f
            JOIN nv_asset_repositories r ON f.seq > 0 AND r.asset_id = COALESCE($1::uuid, r.asset_id)
-            AND EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
+            AND {selected}
           CROSS JOIN LATERAL ({LISTED}) s
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
-          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq"
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq",
+        selected = selected("r.workspace_id")
     )
 }
 
@@ -563,10 +567,10 @@ pub(crate) async fn unsettled(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM nv_advisory_feed f JOIN nv_asset_repositories r ON f.seq > 0 AND r.workspace_id = $1::uuid
-              AND CASE WHEN $2::uuid IS NULL THEN EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
-                       ELSE r.asset_id = $2::uuid END
+              AND CASE WHEN $2::uuid IS NULL THEN {selected} ELSE r.asset_id = $2::uuid END
             CROSS JOIN LATERAL ({LISTED}) s LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
-          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq OR ($3 AND j.found > j.kept))"
+          WHERE j.asset_id IS NULL OR j.scan_id <> s.scan_id OR j.seq <> f.seq OR ($3 AND j.found > j.kept))",
+        selected = selected("$1::uuid")
     )))
     .bind(workspace)
     .bind(asset)
@@ -582,7 +586,7 @@ pub(crate) fn counted() -> String {
         "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all,
                 CASE WHEN j.whole AND COALESCE(cardinality(j.uncovered) = 0, j.components = 0) THEN 'all'
                      WHEN cardinality(j.uncovered) < j.components THEN 'some' ELSE 'none' END AS known_compared,
-                j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
+                j.scan_id = ss.scan_id AS known_of_latest, j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
            FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f CROSS JOIN LATERAL (
                 SELECT count(*) FILTER (WHERE a.affected) AS known_affected, count(*) FILTER (WHERE NOT a.affected) AS known_possible
                   FROM (SELECT bool_or(o.state = 'affected') AS affected FROM nv_asset_advisories o
@@ -1446,8 +1450,8 @@ pub(crate) async fn feed_now(
            FROM nv_advisory_feed f CROSS JOIN LATERAL (
                 SELECT min(j.as_of) AS as_of FROM nv_asset_repositories r JOIN nv_asset_advisory_judgements j ON j.asset_id = r.asset_id
                  WHERE f.seq > 0 AND r.workspace_id = $3::uuid
-                   AND CASE WHEN $4::uuid IS NULL THEN EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified')
-                            ELSE r.asset_id = $4::uuid END) own"
+                   AND CASE WHEN $4::uuid IS NULL THEN {selected} ELSE r.asset_id = $4::uuid END) own",
+        selected = selected("$3::uuid")
     )))
     .bind(OLD_DAYS)
     .bind(LOOKED_MINUTES)
@@ -1471,7 +1475,7 @@ pub(crate) async fn known_of(
         "SELECT j.scan_id::text AS scan_id, to_char(j.as_of AT TIME ZONE 'UTC', {TIME}) AS as_of, to_char(j.judged_at AT TIME ZONE 'UTC', {TIME}) AS judged_at,
                 j.seq = f.seq AND j.scan_id = s.scan_id AS current, j.scan_id = $3::uuid AS of_latest, j.whole, j.components, j.found, j.kept, j.uncovered,
                 j.sources::text AS sources
-           FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f JOIN nv_asset_repositories r ON r.asset_id = j.asset_id
+           FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f JOIN nv_asset_repositories r ON r.workspace_id = j.workspace_id AND r.asset_id = j.asset_id
           CROSS JOIN LATERAL ({LISTED}) s
           WHERE j.workspace_id = $1::uuid AND j.asset_id = $2::uuid"
     )))

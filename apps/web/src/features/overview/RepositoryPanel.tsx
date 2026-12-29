@@ -10,6 +10,7 @@ import { StatusMark, When } from '../assets/AssetPages.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
 import { RepoName, partWord } from '../code-security/AssetCoverage.tsx';
 import { SeverityMark } from '../code-security/FindingsPage.tsx';
+import type { KnownCount } from '../code-security/known-model.ts';
 import { SEVERITIES, severityLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
 import { assetCoverageWord, assetStatusLook, staleLine } from '../code-security/standing-model.ts';
@@ -27,13 +28,13 @@ import type { CoveragePart } from './workspace-overview.ts';
 const FIRST = 8;
 const PERCENT = 100;
 type Column = Severity | 'name' | 'overdue' | 'coverage' | 'fresh' | 'advisories' | 'assurance';
-/* What is known now of a repository's earlier results: nothing where they were not asked about since something changed, or there are none. */
-const reliedOn = ({ relied }: Pick<PostureRow, 'relied'>): Relied | null => (relied?.asked && relied.holds + relied.failed + relied.again + relied.unknown ? relied : null);
+/* What is known now of a repository's earlier results: nothing where all of them are still to be asked about again, or there are none. */
+const reliedOn = ({ relied }: Pick<PostureRow, 'relied'>): Relied | null => (relied && relied.holds + relied.failed + relied.again + relied.unknown ? relied : null);
 /* What a column is ordered by; null where it is not known, which comes last whichever way it goes. */
 const VALUES: Readonly<Record<Column, (row: PostureRow) => number | string | null>> = Object.freeze({
   name: ({ fullName }) => fullName, critical: ({ open }) => open?.critical ?? null, serious: ({ open }) => open?.serious ?? null, warning: ({ open }) => open?.warning ?? null,
   overdue: ({ open, overdue }) => (open ? overdue : null), coverage: ({ result }) => (result?.coverage.eligible ? result.coverage.read / result.coverage.eligible : null),
-  fresh: ({ result }) => result?.finishedAt ?? null, advisories: ({ known }) => known?.affected ?? null, assurance: row => { const relied = reliedOn(row); return relied && relied.again + relied.failed; }
+  fresh: ({ result }) => result?.finishedAt ?? null, advisories: row => namedOf(row)?.affected ?? null, assurance: row => { const relied = reliedOn(row); return relied && relied.again + relied.failed; }
 });
 interface Order { readonly by: Column; readonly isUp: boolean }
 function ordered(rows: readonly PostureRow[], order: Order | null): readonly PostureRow[] {
@@ -70,17 +71,30 @@ function Fresh({ row, asOf }: Pick<RowProps, 'row' | 'asOf'>): ReactElement {
 const nothing = <span className="ws-muted">–<span className="ws-sr"> not known</span></span>;
 /* A count that leads to what it counts, told with whose it is. */
 const counted = (link: PageLinkOf, value: number, to: string, what: string, fullName: string, shown: ReactNode = value): ReactNode => (value ? link(to, shown, `${value} ${what} in ${fullName}: see them`, 'ws-cell-link') : shown);
-function advisoriesOf({ row: { known, fullName }, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
-  if (!known || (!known.affected && known.compared === 'none')) return nothing;
+/* What advisories name of a repository: null where none does and no package is known to have been compared. */
+const namedOf = ({ known }: Pick<PostureRow, 'known'>): KnownCount | null => (known && (known.affected || known.possible || known.compared !== 'none') ? known : null);
+function advisoriesOf({ row, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
+  const known = namedOf(row);
+  if (!known) return nothing;
+  const { affected, possible, all, compared } = known;
   /* None named where not every package was compared is less than none. */
-  const isPart = !known.affected && known.compared !== 'all';
-  return <>{counted(link, known.affected, dependenciesLink(of), 'advisories', fullName)}{isPart ? <span className="ws-row-meta"> in part<span className="ws-sr">: not every package was compared</span></span> : null}</>;
+  const isPart = !affected && compared !== 'all';
+  return (
+    <>
+      {all ? null : <span className="ws-row-meta">at least </span>}{counted(link, affected, dependenciesLink(of), 'advisories', row.fullName)}
+      {possible ? <span className="ws-row-meta"> +{possible} may</span> : null}{isPart ? <span className="ws-row-meta"> in part<span className="ws-sr">: not every package was compared</span></span> : null}
+    </>
+  );
 }
-/* The same in words, on a narrow page: none is said where every package was compared, and nothing less is taken for that. */
-function advisoriesText({ known }: Pick<PostureRow, 'known'>): string {
-  if (known?.affected) return `${known.affected} ${known.affected === 1 ? 'advisory' : 'advisories'}`;
-  if (known?.compared === 'all') return 'No advisories';
-  return known?.compared === 'some' ? 'Advisories compared in part' : 'Advisories unknown';
+/* The same in words, on a narrow page: none is said where every package was compared and none may name one, and nothing less is taken for that. */
+function advisoriesText(row: Pick<PostureRow, 'known'>): string {
+  const known = namedOf(row);
+  if (!known) return 'Advisories unknown';
+  const { affected, possible, all, compared } = known;
+  const some = `${all ? '' : 'at least '}${affected || possible} ${(affected || possible) === 1 ? 'advisory' : 'advisories'}`;
+  if (affected) return `${some}${possible ? `, +${possible} may match` : ''}`;
+  if (possible) return `${some} may match`;
+  return compared === 'all' ? 'No advisories' : 'Advisories compared in part';
 }
 /* What is open there and past due; beside it, of how many no day to act is known. */
 function overdueOf({ row: { open, overdue, undated, fullName }, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {

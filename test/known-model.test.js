@@ -116,8 +116,11 @@ assert.match(knownVerdict(read({ feed: { ...FEED, name: null, asOf: null, takenA
 
 /* The same, from how many there are alone. */
 const two = { affected: 2, possible: 0, current: true, all: true, compared: 'all' };
-const without = key => Object.fromEntries(Object.entries(two).filter(([name]) => name !== key));
-assert.deepEqual([undefined, null, two, ...Object.keys(two).map(without), 3, { ...two, compared: true }].map(readKnownCount), [null, null, two, ...Array.from({ length: 7 }, () => undefined)]);
+const told = { ...two, ofLatest: true };
+const without = key => Object.fromEntries(Object.entries(told).filter(([name]) => name !== key));
+assert.deepEqual([undefined, null, told, ...Object.keys(two).map(without), 3, { ...told, compared: true }].map(readKnownCount), [null, null, two, ...Array.from({ length: 7 }, () => undefined)]);
+/* A judgement of an earlier result's packages, or one that does not say of which, compared none of those that the latest lists; what it names is named all the same. */
+assert.deepEqual([{ ...told, ofLatest: false }, without('ofLatest')].map(readKnownCount), Array(2).fill({ ...two, compared: 'none' }));
 for (const current of [true, false]) assert.equal(countText({ ...two, affected: 0, current }), null, 'none is not said to be clean');
 assert.equal(countText({ ...two, compared: 'some' }), '2 advisories name a version this repository uses. Not every package of it was compared.');
 assert.equal(countText({ ...two, compared: 'none' }), '2 advisories name a version this repository uses. None of its packages is known to have been compared.', 'by a feed that does not say what it covers');

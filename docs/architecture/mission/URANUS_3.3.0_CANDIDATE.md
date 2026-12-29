@@ -40,7 +40,8 @@ changes of its code whose effect nobody could say:
 Of the 43 behaviours, 32 are held by a test now, five are gone with their line, and six are the same for every input. Of the four changes
 whose effect nobody could say, two are noticed (`uranus-ts-address.ts:20` and `:81`) and two are gone with their line (both of
 `uranus-ts-plain.ts:76`). `docs/qualification/uranus-3.3.0-mutants.json` lists every change that was tried, and does not mark which were
-among the 43: those are named in section 10 of the page of 3.2.0. Of the 77 changes to 3.2.0 that no test
+among the 43. Section 10 of the page of 3.2.0 names five of their places by file and line, and the rest by file and number only. So the
+split into 32, five and six was counted by hand, and cannot be checked from what is kept here. Of the 77 changes to 3.2.0 that no test
 noticed, 41 are noticed now, 10 are gone with their line, 6 are the same for every input, and **20 are not shown by any input that was
 tried.** Of a new sample of 177, over the 2,204 possible changes in the lines that 3.3.0 changed, 135 are noticed, 7 are gone, and **35 are
 not.**

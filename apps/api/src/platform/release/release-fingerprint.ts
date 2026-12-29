@@ -25,7 +25,7 @@ const FORBIDDEN_NAMES: readonly string[] = Object.freeze(['.DS_Store', '.eslintc
 /*
  * The plane's program, compiled inside the image (deploy/genesis/Dockerfile). Its bytes are of the build and not of the
  * sources: counted, no checkout could say by which digest the image is known, and every deployment would look like
- * another release. From which commit it was built is in the record of whoever built the image.
+ * another release. What it was built from is counted: the same build writes one digest of those sources beside it.
  */
 const PLANE_PROGRAM = 'bin/nv-control-plane';
 /* The one part of .claude that is the repository's own: its skills, tracked and reviewed as any document is. */

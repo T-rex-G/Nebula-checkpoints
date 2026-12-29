@@ -54,6 +54,7 @@ const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount
         affected,
         possible,
         current,
+        of_latest: true,
         all: true,
         compared: Compared::None,
     })
@@ -536,8 +537,12 @@ async fn a_scan_without_an_inventory_does_not_stop_the_judging() -> Outcome {
     let known = world.known(&alice, &a).await?;
     let by = known.judged.ok_or("judged")?;
     assert_eq!((by.current, by.of_latest), (true, false));
+    let before = count(1, 0, false).map(|one| KnownCount {
+        of_latest: false,
+        ..one
+    });
     let counted = world.counted(&alice).await?;
-    assert_eq!(counted, [count(1, 0, false)], "not of the latest result");
+    assert_eq!(counted, [before], "not of the latest result");
     world.end().await
 }
 

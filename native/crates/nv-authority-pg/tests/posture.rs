@@ -512,6 +512,17 @@ async fn every_state_is_counted_once_and_as_what_it_is() -> Outcome {
     );
     assert!(!named(&quarter).contains(other));
 
+    // Results that are silent of what the repository waives say of nothing that it came or went.
+    let waived = "UPDATE nv_code_scans SET coverage = CASE WHEN $1 THEN coverage - 'waived' ELSE coverage || '{\"waived\": \"listed\"}' END WHERE state = 'succeeded'";
+    for (silent, compared) in [(true, 0), (false, 2)] {
+        let change = sqlx::query(waived).bind(silent);
+        change.execute(&mut world.owner).await?;
+        let told_now = world.of(&alice, 30).await?;
+        let days = told_now.changes.days.iter();
+        assert_eq!(days.map(|day| day.compared).sum::<i64>(), compared);
+        assert_eq!(told(&told_now).is_empty(), silent);
+    }
+
     // An accepted risk that lapsed is open again.
     let until = world.until(2).await?;
     world

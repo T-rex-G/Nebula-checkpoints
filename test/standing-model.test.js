@@ -235,7 +235,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     rulesetDigest: RULESET, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
     finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, lapsedAt: null, ...over
   });
-  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
+  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, waived: true, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
   const asset = (name, over = {}) => ({
     assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, head: null, latestScan: null, latestSucceeded: null, ...over
@@ -319,7 +319,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
 
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
-    counted: 8, withResult: 3, complete: 2, setAside: 0, notCounted: 1, truncated: false,
+    counted: 8, withResult: 3, complete: 2, setAside: 0, waivedOut: 0, notCounted: 1, truncated: false,
     byStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 },
     shortByStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 0, findings: 0 }
   });
@@ -343,6 +343,15 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const aside = over => model.nothingOpenText(model.assess(model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('aside', done(0, { limits: ['secrets_not_listed'], ...over }))])), NOW));
   assert.equal(aside(), 'Nothing is open in 2 repositories scanned, each read in full. In 1 of them, values that look like credentials were found and set aside.');
   assert.match(aside({ complete: false, read: 10 }), /not a clean result\. In 1 of them, values that look like credentials were found and set aside\.$/);
+  /* A result from before scans listed what the repository itself waives left it out without a word: it is not of now, and each page and export says why. One that does not say whether it is so is taken for one. */
+  for (const waived of [false, undefined]) {
+    const older = model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('older', done(0, { waived }))]));
+    assert.deepEqual(older.assets.map(one => model.assetStanding(one, NOW).staleReasons), [[], ['waived_not_listed']]);
+    assert.equal(model.nothingOpenText(model.assess(older, NOW)), 'Nothing is open in 2 repositories scanned, each read in full. In 1 of them, findings waived in the code were left out: a new scan lists them.');
+    assert.equal(model.coverageCaveat(model.assess(older, NOW)), 'In 1 of 2 repositories, findings waived in the code were left out: a new scan lists them.');
+    assert.match(model.toEvidenceJson(older, NOW).scope, /^findings only: every finding the service returned \(in 1 repository, findings waived in the code were left out: a new scan lists them\)\./);
+  }
+  assert.ok(model.STALE_REASONS.every(reason => model.staleLabel(reason) && /^Not current: \S/.test(model.staleShort([reason]))), 'each reason has its words');
   const cut = model.assess({ ...model.readStanding(answer([], [], 1, false, [asset('clean', done(0))])), assetsTruncated: true }, NOW);
   assert.ok(!/Nothing is open/.test(model.nothingOpenText(cut)), 'an assessment cut short is not all of them');
   /* No result anywhere: what happened instead. */
@@ -499,7 +508,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const ASSET = '11111111-1111-4111-8111-111111111111';
   const gone = { findingId: 'f-gone', assetId: ASSET, state: 'not_seen' };
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: true }, `${ASSET}/f-gone`),
-    'The finding this address names is not in its repository\'s latest result, so it is not opened here. The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.');
+    'The finding this address names is not in its repository\'s latest result, so it is not opened here. The latest scan did not read the repository in full, or is from before findings waived in the code were listed, or the source it comes from was not asked or did not answer, so it is not said to be fixed.');
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: false }, `${ASSET}/f-other`),
     'The finding this address names is not among the findings listed here, so nothing is opened.', 'no reason the plane did not give');
   assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');

@@ -20,6 +20,7 @@ use sqlx::Row;
 
 use super::{Ask, Changed, ChangesSame, Lasting, Moved, MovedSame};
 use crate::period::{bucket_of, entry, within};
+use crate::scans::changed as kept;
 
 /// How many results the histories of the repositories may have together, for
 /// each says beside its coverage what it changed; and how many findings those of
@@ -56,10 +57,11 @@ fn story() -> String {
                           bool_or(r.alike AND r.finished_at >= (SELECT since FROM earlier) AND r.finished_at < (SELECT since FROM period)) AS earlier
                      FROM (SELECT s.scan_id, s.finished_at, s.finding_count, c.change IS NOT NULL AND c.change ->> 'since' IS NULL AS is_first, a.alike, row_number() OVER w AS place,
                                   row_number() OVER w = 1 OR NOT a.alike OR (c.change ->> 'added')::int8 + (c.change ->> 'gone')::int8 > 0 AS turns
-                             FROM nv_code_scans s CROSS JOIN LATERAL (SELECT s.coverage -> 'change' AS change OFFSET 0) c
+                             FROM nv_code_scans s CROSS JOIN LATERAL (SELECT {change} AS change OFFSET 0) c
                             CROSS JOIN LATERAL (SELECT COALESCE((c.change ->> 'alike')::boolean, false) AS alike OFFSET 0) a
                             WHERE s.workspace_id = $1::uuid AND s.asset_id = near.asset_id AND s.state = 'succeeded' AND s.finished_at < (SELECT until FROM period)
                            WINDOW w AS (ORDER BY s.finished_at, s.scan_id DESC)) r) h)",
+        change = kept("s"),
         period = within("r.finished_at"),
     )
 }

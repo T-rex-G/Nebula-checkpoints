@@ -236,7 +236,8 @@ assert.match(suspension.slice(suspension.indexOf('## Verification')), /never ask
 
 
 const operatorChecklist = fs.readFileSync(path.join(root, 'OPERATOR_CHECKLIST.md'), 'utf8');
-assert.match(operatorChecklist, /presents no staging credential, so it cannot pass on a site that\s+`NV_STAGING_ACCESS` closes/, 'the checklist says where the deployment check cannot pass');
+assert.match(operatorChecklist, /On a site that `NV_STAGING_ACCESS` closes it needs the operator's `full`\s+credential, read from its file/, 'the checklist says what the deployment check needs on a closed site');
+assert(operatorChecklist.includes('`NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL="$(cat <file>)" npm run check:deployment`'), 'and how, with the credential in no command line');
 
 for (const file of ['10-alpha-shutdown.md', 'OPERATOR_CHECKLIST.md']) {
   const text = fs.readFileSync(path.join(root, file), 'utf8');

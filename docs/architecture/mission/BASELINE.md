@@ -50,7 +50,7 @@ Written by `scripts/architecture-inventory.js` from the baseline commit; `--chec
 |---|---|
 | [FILE_INVENTORY.json](FILE_INVENTORY.json) | All 859 files: class, owner, proof. 616 active, 170 fixtures, 34 immutable history, 32 vendor, 6 generated, 1 unreferenced, 0 unknown |
 | [DEPENDENCIES.json](DEPENDENCIES.json) | Backend require graph with fan-in and fan-out, packages, built-ins, the one dependency cycle, and the three entry files loaded by path |
-| [ROUTE_INVENTORY.json](ROUTE_INVENTORY.json) | The 195 routes by owning module |
+| [ROUTE_INVENTORY.json](ROUTE_INVENTORY.json) | The routes that the server has now, from their recorded policy, by who answers them. At the baseline there were 195 |
 | [FRONTEND_SURFACE.json](FRONTEND_SURFACE.json) | Script order, published and consumed globals, HTML sinks, listeners and API calls per browser file |
 | [RESIDUE_REGISTER.md](RESIDUE_REGISTER.md) | Files outside active source, and the mechanisms the architecture retires |
 

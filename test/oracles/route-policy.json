@@ -1,6 +1,6 @@
 {
  "schemaVersion": 2,
- "routes": 66,
+ "routes": 68,
  "sequence": [
   {
    "kind": "setting",
@@ -203,6 +203,12 @@
   {
    "kind": "route",
    "method": "GET",
+   "path": "/api/assets/v1/activity/days",
+   "guards": []
+  },
+  {
+   "kind": "route",
+   "method": "GET",
    "path": "/api/assets/v1/activity/stream",
    "guards": []
   },
@@ -348,6 +354,12 @@
    "kind": "route",
    "method": "GET",
    "path": "/api/code-security/v1/posture",
+   "guards": []
+  },
+  {
+   "kind": "route",
+   "method": "GET",
+   "path": "/api/code-security/v1/trends",
    "guards": []
   },
   {

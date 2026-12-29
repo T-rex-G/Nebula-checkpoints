@@ -32,6 +32,7 @@ use crate::assets::{AssetStore, Outcome, Scope};
 use crate::assurance::Assured;
 use crate::assurance_view;
 use crate::findings::{Assessed, MAX_ASSETS, assessed, past};
+use crate::scans::changed;
 use crate::{Limits, StoreError, classify};
 
 mod coverage;
@@ -658,9 +659,10 @@ fn results() -> String {
                          FROM nv_code_scans s CROSS JOIN LATERAL (
                               SELECT k.change, COALESCE((k.change ->> 'alike')::boolean, false) AS alike,
                                      COALESCE((k.change ->> 'added')::int8, 0) AS added, COALESCE((k.change ->> 'gone')::int8, 0) AS gone
-                                FROM (SELECT s.coverage -> 'change' AS change OFFSET 0) k OFFSET 0) h
+                                FROM (SELECT {change} AS change OFFSET 0) k OFFSET 0) h
                         WHERE s.workspace_id = $1::uuid AND s.asset_id = c.asset_id AND s.state = 'succeeded' AND s.finished_at >= {FROM} OFFSET 0) m
-                WINDOW latest AS (ORDER BY m.finished_at DESC, m.scan_id)) t)"
+                WINDOW latest AS (ORDER BY m.finished_at DESC, m.scan_id)) t)",
+        change = changed("s")
     )
 }
 

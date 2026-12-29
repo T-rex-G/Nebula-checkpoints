@@ -2144,6 +2144,29 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (Some(COMMIT), None, 0, 0, false),
         "the first has nothing before it"
     );
+    // Two that are both silent of what the repository waives were held alike by the release that made them. They are told as
+    // what they are, with the same numbers, and as alike to none.
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET coverage = coverage - 'waived'")
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let silent = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let silent: Vec<Change> = silent
+        .events
+        .into_iter()
+        .filter(|event| event.reason == "published" && event.decision == "allow")
+        .filter_map(|event| event.change)
+        .collect();
+    let unlike = changes.into_iter().map(|(_, change)| Change {
+        alike: false,
+        ..change
+    });
+    assert_eq!(silent, unlike.collect::<Vec<_>>());
     scratch.drop().await
 }
 

@@ -27,8 +27,18 @@ const within = (folder, name) => name === folder || name.startsWith(`${folder}/`
 /* Each stage's instructions, one line each. */
 const stages = read('deploy/genesis/Dockerfile').replace(/^#.*\n/gm, '').replace(/\s*\\\n\s*/g, ' ').split(/^FROM /m).slice(1).map(stage => stage.split('\n'));
 
-/* What the plane is built from, where that is said, and the lines by which its program and that come into the image. */
-const PLANE_SOURCES = Object.freeze(['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native']);
+/* What the plane is built from: what its stage copies, each to its own name, and no other than what that stage makes the digest of. */
+const native = stages.find(([from]) => from.endsWith(' AS native'));
+const PLANE_SOURCES = Object.freeze(native.filter(line => /^\s*(?:COPY|ADD)\b/i.test(line)).flatMap(line => {
+  const [, files, folder, to] = /^COPY (?:((?:[\w.-]+ )+)\.\/|([\w-]+) \.\/([\w-]+))$/.exec(line) || [];
+  const alike = files ? files.trim().split(' ').every(name => fs.statSync(path.join(ROOT, name)).isFile()) : folder && folder === to;
+  if (!alike) throw new Error(`deploy/genesis/Dockerfile brings something into the plane's build in a way this file does not read: ${line}`);
+  return files ? files.trim().split(' ') : [folder];
+}));
+if (!native.some(line => line.startsWith(`RUN find ${PLANE_SOURCES.join(' ')} -type f `) && line.endsWith(' > plane.sources'))) {
+  throw new Error('deploy/genesis/Dockerfile makes the digest of other sources than those it brings into the plane\'s build, in a way this file does not read');
+}
+/* Where that digest is said, and the lines by which it and the program come into the image. */
 const SOURCES_SAID = 'bin/nv-control-plane.sources';
 const OF_THE_PLANE = Object.freeze(['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane', `COPY --from=native /build/plane.sources /app/${SOURCES_SAID}`]);
 const last = stages.at(-1).filter(line => /^\s*(?:COPY|ADD)\b/i.test(line) && !OF_THE_PLANE.includes(line));

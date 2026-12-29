@@ -292,7 +292,9 @@ login. It is served only behind the maintenance switch.
    `"maintenance": true` and every `/api` route answers 503.
 2. The encrypted backup and the database branch, and the backup verified.
 3. Every migration of this release that the database lacks, 033 the first, by the
-   operator, on the direct host.
+   operator, on the direct host. Then, as after every migration, the roles that are
+   missing, the grants of all three, and the check (above): without them the control
+   plane does not start, or `/readyz` answers 503.
 4. This release deployed, still in maintenance. It is
    held to the candidate before anything else is done:
    `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`, run
@@ -301,7 +303,7 @@ login. It is served only behind the maintenance switch.
    maintenance in `/healthz` and `/readyz`, and answers 503 on the routes an
    account would use. The deploy's log carries the line
    `migration verification complete` with the newest file of `db/migrations` in
-   that candidate.
+   that candidate, and with 0 for `missingCount`, `changedCount` and `unknownCount`.
 5. The operator's decisions about what is held, and the removal of what was
    retired (below), where they are to stand before anybody signs in.
 6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200

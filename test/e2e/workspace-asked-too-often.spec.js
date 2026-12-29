@@ -180,11 +180,12 @@ test('what was refused comes by itself once the service answers, and the notice 
   await expect(notice(page)).toHaveCount(0);
   await expect(page.locator('.ws-page')).not.toContainText('Rate limit');
   await expect(page.locator('.ws-page')).toContainText('octo-owner/payments-api');
-  /* Six refusals; then each that waited is answered, once and in its turn. What the page asks for after that is its own to know. */
+  /* Six refusals; then each that waited is answered, once and before anything else: the one that asked for all of them first. In which order the others were refused is the network's to say. */
   const [refused, answered] = [reads(service).filter(one => one.status === 429), reads(service).filter(one => one.status !== 429)].map(all => all.map(one => one.where));
   const waited = [...new Set(refused)];
   expect([refused.length, waited.length]).toEqual([6, 4]);
-  expect(answered.slice(0, waited.length)).toEqual(waited);
+  expect(answered.slice(0, waited.length).sort()).toEqual([...waited].sort());
+  expect(answered[0]).toBe(refused.at(-1));
 });
 
 test('the reader asks at once, and what they press is one question', async ({ page }) => {

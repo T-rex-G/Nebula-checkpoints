@@ -16,8 +16,10 @@
 .ws-kpis-block{display:grid;gap:var(--space-2);min-width:0}
 /* One band parted by hairlines: the ground of the list shows in the room of a pixel between two tiles. */
 .ws-kpis{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;overflow:hidden;border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--border-default)}
-@container ws-overview (min-width:640px){.ws-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@container ws-overview (min-width:1060px){.ws-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}}
+/* In rem, so that with larger letters fewer stand beside each other and no word of theirs is broken. */
+@container ws-overview (max-width:13rem){.ws-kpis{grid-template-columns:minmax(0,1fr)}}
+@container ws-overview (min-width:40rem){.ws-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container ws-overview (min-width:66.25rem){.ws-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}}
 .ws-kpi{position:relative;grid-row:span 4;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:subgrid;gap:2px var(--space-1);padding:10px var(--space-3) var(--space-3);background:var(--surface-raised);--ws-ground:var(--surface-raised)}
 .ws-kpi:hover{background:var(--surface-overlay)}
 .ws-kpi p{margin:0}
@@ -169,7 +171,7 @@
 /* What is laid out by the room it has on any page, as the first page's figures are. */
 .ws-room{container:ws-overview/inline-size;min-width:0}
 /* Four figures are one row or two, and never leave a hole in the band. */
-@container ws-overview (min-width:640px){.ws-kpis:has(>:nth-child(4):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}}
+@container ws-overview (min-width:40rem){.ws-kpis:has(>:nth-child(4):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}}
 /* Within a card the band has no frame of its own, and reaches the card's edges. */
 .ws-card>.ws-room>.ws-kpis{margin-inline:calc(-1*var(--space-4));border-inline:0;border-radius:0}
 button:is(.ws-kpi-link,.ws-cell-link){appearance:none;padding:0;border:0;background:none;font:inherit;text-align:start;cursor:pointer}
@@ -285,6 +287,9 @@ button:is(.ws-kpi-link,.ws-cell-link){appearance:none;padding:0;border:0;backgro
   .ws-result-line>.ws-result-why{order:1;flex:1 1 60%}
   .ws-result-next{order:1;margin-left:auto}
 }
+
+/* Where there is no room across from the figures, what can be done with the scans has a line of its own. */
+@container ws-overview (max-width:20rem){.ws-reviews td:last-child{grid-column:1/-1;justify-self:start}}
 
 /* -- The latest records --------------------------------------------------------------------------------------------- */
 .ws-feed{list-style:none;margin:0;padding:0;display:grid}

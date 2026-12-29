@@ -36,6 +36,7 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { workspaceContract } = require('../../packages/contracts/src/workspace-contract.ts');
 const { PRODUCT_NAME } = require('../../packages/contracts/src/product.ts');
+const { WORKSPACE_PAGES } = require('../../apps/web/src/account/workspace-routes.ts');
 const fixtures = require('./workspace-fixtures.js');
 const siteFixtures = require('./site-fixtures.js');
 const { workspace } = require('./workspace-dense.js');
@@ -499,10 +500,9 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await shoot(page, info, '320');
 });
 
-for (const address of ['', '/findings', '/activity', '/assets', '/assets/sites', '/reports', '/neural', '/security/code', '/security/code/dependencies', '/security/code/assurance',
-  '/security/code/scans', '/security/code/exposure', '/management/integrations', '/management/workspace', '/account/appearance', '/account/sessions']) {
-  test(`/workspace${address} stays within its sides with letters half as large again, and twice as large`, async ({ page }, info) => {
-    await openCounted(page, `/workspace${address}`);
+for (const { path: address } of WORKSPACE_PAGES) {
+  test(`${address} stays within its sides with letters half as large again, and twice as large`, async ({ page }, info) => {
+    await openCounted(page, address);
     await expect(heading(page)).toBeVisible();
     /* What is widest comes with the answers, so the page is looked at once it has them all. */
     await page.waitForLoadState('networkidle');

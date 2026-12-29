@@ -23,7 +23,7 @@
 .ws-bench[data-wide]{position:fixed;inset:0;z-index:7;height:100dvh}
 .ws-bench-head{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-width:0;min-height:48px;padding:var(--space-1) var(--space-4) var(--space-1) calc(var(--space-4) + var(--ws-title))}
 .ws-bench[data-wide] .ws-bench-head{padding-left:var(--space-4)}
-.ws-bench-main{grid-row:2;grid-column:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.ws-bench-main{container:ws-bench-main/inline-size;grid-row:2;grid-column:1;display:flex;flex-direction:column;min-width:0;min-height:0}
 .ws-bench-empty{grid-row:2;padding:var(--space-5) var(--space-4)}
 .ws-bench-main>.ws-notice{flex:none;max-width:none;margin:0 var(--space-4) var(--space-2)}
 .ws-bench-back{font-size:var(--font-size-xs);white-space:nowrap}
@@ -68,10 +68,10 @@
 .ws-neural-choice .ws-select{width:7.5rem;min-height:32px;padding:0 var(--space-1);font-size:var(--font-size-xs);text-overflow:ellipsis}
 /* It opens under its button where there is room beside that, and else under the row, so that no edge cuts it. */
 .ws-neural-panel{flex:none}
-@media (min-width:1440px){.ws-bench:not([data-side]) .ws-neural-panel{position:relative}.ws-bench:not([data-side]) .ws-neural-popover{left:0}}
-.ws-neural-popover{position:absolute;top:calc(100% + var(--space-1));left:var(--space-4);z-index:5;display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));align-items:end;gap:var(--space-3);width:min(34rem,calc(100vw - 2rem));max-height:min(30rem,70dvh);
+.ws-neural-popover{position:absolute;top:calc(100% + var(--space-1));left:var(--space-4);z-index:5;display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));align-items:end;gap:var(--space-3);width:min(34rem,calc(100% - 2*var(--space-4)));max-height:min(30rem,70dvh);
   overflow-y:auto;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--surface-overlay);box-shadow:var(--shadow-overlay)}
 .ws-neural-popover[hidden]{display:none}
+@media (min-width:1440px){@container ws-bench-main (min-width:60rem){.ws-bench:not([data-side]) .ws-neural-panel{position:relative}.ws-bench:not([data-side]) .ws-neural-popover{left:0;width:34rem}}}
 .ws-neural-popover .ws-neural-choice{display:grid;gap:var(--space-1)}
 .ws-neural-popover .ws-neural-choice .ws-select{width:100%;min-height:40px;padding:0 var(--space-3);font-size:var(--font-size-sm)}
 .ws-neural-popover :is(.ws-neural-kinds,.ws-neural-actions){grid-column:1/-1;max-width:none}

@@ -484,16 +484,14 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
     await openPopulated(page, address);
     await expect(heading(page)).toBeFocused();
     await page.waitForLoadState('networkidle');
-    const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-    expect(widths.scroll, `nothing beside ${address} to scroll to`).toBeLessThanOrEqual(widths.view);
+    await noSidewaysScroll(page, `nothing beside ${address} to scroll to`);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   }
   await openShell(page, '/workspace/management/ai-providers');
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(nav(page)).toBeVisible();
-  const open = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth, moving: document.getAnimations().length }));
-  expect(open.scroll, 'nor with the drawer open').toBeLessThanOrEqual(open.view);
-  expect(open.moving, 'and the drawer arrives without moving').toBe(0);
+  expect(await page.evaluate(() => document.getAnimations().length), 'the drawer arrives without moving').toBe(0);
+  await noSidewaysScroll(page, 'nor with the drawer open');
   const transition = await nav(page).getByRole('link', { name: /^Overview/ }).evaluate(link => getComputedStyle(link).transitionDuration);
   expect(transition.split(',').every(part => parseFloat(part) === 0), `no animated entry (${transition})`).toBe(true);
   await page.keyboard.press('Escape');
@@ -575,8 +573,7 @@ test('a repository\'s long name wraps at 320 CSS pixels instead of running past 
     await page.reload();
     await expect(page.getByRole('region', { name: long, exact: true })).toBeVisible();
     await page.waitForLoadState('networkidle');
-    const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-    expect(widths.scroll, `nothing beside ${address} to scroll to`).toBeLessThanOrEqual(widths.view);
+    await noSidewaysScroll(page, `nothing beside ${address} to scroll to`);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   }
 });
@@ -1915,6 +1912,8 @@ test('a judgement that is due is asked for a few times, and what goes from the p
     expect(reads, `not before ${wait}`).toBe(nth + 1);
     await page.clock.runFor(1000);
     await expect.poll(() => reads).toBe(nth + 2);
+    /* The next wait begins with the answer, not with the question. */
+    await settled(page);
     await expect(section).toContainText(due);
     await expect(section.getByText('What is shown below is as last updated.')).toHaveCount(down ? 1 : 0);
   }
@@ -2318,8 +2317,7 @@ test('an advisory recalls the result that rests on it and no other, and the patc
   await expect(steps.nth(2)).toContainText(/: another check took its place\. The check of .+ took its place, record 2222222\./);
   await noGraveViolation(page);
   await shoot(page, info, 'assurance-history');
-  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-  expect(widths.scroll, 'nothing runs off the page').toBeLessThanOrEqual(widths.view);
+  await noSidewaysScroll(page, 'nothing runs off the page');
   const wide = await card.evaluate(box => [...box.children].filter(one => one.getBoundingClientRect().right > box.getBoundingClientRect().right).length);
   expect(wide, 'nor out of its card').toBe(0);
 
@@ -3309,8 +3307,7 @@ test('reports, activity and neural reflow at 320 pixels and on a phone held side
       await openPopulated(page, address);
       await expect(heading(page)).toBeFocused();
       await page.waitForLoadState('networkidle');
-      const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-      expect(widths.scroll, `nothing beside ${address} at ${width} to scroll to`).toBeLessThanOrEqual(widths.view);
+      await noSidewaysScroll(page, `nothing beside ${address} at ${width} to scroll to`);
       await shoot(page, info, `${name}-${size}`);
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     }

@@ -761,6 +761,12 @@ of a provider. On the owner's word, and with the backup of step 3 at hand, they 
 owner's decision, and no migration makes it: [what there is to decide, and how to export
 them first](../../db/candidates/README.md).
 
+**What a scan said before this upgrade** left out what the repository itself waives, without a
+word. Every result from before it is therefore shown as made by other rules, and no longer as
+one to rely on. A repository whose owner has pushes followed is scanned again by itself, within
+the bounds of a watch. Every other one waits until somebody asks for a scan. Findings that the
+new scan lists besides are told as reported for the first time, and never as new.
+
 **Going back.** When the release fails after its migration, follow
 [runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the
 order, and what is lost. Its steps that are this machine's own:

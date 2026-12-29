@@ -31,6 +31,7 @@ const fn claim<'a>(outcome: Outcome, needs: &'a [Need<'a>]) -> Claim<'a> {
         left_out: false,
         needs,
         engine: [Some("3.0.0"), Some("e1")],
+        waiver_blind: false,
         revision: Some("r1"),
         fresh_until: 30 * DAY,
     }
@@ -114,6 +115,26 @@ fn each_change_of_what_it_rests_on_makes_a_result_stale_or_unknown() {
         ),
     ] {
         assert_eq!(said(&claim(outcome, &needs), &NOW), (state, why), "{what}");
+    }
+}
+
+/// The digest is the same, and the scan said nothing of what the repository
+/// waives: whatever it came to, and whether anybody says the rules or not.
+#[test]
+fn a_scan_that_said_nothing_of_what_is_waived_was_by_other_rules() {
+    for outcome in [Outcome::Pass, Outcome::Fail, Outcome::Unknown] {
+        let blind = Claim {
+            waiver_blind: true,
+            ..claim(outcome, &[])
+        };
+        for unsaid in [false, true] {
+            let now = Now { unsaid, ..NOW };
+            assert_eq!(
+                said(&blind, &now),
+                (State::Stale, vec![Why::EngineChanged]),
+                "{outcome:?}, {unsaid}"
+            );
+        }
     }
 }
 
@@ -572,13 +593,13 @@ proptest! {
         (engine, unsaid) in (prop::option::of("e[12]"), any::<bool>()),
         (head, told) in (prop::option::of("r[12]"), prop::option::of("r[12]")),
         at in 0..60_i64,
-        (left_out, uncounted) in any::<(bool, bool)>(),
+        (left_out, uncounted, waiver_blind) in any::<(bool, bool, bool)>(),
         needs in prop::collection::vec((prop::option::of("[12]"), prop::option::of("[12]"), any::<(bool, bool)>(), prop::collection::vec(any::<bool>(), 0..3)), 0..4),
     ) {
         let read: Vec<Need<'_>> = needs.iter()
             .map(|(version, since, (watched, covered), named)| Need { version: version.as_deref(), since: since.as_deref(), watched: *watched, covered: *covered, named })
             .collect();
-        let claim = Claim { of_advisories: about, left_out: about && left_out, ..claim(outcome, &read) };
+        let claim = Claim { of_advisories: about, left_out: about && left_out, waiver_blind, ..claim(outcome, &read) };
         let now = Now { at: at.saturating_mul(DAY), access, engine: [Some("3.0.0"), engine.as_deref()], unsaid, head: head.as_deref(), told: told.as_deref(), renamed: renamed.then_some(["main", "develop"]), revoked, uncounted, source, checking };
         let (state, because) = stand(&claim, &now);
         prop_assert_eq!(state == State::Current, because.is_empty());
@@ -588,7 +609,7 @@ proptest! {
         let backwards: Vec<Need<'_>> = read.iter().rev().zip(&turned).map(|(need, named)| Need { named, ..need.clone() }).collect();
         let (whys, other) = (because.iter().map(|one| one.why).collect::<Vec<_>>(), Claim { needs: &backwards, ..claim.clone() });
         prop_assert_eq!(said(&other, &now), (state, whys));
-        let changed = engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1") || told.is_some_and(|r| r != "r1")
+        let changed = waiver_blind || engine.is_some_and(|e| e != "e1") || head.is_some_and(|r| r != "r1") || told.is_some_and(|r| r != "r1")
             || read.iter().any(|need| need.version.is_none() || need.since.is_some_and(|since| Some(since) != need.version));
         let named = outcome == Outcome::Pass && read.iter().any(|need| !need.named.is_empty());
         let [unsaid, uncounted] = [unsaid, uncounted].map(|so| so && outcome == Outcome::Pass);

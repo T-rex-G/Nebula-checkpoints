@@ -1293,6 +1293,47 @@ async fn a_scan_does_not_stand_by_rules_that_nobody_goes_on_saying() -> Outcome 
     world.end().await
 }
 
+/// Up to NX-9 a scan left out what the repository waives, without a word and
+/// under the digest that is still in force. After the upgrade what it claimed is
+/// asked about once more, though nothing else changed, and stands no longer: the
+/// next scan may list what it left out. One since then stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_that_said_nothing_of_what_is_waived_is_by_other_rules() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, assets) = world.owner_of(7, 1).await?;
+    let a = assets.first().ok_or("a repository")?;
+    world.rules("3.0.0", Some(RULES)).await?;
+    world
+        .scanned(&alice, a, 1, 5, &whole_coverage(), false)
+        .await?;
+    world.review(a).await?;
+    let stands = ["scan.code pass current"];
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    assert_eq!(world.review(a).await?, None, "nothing changed");
+
+    // As the release before left both: a result that says nothing of it, and a review by a plane that knew of no such thing.
+    for before in [
+        "UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE asset_id = $1::uuid",
+        "UPDATE nv_assurance_reviews SET facts = replace(facts, ' waivers', '') WHERE asset_id = $1::uuid",
+    ] {
+        world.run(before, a).await?;
+    }
+    // What it found in the code, and what it found of its packages.
+    assert_eq!(world.review(a).await?, reviewed(2, 0));
+    assert_eq!(
+        world.stands(&alice, a).await?,
+        ["scan.code pass stale engine_changed"]
+    );
+    assert_eq!(world.review(a).await?, None, "it is asked about once");
+
+    world
+        .scanned(&alice, a, 2, 4, &whole_coverage(), false)
+        .await?;
+    world.review(a).await?;
+    assert_eq!(world.stands(&alice, a).await?, stands);
+    world.end().await
+}
+
 /// A feed that was taken says something of a repository's packages only once it
 /// was compared with them. Until then the pass by the feed before is told as
 /// being asked about, from the first second and as the dependencies are told

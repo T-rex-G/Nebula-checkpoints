@@ -210,8 +210,8 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   const [now, before] = [true, false].map(ofLatest => ({ known: { judged: { ...judged, ofLatest } } }));
   assert.deepEqual([judgedOf(now), judgedOf(before), judgedOf({ known: null }), judgedOf({ known: { judged: null } })], [now.known.judged, null, null, null]);
   assert.deepEqual(namings(all.map(one => ({ ...one, advisory: null })), judgedOf(before)).map(one => one.count), [2, 0, 3]);
-  /* Nor is it known of them that they were not: a version that both scans list was. */
-  assert.deepEqual([judged, judgedOf(before), { ...judged, uncovered: null }].map(of => namings(all, of)[2].label), ['Not compared', 'Not known to be compared', 'Not known to be compared']);
+  /* Nor is it known of them that they were not, since a version that both scans list was; where nothing was judged at all, it is. */
+  assert.deepEqual([namings(all, judged), namings(all, judgedOf(before), true), namings(all, { ...judged, uncovered: null }), namings(all, null)].map(shares => shares[2].label), ['Not compared', 'Not known to be compared', 'Not known to be compared', 'Not compared']);
   /* What an advisory names comes first of what is shown, after the one that was asked for; otherwise the order stays. */
   const rows = [['a', null], ['b', { affected: 0, possible: 1 }], ['c', { affected: 2, possible: 0 }], ['d', { affected: 0, possible: 0 }], ['e', { affected: 1, possible: 0 }]].map(([assetId, known]) => ({ assetId, known }));
   assert.deepEqual([packagesFirst(rows, null), packagesFirst(rows, 'd'), packagesFirst(rows, 'z')].map(list => list.map(one => one.assetId).join('')), ['cebad', 'dceba', 'cebad']);

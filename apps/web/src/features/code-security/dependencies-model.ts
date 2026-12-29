@@ -89,13 +89,16 @@ export function namingOf(one: NamedComponent, compared: Compared | null): Naming
   return compared?.(one) || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';
 }
 interface NamingCount { readonly key: Naming; readonly label: string; readonly look: Look; readonly count: number; readonly isUnsure?: boolean }
-export const namings = (components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null): readonly NamingCount[] => {
+/* `isJudged` where there is a judgement, of these packages or of an earlier scan's: one that does not say which of these were compared leaves that not known. */
+export const namings = (
+  components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null, isJudged = judged !== null
+): readonly NamingCount[] => {
   const compared = comparedWith(judged);
   const count = (naming: Naming): number => components.filter(one => namingOf(one, compared) === naming).length;
   return [
     { key: 'named', label: 'Named by an advisory', look: { tone: 'serious', glyph: 'alert' }, count: count('named') },
     { key: 'unnamed', label: judged && judged.kept < judged.found ? 'Named by none listed here' : 'Named by none known here', look: { tone: 'neutral', glyph: 'dot' }, count: count('unnamed') },
-    { key: 'uncompared', label: compared ? 'Not compared' : 'Not known to be compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
+    { key: 'uncompared', label: compared || !isJudged ? 'Not compared' : 'Not known to be compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
   ];
 };
 /*

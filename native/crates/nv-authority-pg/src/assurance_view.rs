@@ -350,15 +350,18 @@ async fn named(
     .collect()
 }
 
-/// Those of these repositories whose claims were not asked about with
-/// everything as it is now, and those whose packages are still to be compared
-/// with the feed that came last.
+/// Those of these repositories of the workspace whose claims were not asked
+/// about with everything as it is now, and those whose packages are still to be
+/// compared with the feed that came last.
 async fn overdue(
     c: &mut sqlx::PgConnection,
+    workspace: &str,
     assets: &[String],
 ) -> Result<[HashSet<String>; 2], sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(facts(OF_THESE)))
+    let of = format!("{OF_THESE} AND r.workspace_id = $2::uuid");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(facts(&of)))
         .bind(assets)
+        .bind(workspace)
         .fetch_all(&mut *c)
         .await?;
     let those = |column: &str, so: bool| {
@@ -382,7 +385,7 @@ pub(crate) async fn waits(
     let assets = "SELECT asset_id::text FROM nv_asset_repositories WHERE workspace_id = $1::uuid";
     let assets = sqlx::query_scalar(assets).bind(workspace);
     let assets: Vec<String> = assets.fetch_all(&mut *c).await?;
-    let [overdue, _] = overdue(c, &assets).await?;
+    let [overdue, _] = overdue(c, workspace, &assets).await?;
     Ok(!overdue.is_empty())
 }
 
@@ -580,7 +583,7 @@ async fn told(
         }
     }
     let advisories = named(c, workspace, ids).await?;
-    let [overdue, uncompared] = overdue(c, &assets).await?;
+    let [overdue, uncompared] = overdue(c, workspace, &assets).await?;
 
     let assets = rows
         .iter()

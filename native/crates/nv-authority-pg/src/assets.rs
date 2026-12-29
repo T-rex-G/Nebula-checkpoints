@@ -624,6 +624,21 @@ fn as_i64(value: u64) -> Result<i64, sqlx::Error> {
         .map_err(|_| sqlx::Error::Decode("a provider id fits PostgreSQL's bigint".into()))
 }
 
+/// Whether its owner, the workspace that this parameter names, has selected the
+/// repository `r`.
+///
+/// It names the workspace beside the repository, as every lookup in a table does
+/// whose policy runs `nv_asset_scope` for each row (038). Where such a table is
+/// small, all of it is gone through; the workspace is compared first, and the
+/// function, which takes tens of microseconds, runs for none of another's. By
+/// the parameter, since `PostgreSQL` may hash what an `EXISTS` asks about, and
+/// then compares with a column of `r` only once the whole table is read.
+pub(crate) fn selected(workspace: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.workspace_id = {workspace} AND g.asset_id = r.asset_id AND g.state = 'verified')"
+    )
+}
+
 /// The authority over one asset, with its connection, as one row.
 pub(crate) const AUTHORITY: &str = "SELECT g.authority_id::text, g.workspace_id::text, g.asset_id::text, g.canonical_target, g.proof_issuer,
        (extract(epoch FROM g.proof_verified_at) * 1000000)::int8 AS proof_micros,
@@ -1342,7 +1357,7 @@ impl AssetStore {
                     "SELECT r.asset_id::text, r.connection_id::text, r.full_name, r.default_branch, r.private, r.presence,
                             g.authority_id::text AS authority_id
                        FROM nv_asset_repositories r
-                       LEFT JOIN nv_asset_grants g ON g.asset_id = r.asset_id AND g.state = 'verified'
+                       LEFT JOIN nv_asset_grants g ON g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified'
                       WHERE r.workspace_id = $1::uuid ORDER BY r.full_name",
                 )
                 .bind(&w)
@@ -1392,7 +1407,7 @@ impl AssetStore {
                     "SELECT r.presence, r.provider_repository_id, c.state, c.epoch, c.issuer_id, c.connection_id::text,
                             (extract(epoch FROM c.verified_at) * 1000000)::int8 AS verified_micros,
                             (extract(epoch FROM now()) * 1000000)::int8 AS now_micros,
-                            (SELECT g.authority_id::text FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified') AS live
+                            (SELECT g.authority_id::text FROM nv_asset_grants g WHERE g.workspace_id = $1::uuid AND g.asset_id = r.asset_id AND g.state = 'verified') AS live
                        FROM nv_asset_repositories r
                        JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
                       WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid

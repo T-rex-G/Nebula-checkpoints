@@ -612,7 +612,7 @@ export function noResultText(assessment: Assessment): string {
 const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freeze({
   no_longer_found: 'A scan since then read the repository in full, under the same rules, and did not find it. That does not say why it went.',
   rules_changed: 'The latest scan read the repository in full under other rules, which do not report it: that does not say it was fixed.',
-  not_seen: 'The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
+  not_seen: 'The latest scan did not read the repository in full, or is from before findings waived in the code were listed, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
 });
 export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
 /* "Verified resolved" is the word of the first page's lifecycle, whose rule is stricter: of two results, one after the other, that can be compared. */

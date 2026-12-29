@@ -40,6 +40,9 @@ FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY native ./native
+# One digest of what the plane is built from. The release's fingerprint counts it, since no digest can count the program:
+# each build of the same sources has other bytes. scripts/image-tree.js says the same digest of a checkout.
+RUN find Cargo.toml Cargo.lock rust-toolchain.toml native -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1 > plane.sources
 RUN cargo build --locked --release -p nv-control-plane --bin nv-control-plane
 
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
@@ -81,6 +84,7 @@ COPY --from=web /app/db/migrations ./db/migrations
 COPY --from=web /app/scripts/db-role-grants.js /app/scripts/genesis-host.js ./scripts/
 COPY --from=web /app/dist/web ./dist/web
 COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane
+COPY --from=native /build/plane.sources /app/bin/nv-control-plane.sources
 # A digest decides what runs, and a tag beside it only says so: an image left on an unpatched Node does not build.
 RUN node -e "const { node } = require('./package.json').engines; if (process.versions.node !== node) throw new Error('this image runs Node ' + process.versions.node + ', not ' + node)"
 EXPOSE 10000

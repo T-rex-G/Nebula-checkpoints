@@ -77,8 +77,10 @@ image does not hold it. **It judges the Node server alone.** The host that the
 image starts asks for more before it starts anything: a `PORT`,
 `NV_NATIVE_AUTHORITY_DATABASE_URL`, and, where repositories are served, the
 settings of the GitHub App and of the scan worker with files that nobody but
-root may read. What it misses it says in one line, `host-refused`, in the
-service's log.
+root may read. The service's log says who refused. What the host itself misses
+is in its line `host-refused`. What the plane or the server misses is in that
+program's own line, marked `[plane]` or `[server]`, just before the host's
+`host-process-exited`.
 
 The Neon URL carries SSL parameters. Nebulavisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
@@ -118,19 +120,23 @@ Both digests must be those that the frozen candidate gives for its image. In the
 unpacked, reviewed release archive:
 
 ```bash
-npm ci && npm run build:web && node scripts/image-tree.js
+npm ci --include=dev && npm run build:web && node scripts/image-tree.js
 ```
 
 `releaseTreeSha256` is taken over what the image holds of the tree, so a
 checkout's own is another. `servedAssetsSha256` is the page's, and is the same
-in both. Neither counts the plane's program, which is compiled inside the image:
-from which commit that was built is in the platform's own record of the deploy.
+in both. The plane's program is compiled inside the image, and has other bytes
+each time. So the build writes one digest of what it compiled beside it,
+`bin/nv-control-plane.sources`, and `releaseTreeSha256` counts that: a release
+that differs in the plane alone is another release here too.
 A version string alone is not deployment identity, and
 `/api/version` deliberately carries none. A server run from its compiled tree
 reports `"serverRuntime": "compiled"` and that tree's digest as
 `serverBuildSha256`, which must equal what `npm run build:server` prints in the
-same archive. `npm run check:deployment` and the hosted qualification gates
-hold a deployment to all of these.
+same archive. `npm run check:deployment` holds a deployment to all of these,
+with the values that the [checklist](runbooks/OPERATOR_CHECKLIST.md) names.
+While `NV_STAGING_ACCESS` keeps the site closed it needs the operator's
+credential as well, in `NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL`.
 
 ### When the release carries a migration the database does not have
 
@@ -190,8 +196,8 @@ GitHub again. It is the owner's decision, like a migration.
 3. Give the release a service of its own, and leave the one that ran before
    suspended. Render applies saved settings only with a deploy, so a service
    that is resumed first starts its last build on the addresses it had. The old
-   database is still that build's, and would serve it. The order and the
-   settings are in [NX6 16.6](../architecture/mission/NX6_GENESIS.md).
+   database is still that build's, and would serve it. The order is the one at
+   the top of this page, and the settings are those of section 1.
 4. All three of its database addresses name the direct host. The native plane
    asks for its search path as it connects, a pooler drops that, and the plane
    then refuses to start.
@@ -285,7 +291,8 @@ login. It is served only behind the maintenance switch.
 1. `NV_MAINTENANCE_MODE=1` on the service, and its redeploy. `/healthz` says
    `"maintenance": true` and every `/api` route answers 503.
 2. The encrypted backup and the database branch, and the backup verified.
-3. Migrations 033 to 035, by the operator, on the direct host.
+3. Every migration of this release that the database lacks, 033 the first, by the
+   operator, on the direct host.
 4. This release deployed, still in maintenance. It is
    held to the candidate before anything else is done:
    `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`, run
@@ -293,11 +300,12 @@ login. It is served only behind the maintenance switch.
    a deployment that names the candidate's digests in `/api/version`, says
    maintenance in `/healthz` and `/readyz`, and answers 503 on the routes an
    account would use. The deploy's log carries the line
-   `migration verification complete` with `035_owner_only_decisions`.
+   `migration verification complete` with the newest file of `db/migrations` in
+   that candidate.
 5. The operator's decisions about what is held, and the removal of what was
    retired (below), where they are to stand before anybody signs in.
 6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
-   with `035_owner_only_decisions`, and `/api/version` the candidate's digests.
+   with that same migration, and `/api/version` the candidate's digests.
 
 Going back is the database of step 2. The earlier keys come back with it, so
 the switch of step 1 is on from before the restore until this release, or a

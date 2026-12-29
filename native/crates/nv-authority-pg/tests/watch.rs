@@ -845,8 +845,11 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     };
     let settled = world.settle_on(look, 'a', offer).await?;
     assert_eq!(settled, Ok(Settled::Nothing("no_new_commit")));
-    // By the same digest, and from before a scan listed what the repository waives: it is read once more.
-    let unlisted = "UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE asset_id = $1::uuid AND state = 'succeeded'";
+    // By the same digest, and from before a scan listed what the repository waives: it is read once more, however often it was.
+    let unlisted = "WITH one AS (UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE asset_id = $1::uuid AND state = 'succeeded' RETURNING *)
+         INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object('scan_id', gen_random_uuid(), 'idempotency_key', 'as-before-' || n))).*
+           FROM (SELECT * FROM one ORDER BY requested_at DESC LIMIT 1) s, generate_series(1, 4) n";
     world.sql(unlisted, asset).await?;
     let look = world.look(asset, 5).await?;
     let offer = Offer {

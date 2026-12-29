@@ -23,7 +23,14 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
   const statuses = { ...SIGNED_OUT };
   let stalled = false;
   let redirect = false;
+  /* What the staging access boundary admits, where there is one: as http/pipeline/staging-access.ts answers, and liveness for anybody. */
+  let admits = null;
   const server = http.createServer((req, res) => {
+    if (admits && req.url !== '/healthz' && req.headers['x-nv-staging-token'] !== admits) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'This deployment is restricted.', code: 'STAGING_ACCESS_REQUIRED' }));
+      return;
+    }
     if (req.url === '/api/version' && stalled) { res.writeHead(200); res.write('{'); return; }
     if (req.url === '/api/version' && redirect) { res.writeHead(302, { Location: '/healthz' }); res.end(); return; }
     res.writeHead(statuses[req.url] || 200, { 'Content-Type': 'application/json' });
@@ -36,6 +43,16 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
   try {
     assert.equal((await checkDeployment(options)).ok, true);
     assert.equal((await checkDeployment({ ...options, purpose: 'open' })).ok, true, 'open is what is meant when nothing is said');
+    /* Behind the staging access boundary it passes with the operator's credential alone, for both purposes, and says what is wrong without one. */
+    admits = `nvst.gate.${'s'.repeat(43)}`;
+    assert.equal((await checkDeployment({ ...options, stagingCredential: admits })).ok, true, 'the credential is presented');
+    for (const [stagingCredential, reason] of [[undefined, 'the staging access boundary is closed, and no credential was given'], [`nvst.gate.${'x'.repeat(43)}`, 'the staging access boundary refuses this credential']]) {
+      const kept = await checkDeployment({ ...options, stagingCredential });
+      assert.deepStrictEqual(kept.checks.map(check => [check.route, check.ok, check.reason]),
+        [['/healthz', true, 'matched'], ...['/readyz', '/api/version', '/api/account'].map(route => [route, false, reason])]);
+      assert(!JSON.stringify(kept).includes('nvst.'), 'no credential is told');
+    }
+    admits = null;
     /* A deployment of the earlier product answers its account route otherwise, or not at all: it does not pass. */
     for (const [status, body] of [[401, { code: 'AUTH_REQUIRED' }], [404, { error: 'Not found' }], [200, { code: 'ACCOUNT_SIGNED_OUT' }], [503, { code: 'DATABASE_NOT_READY' }]]) {
       statuses['/api/account'] = status;

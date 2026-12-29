@@ -499,6 +499,24 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await shoot(page, info, '320');
 });
 
+test('no page runs past its side with letters half as large again, or twice as large', async ({ page }, info) => {
+  test.slow();
+  const sizes = isPhone(info) ? [[390, 150], [390, 200]] : [[768, 200], [1024, 200], [1440, 150], [1440, 200]];
+  for (const address of ['', '/findings', '/activity', '/assets', '/assets/sites', '/reports', '/neural', '/security/code', '/security/code/dependencies', '/security/code/assurance',
+    '/security/code/scans', '/security/code/exposure', '/management/integrations', '/management/workspace', '/account/appearance', '/account/sessions']) {
+    await openCounted(page, `/workspace${address}`);
+    await expect(heading(page)).toBeVisible();
+    /* What is widest comes with the answers, so the page is looked at once it has them all. */
+    await page.waitForLoadState('networkidle');
+    for (const [width, percent] of sizes) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(to => { document.documentElement.style.fontSize = `${to}%`; }, percent);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), `/workspace${address} at ${width} with letters of ${percent} %`).toBeLessThanOrEqual(width);
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
 test('a repository\'s long name wraps at 320 CSS pixels instead of running past the page', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   /* A name as long as GitHub allows a part to be, with no hyphen in it: nothing but a break inside it keeps it on the page. */

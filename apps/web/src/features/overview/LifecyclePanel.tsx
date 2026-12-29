@@ -124,7 +124,7 @@ export function LifecyclePanel({ posture, view, history, isBusy, said, retry, on
       ) : null}
       {history && shown === 'open' ? <Backlogs history={history} view={view} first={first} onOpen={open} /> : null}
       {history && shown === 'lasting' ? <LastingRows history={history} view={view} /> : null}
-      {isCut && shown === 'life' ? <p className="ws-row-meta">At least: more results changed something than were looked at.</p> : null}
+      {isCut && shown === 'life' ? <p className="ws-row-meta">At least: not all results, or not all that they changed, were looked at.</p> : null}
     </Panel>
   );
 }

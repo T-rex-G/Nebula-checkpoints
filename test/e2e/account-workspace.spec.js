@@ -499,23 +499,22 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await shoot(page, info, '320');
 });
 
-test('no page runs past its side with letters half as large again, or twice as large', async ({ page }, info) => {
-  test.slow();
-  const sizes = isPhone(info) ? [[390, 150], [390, 200]] : [[768, 200], [1024, 200], [1440, 150], [1440, 200]];
-  for (const address of ['', '/findings', '/activity', '/assets', '/assets/sites', '/reports', '/neural', '/security/code', '/security/code/dependencies', '/security/code/assurance',
-    '/security/code/scans', '/security/code/exposure', '/management/integrations', '/management/workspace', '/account/appearance', '/account/sessions']) {
+for (const address of ['', '/findings', '/activity', '/assets', '/assets/sites', '/reports', '/neural', '/security/code', '/security/code/dependencies', '/security/code/assurance',
+  '/security/code/scans', '/security/code/exposure', '/management/integrations', '/management/workspace', '/account/appearance', '/account/sessions']) {
+  test(`/workspace${address} stays within its sides with letters half as large again, and twice as large`, async ({ page }, info) => {
     await openCounted(page, `/workspace${address}`);
     await expect(heading(page)).toBeVisible();
     /* What is widest comes with the answers, so the page is looked at once it has them all. */
     await page.waitForLoadState('networkidle');
-    for (const [width, percent] of sizes) {
+    /* A hair wider than they are here: a page that fits by a pixel on this machine does not on the next. */
+    await page.addStyleTag({ content: '*{letter-spacing:.02em!important}' });
+    for (const [width, percent] of isPhone(info) ? [[390, 150], [390, 200]] : [[768, 200], [1024, 200], [1440, 150], [1440, 200]]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(to => { document.documentElement.style.fontSize = `${to}%`; }, percent);
-      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), `/workspace${address} at ${width} with letters of ${percent} %`).toBeLessThanOrEqual(width);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), `at ${width} with letters of ${percent} %`).toBeLessThanOrEqual(width);
     }
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
-  }
-});
+  });
+}
 
 test('a repository\'s long name wraps at 320 CSS pixels instead of running past the page', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
@@ -3162,22 +3161,21 @@ test('a deployment that serves repositories alone works without the other half, 
   /\/api\/assets\/v1\/sites/, 'How this workspace connects', [['/workspace/assets/sites', 'Domains & sites']]));
 
 /* Closing a record goes back over the step that opened it, so one Back after it leaves the page: on a phone at both widths, and on a desktop, where opening adds no step. */
-test('a record closed leaves no step behind for Back to cross', async ({ page }, info) => {
-  /* Every kind of record is opened and closed, on a phone at two widths and from far down a list as well. */
-  test.slow();
-  const phone = isPhone(info);
-  await openPopulated(page, '/workspace');
-  const steps = () => page.evaluate(() => window.history.length);
-  for (const width of phone ? [320, 390] : [null]) {
-    if (width) await page.setViewportSize({ width, height: 800 });
+for (const kind of ['a finding', 'a site', 'a record of Neural']) {
+  test(`${kind} closed leaves no step behind for Back to cross`, async ({ page }, info) => {
+    const phone = isPhone(info);
+    await openPopulated(page, '/workspace');
+    const steps = () => page.evaluate(() => window.history.length);
     /* On a desktop the record stands beside the list: a finding's own row closes it, and Neural shows everything again. */
     const finding = page.locator('[data-finding$="/f-key-website"]');
     const button = name => page.getByRole('button', { name, exact: true });
-    for (const [address, row, close, gone] of [
-      ['/workspace/findings?severity=serious', finding, phone ? button('Back to the list') : finding, /finding=/],
-      ['/workspace/assets/sites', button('Open shop.example-fixture.com'), button('Close'), /site=/],
-      ['/workspace/neural?view=list', page.locator(`[data-record="repository:${fixtures.REPOSITORIES[0].assetId}"]`), button('Let go of it'), /node=/]
-    ]) {
+    const [address, row, close, gone] = {
+      'a finding': ['/workspace/findings?severity=serious', finding, phone ? button('Back to the list') : finding, /finding=/],
+      'a site': ['/workspace/assets/sites', button('Open shop.example-fixture.com'), button('Close'), /site=/],
+      'a record of Neural': ['/workspace/neural?view=list', page.locator(`[data-record="repository:${fixtures.REPOSITORIES[0].assetId}"]`), button('Let go of it'), /node=/]
+    }[kind];
+    for (const width of phone ? [320, 390] : [null]) {
+      if (width) await page.setViewportSize({ width, height: 800 });
       const what = `${address} at ${width ?? 'desktop'}`;
       const shut = async () => {
         /* Pressed twice in a hurry, it goes back once. */
@@ -3195,7 +3193,7 @@ test('a record closed leaves no step behind for Back to cross', async ({ page },
         await expect(page).toHaveURL(gone);
         await shut();
         if (phone) {
-          await expect(address.endsWith('sites') ? page.getByRole('heading', { name: 'Your sites' }) : row).toBeFocused();
+          await expect(kind === 'a site' ? page.getByRole('heading', { name: 'Your sites' }) : row).toBeFocused();
           await expect(page.locator(':focus')).toBeInViewport();
         }
       }
@@ -3220,8 +3218,12 @@ test('a record closed leaves no step behind for Back to cross', async ({ page },
       await expect(page.locator(':focus'), `${what}: the way back from far down`).toBeInViewport();
       await page.goto('/workspace');
     }
-  }
-  /* A record the address named has no list of this visit before it: closing it shows the list in its place, and Back leaves. */
+  });
+}
+
+/* It has no list of this visit before it: closing it shows the list in its place, and Back leaves. */
+test('a record that the address named shows the list in its place once it is closed', async ({ page }) => {
+  await openPopulated(page, '/workspace');
   await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page).toHaveURL(/\/workspace\/assets\/sites$/);

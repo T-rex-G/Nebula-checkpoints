@@ -21,6 +21,7 @@ const fixtures = require('./workspace-fixtures.js');
 const siteFixtures = require('./site-fixtures.js');
 const made = require('./neural-fixtures.js');
 const { AT, INVESTIGATION, WORKSPACE_ID, followable, openNeural, tell } = require('./neural-page.js');
+const { noSidewaysScroll, settled } = require('./workspace-page.js');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -62,7 +63,6 @@ async function noGraveViolation(page) {
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.filter(one => ['critical', 'serious'].includes(one.impact || '')).map(one => `${one.id}: ${one.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
 }
-const noSidewaysScroll = page => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 
 /* ---- The map is the middle of the page ---- */
 
@@ -803,6 +803,8 @@ test('an investigation asks again for what is still to be settled, and tells of 
   expect(reads()).toBe(1);
   await page.clock.runFor(6000);
   await expect.poll(reads).toBe(2);
+  /* The next wait begins with the answer, not with the question. */
+  await settled(page);
   await page.clock.runFor(12_000);
   await expect.poll(reads).toBe(3);
   await expect(answer(page)).toContainText('It names node@26.15.0 in octo-owner/payments-api.');

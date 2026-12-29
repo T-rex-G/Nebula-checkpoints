@@ -151,8 +151,9 @@
 .ws-more{justify-self:start}
 /* As a table where its ten columns have room, and as items of two lines where they have not. One is drawn, never both. */
 .ws-repo-items{list-style:none;margin:0;padding:0}
-@container ws-overview (min-width:980px){.ws-repo-items{display:none}}
-@container ws-overview (max-width:979.98px){.ws-repos{display:none}}
+/* In rem, so that larger letters turn the table into the list as well. */
+@container ws-overview (min-width:61.25rem){.ws-repo-items{display:none}}
+@container ws-overview (max-width:61.24rem){.ws-repos{display:none}}
 .ws-repo-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px var(--space-3);padding:10px 0;border-top:1px solid var(--border-subtle);font-size:var(--font-size-sm)}
 .ws-repo-item:first-child{border-top:0;padding-top:2px}
 .ws-repo-items .ws-repo{font-family:inherit;font-size:inherit}

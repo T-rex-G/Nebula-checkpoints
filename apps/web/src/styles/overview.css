@@ -272,11 +272,10 @@ button:is(.ws-kpi-link,.ws-cell-link){appearance:none;padding:0;border:0;backgro
   .ws-matches td:is(:first-child,:last-child):not([colspan]){order:-1}
   .ws-matches td:nth-child(3){flex:1 1 100%}
   .ws-matches td .ws-under{display:inline;margin-left:var(--space-2)}
-  /* What was read stands across from what is open, and what is new and named across from what can be done. */
-  .ws-reviews tr{display:grid;grid-template-columns:auto auto minmax(0,1fr)}
-  .ws-reviews :is(th,[data-wide]){grid-column:1/-1}
-  .ws-reviews td:nth-child(3){grid-column:span 2}
-  .ws-reviews td:is(:nth-child(4),:last-child){justify-self:end}
+  /* What was read stands across from what is open, and in the next line what is new and named across from what can be done. What does not fit beside goes on under it. */
+  .ws-reviews tr::after{content:"";order:1;flex:0 0 100%}
+  .ws-reviews td:nth-child(n+5){order:2}
+  .ws-reviews td:is(:nth-child(4),:last-child){margin-left:auto}
   .ws-dep .ws-dep-line{display:flex;flex-wrap:wrap;padding:var(--space-2) 0}
   .ws-dep-line>.ws-dep-name{flex:1 1 calc(100% - 2rem)}
   .ws-dep-line>:is(.ws-dep-count,.ws-dep-notes):empty{display:none}
@@ -287,9 +286,6 @@ button:is(.ws-kpi-link,.ws-cell-link){appearance:none;padding:0;border:0;backgro
   .ws-result-line>.ws-result-why{order:1;flex:1 1 60%}
   .ws-result-next{order:1;margin-left:auto}
 }
-
-/* Where there is no room across from the figures, what can be done with the scans has a line of its own. */
-@container ws-overview (max-width:20rem){.ws-reviews td:last-child{grid-column:1/-1;justify-self:start}}
 
 /* -- The latest records --------------------------------------------------------------------------------------------- */
 .ws-feed{list-style:none;margin:0;padding:0;display:grid}

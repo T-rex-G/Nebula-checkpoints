@@ -95,9 +95,9 @@ pub struct Resolved {
     /// `no_longer_found`: a scan since then read the whole commit under the
     /// rules that last found it, looked for it, and did not find it. Without
     /// one: `rules_changed` when the latest scan read the whole commit, under
-    /// other rules, and `not_seen` when the latest did not read it all, or
-    /// the source it comes from was not asked or did not answer, which is not
-    /// the same as fixed.
+    /// other rules, and `not_seen` when the latest did not read it all, is
+    /// silent of what the repository waives, or did not ask or had no answer
+    /// from the source it comes from, which is not the same as fixed.
     pub state: String,
     /// For one no longer found: when the first such scan finished.
     pub not_found_at: Option<String>,
@@ -773,7 +773,7 @@ pub(crate) async fn gone(
 ) -> Result<Vec<Resolved>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "{scopes}, recent AS (
-            SELECT l.asset_id, l.complete AS latest_complete, l.limits AS latest_limits, b.*
+            SELECT l.asset_id, l.complete AND l.lists_waived AS latest_whole, l.limits AS latest_limits, b.*
               FROM latest l
              CROSS JOIN LATERAL (
                SELECT s.scan_id, s.finished_at, s.ruleset_digest, {LISTS_WAIVED} AS lists_waived, {LIMITS} AS limits, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
@@ -788,7 +788,7 @@ pub(crate) async fn gone(
              GROUP BY b.asset_id, pf.finding_id
             HAVING min(b.place) > 1
          ), listed AS MATERIALIZED (
-            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_complete, b.latest_limits, b.place, r.full_name,
+            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_whole, b.latest_limits, b.place, r.full_name,
                    f.finding_id, f.rule_id, f.severity, f.title, f.path,
                    CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END AS rank
               FROM gone g
@@ -812,7 +812,7 @@ pub(crate) async fn gone(
          )
          SELECT g.finding_id, g.rule_id, g.severity, g.title, g.path, g.asset_id::text AS asset_id, g.full_name,
                 CASE WHEN ended.at IS NOT NULL THEN 'no_longer_found'
-                     WHEN g.latest_complete AND {latest_looked} THEN 'rules_changed'
+                     WHEN g.latest_whole AND {latest_looked} THEN 'rules_changed'
                      ELSE 'not_seen' END AS state,
                 to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen,
                 to_char(g.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen,

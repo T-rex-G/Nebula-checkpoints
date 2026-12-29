@@ -4466,7 +4466,7 @@ async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_see
         (
             "0[789]",
             ["first_reported", "first_reported"],
-            "x rules_changed 07-07 never",
+            "x not_seen 07-07 never",
         ),
     ] {
         sqlx::query(

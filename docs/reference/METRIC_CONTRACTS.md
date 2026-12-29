@@ -205,11 +205,12 @@ follow at the end.
 The word of the finding lifecycle, and of the activity for what one result changed. Of two results of one repository, one
 after the other, that can be compared, the first has the finding and the second does not. Two results can be compared when
 both read every eligible file, under the same rules, with credentials named by the same key, with the same sources asked and
-each of them answered in full (`coverage.change.alike`).
+each of them answered in full (`coverage.change.alike`). A result that lists what the repository waives, as every one does since
+NX-9, and one from before that ran under other rules, whatever the digest says (ADR-130).
 
 It says that a scan looked for the finding again in the same way and did not find it. It does not say that anybody repaired it:
 a file that was renamed, a line that was changed, or code that was removed gives the same. It does not say that it stays away:
-one that returns is counted as "back".
+one that returns is counted as "reappeared".
 
 A finding that is missing in a scan that failed, was stopped, read a part, or ran under other rules is never counted as verified
 resolved, neither by that scan nor by the next one, which has nothing to be compared with. A decision is not a resolution.

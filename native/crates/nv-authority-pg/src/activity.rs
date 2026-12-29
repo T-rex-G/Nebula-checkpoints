@@ -20,6 +20,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Scope};
+use crate::scans::changed;
 
 /// The most events one read returns.
 pub const MAX_EVENTS: i64 = 200;
@@ -246,7 +247,7 @@ fn events() -> String {
                      ELSE '{member}' END AS actor,
                 a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id, n.commit_sha,
-                CASE WHEN a.reason = 'published' THEN (n.coverage -> 'change')::text END AS change, a.advisories_begun, a.advisories_ended,
+                CASE WHEN a.reason = 'published' THEN {change}::text END AS change, a.advisories_begun, a.advisories_ended,
                 a.claims_recalled, a.claims_restored, a.claims_changed,
                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
            FROM nv_asset_audit a
@@ -254,6 +255,7 @@ fn events() -> String {
            LEFT JOIN nv_asset_sites s ON s.asset_id = a.asset_id AND s.workspace_id = $1::uuid
            LEFT JOIN nv_code_scans n ON n.scan_id = a.job_id AND n.workspace_id = $1::uuid
           WHERE a.workspace_id = $1::uuid",
+        change = changed("n"),
         service = actor::SERVICE,
         you = actor::YOU,
         member = actor::MEMBER,

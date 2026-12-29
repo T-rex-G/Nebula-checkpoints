@@ -30,6 +30,7 @@ use crate::assets::{AssetStore, Outcome, Scope};
 use crate::assurance::Assured;
 use crate::assurance_view;
 use crate::findings::{Assessed, MAX_ASSETS, assessed, past, scopes};
+use crate::scans::changed;
 
 /// How many days one may look back over.
 pub const WINDOWS: [i32; 3] = [7, 30, 90];
@@ -462,7 +463,7 @@ async fn first(c: &mut sqlx::PgConnection, ask: &Ask<'_>) -> Result<Vec<First>, 
 fn results() -> String {
     format!(
         "{COUNTED}, kept AS MATERIALIZED (
-        SELECT s.scan_id, s.asset_id, s.finished_at, s.finding_count, s.coverage -> 'change' AS change
+        SELECT s.scan_id, s.asset_id, s.finished_at, s.finding_count, {change} AS change
           FROM counted JOIN nv_code_scans s ON s.workspace_id = $1::uuid AND s.asset_id = counted.asset_id
          WHERE s.state = 'succeeded' AND s.finished_at >= {FROM}
      ), earlier AS MATERIALIZED (
@@ -478,7 +479,8 @@ fn results() -> String {
                           FROM kept k JOIN earlier e USING (asset_id) CROSS JOIN LATERAL (
                                SELECT COALESCE((k.change ->> 'alike')::boolean, false) AS alike,
                                       COALESCE((k.change ->> 'added')::int8, 0) AS added, COALESCE((k.change ->> 'gone')::int8, 0) AS gone) c) m
-                WINDOW latest AS (ORDER BY m.finished_at DESC, m.scan_id)) t)"
+                WINDOW latest AS (ORDER BY m.finished_at DESC, m.scan_id)) t)",
+        change = changed("s")
     )
 }
 

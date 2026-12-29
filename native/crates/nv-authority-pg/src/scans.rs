@@ -1454,6 +1454,17 @@ impl AssetStore {
     }
 }
 
+/// What this scan kept of what it changed ([`CHANGE`]), in one opening of its
+/// coverage, which is long. Two results that are both silent of what the
+/// repository waives were held alike when they were published. What either
+/// lacks says nothing, so such a one is told as alike to none.
+pub(crate) fn changed(scan: &str) -> String {
+    format!(
+        "(SELECT k.change || CASE WHEN k.waived = 'listed' THEN '{{}}'::jsonb ELSE '{{\"alike\": false}}'::jsonb END
+            FROM jsonb_to_record({scan}.coverage) AS k(change jsonb, waived text))"
+    )
+}
+
 /// Keeps beside a result's coverage what it changed ([`crate::activity::Change`]),
 /// once the scan has succeeded: against the asset's result before it, chosen as
 /// findings.rs chooses the previous one. The worker has no say in it. A result

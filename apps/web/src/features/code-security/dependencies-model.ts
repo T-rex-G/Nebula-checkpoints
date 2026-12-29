@@ -126,7 +126,7 @@ export const conditionWords = (d: Read): readonly string[] => conditionsOf(d).ma
  */
 export interface DependencyFigures {
   readonly affected: number | null; readonly possible: number | null; readonly affectedIn: number | null; readonly isAtLeast: boolean;
-  /* Packages listed and kept, in how many repositories, and how many of them the feed is known to have been asked about. */
+  /* Packages listed and kept, in how many repositories, and how many of them the feed is known to have been asked about: null where that is of none, and of some not known. */
   readonly packages: number | null; readonly listed: number; readonly inventories: number; readonly compared: number | null;
   /* Those of a repository that was judged, of which nobody knows whether the feed was asked about them: it does not say what it covers, or that was by an earlier inventory. */
   readonly unsaid: number;
@@ -140,11 +140,12 @@ export function dependencyFigures(read: readonly Dependencies[], all: number): D
   const [certain, matches] = [(one: Match): boolean => one.isCertain, matchesOf(read)];
   const inventories = read.flatMap(({ scan }) => (scan?.inventory ? [scan] : []));
   const asked = read.flatMap(one => { const judged = judgedOf(one); return judged?.uncovered ? [judged.components - judged.uncovered.length] : []; });
-  const [packages, compared] = [inventories.length ? total(inventories.map(one => one.kept)) : null, asked.length ? total(asked) : null];
-  /* Where every inventory is known to be whole and empty there is nothing to compare, and that is known. */
-  const isEmpty = packages === 0 && read.every(one => !one.scan?.inventory || judgedOf(one)?.whole);
-  const isKnown = Boolean(compared) || isEmpty || matches.length > 0;
   const unsaid = total(read.map(one => (one.known?.judged && !judgedOf(one)?.uncovered ? one.scan?.kept ?? 0 : 0)));
+  const packages = inventories.length ? total(inventories.map(one => one.kept)) : null;
+  const compared = asked.length && (total(asked) || !unsaid) ? total(asked) : null;
+  /* Where every repository with a result is known to list no package there is nothing to compare, and that is known, as on the first page. */
+  const isEmpty = packages === 0 && read.length === all && read.every(one => !one.scan || (one.scan.inventory && judgedOf(one)?.whole));
+  const isKnown = Boolean(compared) || isEmpty || matches.length > 0;
   const feed = read.find(one => one.known?.feed)?.known?.feed ?? null;
   const some = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'repository' : 'repositories'}`;
   const held = ALL_CONDITIONS.map(key => ({ key, count: read.filter(one => conditionsOf(one).includes(key)).length })).filter(one => one.count);

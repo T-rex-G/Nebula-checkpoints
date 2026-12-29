@@ -21,7 +21,7 @@ import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.ts
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { SeverityMark } from './FindingsPage.tsx';
 import { dependenciesOf } from './dependencies-model.ts';
-import { countText } from './known-model.ts';
+import { comparedNote, countText, isTold } from './known-model.ts';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
@@ -270,12 +270,12 @@ function RepositorySummary({ rows, newOpen, chosen, onChoose, link }: {
     if (fresh === null) return <NotKnown why="not compared" />;
     return fresh ? link(findingsOf(assetId, { trend: 'new' }), fresh, `${fresh} new since the result before: ${fullName}`, 'ws-cell-link') : 0;
   };
-  /* What is known of its packages now, which may have changed since the result was made (ADR-125). A nought is one only where every package was compared. */
+  /* What is known of its packages now, which may have changed since the result was made (ADR-125). A nought is one only where a package was compared, or there is none, and what it is short of is said beside it. */
   const knownOf = ({ known, assetId, fullName }: RepositoryRow): ReactNode => {
-    if (!known || (!known.affected && !known.possible && known.compared === 'none')) return <NotKnown why="no package compared" />;
-    const { affected, possible, current, all, compared } = known;
+    if (!known || !isTold(known)) return <NotKnown why="no package compared" />;
+    const { affected, possible, current, all } = known;
     const some = `${all ? '' : 'at least '}${affected}`;
-    const notes = [possible ? `+${possible} may` : null, compared === 'all' ? null : 'in part', current ? null : 'reassessment due'].filter(Boolean);
+    const notes = [possible ? `+${possible} may` : null, comparedNote(known), current ? null : 'reassessment due'].filter(Boolean);
     return (
       <>
         {affected || possible ? link(dependenciesOf(assetId), some, `${countText(known) ?? ''} See the packages of ${fullName}`, 'ws-cell-link') : some}

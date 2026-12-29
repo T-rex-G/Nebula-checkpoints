@@ -9,7 +9,7 @@
  * which the page shows and docs/reference/METRIC_CONTRACTS.md gives whole.
  */
 import type { Standing } from '../code-security/assurance-model.ts';
-import { feedProblem, readFeed, type Feed } from '../code-security/known-model.ts';
+import { feedProblem, isTold, readFeed, type Compared, type Feed } from '../code-security/known-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
 import { SEVERITIES, isCount, isRecord, isText, oneOf, severityLabel, verdictLabel, type Severity } from '../code-security/scan-model.ts';
 import { NO_FILTERS, assetStanding, coverageComplete, instantOrNull, isCounted, isInstant, readAssessment, type AssetAssessment, type Filters } from '../code-security/standing-model.ts';
@@ -228,16 +228,19 @@ export function changeFigures({ changes }: Posture): ChangeFigures {
     leftOut: changes.leftOut, atLeast: changes.movedTruncated
   };
 }
-/* What the changes do not tell, in a sentence: a day without a comparison is no day without a change, and those that are counted now were not all there on each day. */
-export function changeSentence(figures: Pick<ChangeFigures, 'results' | 'compared' | 'first' | 'notCompared' | 'leftOut'>): string {
+/*
+ * What the changes do not tell, in a sentence: a day without a comparison is no day without a change, and those that are counted now were not all there on each day.
+ * `isCut` where not every result was looked at: that there is none among those that were does not say that no scan finished.
+ */
+export function changeSentence(figures: Pick<ChangeFigures, 'results' | 'compared' | 'first' | 'notCompared' | 'leftOut'>, isCut = false): string {
   const without = figures.leftOut ? ` ${figures.leftOut} ${figures.leftOut === 1 ? 'repository' : 'repositories'} with results in these days ${figures.leftOut === 1 ? 'is' : 'are'} no longer selected or listed, and in no figure here.` : '';
-  if (!figures.results) return `No scan finished with a result in these days, so nothing is known to have changed or not.${without}`;
+  if (!figures.results) return `${isCut ? 'Not all results were looked at, and none that was is of these days' : 'No scan finished with a result in these days'}, so nothing is known to have changed or not.${without}`;
   const left = [
     figures.first ? `${figures.first} ${figures.first === 1 ? 'was a first result, with' : 'were first results, with'} nothing to compare to` : '',
-    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, named credentials by another key, or is from before changes were kept` : ''
+    figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, named credentials by another key, or is from before changes were kept or waived findings were listed` : ''
   ].filter(Boolean);
   const compared = `${figures.compared} of ${figures.results} ${figures.results === 1 ? 'result was' : 'results were'} compared with the one before`;
-  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}. Verified resolved does not say that anybody repaired it.${without}`;
+  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}.${isCut ? ' Not all results were looked at, so there are more.' : ''} Verified resolved does not say that anybody repaired it.${without}`;
 }
 
 export interface AdvisoryFigures {
@@ -245,9 +248,17 @@ export interface AdvisoryFigures {
   /* Of those affected, how many their database rates critical or high. */
   readonly grave: number;
   readonly begun: number; readonly ended: number;
-  /* Repositories with a result, those of them that were ever compared with a feed, those compared as they and the feed are now, and those of which not every package was. */
-  readonly of: number; readonly compared: number; readonly current: number; readonly partly: number;
-  /* Whether there is a figure to give: a package that is known to have been compared, or one that is named all the same. None named of none compared is no nought. */
+  /* Repositories with a result, those of them that were ever compared with a feed, and those compared as they and the feed are now. */
+  readonly of: number; readonly compared: number; readonly current: number;
+  /*
+   * Of those compared as they and the feed are now, or by the last word there is where nobody reads it any more: of how many a package of the latest result is
+   * known to have been compared, or there is none to compare; of how many of these not every one was; of how many none is known to be; and how many were judged by what an earlier scan listed.
+   */
+  readonly asked: number; readonly partly: number; readonly unasked: number; readonly earlier: number;
+  /*
+   * Whether there is a figure to give: a package that is known to have been compared, or one that is named all the same, or every repository is known to list none.
+   * None named of none compared is no nought, and that one repository lists no package says nothing of the others.
+   */
   readonly isKnown: boolean;
   /* Whether more names one of them than was kept, so that each figure is at least what it says. */
   readonly atLeast: boolean;
@@ -259,15 +270,18 @@ export function advisoryFigures({ advisories }: Posture, rows: readonly Reposito
   const current = known.filter(one => one?.current);
   /* While the feed is read, what was compared with the one before says nothing of what this one covers. */
   const byThis = advisories.feed?.lookedAt ? current : known;
+  const among = (...which: readonly Compared[]): number => byThis.filter(one => one && which.includes(one.compared)).length;
+  const isEmpty = known.length > 0 && known.every(one => one?.compared === 'empty');
   return {
     affected: total(open.map(one => one.affected)), possible: total(open.map(one => one.possible)),
     grave: total(open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
     begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: current.length,
-    partly: byThis.filter(one => one && one.compared !== 'all').length, isKnown: open.length > 0 || known.some(one => one && one.compared !== 'none'), atLeast: known.some(one => one?.all === false)
+    asked: among('all', 'some', 'empty'), partly: among('some'), unasked: among('none'), earlier: among('earlier'),
+    isKnown: isEmpty || open.length > 0 || known.some(one => one && one.compared !== 'empty' && isTold(one)), atLeast: known.some(one => one?.all === false)
   };
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
-export function feedSentence({ advisories: { feed } }: Posture, { compared, current, partly, of }: AdvisoryFigures, when: (at: string) => string): string {
+export function feedSentence({ advisories: { feed } }: Posture, { compared, current, partly, unasked, earlier, of }: AdvisoryFigures, when: (at: string) => string): string {
   /* That a later file was not taken, and why, is said wherever something is said by the feed. */
   const problem = feed && feedProblem(feed);
   if (!feed?.takenAt) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
@@ -278,8 +292,12 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   const each = (count: number): string => `${count} of ${of} ${of === 1 ? 'repository' : 'repositories'}`;
   const old = `${feed.old ? ' It is more than a week old, so what came since is not known.' : ''}${problem ? ` ${problem}` : ''}`;
   /* What it is silent of: whatever it does not hold, or, where it says what it covers and that was asked, what of these repositories was left out: by the feed, or by the inventory. */
-  const covers = partly ? ` Not every package of ${each(partly)} was compared with it: of those nothing is said but what an earlier feed stated.` : ' It covers every package that was compared with it.';
-  const silent = feed.source === null || !(feed.lookedAt ? current : compared) ? ' A feed says nothing of what it does not hold.' : covers;
+  const left = [partly ? `Not every package of ${each(partly)} was compared with it` : '', unasked ? `No package of ${each(unasked)} is known to have been compared with it` : ''].filter(Boolean);
+  /* What an earlier scan listed was judged by this feed, or by one before it: of what is listed now that says nothing. */
+  const since = earlier ? ` ${each(earlier)} ${earlier === 1 ? 'was scanned again since, and what it lists' : 'were scanned again since, and what they list'} now was not compared.` : '';
+  const all = since ? '' : ' It covers every package that was compared with it.';
+  const covers = left.length ? ` ${left.join('. ')}: of those nothing is said but what an earlier feed stated.` : all;
+  const silent = `${feed.source === null || !(feed.lookedAt ? current : compared) ? ' A feed says nothing of what it does not hold.' : covers}${since}`;
   if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''}${silent}`;
   const waits = waiting ? ` ${each(waiting)} ${waiting === 1 ? 'has' : 'have'} yet to be compared with it as of the latest scan.` : '';
   return `${dated}.${old}${waits}${silent}`;
@@ -423,7 +441,7 @@ export const METRICS = Object.freeze([
   { name: 'Open findings', counts: 'Findings of each repository\'s latest result with no decision that still holds them aside.', outOf: 'All findings of those results.', when: 'As last updated, whatever period is chosen.', not: 'How likely a finding is to be used. Severity says how grave it would be, confirmed says how sure the engine is.' },
   { name: 'Overdue', counts: 'Open findings first observed longer ago than their repository gives to act on their severity.', outOf: 'Open findings whose repository names its days.', when: 'As last updated.', not: 'Anything of a finding whose days are not known. Those are counted apart.' },
   { name: 'Repositories covered', counts: 'Selected repositories whose latest scan read every eligible file.', outOf: 'Repositories that are selected and still listed.', when: 'At the latest scan of each. One that is over 30 days old, older than its branch, or from before waived findings were listed is counted as not current.', not: 'Files that no rule reads, and what a repository does not hold.' },
-  { name: 'Finding lifecycle', counts: 'New: in a result, and in none before it. Reappeared: found again after a result without it. Verified resolved: in one result, and not in the next that can be compared. One that comes and goes is counted each time.', outOf: 'Results in the period that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.', when: 'By the day on which the result was finished.', not: 'Why a finding went, or that anybody repaired it. A renamed file or a changed line gives a finding another name.' },
+  { name: 'Finding lifecycle', counts: 'New: in a result, and in none before it. Reappeared: found again after a result without it. Verified resolved: in one result, and not in the next that can be compared. One that comes and goes is counted each time.', outOf: 'Results in the period that can be compared with the one before: both read everything and list what is waived, under the same rules, with credentials named by the same key and the same sources, each of which answered in full.', when: 'By the day on which the result was finished.', not: 'Why a finding went, or that anybody repaired it. A renamed file or a changed line gives a finding another name.' },
   { name: 'Monitored repositories', counts: 'Repositories whose owner turned automatic scans on, while that approval stands and is not paused.', outOf: 'Repositories that are selected and still listed.', when: 'As last updated; when each was last observed is said beside it.', not: 'That a branch has not moved since it was last observed.' },
   { name: 'Scan time', counts: 'How long scans waited before they began, and ran until their result: the median, which half of them did not exceed, and p95, which 95 of 100 did not.', outOf: 'Scans that finished with a result in the period, with how many there were.', when: 'In the period chosen.', not: 'Scans that failed or were stopped, which are counted beside it.' },
   { name: 'Advisory matches', counts: 'Advisories of this deployment\'s feed that name a version in use, each once, however many repositories it names. What an earlier feed stated counts until it is taken back.', outOf: 'Packages listed by each repository\'s latest scan that the feed covers, and those of which an earlier feed stated an advisory.', when: 'By the date of what the feed was made from for these repositories, and each repository\'s latest scan.', not: 'Whether the fault can be reached, and anything that the feed does not hold.' },

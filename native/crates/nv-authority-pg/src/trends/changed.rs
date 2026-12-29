@@ -1,12 +1,13 @@
 //! What the results of the period changed, against those of as many days before
 //! it, and how long the findings were there that went.
 //!
-//! Most results find what the one before them found, and say so. So the history
-//! of a repository is a few results that changed something, its turns, each of
-//! which holds until the next. Those alone are read, once, and what became of a
-//! finding is which of them in a row have it: where a run begins it is new or
-//! back, and where it ends it is gone. Whether one was ever there before is then
-//! known without looking for it in every result, as [`crate::posture`] has to.
+//! Most results find what the one before them found, and say so, also where the
+//! two cannot be compared. So the history of a repository is a few results that
+//! have others than the one before, its turns, each of which holds until the
+//! next. Those alone are read, once, and what became of a finding is which of
+//! them in a row have it: where a run begins it is new or back, and where it
+//! ends it is gone. Whether one was ever there before is then known without
+//! looking for it in every result, as [`crate::posture`] has to.
 //!
 //! **Only between two results that can be compared.** A run that begins with a
 //! result that cannot be compared with the one before it has no beginning that
@@ -33,7 +34,8 @@ pub const MOST_FOUND: i64 = 100_000;
 /// The results of each repository to the end of the period, in one line for
 /// each repository (`story`): of each result its scan, when it was finished,
 /// whether it can be compared with the one before it and whether it says that
-/// there was none, in their order; and which of them changed something (`turns`).
+/// there was none, in their order; and which of them have other findings than
+/// the one before, or do not say so (`turns`).
 ///
 /// Each repository is looked through by itself. Where the database was given
 /// all of them to sort and to join, it misjudged how many lines there would be,
@@ -56,7 +58,7 @@ fn story() -> String {
                           bool_or(r.alike AND r.turns AND {period}) AS moved, bool_or(r.alike AND {period}) AS now,
                           bool_or(r.alike AND r.finished_at >= (SELECT since FROM earlier) AND r.finished_at < (SELECT since FROM period)) AS earlier
                      FROM (SELECT s.scan_id, s.finished_at, s.finding_count, c.change IS NOT NULL AND c.change ->> 'since' IS NULL AS is_first, a.alike, row_number() OVER w AS place,
-                                  row_number() OVER w = 1 OR NOT a.alike OR (c.change ->> 'added')::int8 + (c.change ->> 'gone')::int8 > 0 AS turns
+                                  row_number() OVER w = 1 OR c.change ->> 'since' IS NULL OR (c.change ->> 'added')::int8 + (c.change ->> 'gone')::int8 > 0 AS turns
                              FROM nv_code_scans s CROSS JOIN LATERAL (SELECT {change} AS change OFFSET 0) c
                             CROSS JOIN LATERAL (SELECT COALESCE((c.change ->> 'alike')::boolean, false) AS alike OFFSET 0) a
                             WHERE s.workspace_id = $1::uuid AND s.asset_id = near.asset_id AND s.state = 'succeeded' AND s.finished_at < (SELECT until FROM period)

@@ -371,10 +371,12 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
         known: match (
             row.try_get("known_affected")?,
             row.try_get("known_possible")?,
+            row.try_get("known_packages")?,
         ) {
-            (Some(affected), Some(possible)) => Some(KnownCount {
+            (Some(affected), Some(possible), Some(packages)) => Some(KnownCount {
                 affected,
                 possible,
+                packages,
                 current: row.try_get::<Option<bool>, _>("known_current")? == Some(true),
                 of_latest: row.try_get::<Option<bool>, _>("known_of_latest")? == Some(true),
                 all: row.try_get::<Option<bool>, _>("known_all")? == Some(true),
@@ -663,7 +665,7 @@ pub(crate) async fn assessed(
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
                 (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
                 ss.coverage -> 'sla' ->> 'source' AS sla_source,
-                k.known_affected, k.known_possible, k.known_current, k.known_of_latest, k.known_all, k.known_compared
+                k.known_affected, k.known_possible, k.known_current, k.known_of_latest, k.known_all, k.known_packages, k.known_compared
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id

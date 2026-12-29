@@ -310,7 +310,7 @@ function knownOf(repository) {
 const ids = list => new Set(list.map(one => one.advisoryId)).size;
 function countOf(known) {
   const affected = known.found.filter(one => one.state === 'affected');
-  return { affected: ids(affected), possible: ids(known.found) - ids(affected), current: known.judged.current, ofLatest: known.judged.ofLatest, all: true, compared: known.judged.uncovered.length ? 'some' : 'all' };
+  return { affected: ids(affected), possible: ids(known.found) - ids(affected), current: known.judged.current, ofLatest: known.judged.ofLatest, all: true, compared: known.judged.uncovered.length ? 'some' : 'all', packages: known.judged.components };
 }
 function dependenciesOf(repository) {
   const [latest, known, ecosystem] = [repository.results.at(-1), knownOf(repository), ECOSYSTEM[repository.spec.code]];

@@ -576,15 +576,16 @@ const WAIVED_OUT = 'findings waived in the code were left out: a new scan lists 
 /*
  * What to say when nothing is open: "nothing is open" only when every counted repository's latest result read it in
  * full (and the list was not cut short); otherwise that nothing open was found in what was read, which is not clean.
- * Either way, with the credentials that were found and are in no list, and what an older result left out.
+ * Either way, with the credentials that were found and are in no list, and what an older result left out: that is open
+ * here until somebody decides about it, so where there may be some, nothing is said to be listed and not to be open.
  */
 export function nothingOpenText(assessment: Assessment): string {
   const { counted, withResult, complete, setAside, waivedOut, truncated } = assessment;
   if (withResult === 0) return 'No repository has a finished scan, so nothing can be called open or clean.';
   const aside = `${setAside > 0 ? ` In ${setAside} of them, values that look like credentials were found and set aside.` : ''}${waivedOut > 0 ? ` In ${waivedOut} of them, ${WAIVED_OUT}` : ''}`;
-  if (!truncated && counted > 0 && complete === counted) return `Nothing is open in ${repositories(counted)} scanned, each read in full.${aside}`;
+  if (!truncated && counted > 0 && complete === counted) return `${waivedOut > 0 ? 'No open finding is listed' : 'Nothing is open'} in ${repositories(counted)} scanned, each read in full.${aside}`;
   const short = counted - complete;
-  return `No open findings in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.${aside}`;
+  return `${waivedOut > 0 ? 'No open finding is listed' : 'No open findings'} in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.${aside}`;
 }
 
 /* What is missing from the numbers, or null when every counted repository was read in full and all that was found there is listed. */
@@ -1040,9 +1041,16 @@ export type FindingsExportScope = 'shown' | 'all';
 const FINDINGS_SCOPES: Readonly<Record<FindingsExportScope, string>> = Object.freeze({
   shown: 'findings only: those shown under the page\'s filters', all: 'findings only: every finding the service returned'
 });
+/* How many of the results counted are from before waived findings were listed. */
+const withoutWaived = ({ assets }: Standing): number => assets.filter(one => isCounted(one) && one.latestSucceeded?.coverage.waived === false).length;
+/* The CSV says what it holds in the row of each finding, so with none it cannot: what is then said beside its button; null where there is nothing to say. */
+export function emptyCsvText(standing: Standing, findings: readonly Tracked[]): string | null {
+  const without = withoutWaived(standing);
+  return findings.length || !without ? null : `With no finding listed the CSV has no row. The JSON says that in ${repositories(without)}, ${WAIVED_OUT}`;
+}
 /* What an export holds, and that it is not all of it when the service's list was cut short, or when a result is from before waived findings were listed. */
 function scopeWords(scope: FindingsExportScope, standing: Standing): string {
-  const without = standing.assets.filter(one => isCounted(one) && one.latestSucceeded?.coverage.waived === false).length;
+  const without = withoutWaived(standing);
   return `${FINDINGS_SCOPES[scope]}${standing.trackedTruncated ? ' (its list was cut short, most severe first, so some are missing)' : ''}`
     + (without ? ` (in ${repositories(without)}, ${WAIVED_OUT.slice(0, -1)})` : '');
 }

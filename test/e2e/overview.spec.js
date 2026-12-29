@@ -293,7 +293,7 @@ test('the overview never shows one view\'s figures as another\'s, and says when 
 });
 
 /* An answer about the first page after which nothing is to come that nobody tells of, so that the page asks for nothing by itself: the packages of each repository are compared with the feed as it is now. */
-const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', ...one.known, current: true, ofLatest: true, all: true } })) });
+const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', packages: 1, ...one.known, current: true, ofLatest: true, all: true } })) });
 const postureOf = url => structuredClone(fixtures.answer(url.href).body);
 
 test('the overview moves when a scan is published or an advisory changes, and says of which moment it is', async ({ page }) => {
@@ -476,7 +476,8 @@ test('advisories are told as far as they are known: not compared, not certain, o
   await openCounted(page, '/workspace');
   let known = one => one;
   let open = body => body.advisories.open;
-  await denseWith(page, POSTURE, body => ({ ...body, advisories: { ...body.advisories, open: open(body) }, assets: body.assets.map(one => (one.known ? { ...one, known: known(one.known) } : one)) }));
+  let feed = {};
+  await denseWith(page, POSTURE, body => ({ ...body, advisories: { ...body.advisories, feed: { ...body.advisories.feed, ...feed }, open: open(body) }, assets: body.assets.map(one => (one.known ? { ...one, known: known(one.known) } : one)) }));
   const [tile, line] = [figure(page, 'Advisory matches'), lineOf(page, 'octo-owner/payments-api')];
   /* By an earlier scan's packages alone: no figure, none of what came and went, and no line at nought. */
   open = () => [];
@@ -486,6 +487,32 @@ test('advisories are told as far as they are known: not compared, not certain, o
   await expect(tile.locator('.ws-spark')).toHaveCount(0);
   await expect(tile).not.toContainText('+');
   await expect(line).toContainText(isPhone(info) ? 'Advisories unknown' : 'not known');
+  /* One that lists no package was compared with nothing, and says nothing of the others: no nought in the figure or the panel. */
+  const impact = region(page, 'Advisory impact');
+  let nth = 0;
+  known = one => ({ ...one, affected: 0, possible: 0, current: true, ...((nth += 1) % 11 === 1 ? { compared: 'all', packages: 0 } : { compared: 'none' }) });
+  await page.goto('/workspace');
+  await expect(tile).toContainText(/Unknown.*None known to be compared/s);
+  await expect(impact).not.toContainText(/Critical\s*0|Repositories compared/);
+  /* Every one lists none, which is known. */
+  known = one => ({ ...one, affected: 0, possible: 0, current: true, compared: 'all', packages: 0 });
+  await page.goto('/workspace');
+  await expect(tile).toContainText(/^Advisory matches[^]*0/);
+  await expect(tile).not.toContainText('Unknown');
+  await expect(line).toContainText(isPhone(info) ? 'No package listed' : 'no package listed');
+  /* Nobody reads the feed any more, and each was scanned again since: by an earlier scan, and not in part. */
+  open = body => body.advisories.open;
+  feed = { lookedAt: false };
+  known = one => ({ ...one, current: false, ofLatest: false });
+  await page.goto('/workspace');
+  await expect(impact).toContainText(/Repositories compared\s*0 of 11, 11 by an earlier scan/);
+  await expect(impact).toContainText('11 of 11 repositories were scanned again since, and what they list now was not compared.');
+  await expect(impact).not.toContainText(/in part|Not every package/);
+  /* Of one account over days that ended what is named is not told together, and its repositories are named all the same. */
+  await page.goto('/workspace?account=octo-platform&from=2026-12-01&to=2026-12-09');
+  await expect(tile).toContainText(/Unknown.*\+\d+ −\d+/s);
+  await expect(tile).not.toContainText('None known to be compared');
+  feed = {};
   /* None for certain, and two that may. */
   open = () => [{ severity: 'high', affected: 0, possible: 2 }];
   known = one => ({ ...one, affected: 0, possible: 2 });
@@ -494,11 +521,12 @@ test('advisories are told as far as they are known: not compared, not certain, o
   /* More than are kept. */
   open = body => body.advisories.open;
   known = one => ({ ...one, all: false });
+  /* As narrow before it is drawn: a chart takes the size of a page that was made narrower a moment later. */
+  if (isPhone(info)) await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/workspace');
   await expect(tile).toContainText('at least');
   await expect(region(page, 'Advisory impact')).toContainText('At least: more was found in a repository than is kept.');
   await expect(line).toContainText('at least 2');
-  if (isPhone(info)) await page.setViewportSize({ width: 320, height: 640 });
   await noSidewaysScroll(page);
   await shoot(page, info, 'overview-advisories');
 });
@@ -516,6 +544,29 @@ test('a view of one kind says nothing of the other, a history that was cut gives
   await expect(lifecycle.locator('.ws-legend').getByRole('button')).toHaveText(['NewUnknown', 'ReappearedUnknown', /^Verified resolved\d+$/]);
   await lifecycle.getByText('Show as table').click();
   await expect(lifecycle.getByRole('row').filter({ hasText: 'Not all were looked at' }).filter({ hasText: 'Unknown' })).not.toHaveCount(0);
+  /* On a day with some change too: in the table, in what is spoken and in the tip. */
+  const changed = lifecycle.locator('tbody tr').filter({ has: page.locator('td:nth-of-type(3)', { hasText: /^\d+$/ }) });
+  await expect(changed).not.toHaveCount(0);
+  await expect(changed.first().locator('td')).toHaveText(['Unknown', 'Unknown', /^[1-9]\d*$/, /Not all were looked at$/]);
+  await expect(lifecycle.locator('tbody td.ws-num').filter({ hasText: /^0$/ })).toHaveCount(0);
+  const chart = lifecycle.getByRole('slider');
+  await chart.focus();
+  await page.keyboard.press('End');
+  const spoken = () => chart.getAttribute('aria-valuetext');
+  for (let nth = 0; nth < 30 && !/verified resolved/.test(await spoken()); nth += 1) await page.keyboard.press('ArrowLeft');
+  expect(await spoken()).toMatch(/: new unknown, reappeared unknown, [1-9]\d* verified resolved\. .*Not all were looked at\.$/);
+  await expect(lifecycle.locator('.ws-tip')).toContainText(/NewUnknownReappearedUnknownVerified resolved[1-9]/);
+  /* Of a repository with more history than is looked through no result is counted: that is no day without one. */
+  await denseWith(page, TRENDS, body => ({ ...body, changesCut: true, changes: body.changes.map(() => ({ results: 0, compared: 0, first: 0, moved: [] })), lastingCut: true, lasting: [] }));
+  await page.goto('/workspace');
+  await lifecycle.getByText('Show as table').click();
+  await expect(lifecycle.getByRole('row').filter({ hasText: 'Not all were looked at' })).toHaveCount(30);
+  await expect(lifecycle).not.toContainText('No scan finished');
+  await page.getByRole('button', { name: 'About Finding lifecycle' }).click();
+  await expect(page.getByRole('group', { name: 'About Finding lifecycle' })).toContainText('Not all results were looked at, and none that was is of these days');
+  await page.keyboard.press('Escape');
+  await lifecycle.getByText('Time to resolution', { exact: true }).click();
+  await expect(lifecycle.locator('.ws-lasting').getByRole('listitem')).toHaveText([/^Critical.*Unknown$/, /^Serious.*Unknown$/, /^Warning.*Unknown$/]);
   /* Without a history the answer of now is of its own days and of all repositories. */
   await answerWith(page, TRENDS, () => refused);
   const about = async address => { await page.goto(address); await page.getByRole('button', { name: 'About Finding lifecycle' }).click(); return page.getByRole('group', { name: 'About Finding lifecycle' }); };

@@ -30,7 +30,7 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, repositoryChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
+  toEvidenceJson, trendLabel, assess, coverageCaveat, emptyCsvText, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
   DUE_STATES, RESOLVED_STATES, SECRET_GONE, SEVERITY_CHOICES, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, severityChoiceLabel, shortAssets, stoodDays,
   waivedSentence, withAnswers
 } from './standing-model.ts';
@@ -160,6 +160,12 @@ function findingsOffers(shown: readonly Tracked[] | null): readonly Offer[] {
   ];
 }
 
+/* What the CSV of these findings cannot say itself, beside its button. */
+function EmptyCsv({ standing, findings }: { readonly standing: Standing; readonly findings: readonly Tracked[] }): ReactElement | null {
+  const said = emptyCsvText(standing, findings);
+  return said ? <p className="ws-row-meta">{said}</p> : null;
+}
+
 /*
  * How a page shows the findings that a figure counts: the Findings page narrows its own list to them, another links to it.
  * What is no longer in a latest result is in a list of its own.
@@ -204,7 +210,7 @@ function SeveritySplit({ standing, summary, see }: { readonly standing: Standing
   );
 }
 
-const NOTHING_OPEN = 'Nothing is open';
+const NOTHING_OPEN = 'No open finding listed';
 /*
  * New since the scan before, out of the open findings a scan before could have seen. When no scan before could have
  * seen any, nothing was compared, so no figure is given: a 0 there would read as a comparison that found nothing.
@@ -846,6 +852,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
           <div className="ws-block-head">
             <h2 className="ws-section-title" id={LIST_ID} tabIndex={-1}>Findings</h2>
             <Exports offers={findingsOffers(narrowed ? shown : null)} standing={value} send={narrowed ? null : send} label="Export the findings shown, findings only" />
+            <EmptyCsv standing={value} findings={shown} />
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
@@ -933,6 +940,7 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
           The findings alone, with their evidence, history and decision: a repository with no finding, or none read, is not in these. Use the assessment for what was covered.
         </p>
         <Exports offers={findingsOffers(null)} standing={value} send={send} label="Export every finding, findings only" />
+        <EmptyCsv standing={value} findings={value.tracked} />
         <p className="ws-text ws-muted">No source code is in any export: the service keeps none.</p>
       </section>
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />

@@ -24,7 +24,8 @@ and that every tracked top-level area, server module and native crate is named.
 
 The root also holds the manifests and tool settings (`package.json`,
 `package-lock.json`, `tsconfig.base.json`, `jsconfig.json`, `eslint.config.js`,
-`playwright.config.js`, `.nvmrc`, `.npmrc`, `.gitignore`, `.env.example`).
+`playwright.config.js`, `playwright.webkit.config.js`, `.nvmrc`, `.npmrc`,
+`.gitignore`, `.env.example`).
 
 ## Server modules
 

@@ -126,12 +126,12 @@ assert.deepEqual([{ ofLatest: false }, { ofLatest: undefined }, { packages: unde
 assert.deepEqual([{ packages: 0 }, { packages: 0, ofLatest: false }].map(comparedAs).map(one => one.compared), ['empty', 'earlier']);
 /* None named is a nought where a package was compared or there is none, and nowhere else. */
 assert.deepEqual(['all', 'some', 'empty', 'none', 'earlier'].map(compared => [isTold({ ...two, affected: 0, compared }), isTold({ ...two, compared })]), [[true, true], [true, true], [true, true], [false, true], [false, true]]);
-assert.deepEqual(['all', 'some', 'empty', 'none', 'earlier'].map(compared => comparedNote({ ...two, compared })), [null, 'in part', 'no package listed', 'comparison unknown', 'by an earlier scan'], 'in part is said of what was compared in part alone');
+assert.deepEqual(['all', 'some', 'empty', 'none', 'earlier'].map(compared => comparedNote({ ...two, compared })), [null, 'in part', 'no package listed', 'none known to be compared', 'by an earlier scan'], 'in part is said of what was compared in part alone');
 for (const current of [true, false]) assert.equal(countText({ ...two, affected: 0, current }), null, 'none is not said to be clean');
 assert.equal(countText({ ...two, compared: 'some' }), '2 advisories name a version this repository uses. Not every package of it was compared.');
 assert.equal(countText({ ...two, compared: 'none' }), '2 advisories name a version this repository uses. None of its packages is known to have been compared.', 'by a feed that does not say what it covers');
 for (const current of [true, false]) {
-  assert.equal(countText({ ...two, compared: 'earlier', current }), '2 advisories name a version this repository uses. That is by the packages of an earlier scan: what the latest lists was not compared.', 'and does not say of the same that none was compared and that it was judged');
+  assert.equal(countText({ ...two, compared: 'earlier', current }), '2 advisories name a version this repository uses. That is by the packages of an earlier scan: of what the latest lists none is known to have been compared.', 'and does not say of the same that none was compared and that it was judged');
 }
 assert.equal(countText({ ...two, affected: 1, possible: 2 }), '1 advisory names a version this repository uses, and 2 more may.');
 assert.equal(countText({ ...two, all: false }), 'At least 2 advisories name a version this repository uses.', 'more was found than is kept');

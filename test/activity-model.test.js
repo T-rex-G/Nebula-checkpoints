@@ -302,7 +302,7 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.match(said({ findings: 0, added: 0 }), /published\. No findings\. Verified resolved since 3f9a1c2: 1\.$/, 'only what there is');
   assert.match(said({ gone: 0 }), /published\. 6 findings\. New since 3f9a1c2: 2\.$/);
   assert.match(said({ findings: 1, added: 0, gone: 0 }), /1 finding, the same as at 3f9a1c2\.$/);
-  assert.match(said({ added: 0, gone: 0, alike: false }), /6 findings, the same as at 3f9a1c2\. The two scans did not look at the same things\.$/, 'the same figures, and not the same scan');
+  assert.match(said({ added: 0, gone: 0, alike: false }), /6 findings, the same as at 3f9a1c2\. The two scans did not look at the same things, or one is from before waived findings were listed\.$/, 'the same figures, and not the same scan');
   /* One commit scanned twice: whatever differs, it is not the code. */
   assert.match(said({ gone: 0 }, COMMIT), /6 findings\. New since 3f9a1c2: 2\. It is the same commit, so this is no change in the code\.$/);
   assert.match(said({ added: 0, alike: false }, COMMIT), /, and not here: 1\. It is the same commit, so this is no change in the code\.$/);

@@ -175,7 +175,7 @@ export function readKnownCount(value: unknown): KnownCount | null | undefined {
 const TOLD: ReadonlySet<Compared> = new Set(['all', 'some', 'empty']);
 export const isTold = ({ affected, possible, compared }: KnownCount): boolean => affected + possible > 0 || TOLD.has(compared);
 /* What such a count is short of, in a few words beside it; null where it is of every package that is listed. */
-const NOTES: Readonly<Record<Compared, string | null>> = Object.freeze({ all: null, some: 'in part', none: 'comparison unknown', empty: 'no package listed', earlier: 'by an earlier scan' });
+const NOTES: Readonly<Record<Compared, string | null>> = Object.freeze({ all: null, some: 'in part', none: 'none known to be compared', empty: 'no package listed', earlier: 'by an earlier scan' });
 export const comparedNote = ({ compared }: KnownCount): string | null => NOTES[compared];
 /* Said of them in one sentence; null where there is none, which is not said to be clean. */
 function countsText({ affected, possible }: Counts): string | null {
@@ -184,7 +184,7 @@ function countsText({ affected, possible }: Counts): string | null {
 }
 const PARTLY: Readonly<Record<Compared, string>> = Object.freeze({
   all: '', some: ' Not every package of it was compared.', none: ' None of its packages is known to have been compared.', empty: '',
-  earlier: ' That is by the packages of an earlier scan: what the latest lists was not compared.'
+  earlier: ' That is by the packages of an earlier scan: of what the latest lists none is known to have been compared.'
 });
 /* The same beside the repository's result, and what it is by where that is not the result shown. */
 export function countText(count: KnownCount): string | null {

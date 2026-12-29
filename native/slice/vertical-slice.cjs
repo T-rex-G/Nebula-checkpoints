@@ -862,17 +862,25 @@ async function main() {
     const followedBy = who => follow({ origin: ORIGIN, cookie: who.cookie, workspace: who.state.body.workspace.id });
     const following = { owner: followedBy(owner), other: followedBy(other) };
     followers.push(following.owner, following.other);
-    const live = await first.context.newPage();
-    pages.push(live);
-    await openShell(live, shell, owner.state);
+    /*
+     * One more page of the owner's, opened while a third of the minute's requests is left: to follow the activity is a
+     * request as well, and a page that is refused it asks for it a minute later (use-live-activity.ts), and shows until
+     * then what it had. On a fast machine this run and its open pages had used all 300 when the next one was opened.
+     */
+    const another = async () => {
+      while (lately() > 200) await new Promise(resolve => setTimeout(resolve, 500));
+      const page = await first.context.newPage();
+      pages.push(page);
+      await openShell(page, shell, owner.state);
+      return page;
+    };
+    const live = await another();
     await live.goto('/workspace/activity?show=all');
     await live.getByText('New records appear here as they are written', { exact: false }).waitFor();
     await eventually('both streams', async () => following.owner.opened && following.other.opened);
     const recordedFrom = Date.now();
     /* The first page, in a page of its own, left open to the end as well (ADR-128). */
-    const front = await first.context.newPage();
-    pages.push(front);
-    await openShell(front, shell, owner.state);
+    const front = await another();
     const overviewPage = await watchOverview({ ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: front, eventually, accessible, shoot });
 
     await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
@@ -937,9 +945,7 @@ async function main() {
 
     /* 7. What is known of the packages changes, and the code does not (ADR-125). */
     const rowsOf = (text, values) => asAdmin(async admin => (await admin.query(text, values)).rows);
-    const packages = await first.context.newPage();
-    pages.push(packages);
-    await openShell(packages, shell, owner.state);
+    const packages = await another();
     /* The plane's own program as an operator runs it: beside the one that serves, with the address of its database and nothing else. */
     const program = args => execFileSync(planeBinary, args, { env: { PATH: process.env.PATH, NV_NATIVE_ASSETS_DATABASE_URL: settings.NV_NATIVE_ASSETS_DATABASE_URL }, encoding: 'utf8' });
     const lags = await followAdvisories({ file: advisories, program, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
@@ -958,9 +964,7 @@ async function main() {
     const advised = await overviewPage.advised({ file: advisories, scans: async () => (await rowsOf('SELECT count(*)::int AS scans, sum(files_served)::int AS files FROM nv_code_scans'))[0] });
     console.log(`slice overview: ${JSON.stringify({ advisoryInPlaceToSeenMs: advised.seenMs })}`);
     /* 10. One advisory, and one finding, followed through the records they touch (ADR-129), on a page left open to the end. */
-    const neural = await first.context.newPage();
-    pages.push(neural);
-    await openShell(neural, shell, owner.state);
+    const neural = await another();
     const investigation = await followInvestigation({
       file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', finding: target.findingId, page: neural, eventually, query: rowsOf, restart, accessible, shoot
     });

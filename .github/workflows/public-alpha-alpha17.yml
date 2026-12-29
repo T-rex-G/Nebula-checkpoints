@@ -142,8 +142,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
-      # The pages in WebKit, the engine of Safari and of every browser on an
-      # iPhone: one journey, as a desktop and as a phone.
+      # The pages in WebKit, the engine of Safari and of nearly every browser
+      # on an iPhone, as a desktop and as a phone.
       - run: npm run test:webkit
         timeout-minutes: 10
       - name: Retain WebKit's failure evidence

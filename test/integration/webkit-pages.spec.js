@@ -8,6 +8,7 @@
  * list that a figure counts and back; and an investigation is read on the map, in the list and by its details.
  */
 const { test, expect } = require('@playwright/test');
+const { WORKSPACE_PAGES } = require('../../apps/web/src/account/workspace-routes.ts');
 const { heading, noGraveViolation, noSidewaysScroll, openCounted } = require('../e2e/workspace-page.js');
 const made = require('../e2e/neural-fixtures.js');
 const { INVESTIGATION, openNeural } = require('../e2e/neural-page.js');
@@ -15,8 +16,6 @@ const { INVESTIGATION, openNeural } = require('../e2e/neural-page.js');
 test.use({ serviceWorkers: 'block' });
 
 const isPhone = info => info.project.name === 'iphone';
-const PAGES = ['', '/findings', '/activity', '/assets', '/assets/sites', '/reports', '/neural', '/security/code', '/security/code/dependencies', '/security/code/assurance',
-  '/security/code/scans', '/security/code/exposure', '/management/integrations', '/management/workspace', '/account/appearance', '/account/sessions'];
 /* What the page itself did wrong, or its policy refused. An answer of 404 that a page expects is none. */
 function mistakes(page) {
   const all = [];
@@ -25,23 +24,20 @@ function mistakes(page) {
   return all;
 }
 
-test('every page opens, stays within its sides and says nothing wrong', async ({ page }) => {
-  const wrong = mistakes(page);
-  for (const address of PAGES) {
-    await test.step(`/workspace${address}`, async () => {
-      await openCounted(page, `/workspace${address}`);
-      await expect(heading(page)).toBeVisible();
-      await page.waitForLoadState('networkidle');
-      await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
-      await noSidewaysScroll(page);
-      await noGraveViolation(page);
-      await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
-      await noSidewaysScroll(page);
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
-    });
-  }
-  expect(wrong).toEqual([]);
-});
+for (const { path: address } of WORKSPACE_PAGES) {
+  test(`${address} opens, stays within its sides and says nothing wrong`, async ({ page }) => {
+    const wrong = mistakes(page);
+    await openCounted(page, address);
+    await expect(heading(page)).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+    await noSidewaysScroll(page);
+    await noGraveViolation(page);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await noSidewaysScroll(page);
+    expect(wrong).toEqual([]);
+  });
+}
 
 test('a figure leads to the list that it counts, and Back to the page as it was left', async ({ page }) => {
   const wrong = mistakes(page);

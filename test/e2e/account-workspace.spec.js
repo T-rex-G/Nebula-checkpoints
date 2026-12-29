@@ -611,6 +611,11 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).toContainText('Not seen by the latest scan');
   await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).not.toContainText('stood');
   await expect(gone).toContainText('so it is not said to be fixed');
+  /* By a name of its own, since its rule is not the one of the Overview's lifecycle; and both rules are said. */
+  await expect(gone.getByRole('heading', { name: /^No longer found/ })).toBeVisible();
+  await standing.getByRole('button', { name: 'About No longer found' }).click();
+  await expect(standing.getByRole('group', { name: 'About No longer found' })).toContainText('Verified resolved, on the Overview, is stricter: it compares each result with the next one alone.');
+  await page.keyboard.press('Escape');
   /* From the figure to the findings it counts, kept in the address. */
   const overdue = standing.getByRole('button', { name: /^Overdue: \d+\. See these findings$/ });
   const said = Number(/\d+/.exec(await overdue.getAttribute('aria-label'))[0]);
@@ -1607,8 +1612,8 @@ test('without a feed, and without a match, Dependencies says which of the two it
   await openCounted(page, '/workspace');
   await page.route(url => /^\/api\/.+\/dependencies$/.test(url.pathname), async route => {
     const { body } = workspace('dense').answer(route.request().url());
-    const none = body.known && { ...body.known, found: [], ended: [], judged: body.known.judged && { ...body.known.judged, found: 0, kept: 0 } };
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...body, known: known === 'none' ? none : known }) });
+    const none = body.known && { ...body.known, found: [], ended: [], judged: body.known.judged && { ...body.known.judged, found: 0, kept: 0, ...(known === 'silent' ? { uncovered: null } : {}) } };
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...body, known: known === null ? null : none }) });
   });
   await page.goto('/workspace/security/code/dependencies');
   const matches = page.getByRole('region', { name: 'Advisory matches' });
@@ -1622,6 +1627,13 @@ test('without a feed, and without a match, Dependencies says which of the two it
   await expect(figures.locator('.ws-kpi-figure').first()).toHaveText('0');
   await expect(matches).toContainText('2 of 605 packages not compared with the feed');
   await noGraveViolation(page);
+  /* A feed that names none and does not say what it covers was compared with nothing that is known of. */
+  known = 'silent';
+  await page.reload();
+  await expect(matches).toContainText('None of these packages is known to have been compared with the feed. That is not a clean result.');
+  await expect(figures.locator('.ws-kpi-figure')).toHaveText(['Unknown', 'Unknown', 'Unknown', '605', 'Unknown', /./]);
+  await expect(figures.getByRole('listitem').filter({ hasText: 'Compared with the feed' })).toContainText('Nothing was compared');
+  await expect(figures).not.toContainText(/All of them|None in what was compared/);
 });
 
 test('the engine is named once over the repositories, and in a row only where another made its result', async ({ page }) => {

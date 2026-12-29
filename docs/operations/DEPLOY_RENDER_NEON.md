@@ -6,16 +6,39 @@ Use one Render web service and one dedicated Neon project; do not reuse a
 production environment.
 
 The service is made from `deploy/genesis/Dockerfile`: one image with the server,
-the native control plane and the scan worker. The order, and every setting with
-its value, is in [NX6 16.6](../architecture/mission/NX6_GENESIS.md). Of the
-settings it names, `NV_SNAPSHOT_SIGNING_KEY_ID` and `NV_SNAPSHOT_SIGNING_SECRET`
-were the earlier product's and are read no more. The Blueprint that made that
-product's service was deleted with it. A service it made keeps its settings and
-its last build until somebody changes it at Render: do not resume it.
+the native control plane and the scan worker. The Blueprint that made the
+earlier product's service was deleted with it. A service it made keeps its
+settings and its last build until somebody changes it at Render: do not resume
+it.
+
+The order, once the owner has approved the deployment:
+
+1. **A service of its own**, from `deploy/genesis/Dockerfile`, with automatic
+   deploys off. Making it starts a deploy even so: enter no address and no secret
+   yet, and suspend it at once. Give its address to the identity provider, and to
+   the GitHub App as its setup, callback and webhook addresses.
+2. **The database**: [made from nothing](#a-database-made-from-nothing-instead-of-a-migrated-one),
+   its roles, a backup of it, the migrations, the roles' statements, the check.
+3. **The settings** of section 1.
+4. **Resume it and deploy** the commit whose qualification was read, by its SHA.
+5. **Hold it to that commit** (section 2). `/readyz` answers 200, says
+   `connected`, and names the newest file of `db/migrations` in that commit; a
+   503 names one too, and proves nothing. `/api/version` answers the two digests
+   that the reviewed archive gives. Anything else: suspend, keep what it said, and
+   do not try again in a loop.
+6. **Point the [identity key monitor](#identity-key-monitor) at it**, and run it
+   once by hand.
+
+[NX6 16.6](../architecture/mission/NX6_GENESIS.md) is this order as it was
+planned on 24 December 2026. The migration and the digest that it names are of
+that release, and no later one answers them.
 
 ## 1. Settings
 
-Keep these values on the service, beside those of NX6 16.6:
+Keep these values on the service, beside the secrets that NX6 5.3 lists. Of the
+settings named there, `NV_SNAPSHOT_SIGNING_KEY_ID` and
+`NV_SNAPSHOT_SIGNING_SECRET` were the earlier product's and are read no more.
+`NV_SCAN_RULESET_DIGEST` is the digest of the engine that the owner has approved.
 
 ```text
 NODE_ENV=production
@@ -44,11 +67,18 @@ npm run doctor -- --all   # including operator, CI and tooling groups
 `scripts/doctor.js` evaluates the current environment against
 `src/config-registry.js`, which names every variable this project reads, and
 reports what is missing and why. It calls the server's own configuration loaders
-rather than repeating their rules, so a pass here is the same answer the process
-will give at startup. It never prints a value, only whether one is set — it is
-safe to run on the server and paste into an issue.
+rather than repeating their rules, so a pass here is the same answer the server
+will give at startup. It never prints a value, only whether one is set, so what
+it says may be pasted into an issue. It exits non-zero when something required
+for the selected profile is missing.
 
-It exits non-zero when something required for the selected profile is missing.
+Run it from a checkout, with the service's settings in the environment: the
+image does not hold it. **It judges the Node server alone.** The host that the
+image starts asks for more before it starts anything: a `PORT`,
+`NV_NATIVE_AUTHORITY_DATABASE_URL`, and, where repositories are served, the
+settings of the GitHub App and of the scan worker with files that nobody but
+root may read. What it misses it says in one line, `host-refused`, in the
+service's log.
 
 The Neon URL carries SSL parameters. Nebulavisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
@@ -84,10 +114,18 @@ Expected:
 { "product": "Nebulavisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
-The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
-for the frozen candidate, and `servedAssetsSha256` the digest of the page that
-candidate builds: `npm run build:web`, run in the reviewed release archive,
-prints it. A version string alone is not deployment identity, and
+Both digests must be those that the frozen candidate gives for its image. In the
+unpacked, reviewed release archive:
+
+```bash
+npm ci && npm run build:web && node scripts/image-tree.js
+```
+
+`releaseTreeSha256` is taken over what the image holds of the tree, so a
+checkout's own is another. `servedAssetsSha256` is the page's, and is the same
+in both. Neither counts the plane's program, which is compiled inside the image:
+from which commit that was built is in the platform's own record of the deploy.
+A version string alone is not deployment identity, and
 `/api/version` deliberately carries none. A server run from its compiled tree
 reports `"serverRuntime": "compiled"` and that tree's digest as
 `serverBuildSha256`, which must equal what `npm run build:server` prints in the

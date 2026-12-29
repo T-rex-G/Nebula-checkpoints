@@ -107,9 +107,10 @@ pub(crate) fn by(source: &str, mut from: Provenance) -> Provenance {
 /// What an inventory states: a package's name, its version, and how that is known.
 pub(crate) type States<'a> = (&'a str, &'a str, &'a str);
 
-/// The coverage of a scan that read everything, and inventoried every manifest.
+/// The coverage of a scan that read everything, inventoried every manifest, and
+/// listed what the repository waives, as every scan does since NX-9.
 pub(crate) fn whole_coverage() -> Value {
-    json!({ "complete": true, "treeTruncated": false, "inventoryComplete": true, "limits": [] })
+    json!({ "complete": true, "treeTruncated": false, "inventoryComplete": true, "limits": [], "waived": "listed" })
 }
 
 pub(crate) struct World {

@@ -427,9 +427,10 @@ pub(crate) fn facts(of: &str) -> String {
                                      CASE WHEN r.head_branch <> r.default_branch THEN r.default_branch END AS renamed) now
           -- What the feed covers changes with its number alone. Whether it says so at all is told as well, and how much of the
           -- inventory it leaves out: a claim that was last asked about before that was of this workspace alone (060), or by a plane
-          -- from before it mattered, is asked about once more.
+          -- from before it mattered, is asked about once more. So does the word `waivers` have every claim asked about once by a
+          -- plane that knows of results from before a scan listed what the repository waives (ADR-130).
           CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', r.head_sha, 'told', now.told, 'renamed', now.renamed,
-                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, aged.old, f.unread, 'covers', f.says,
+                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'waivers', 'feed', f.seq, aged.old, f.unread, 'covers', f.says,
                                                'judged', mark.judged, late.behind, 'uncovered', cardinality(j.uncovered),
                                                'records', records.n, 'revoked', revoked.n,
                                                CASE WHEN signatures.n > 0 THEN concat_ws(' ', 'signed', signatures.n, signers.unsaid) END) AS facts) said
@@ -439,6 +440,7 @@ pub(crate) fn facts(of: &str) -> String {
 }
 
 /// A claim that is still asked about, and what was last said of it.
+#[allow(clippy::struct_excessive_bools)] // each is a fact of its own
 struct Asked {
     id: String,
     key: String,
@@ -456,6 +458,8 @@ struct Asked {
     revision: String,
     /// The version of this service's engine and the digest of its rules, where that made it.
     engine: [Option<String>; 2],
+    /// Whether its scan is from before what a repository waives was listed.
+    waiver_blind: bool,
     fresh_until: i64,
     policy: Option<String>,
     revoked: bool,
@@ -993,7 +997,8 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
 async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<(Vec<Asked>, bool), sqlx::Error> {
     provenance::weigh(c, asset).await?;
     let mut claims = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{}SELECT one.*, signature.signer, signature.standing FROM (
+        "{}SELECT one.*, signature.signer, signature.standing,
+                one.scan_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM nv_code_scans s WHERE s.scan_id = one.scan_id::uuid AND s.coverage ->> 'waived' = 'listed') AS waiver_blind FROM (
          SELECT o.claim_id::text AS id, o.key, o.outcome, o.scan_id::text AS scan_id, o.revision, o.record_id, o.signed, o.observed_at,
                 CASE WHEN o.engine = $2 THEN o.engine_version END AS engine_version, CASE WHEN o.engine = $2 THEN o.engine_digest END AS engine_digest,
                 (extract(epoch FROM o.fresh_until) * 1000000)::int8 AS fresh_until, p.policy_id || ' ' || p.policy_version AS policy,
@@ -1035,6 +1040,7 @@ async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<(Vec<Asked>, b
             covered: row.try_get("covered")?,
             revision: row.try_get("revision")?,
             engine: [row.try_get("engine_version")?, row.try_get("engine_digest")?],
+            waiver_blind: row.try_get("waiver_blind")?,
             fresh_until: row.try_get("fresh_until")?,
             policy: row.try_get("policy")?,
             revoked: row.try_get("revoked")?,
@@ -1461,6 +1467,7 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, waits: &Waits) -> Said {
         left_out: claim.left_out(),
         needs: &read,
         engine: claim.engine.each_ref().map(Option::as_deref),
+        waiver_blind: claim.waiver_blind,
         revision: of_scan.then_some(claim.revision.as_str()),
         fresh_until: claim.fresh_until,
     };

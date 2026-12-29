@@ -135,6 +135,7 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const waived = findings.find(one => one.findingId === traced.findingId);
     assert.deepEqual([waived.severity, waived.verdict, waived.evidence.waived], [traced.severity, traced.verdict, 'source']);
     assert(published.findings.every(one => !Object.hasOwn(one.evidence ?? {}, 'waived')), 'and of one that nobody waived nothing is said');
+    assert.equal(published.coverage.waived, 'listed', 'the result says so: one from before it was is compared with none since');
     assert(!JSON.stringify(findings).includes('operators alone'), 'the words of the note are the source\'s, and stay there');
     /* What the repository's own policy file clears is told as that. */
     assert.equal(evidenceOf({ evidence: 'fact', rule: 'LIC-001', suppression: { reason: 'Legal said yes', line: null, policy: LICENCE_PATHS[0] } }).waived, 'policy');

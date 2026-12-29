@@ -93,12 +93,12 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 
 | | |
 | --- | --- |
-| Counts | "New": a result has it and no earlier one had. "Back": a result has it, the one before had not, and an earlier one had. "No longer found": the one before had it. A finding that comes and goes is counted each time. |
+| Counts | "New": a result has it and no earlier one had. "Reappeared": a result has it, the one before had not, and an earlier one had. "Verified resolved": the one before had it, and this one has it no more. A finding that comes and goes is counted each time. |
 | Source | `coverage.change` of each result, which is written when it is published, and the findings of the two results. |
 | Out of | Results in these days that can be compared with the one before: both read everything, under the same rules, with credentials named by the same key, with the same sources asked and none of them left without a whole answer, and both already kept what they changed. First results and those that cannot be compared are counted beside it. |
 | Time | The days chosen, by the day on which a result was finished. |
 | Freshness | Today is one of the days and is not over. |
-| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor no longer found. The repository's row says so, and its findings list it as not seen. |
+| Coverage | A failed scan has no result, so the one before it is still the one that is counted. A result that read a part is the newest one, and is not compared: a finding that an earlier result had, in what this one did not reach, is then neither open nor verified resolved. The repository's row says so, and its findings list it as not seen. Where no result in these days can be compared, what came and went is "not known", not 0. |
 | Does not say | That a finding was repaired. A renamed file or a changed line gives a finding another id. Decisions are counted apart, and a decision is not a repair. |
 
 ## Monitored repositories
@@ -166,7 +166,7 @@ paragraph under each heading, and `test/posture-model.test.js` compares the two.
 | Out of | The newest result of every check. One that something took the place of is in no count, whether or not it was asked about since. |
 | Time | As it was last decided. |
 | Freshness | When each repository's results were last asked about (`reviewedAt`). While something has changed and they have not been asked about again, none is said to stand, and the page asks again by itself. |
-| Coverage | Results that are not known or not asked about are counted as not known. |
+| Coverage | Results that are not known or not asked about are counted as not known. Until any is asked about again, how many require requalification is "not known", not 0. A failure is counted whether it was found here or a record states it: this answer does not tell the two apart, and the Assurance page does. |
 | Does not say | That what was not checked is well. |
 
 # Metric contracts of the figures over time
@@ -202,17 +202,31 @@ follow at the end.
 
 ### Verified resolved
 
-The owner's word for what this product calls "no longer found". Of two results of one repository, one after the other, that can
-be compared, the first has the finding and the second does not. Two results can be compared when both read every eligible file,
-under the same rules, with credentials named by the same key, with the same sources asked and each of them answered in full
-(`coverage.change.alike`).
+The word of the finding lifecycle, and of the activity for what one result changed. Of two results of one repository, one
+after the other, that can be compared, the first has the finding and the second does not. Two results can be compared when
+both read every eligible file, under the same rules, with credentials named by the same key, with the same sources asked and
+each of them answered in full (`coverage.change.alike`). A result that lists what the repository waives, as every one does since
+NX-9, and one from before that ran under other rules, whatever the digest says (ADR-130).
 
 It says that a scan looked for the finding again in the same way and did not find it. It does not say that anybody repaired it:
 a file that was renamed, a line that was changed, or code that was removed gives the same. It does not say that it stays away:
-one that returns is counted as "back".
+one that returns is counted as "reappeared".
 
 A finding that is missing in a scan that failed, was stopped, read a part, or ran under other rules is never counted as verified
 resolved, neither by that scan nor by the next one, which has nothing to be compared with. A decision is not a resolution.
+
+### No longer found
+
+The word of the Findings page and of Investigations, and a wider rule (`native/crates/nv-authority-pg/src/findings.rs`, `gone`).
+The latest result of a repository does not have the finding, and one of the 20 results before it had. Since the last that had
+it, a result read every eligible file under the rules of that one, with credentials named by the same key where the finding is
+one, and with a whole answer of the source that the finding rests on, and did not have it.
+
+It need not be the next result. Where a scan read everything and found it, the next read a part, and the one after read
+everything under the same rules without it, the finding is no longer found, and is not verified resolved: the last of the three
+cannot be compared with the one before it. So the Findings page can count more than the lifecycle does. It is a state of now
+and of no period. One whose latest result ran other rules, or did not look for it in full, is told apart (`rules_changed`,
+`not_seen`). Nor does it say that anybody repaired it.
 
 ### Open findings over time
 
@@ -233,7 +247,7 @@ resolved, neither by that scan nor by the next one, which has nothing to be comp
 | --- | --- |
 | Field | `changes`, `changesCut`; `changesSame` against as many calendar days before |
 | Purpose | How many findings come, return and are verified resolved. |
-| Counts | "New", "back" and "gone", as under "New, back and no longer found" above and "Verified resolved" here, in the bucket in which the later of the two results was finished. |
+| Counts | `new`, `back` and `gone`: new, reappeared and verified resolved, as under "Finding lifecycle" and "Verified resolved" above, in the bucket in which the later of the two results was finished. |
 | Unit and grain | Times that a finding came or went, by severity and verdict; one entry for each bucket. A finding that comes and goes is counted each time. |
 | Out of | `compared` of the `results` of the bucket. `first` had none before them. |
 | Source | `coverage.change` of each result, and the findings of those that changed something. |

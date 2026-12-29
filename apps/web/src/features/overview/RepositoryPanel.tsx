@@ -14,24 +14,26 @@ import { SEVERITIES, severityLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
 import { assetCoverageWord, assetStatusLook, staleLine } from '../code-security/standing-model.ts';
 import type { Watch, WatchState } from '../code-security/watch-model.ts';
-import { Panel } from './Panel.tsx';
+import { NotNarrowed, Panel } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
 import { agoText } from './overview-figures.ts';
-import { openLink } from './overview-view.ts';
+import { isBySeverity, openLink } from './overview-view.ts';
 import type { OverviewView } from './overview-view.ts';
 import { assuranceLink, dependenciesLink, reviewLink, scanLink } from './posture-model.ts';
-import type { PostureRow } from './posture-model.ts';
+import type { PostureRow, Relied } from './posture-model.ts';
 import { coveragePart } from './workspace-overview.ts';
 import type { CoveragePart } from './workspace-overview.ts';
 
 const FIRST = 8;
 const PERCENT = 100;
 type Column = Severity | 'name' | 'overdue' | 'coverage' | 'fresh' | 'advisories' | 'assurance';
+/* What is known now of a repository's earlier results: nothing where they were not asked about since something changed, or there are none. */
+const reliedOn = ({ relied }: Pick<PostureRow, 'relied'>): Relied | null => (relied?.asked && relied.holds + relied.failed + relied.again + relied.unknown ? relied : null);
 /* What a column is ordered by; null where it is not known, which comes last whichever way it goes. */
 const VALUES: Readonly<Record<Column, (row: PostureRow) => number | string | null>> = Object.freeze({
   name: ({ fullName }) => fullName, critical: ({ open }) => open?.critical ?? null, serious: ({ open }) => open?.serious ?? null, warning: ({ open }) => open?.warning ?? null,
   overdue: ({ open, overdue }) => (open ? overdue : null), coverage: ({ result }) => (result?.coverage.eligible ? result.coverage.read / result.coverage.eligible : null),
-  fresh: ({ result }) => result?.finishedAt ?? null, advisories: ({ known }) => known?.affected ?? null, assurance: ({ relied }) => (relied ? relied.again + relied.failed : null)
+  fresh: ({ result }) => result?.finishedAt ?? null, advisories: ({ known }) => known?.affected ?? null, assurance: row => { const relied = reliedOn(row); return relied && relied.again + relied.failed; }
 });
 interface Order { readonly by: Column; readonly isUp: boolean }
 function ordered(rows: readonly PostureRow[], order: Order | null): readonly PostureRow[] {
@@ -80,12 +82,19 @@ function advisoriesText({ known }: Pick<PostureRow, 'known'>): string {
   if (known?.compared === 'all') return 'No advisories';
   return known?.compared === 'some' ? 'Advisories compared in part' : 'Advisories unknown';
 }
-function assuranceOf({ row: { relied, fullName }, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
+/* What is open there and past due; beside it, of how many no day to act is known. */
+function overdueOf({ row: { open, overdue, undated, fullName }, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
+  if (!open || overdue === null) return nothing;
+  return <>{counted(link, overdue, openLink(of, { due: 'overdue' }), 'overdue', fullName)}{undated ? <span className="ws-row-meta">, {undated} undated</span> : null}</>;
+}
+function assuranceOf({ row, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
+  const relied = reliedOn(row);
   if (!relied) return nothing;
   const due = relied.again + relied.failed;
   return (
     <span className={due ? 'ws-cell-pair' : 'ws-cell-pair ws-muted'}>
-      {counted(link, relied.again, assuranceLink(of, 'again'), 'results that require requalification', fullName)} / {counted(link, relied.failed, assuranceLink(of, 'failed'), 'failed checks', fullName)}
+      {counted(link, relied.again, assuranceLink(of, 'again'), 'results that require requalification', row.fullName)} / {counted(link, relied.failed, assuranceLink(of, 'failed'), 'failed checks', row.fullName)}
+      {relied.unasked ? <span className="ws-row-meta">, {relied.unasked} pending</span> : null}
     </span>
   );
 }
@@ -100,7 +109,7 @@ function Row({ row, view, asOf, link, watches }: RowProps): ReactElement {
         <td key={severity} className="ws-num">{row.open ? counted(link, row.open[severity], openLink(of, { severity }), `open, ${severityLabel(severity).toLowerCase()}`, row.fullName,
           <SeverityMark severity={severity} zero={!row.open[severity]}>{row.open[severity]}</SeverityMark>) : nothing}</td>
       ))}
-      <td className="ws-num">{row.open ? counted(link, row.overdue, openLink(of, { due: 'overdue' }), 'overdue', row.fullName) : nothing}</td>
+      <td className="ws-num">{overdueOf({ row, link }, of)}</td>
       <td><Coverage row={row} link={link} /></td>
       <td className="ws-cell-line"><Fresh row={row} asOf={asOf} /></td>
       <td className="ws-num">{advisoriesOf({ row, link }, of)}</td>
@@ -119,7 +128,7 @@ function Item({ row, view, asOf, link }: RowProps): ReactElement {
         {row.open ? SEVERITIES.map(severity => <span key={severity}>{counted(link, row.open?.[severity] ?? 0, openLink(of, { severity }), `open, ${severityLabel(severity).toLowerCase()}`, row.fullName,
           <SeverityMark severity={severity} zero={!row.open?.[severity]}>{row.open?.[severity]}<span className="ws-sr"> {severityLabel(severity).toLowerCase()}</span></SeverityMark>)}</span>) : <span className="ws-muted">No result</span>}
       </span>
-      <span className="ws-repo-more"><Coverage row={row} link={link} />{row.result ? <span><Fresh row={row} asOf={asOf} /></span> : null}{row.overdue ? <span>{row.overdue} overdue</span> : null}{row.result ? <span>{advisoriesText(row)}</span> : null}</span>
+      <span className="ws-repo-more"><Coverage row={row} link={link} />{row.result ? <span><Fresh row={row} asOf={asOf} /></span> : null}{row.overdue ? <span>{row.overdue} overdue</span> : null}{row.overdue === null ? <span>Overdue unknown</span> : null}{row.overdue !== null && row.undated ? <span>{row.undated} undated</span> : null}{row.result ? <span>{advisoriesText(row)}</span> : null}</span>
     </li>
   );
 }
@@ -138,7 +147,8 @@ export function RepositoryPanel({ posture, view, rows, link, watches, part, onAl
   const [isAll, setIsAll] = useState(false);
   const all = ordered(part ? rows.filter(one => coveragePart(one) === part) : rows, order);
   const shown = isAll ? all : all.slice(0, FIRST);
-  const more = { view, asOf: posture.asOf, link, watches };
+  /* There is a column for each severity, so each is counted and leads to its own, whatever the page is of. */
+  const more = { view: { ...view, severities: [] }, asOf: posture.asOf, link, watches };
   /* Words from A, and figures from the most, are what somebody who presses a head wants first. */
   const sort = (by: Column): void => setOrder(now => ({ by, isUp: now?.by === by ? !now.isUp : by === 'name' }));
   const direction = (by: Column): 'ascending' | 'descending' | undefined => { if (order?.by !== by) return undefined; return order.isUp ? 'ascending' : 'descending'; };
@@ -164,6 +174,7 @@ export function RepositoryPanel({ posture, view, rows, link, watches, part, onAl
       <ul className="ws-repo-items" aria-label="Repositories">{shown.map(row => <Item key={row.assetId} row={row} {...more} />)}</ul>
       {all.length > FIRST ? <button type="button" className="ws-reset ws-more" aria-expanded={isAll} onClick={() => setIsAll(now => !now)}>{isAll ? `Show the first ${FIRST}` : `Show all ${all.length}`}</button> : null}
       {posture.assetsTruncated ? <p className="ws-row-meta">Only the first 1,000 repositories are told of here.</p> : null}
+      <NotNarrowed by={isBySeverity(view) ? 'severity' : null} />
     </Panel>
   );
 }

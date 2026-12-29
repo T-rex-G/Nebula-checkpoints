@@ -21,7 +21,7 @@ import { SEVERITIES, secondsText, severityLabel } from '../code-security/scan-mo
 import type { Severity } from '../code-security/scan-model.ts';
 import { Line, NotNarrowed, Panel } from './Panel.tsx';
 import type { PanelProps } from './Panel.tsx';
-import { agoText, coverageOf } from './overview-figures.ts';
+import { agoText, coverageOf, sinceText } from './overview-figures.ts';
 import type { History } from './overview-figures.ts';
 import { kindsText, openLink } from './overview-view.ts';
 import { advisoryFigures, assuranceFigures, assuranceLink, dependenciesLink, feedSentence, followedFigures, followedSentence, lookFirst, openFigures, reasonText, reviewLink } from './posture-model.ts';
@@ -62,6 +62,7 @@ export function ActionsPanel({ posture, view, rows, link }: PanelProps): ReactEl
       {items.length ? <Actions items={items.slice(0, SHOWN_ACTIONS)} asOf={posture.asOf} link={link} /> : (
         <p className="ws-text ws-muted">{open ? <>None of the gravest findings is of what is chosen. {link(openLink(view), `See all ${count(open)} in Findings`)}</> : 'Nothing that was read asks for action.'}</p>
       )}
+      <NotNarrowed by={view.account ? 'account' : null} what="Advisories and monitoring are left out: they" />
       <Sheet isOpen={isOpen} title={`Priority actions (${items.length})`} onClose={() => setIsOpen(false)}>
         <Actions items={items} asOf={posture.asOf} link={link} />
         {open ? <p className="ws-text">{link(openLink(view), `All ${things(open, 'open finding', 'open findings')}`)}</p> : null}
@@ -73,12 +74,14 @@ export function ActionsPanel({ posture, view, rows, link }: PanelProps): ReactEl
 /* ---- How grave and how sure ------------------------------------------------------------------------------- */
 
 export function SeverityPanel({ posture, view, link }: PanelProps): ReactElement {
-  const { bySeverity, confirmedBySeverity, open, confirmed, decided, overdue, soon } = openFigures(posture);
+  const { bySeverity, confirmedBySeverity, open, confirmed, decided, overdue, soon, undated } = openFigures(posture);
   const most = Math.max(...SEVERITIES.map(one => bySeverity[one]));
   const partsOf = (severity: Severity): readonly Part[] => [
     { key: 'sure', count: confirmedBySeverity[severity], fill: severity }, { key: 'unsure', count: bySeverity[severity] - confirmedBySeverity[severity], fill: severity, texture: 'striped' }
   ];
   const see = (value: number, to: string, name: string): ReactNode => (value ? link(to, count(value), `${count(value)} ${name}: see them`, 'ws-line-link') : 0);
+  /* By the day to act: beside it, of how many no such day is known. */
+  const dated = (value: number | null, to: string, name: string): ReactNode => (value === null ? 'Unknown' : <>{see(value, to, name)}{undated ? <small>, {count(undated)} undated</small> : null}</>);
   return (
     <Panel id="wsSeverityTitle" title="Open by severity and validation" metrics={['Open findings']} end={<span className="ws-card-meta">{count(open)} open</span>}>
       <ul className="ws-lines ws-lines-bars">
@@ -92,8 +95,8 @@ export function SeverityPanel({ posture, view, link }: PanelProps): ReactElement
       <ul className="ws-lines">
         <Line mark={<Swatch fill="ink" />} label="Confirmed" isNone={!confirmed}>{see(confirmed, openLink(view, { verdict: 'confirmed' }), 'open and confirmed')}</Line>
         <Line mark={<Swatch fill="ink" texture="striped" />} label="Needs validation" isNone={open === confirmed}>{see(open - confirmed, openLink(view, { verdict: 'needs-validation' }), 'open, need validation')}</Line>
-        <Line mark={null} label="Overdue" isNone={!overdue}>{see(overdue, openLink(view, { due: 'overdue' }), 'open and overdue')}</Line>
-        <Line mark={null} label="Due soon" isNone={!soon}>{see(soon, openLink(view, { due: 'due_soon' }), 'open and due soon')}</Line>
+        <Line mark={null} label="Overdue" isNone={!overdue}>{dated(overdue, openLink(view, { due: 'overdue' }), 'open and overdue')}</Line>
+        <Line mark={null} label="Due soon" isNone={!soon}>{dated(soon, openLink(view, { due: 'due_soon' }), 'open and due soon')}</Line>
         <Line mark={null} label="Decided, not counted as open" isNone={!decided}>{count(decided)}</Line>
       </ul>
     </Panel>
@@ -108,7 +111,7 @@ const ageWord = (upToDays: number | null, before: number): string => {
 };
 export function CoveragePanel({ posture, view, rows, link, onPart }: PanelProps & { readonly onPart: (part: CoveragePart) => void }): ReactElement {
   const coverage = coverageOf(posture, rows, view);
-  const { files, ages, notCurrent } = coverage;
+  const { files, ages, current, notCurrent } = coverage;
   return (
     <Panel id="wsCoverageTitle" title="Coverage and freshness" metrics={['Repositories covered']} end={link(reviewLink(view), 'Code review')}>
       <CoverageBar counts={coverage} />
@@ -119,7 +122,7 @@ export function CoveragePanel({ posture, view, rows, link, onPart }: PanelProps 
           </Line>
         ))}
         <Line mark={null} label="Eligible files read">{count(files.read)} of {count(files.eligible)}</Line>
-        <Line mark={null} label="Results not current" isNone={!notCurrent}>{count(notCurrent)} of {count(files.of)}</Line>
+        <Line mark={null} label="Results not current" isNone={!notCurrent}>{count(notCurrent)} of {count(current + notCurrent)}</Line>
       </ul>
       <p className="ws-row-meta">Latest results: {ages.flatMap((one, at) => (one.count ? [`${one.count} ${ageWord(one.upToDays, ages[at - 1]?.upToDays ?? 0)}`] : [])).join(', ') || 'none yet'}.</p>
       <NotNarrowed by={kindsText(view)} />
@@ -131,18 +134,19 @@ export function CoveragePanel({ posture, view, rows, link, onPart }: PanelProps 
 
 const RATINGS = Object.freeze(['critical', 'high', 'moderate', 'low'] as const);
 const ratingWord = (rating: string | null): string => (rating ? `${rating.charAt(0).toUpperCase()}${rating.slice(1)}` : 'Not rated');
-export function AdvisoryPanel({ posture, view, rows, history, link }: PanelProps): ReactElement {
-  const figures = advisoryFigures(posture, rows);
+export function AdvisoryPanel({ posture, view, rows, named, link }: PanelProps): ReactElement {
+  const figures = advisoryFigures(posture, rows, named ?? []);
   const { feed } = posture.advisories;
-  /* One advisory may name several repositories, so those of one account are as the history counts them, and not a sum of its rows. */
-  const named = view.account === null ? posture.advisories.open : history?.trends.advisories.at(-1)?.counts ?? null;
   const of = (rating: string | null): { readonly affected: number; readonly possible: number } => named?.find(one => one.severity === rating) ?? { affected: 0, possible: 0 };
   const other = named?.filter(one => !RATINGS.some(rating => rating === one.severity)) ?? [];
   const lines = [...RATINGS.map(rating => ({ rating, ...of(rating) })), ...other.map(one => ({ rating: null, affected: one.affected, possible: one.possible }))];
   const most = Math.max(1, ...lines.map(one => one.affected + one.possible));
   const { components } = posture;
+  /* Named as affected or as possibly so. */
+  const versions = components ? components.affected + components.possible : 0;
   const isShown = Boolean(feed?.takenAt) && figures.isKnown && named !== null;
   const isOff = feed !== null && (feed.problem !== null || feed.old || !feed.lookedAt);
+  const why = feed?.takenAt && !named ? 'Unknown: the matches of one account are told only where its history can be read and the period ends today.' : feedSentence(posture, figures, formatInstant);
   return (
     <Panel id="wsAdvisoriesTitle" title="Advisory impact" metrics={['Advisory matches']} about={<p>{feedSentence(posture, figures, formatInstant)}</p>} end={link(dependenciesLink(view), 'Dependencies')}>
       {isShown ? (
@@ -154,14 +158,14 @@ export function AdvisoryPanel({ posture, view, rows, history, link }: PanelProps
             </Line>
           ))}
         </ul>
-      ) : <p className="ws-text ws-muted">{feedSentence(posture, figures, formatInstant)}</p>}
+      ) : <p className="ws-text ws-muted">{why}</p>}
       <ul className="ws-lines">
-        {/* Where nobody compared anything there is nothing to count, and 0 would read as none. */}
+        {/* Where nobody compared anything there is nothing to count, and 0 would read as none. A direct one is named, for certain or not; a fix is told of those affected alone. */}
         {isShown && components && view.account === null ? (
           <>
-            <Line mark={null} label="Versions affected" isNone={!components.affected}>{count(components.affected)}</Line>
-            <Line mark={null} label="Of these, direct dependencies" isNone={!components.direct}>{count(components.direct)}</Line>
-            <Line mark={null} label="Of these, with a published fix" isNone={!components.fixable}>{count(components.fixable)}</Line>
+            <Line mark={null} label="Versions named" isNone={!versions}>{count(versions)}</Line>
+            {versions ? <Line mark={null} label="Direct dependencies" isNone={!components.direct}>{count(components.direct)} of {count(versions)}</Line> : null}
+            {components.affected ? <Line mark={null} label="Affected, with a published fix" isNone={!components.fixable}>{count(components.fixable)} of {count(components.affected)}</Line> : null}
           </>
         ) : null}
         {feed?.asOf ? <Line mark={null} label="Feed as of">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
@@ -203,7 +207,8 @@ export function AssurancePanel({ posture, view, history, link }: PanelProps): Re
     { key: 'signed', label: 'Current, signed', value: signed, draw: { fill: 'ink', texture: 'dashed' }, state: 'signed' },
     { key: 'stated', label: 'Current, author-stated', value: stated, draw: { fill: 'ink', texture: 'dotted' }, state: 'stated' },
     { key: 'again', label: 'Requalification required', value: again, draw: { fill: 'ink', texture: 'striped' }, state: 'again' },
-    { key: 'failed', label: 'Failed', value: failed, draw: { fill: 'track' }, state: 'failed' },
+    /* The answer does not tell a failure that a record states from one that was found here, so neither is said of it alone. */
+    { key: 'failed', label: 'Failed, checked or stated', value: failed, draw: { fill: 'track' }, state: 'failed' },
     { key: 'unknown', label: 'Unknown', value: open, draw: { fill: 'ink', texture: 'outline' }, state: 'unknown' }
   ] as const;
   return (
@@ -250,9 +255,11 @@ export function MonitoringPanel({ posture, view, rows, history, link }: PanelPro
   const figures = followedFigures(posture, rows);
   const { scans, followed } = posture;
   const trends = history?.trends;
+  const learned = trends?.learned ?? null;
   const times = trends?.scanTimes ?? null;
   const longest = Math.max(1, times?.waitP95 ?? 0, times?.runP95 ?? 0);
-  const monitored = view.account === null ? `${figures.active} of ${figures.of}` : 'Not told by account';
+  /* The repositories of one account are not what the whole workspace's are out of. */
+  const monitored = view.account === null ? `${figures.active} of ${figures.of}` : figures.active;
   const others = [figures.paused ? `${figures.paused} paused` : '', figures.lost ? `${figures.lost} ended` : ''].filter(Boolean).join(', ');
   const reasons = trends?.scanReasons ?? [];
   const now = [scans.running ? `${scans.running} running` : '', scans.queued ? `${scans.queued} queued` : ''].filter(Boolean).join(', ');
@@ -261,8 +268,9 @@ export function MonitoringPanel({ posture, view, rows, history, link }: PanelPro
       end={link(`/workspace/security/code/scans${view.assetId ? `?repo=${view.assetId}` : ''}`, 'Scan history')}>
       <dl className="ws-stats">
         <Stat label="Monitored" detail={posture.looks ? others || undefined : `Turned on for ${figures.active}`}>{posture.looks ? monitored : 'None now'}</Stat>
-        <Stat label="Last observed" detail={figures.failing ? `${figures.failing} failed the last check` : undefined}>{followed.lookedAt && figures.active ? `${agoText(followed.lookedAt, posture.asOf)} ago` : 'Never'}</Stat>
-        <Stat label="Reconciled" detail={trends?.learned ? `of ${count(trends.learned.pushes + trends.learned.found)} moves` : undefined}>{trends?.learned ? count(trends.learned.found) : 'Unknown'}</Stat>
+        {/* It is told of those that are active alone. */}
+        {figures.active ? <Stat label="Last observed" detail={figures.failing ? `${figures.failing} failed the last check` : undefined}>{followed.lookedAt ? `${agoText(followed.lookedAt, posture.asOf)} ago` : 'Not all yet'}</Stat> : null}
+        <Stat label="Reconciled" detail={learned && history ? [`of ${count(learned.pushes + learned.found)} moves`, sinceText(history, learned.keptFrom)].filter(Boolean).join(' ') : undefined}>{learned ? count(learned.found) : 'Unknown'}</Stat>
         <Stat label="Now">{now || 'Idle'}</Stat>
       </dl>
       {/* That nothing is monitored is not left to be read from a figure. */}
@@ -277,6 +285,7 @@ export function MonitoringPanel({ posture, view, rows, history, link }: PanelPro
           {reasons.slice(0, SHOWN_REASONS).map(one => <Line key={`${one.state} ${one.stage ?? ''} ${one.reason}`} mark={null} label={reasonText(one.reason)}>{count(one.count)}</Line>)}
         </ul>
       ) : null}
+      <NotNarrowed by={view.account ? 'account' : null} what="Monitored, last observed and now are of the whole workspace: they" />
       <NotNarrowed by={kindsText(view)} />
     </Panel>
   );

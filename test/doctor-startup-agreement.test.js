@@ -73,7 +73,9 @@ const CASES = [
   ['a hosted alpha over its live streams', { ...HOSTED, NV_LIVE_CLIENTS_PER_REPO: '21' }],
   ['a hosted alpha at its live streams', { ...HOSTED, NV_LIVE_CLIENTS_PER_REPO: '20' }],
   ['a database that would drop TLS', { DATABASE_URL: 'postgresql://agreement@db.nebula.invalid:5432/nv?sslmode=disable' }],
-  ['development with no secret and no boundary', { NODE_ENV: 'development', SESSION_SECRET: undefined, NV_STAGING_ACCESS: undefined }]
+  ['development with no secret and no boundary', { NODE_ENV: 'development', SESSION_SECRET: undefined, NV_STAGING_ACCESS: undefined }],
+  ['a hosted alpha that is not production', { ...HOSTED, NODE_ENV: undefined }],
+  ['a hosting platform that is not production', { RENDER: 'true', NODE_ENV: 'development', SESSION_SECRET: undefined }]
 ];
 
 /* The environment both are given: the configured deployment, changed, with the path a process needs to run. */
@@ -194,8 +196,10 @@ async function agree([label, changes]) {
     'a hosted alpha over its live streams': 'refuses over NV_LIVE_CLIENTS_PER_REPO',
     'a hosted alpha at its live streams': 'starts',
     'a database that would drop TLS': 'refuses over DATABASE_URL',
-    'development with no secret and no boundary': 'starts'
-  }, 'each case must end as the server is meant to answer it');
+    'development with no secret and no boundary': 'starts',
+    'a hosted alpha that is not production': 'refuses over NODE_ENV',
+    'a hosting platform that is not production': 'refuses over NODE_ENV'
+  },'each case must end as the server is meant to answer it');
   /* A configured deployment is one the doctor passes outright. */
   assert.strictEqual(results.find(result => result.label === 'a configured deployment').errors, 0, 'a configured deployment must be clean');
   console.log(`doctor and server agree on ${results.length} deployments`);

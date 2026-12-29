@@ -63,6 +63,7 @@ model that says it, and by its test.
 |---|---|
 | New, reappeared | A finding in a result and in none before it; one found again after a result without it |
 | Verified resolved | A finding in one result and not in the next that can be compared. It does not say that anybody repaired it |
+| No longer found | A finding that is not in the latest result, and that a later full scan under the same rules did not find, whatever scans came between |
 | Overdue, due soon | An open finding, by the days its repository gives to act |
 | Partial | A scan that read a part of what it could read |
 | Current, author-stated | A result that stands; one that stands by the word of a record's author |

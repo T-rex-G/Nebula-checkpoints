@@ -14,7 +14,7 @@ is not known here.
 
 | Group | Tables | What is in them | What is lost for good | First, outside of the database | Proposal |
 |---|---|---|---|---|---|
-| Provider sessions | `nv_sessions`, `nv_alpha_sessions`, `nv_alpha_provider_session_ownership` | Sealed tokens of people at GitHub; who was signed in | Nothing that anybody can use | Revoke at GitHub the tokens and the OAuth App's grants, or know that they have lapsed | Delete the rows now, before the decision about the rest. Never export |
+| Provider sessions | `nv_sessions`, `nv_alpha_sessions`, `nv_alpha_provider_session_ownership` | Sealed tokens of people at GitHub; who was signed in | Nothing that anybody can use | Revoke at GitHub the tokens and the OAuth App's grants, or know that they have lapsed | Delete the rows of the first two now, before the decision about the rest: `DELETE FROM nv_sessions;` and `DELETE FROM nv_alpha_sessions;`. The third holds hashes alone, refuses every DELETE, and goes with the drop. Never export |
 | Hooks | `nv_webhooks`, `nv_alpha_provider_webhook_ownership` | Which hooks were made in whose repository, and their sealed secrets | The only list of hooks that may still send | Remove each hook at GitHub, by the list in the export | Drop once the hooks are gone |
 | Testers' data | `nv_alpha_invites`, `nv_alpha_testers`, `nv_alpha_feedback`, `nv_alpha_provider_bindings`, `nv_alpha_redemption_locks` | Names given to invited testers, their repositories, reports and hashed addresses | The data itself, which is the point | Look up what the testers were told. The schema was made for a purge 30 days after the test closed | Drop, and do not export: the export counts them only |
 | Proof of deletion | `nv_alpha_purge_reports`, `nv_alpha_retained_integrity`, `nv_alpha_cleanup_manifest`, `nv_alpha_cleanup_tasks`, `nv_alpha_deletion_requests` | That a tester's data was removed, with hashes in the place of names | The proof, but for its export | Nothing | Export, then drop. Keep the export as long as somebody may ask |
@@ -69,8 +69,8 @@ on a restored copy, before the tables go.
 
 In this order. From the first step to the last nothing is lost but the sessions.
 
-1. Revoke the tokens, and delete the sessions if that is decided: `DELETE FROM nv_sessions;`, as the owner. Later than
-   this it would change what the export has counted.
+1. Revoke the tokens, and delete the sessions if that is decided: `DELETE FROM nv_sessions;` and
+   `DELETE FROM nv_alpha_sessions;`, as the owner. Later than this it would change what the export has counted.
 2. Stop everything that writes, take a backup and verify it. It is the only way back.
 3. Export, verify the export on another machine, and put it where backups go.
 4. Remove the hooks at GitHub. Their list is `nv_webhooks.jsonl` in that export (`retired-verify --output-dir`).

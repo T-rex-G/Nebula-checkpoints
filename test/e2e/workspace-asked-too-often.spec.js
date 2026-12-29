@@ -147,6 +147,8 @@ for (const [name, address, retell] of [
   ['a result that is being asked about', '/workspace/security/code/assurance', unasked]
 ]) {
   test(`a page that asks again by itself for ${name} waits as long as it is told to, and stops`, async ({ page }) => {
+    /* Thirty-two minutes of the page's clock, a second at a time: a busy machine takes half a minute over them. */
+    test.slow();
     const service = await open(page, address, { retell });
     const byItself = async () => {
       const before = reads(service).length;

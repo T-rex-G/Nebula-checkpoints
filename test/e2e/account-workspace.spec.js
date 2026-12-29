@@ -3161,6 +3161,8 @@ test('a deployment that serves repositories alone works without the other half, 
 
 /* Closing a record goes back over the step that opened it, so one Back after it leaves the page: on a phone at both widths, and on a desktop, where opening adds no step. */
 test('a record closed leaves no step behind for Back to cross', async ({ page }, info) => {
+  /* Every kind of record is opened and closed, on a phone at two widths and from far down a list as well. */
+  test.slow();
   const phone = isPhone(info);
   await openPopulated(page, '/workspace');
   const steps = () => page.evaluate(() => window.history.length);

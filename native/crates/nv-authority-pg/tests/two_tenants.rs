@@ -12,11 +12,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use nv_authority::connection::{ConnectionState, issuer_id};
 use nv_authority::site::Class;
 use nv_authority_pg::Limits;
 use nv_authority_pg::activity::{Cursor, Page};
 use nv_authority_pg::advisories::{Feed, MOST_NAMED, Taken};
-use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::assets::{AssetStore, Observation};
 use nv_authority_pg::dependencies::Quotas;
 use nv_authority_pg::investigation::Start;
 use nv_manifests::advisory::Advisory;
@@ -25,7 +26,7 @@ use serde::Serialize;
 mod common;
 
 use common::lived::{Lived, PRIVATE, WEAK, advisory, and_of_others, apart, plain};
-use common::scanned::{CORRELATION, States, fail};
+use common::scanned::{APP, CORRELATION, States, fail};
 use common::{ASSET_WRITES, Account, Failure, Outcome, PATIENT, role_name};
 
 const QUOTAS: Quotas = Quotas {
@@ -165,6 +166,33 @@ impl Lived {
         ]))
     }
 
+    /// Has the connection that everything comes by verified once more, and ends it.
+    async fn renews_and_disconnects(&self) -> Outcome {
+        let (p, w) = (&self.who.principal, &self.who.workspace);
+        let store = &self.world.store;
+        let facts = store.connection_for_asset(p, w, &self.asset).await;
+        let facts = facts.map_err(fail)?.map_err(fail)?;
+        let seen = Observation {
+            installation_id: facts.installation_id,
+            account_id: facts.account_id,
+            account_login: "octo-again".to_owned(),
+            account_kind: "user",
+            repository_selection: "selected",
+            permissions: r#"{"contents": "read", "metadata": "read"}"#.to_owned(),
+            state: ConnectionState::Verified,
+            reason: "verified",
+            provider_user: None,
+            repositories: None,
+            source: "verify",
+        };
+        let (id, issuer) = (&facts.connection_id, issuer_id(APP));
+        let renewed =
+            store.record_verification(Some((p, w)), id, facts.revision, &issuer, seen, CORRELATION);
+        renewed.await.map_err(fail)?.map_err(fail)?;
+        let ended = store.disconnect(p, w, id, CORRELATION).await;
+        ended.map_err(fail)?.map_err(fail)
+    }
+
     /// Each signed record of the other workspaces is there so many times more,
     /// with its parts, its claims, and what those rest on.
     async fn of_others_more(&mut self, times: i32) -> Outcome {
@@ -237,6 +265,33 @@ impl Lived {
             .collect())
     }
 }
+
+/// A row for each scan or repository there is, in each table that `beside`
+/// leaves empty and whose policy runs its function for every row.
+const OF_EVERY_KIND: &str = "INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+       SELECT scan_id, workspace_id, 'every/package.json', 'blob', repeat('c', 40), 1 FROM nv_code_scans;
+     INSERT INTO nv_code_scan_manifests(scan_id, workspace_id, attempt, path, blob_sha, names, versions)
+       SELECT scan_id, workspace_id, 1, 'every/package.json', repeat('c', 40), '{}', '{}' FROM nv_code_scans;
+     INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict, title, why, fix)
+       SELECT scan_id, workspace_id, 'f-every', asset_id, commit_sha, engine_version, ruleset, 'DEP-001', 'dependencies', 'serious', 'confirmed', 'Synthetic', '', '' FROM nv_code_scans;
+     INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id) SELECT scan_id, workspace_id, 'f-every', 'GHSA-of-every' FROM nv_code_scans;
+     INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, attempt, kind, source, request_key, subjects, status, from_cache, fetched_at, http_status, body_sha256)
+       SELECT gen_random_uuid(), scan_id, workspace_id, 1, 'licence', 'deps_dev', encode(sha256(convert_to(scan_id::text, 'UTF8')), 'hex'), ARRAY['npm/our-parser@1.0.0'], 'checked', false, now(), 200,
+              repeat('d', 64) FROM nv_code_scans;
+     INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+       SELECT workspace_id, source, request_key, fetched_at, now() + interval '1 hour', 200, '{}', body_sha256 FROM nv_code_scan_lookups WHERE subjects = ARRAY['npm/our-parser@1.0.0'];
+     INSERT INTO nv_code_finding_decisions(decision_id, workspace_id, asset_id, finding_id, disposition, reason, decided_by, idempotency_key)
+       SELECT gen_random_uuid(), workspace_id, asset_id, 'f-every', 'false_positive', 'Synthetic', principal_id, 'every-' || asset_id FROM nv_asset_repositories JOIN nv_account_workspace_members USING (workspace_id);
+     INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by)
+       SELECT gen_random_uuid(), workspace_id, asset_id, '{}', false, principal_id FROM nv_asset_repositories JOIN nv_account_workspace_members USING (workspace_id);
+     INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, registered_by)
+       SELECT gen_random_uuid(), workspace_id, 'host', 'every-' || substr(workspace_id::text, 1, 8) || '.example.test', 'pending', principal_id FROM nv_account_workspace_members;
+     INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget, approved_by, expires_at)
+       SELECT gen_random_uuid(), workspace_id, asset_id, ARRAY['tls_certificate'], 86400, 1, registered_by, now() + interval '30 days' FROM nv_asset_sites;
+     INSERT INTO nv_asset_site_suspensions(workspace_id, target, reason) SELECT workspace_id, target, 'Synthetic' FROM nv_asset_sites;
+     INSERT INTO nv_asset_connect_states(state_digest, flow, issuer_id, principal_id, workspace_id, session_binding, expires_at)
+       SELECT encode(sha256(convert_to(workspace_id::text, 'UTF8')), 'hex'), 'install', (SELECT issuer_id FROM nv_asset_issuers LIMIT 1), principal_id, workspace_id, repeat('e', 64), now() + interval '9 minutes'
+         FROM nv_account_workspace_members";
 
 /// A workspace beside another that uses so many packages with an advisory of
 /// each, and so many more that have two repositories each, and of each of these
@@ -772,11 +827,32 @@ async fn an_owner_s_pages_go_through_no_rows_of_others() -> Outcome {
 /// that could be told, but where the policy of the table runs its function for
 /// each: some tens of microseconds a row. So every lookup in such a table names
 /// the workspace too. That is compared first, and the function is only ever
-/// asked about a row of the one that asks.
+/// asked about a row of the one that asks, for a page, for a record that is
+/// handed in, and where a connection is verified again or ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_s_pages_ask_about_no_row_of_others() -> Outcome {
     for (workspaces, builds) in [(0, 1), (2, 2)] {
         let mut lived = beside(1, workspaces, builds).await?;
+        sqlx::raw_sql(OF_EVERY_KIND)
+            .execute(&mut lived.world.owner)
+            .await?;
+        // A table in which the others have nothing would show no fault: so each whose policy runs the function has a row of theirs,
+        // and a new one has to be given some.
+        let by_function: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT p.polrelid::regclass::text FROM pg_policy p WHERE p.polcmd IN ('*', 'r') AND pg_get_expr(p.polqual, p.polrelid) LIKE '%nv_asset_scope(%'",
+        )
+        .fetch_all(&mut lived.world.owner)
+        .await?;
+        assert!(by_function.len() > 9, "{by_function:?}");
+        for table in by_function {
+            let theirs = format!("SELECT count(*) FROM {table} WHERE workspace_id <> $1::uuid");
+            let theirs = sqlx::query_scalar(sqlx::AssertSqlSafe(theirs));
+            let theirs: i64 = theirs
+                .bind(&lived.who.workspace)
+                .fetch_one(&mut lived.world.owner)
+                .await?;
+            assert!(theirs > 0, "{table}");
+        }
         // Which way is the shortest is next to a tie here, and falls out one way or the other. Without a single index there is
         // one way left, through all of every table: whatever is planned elsewhere asks about no more than this does. Whoever
         // acts for nobody is the plane itself, and may read everything.
@@ -797,6 +873,7 @@ async fn an_owner_s_pages_ask_about_no_row_of_others() -> Outcome {
             answered.values().all(|one| one.contains("RecordAhead")),
             "{answered:?}"
         );
+        lived.renews_and_disconnects().await?;
         lived.world.end().await?;
     }
     Ok(())

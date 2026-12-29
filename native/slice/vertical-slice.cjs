@@ -234,10 +234,12 @@ async function unevenFacts(page) {
 async function clippedPlaceholders(page) {
   return page.evaluate(() => {
     const pen = document.createElement('canvas').getContext('2d');
-    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null).filter(field => {
+    /* A field that is only its sign until it is used draws no hint, so none of it is cut off. */
+    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null && getComputedStyle(field, '::placeholder').opacity !== '0').filter(field => {
       const style = getComputedStyle(field);
       pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      return pen.measureText(field.placeholder).width > field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      /* From its outer width: the inner one of a text field leaves the padding out already, in this browser. */
+      return pen.measureText(field.placeholder).width > field.offsetWidth - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, side) => sum + parseFloat(style[side]), 0);
     }).map(field => field.placeholder);
   });
 }
@@ -273,8 +275,13 @@ async function shoot(page, name) {
     /* A phone, then the narrowest screen the design holds: nothing wider than either. */
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      /* A chart is drawn to the width that it has, and is told of a new one in the frame after: what counts is what stands then. */
+      const [overflow, widest] = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const beyond = [...document.querySelectorAll('body *')].filter(one => one.getBoundingClientRect().right > window.innerWidth + 1);
+        return [document.documentElement.scrollWidth - window.innerWidth, beyond.slice(0, 5).map(one => `${one.tagName} ${one.getAttribute('class')}`)];
+      });
+      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen: ${widest.join(', ')}`);
       await laidOut(width);
       if (SHOTS && wide?.width !== width) await whole(`slice-${name}-${width === 390 ? 'narrow' : width}.png`);
     }
@@ -543,8 +550,9 @@ async function main() {
     const posture = await first.page.evaluate(() => ({
       tiles: document.querySelectorAll('.ws-kpis .ws-kpi').length,
       open: Number(document.querySelector('.ws-kpis .ws-kpi-figure').textContent),
-      parts: [...document.querySelectorAll('.ws-split-block .ws-part')].map(part => Number(part.style.flexGrow)),
-      hidden: document.querySelector('.ws-split-block .ws-parts').getAttribute('aria-hidden'),
+      /* The bar that has the severities' legend: how much of the repositories was read is another bar on this page. */
+      parts: [...document.querySelectorAll('.ws-split-block:has(.ws-split-legend) .ws-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split-block:has(.ws-split-legend) .ws-parts').getAttribute('aria-hidden'),
       legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => ({ count: Number(/\d+/.exec(item.textContent)[0]), name: item.querySelector('button')?.getAttribute('aria-label') ?? null })),
       fresh: document.querySelectorAll('.ws-kpis .ws-kpi')[1].textContent,
       due: [...document.querySelectorAll('.ws-kpis .ws-kpi')].map(tile => tile.textContent).find(text => text.startsWith('Overdue')) || null,
@@ -707,22 +715,22 @@ async function main() {
     const related = await ask(graphPath, { cookie: owner.cookie });
     assert.equal(related.status, 200, JSON.stringify(related.body));
     assert.equal((await ask(graphPath, { cookie: other.cookie })).status, 404, 'another workspace reads none of its relations');
-    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map`);
-    await first.page.locator(`.ws-neural-node[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
-    const drawn = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => one.getAttribute('data-node')));
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map&fold=none`);
+    await first.page.locator(`.ws-map-card[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
+    const drawn = await first.page.locator('.ws-map-card[data-node]').evaluateAll(cards => cards.map(one => one.getAttribute('data-node')));
     const hub = (await ask('/api/assets/v1/overview', { cookie: owner.cookie })).body;
     const kept = new Set([...related.body.nodes.map(one => one.id), ...hub.connections.map(one => `connection:${one.connectionId}`), ...hub.repositories.map(one => `repository:${one.assetId}`)]);
     assert(drawn.length > 5 && drawn.every(id => kept.has(id)), `the map draws only records the service returned: ${JSON.stringify(drawn.filter(id => !kept.has(id)))}`);
     await accessible(first.page, 'Neural, map');
     await shoot(first.page, 'neural-map');
-    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&node=finding:${alpha[1]}/${target.findingId}`);
-    const inNeural = first.page.getByRole('complementary');
-    await inNeural.getByRole('listitem').filter({ hasText: 'Found by:' }).filter({ hasText: 'Held by the scan\'s findings' }).waitFor();
-    await inNeural.getByRole('listitem').filter({ hasText: 'Decided as:' }).first().waitFor();
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&fold=none&node=finding:${alpha[1]}/${target.findingId}`);
+    const relations = first.page.getByRole('complementary', { name: 'Details', exact: true }).locator('.ws-neural-relations > li');
+    await relations.filter({ hasText: 'Found by' }).filter({ hasText: 'held by the scan\'s findings' }).waitFor();
+    await relations.filter({ hasText: 'Decided as' }).first().waitFor();
     await accessible(first.page, 'Neural, a finding');
     await shoot(first.page, 'neural-finding');
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=timeline`);
-    await first.page.getByRole('region', { name: /^Today, \d+ records?$/ }).waitFor();
+    await first.page.getByRole('region', { name: 'Today', exact: true }).locator('.ws-neural-row').first().waitFor();
     await shoot(first.page, 'neural-timeline');
 
     /*
@@ -765,12 +773,12 @@ async function main() {
     const kin = (await ask('/api/assets/v1/sites', { cookie: owner.cookie })).body.sites;
     assert.deepEqual(kin.map(one => [one.target, one.state, one.policy.classes.length, one.observations.length]), [[SITE, 'verified', 3, 2]], JSON.stringify(kin));
     assert.deepEqual((await ask('/api/assets/v1/sites', { cookie: other.cookie })).body.sites, [], 'another workspace sees none of its sites');
-    await first.page.goto('/workspace/neural?experience=assessments&view=map');
-    await first.page.locator('.ws-neural-node[data-node^="proof:"]').waitFor();
-    const assessed = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => [one.getAttribute('data-node').split(':')[0], one.querySelector('title').textContent]));
+    await first.page.goto('/workspace/neural?experience=assessments&view=map&fold=none');
+    await first.page.locator('.ws-map-card[data-node^="proof:"]').waitFor();
+    const assessed = await first.page.locator('.ws-map-card[data-node]').evaluateAll(cards => cards.map(one => [one.getAttribute('data-node').split(':')[0], one.getAttribute('aria-label')]));
     assert.deepEqual(['site', 'proof', 'policy', 'check'].map(kind => assessed.filter(([one]) => one === kind).length), [1, 1, 1, 3], JSON.stringify(assessed));
     assert.equal(assessed.filter(([one]) => one === 'finding').length, kin[0].findings.length, 'each finding once');
-    const unread = assessed.find(([, said]) => said.startsWith('Security headers'))[1];
+    const unread = assessed.find(([kind, said]) => kind === 'check' && said.includes('Security headers'))[1];
     assert(unread.includes('not read successfully') && !unread.includes('nothing found'), `a check that could not be read is not clean: ${unread}`);
     await accessible(first.page, 'Neural, assessments');
     await shoot(first.page, 'neural-assessments');
@@ -1057,7 +1065,7 @@ async function main() {
     await investigation.over();
     /* Its records are kept, and Neural says they are history: what it holds today is not known. */
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
-    await first.page.locator('.ws-neural-part summary').click();
+    await first.page.getByRole('button', { name: /^Not known \d+$/ }).click();
     await first.page.getByText('No verified access covers this repository now', { exact: false }).waitFor();
     await accessible(first.page, 'Neural, disconnected');
     await shoot(first.page, 'neural-disconnected');

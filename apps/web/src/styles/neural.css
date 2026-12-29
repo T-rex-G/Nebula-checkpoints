@@ -40,7 +40,8 @@
 
 /* -- Tools, and the answer in a line -------------------------------------------------- */
 .ws-bench-tools{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:none;padding:0 var(--space-4) var(--space-2)}
-.ws-bench-search{position:relative;flex:1 1 10rem;min-width:0;max-width:22rem}
+/* Its basis is what the longest hint takes: with less room than that beside it, the tools go on in another row. */
+.ws-bench-search{position:relative;flex:1 1 14rem;min-width:0;max-width:22rem}
 .ws-bench-search .ws-neural-glyph{position:absolute;left:var(--space-2);top:50%;width:16px;height:16px;margin-top:-8px;color:var(--text-secondary);pointer-events:none}
 .ws-bench-search .ws-input{min-height:32px;padding-left:2rem;padding-right:var(--space-2)}
 .ws-neural-button,.ws-neural-tool,.ws-neural-segment{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;border:1px solid var(--border-control);background:transparent;
@@ -331,6 +332,21 @@
   /* Both moments are named in the line over the map; here the bar needs the room. */
   .ws-time-track[data-between]~.ws-time-now{display:none}
   .ws-time-bar .ws-neural-button>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/*
+ * Where that row has no room for the search and its hint, the search is its glass alone. In use it lies over the tools
+ * beside it, which stay where they are for the next press of the tab key; what was typed has a row of its own.
+ */
+@media (max-width:519.98px){
+  .ws-bench-search{position:static;flex:0 0 44px}
+  .ws-bench-search .ws-neural-glyph{left:calc(var(--space-3) + 14px);top:calc((100% - var(--space-2)) / 2);z-index:3}
+  .ws-bench-search .ws-input{padding-left:2.5rem}
+  .ws-bench-search .ws-input:placeholder-shown:not(:focus){padding:0;cursor:pointer}
+  .ws-bench-search .ws-input:placeholder-shown:not(:focus)::placeholder{opacity:0}
+  .ws-bench-search .ws-input:placeholder-shown:focus{position:absolute;z-index:2;top:0;left:var(--space-3);width:calc(100% - 2 * var(--space-3));height:calc(100% - var(--space-2));background:var(--surface-overlay)}
+  .ws-bench-tools:has(.ws-bench-search .ws-input:not(:placeholder-shown)){flex-wrap:wrap}
+  .ws-bench-search:has(.ws-input:not(:placeholder-shown)){position:relative;flex:1 1 100%;max-width:none}
+  .ws-bench-search:has(.ws-input:not(:placeholder-shown)) .ws-neural-glyph{left:14px;top:50%}
 }
 @media (pointer:coarse){
   .ws-neural-button,.ws-neural-tool,.ws-bench-line .ws-neural-button,.ws-neural-fold,.ws-map-past,.ws-bench-search .ws-input,.ws-bench-ask .ws-input,.ws-story-when .ws-link-button,.ws-neural-choice .ws-select{min-height:44px}

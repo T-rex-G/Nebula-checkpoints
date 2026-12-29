@@ -156,7 +156,8 @@ export function AdvisoryPanel({ posture, view, rows, history, link }: PanelProps
         </ul>
       ) : <p className="ws-text ws-muted">{feedSentence(posture, figures, formatInstant)}</p>}
       <ul className="ws-lines">
-        {components && view.account === null ? (
+        {/* Where nobody compared anything there is nothing to count, and 0 would read as none. */}
+        {isShown && components && view.account === null ? (
           <>
             <Line mark={null} label="Versions affected" isNone={!components.affected}>{count(components.affected)}</Line>
             <Line mark={null} label="Of these, direct dependencies" isNone={!components.direct}>{count(components.direct)}</Line>

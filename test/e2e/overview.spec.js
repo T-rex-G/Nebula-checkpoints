@@ -346,7 +346,7 @@ test('the overview tells what it does not know as that, access that lapsed, and 
   await page.goto('/workspace');
   await expect(figure(page, 'Overdue')).toContainText('Unknown');
   await expect(figure(page, 'Advisory matches')).toContainText('Unknown');
-  await expect(region(page, 'Advisory impact')).not.toContainText(/Critical\s*0/);
+  await expect(region(page, 'Advisory impact')).not.toContainText(/Critical\s*0|Versions affected/);
   await expect(lineOf(page, website.fullName)).toContainText(/not known|advisories unknown/i);
   await expect(region(page, 'Assurance')).toContainText('Of 1 repository alone');
   await expect(region(page, 'Continuous monitoring')).toContainText(/None now.*Turned on for 2.*no automatic scans at present/s);

@@ -409,7 +409,7 @@
   },
   {
    "method": "GET",
-   "path": "/workspace/*",
+   "path": "/workspace/{*page}",
    "owner": "platform",
    "guards": []
   },
@@ -421,7 +421,7 @@
   },
   {
    "method": "GET",
-   "path": "*",
+   "path": "/{*page}",
    "owner": "platform",
    "guards": []
   }

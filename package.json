@@ -29,6 +29,7 @@
     "test:unit": "node scripts/verify.js && node scripts/run-unit-tests.js",
     "test:e2e": "playwright test",
     "test:e2e:evidence": "playwright test --reporter=json",
+    "test:webkit": "playwright test --config=playwright.webkit.config.js",
     "check:syntax": "node --check apps/api/src/main.ts && node --check src/work-continuity.js && node --check src/config-registry.js && node --check src/test-matrix.js && node --check scripts/doctor.js && node --check scripts/generate-continuity-docs.js && node --check scripts/resume-work.js && node --check scripts/identity-directory.js && node --check scripts/alpha-db.js && node --check scripts/check-secrets.js && node --check scripts/qualify-candidate-archive.js && node --check scripts/ci-local.js && node --check scripts/foundation-gate.js && node --check scripts/package-release.js && node --check scripts/test-matrix.js && node --check scripts/run-unit-tests.js && node --check scripts/check-deployment-readiness.js && node --check playwright.config.js",
     "package:release": "node scripts/package-release.js",
     "check:secrets": "node scripts/check-secrets.js",

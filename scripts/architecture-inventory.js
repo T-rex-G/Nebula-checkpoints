@@ -87,7 +87,7 @@ const ENTRYPOINTS = new Map([
   ['.gitignore', 'git'], ['.npmrc', 'npm configuration'], ['.nvmrc', 'Node version managers'],
   ['.env.example', 'operator environment template'], ['eslint.config.js', 'ESLint flat configuration'],
   ['jsconfig.json', 'npm run typecheck'], ['playwright.config.js', 'npm run test:e2e'],
-  ['playwright.integration.config.js', 'npm run test:integration'],
+  ['playwright.webkit.config.js', 'npm run test:webkit'],
   ['.github/workflows/ci.yml', 'GitHub Actions'], ['.github/workflows/public-alpha-alpha17.yml', 'GitHub Actions'],
   ['README.md', 'repository entrypoint'], ['CHANGELOG.md', 'repository entrypoint'],
   ['config/github-main-ruleset.json', 'the branch ruleset the owner applies in GitHub settings']

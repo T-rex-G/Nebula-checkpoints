@@ -245,6 +245,12 @@ assert(
     playwrightInstall < extractedCandidateQualifier,
   'the candidate qualifier needs a Playwright cache bound before the browser is installed'
 );
+/* WebKit is installed for a run of it. It once was installed here and used by nothing: the journey that had it went with the pages that it was of. */
+const inWebkit = automated.indexOf('npm run test:webkit');
+assert(inWebkit > playwrightInstall && inWebkit < extractedCandidateQualifier, 'the pages are opened in WebKit where it is installed');
+const { projects: engines, webServer: ownServer } = require('../playwright.webkit.config.js');
+assert.deepStrictEqual(engines.map(one => one.use.defaultBrowserType), ['webkit', 'webkit'], 'and nowhere in another browser in its place');
+assert(ownServer && !ownServer.reuseExistingServer, 'on files that the run has built itself');
 
 /*
  * The checkout browser matrix, as its own sharded job. Asserted here so that

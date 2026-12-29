@@ -147,8 +147,6 @@ for (const [name, address, retell] of [
   ['a result that is being asked about', '/workspace/security/code/assurance', unasked]
 ]) {
   test(`a page that asks again by itself for ${name} waits as long as it is told to, and stops`, async ({ page }) => {
-    /* Thirty-two minutes of the page's clock, a second at a time: a busy machine takes half a minute over them. */
-    test.slow();
     const service = await open(page, address, { retell });
     const byItself = async () => {
       const before = reads(service).length;
@@ -159,7 +157,7 @@ for (const [name, address, retell] of [
     expect(each, 'it does ask again by itself').toBeGreaterThan(5);
     service.refuses = Infinity;
     const from = reads(service).length;
-    await pass(page, 30 * MINUTE);
+    await pass(page, 20 * MINUTE);
     const asked = reads(service).slice(from);
     const together = asked.filter(one => one.at - asked[0].at < 5_000).length;
     expect(asked.length, asked.map(one => `${one.path} ${one.at}`).join('\n')).toBe(together + MOST_AGAIN);

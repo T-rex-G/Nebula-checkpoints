@@ -1533,6 +1533,55 @@ async fn the_work_of_an_answer_says_nothing_of_what_others_use() -> Outcome {
     world.end().await
 }
 
+/// Whether a build states a package that an advisory is about is looked up by
+/// the package's name. Where the name could not be taken to the index, each of
+/// the packages went through every part of every build: over two thousand
+/// repositories that took nine seconds and more, and a statement has two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_part_of_a_build_is_looked_up_by_its_name() -> Outcome {
+    let mut world = World::new().await?;
+    let (alice, hers) = world.owner_of(7, 1).await?;
+    let asset = hers.first().ok_or("a repository of hers")?;
+    let names: Vec<String> = (0..12).map(|n| format!("package-{n:02}")).collect();
+    let states: Vec<States<'_>> = names
+        .iter()
+        .map(|name| (name.as_str(), "1.0.0", "lock"))
+        .collect();
+    world.publish(&alice, asset, 1, 20, &states, &[]).await?;
+    let mut made = build(&world.ago(90).await?, "26.15.0");
+    let parts = made.get_mut("components").and_then(Value::as_array_mut);
+    parts.ok_or("its parts")?.extend((0..100).map(|n| {
+        json!({ "layer": "installed", "kind": "npm", "name": format!("part-{n:03}"), "version": "1.0.0", "foundIn": "a synthetic build" })
+    }));
+    world.state(&alice, asset, &made).await?;
+    let mut record = advisory("GHSA-of-twelve", 1, "package-00", "0", "9.0.0");
+    let affected = record.get_mut("affected").and_then(Value::as_array_mut);
+    let affected = affected.ok_or("what it is about")?;
+    let one = affected.first().cloned().ok_or("a package")?;
+    for name in names.iter().skip(1) {
+        let mut other = one.clone();
+        let package = other.get_mut("package").and_then(Value::as_object_mut);
+        let package = package.ok_or("its package")?;
+        package.insert("name".to_owned(), name.as_str().into());
+        affected.push(other);
+    }
+    world.feed(1, &[record]).await?;
+    world.settle().await?;
+    world.count_reads().await?;
+    let start = Start::Advisory {
+        id: "GHSA-of-twelve",
+        asset: None,
+    };
+    let (told, read) = world.counted(&alice, start).await?;
+    let told = told.map_err(fail)?;
+    let matched = joined(&told, "names").len();
+    assert_eq!(matched, names.len(), "each package is one of hers");
+    // What the build is made of is listed twice. By each of the packages it would be some twenty-six times.
+    let passes = read.parts / 102;
+    assert!(passes <= 2, "however many packages it has: {read:?}");
+    world.end().await
+}
+
 /// Where only a few are followed it is those that tell the most: of those a
 /// record joins to the advisory, one with a result in doubt before one whose
 /// result was replaced, and that before the others; and one that may not be

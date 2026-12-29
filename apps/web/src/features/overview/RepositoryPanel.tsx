@@ -10,6 +10,7 @@ import { StatusMark, When } from '../assets/AssetPages.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
 import { RepoName, partWord } from '../code-security/AssetCoverage.tsx';
 import { SeverityMark } from '../code-security/FindingsPage.tsx';
+import { comparedNote, isTold } from '../code-security/known-model.ts';
 import type { KnownCount } from '../code-security/known-model.ts';
 import { SEVERITIES, severityLabel } from '../code-security/scan-model.ts';
 import type { Severity } from '../code-security/scan-model.ts';
@@ -72,17 +73,17 @@ const nothing = <span className="ws-muted">–<span className="ws-sr"> not known
 /* A count that leads to what it counts, told with whose it is. */
 const counted = (link: PageLinkOf, value: number, to: string, what: string, fullName: string, shown: ReactNode = value): ReactNode => (value ? link(to, shown, `${value} ${what} in ${fullName}: see them`, 'ws-cell-link') : shown);
 /* What advisories name of a repository: null where none does and no package is known to have been compared. */
-const namedOf = ({ known }: Pick<PostureRow, 'known'>): KnownCount | null => (known && (known.affected || known.possible || known.compared !== 'none') ? known : null);
+const namedOf = ({ known }: Pick<PostureRow, 'known'>): KnownCount | null => (known && isTold(known) ? known : null);
 function advisoriesOf({ row, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
   const known = namedOf(row);
   if (!known) return nothing;
   const { affected, possible, all, compared } = known;
   /* None named where not every package was compared is less than none. */
-  const isPart = !affected && compared !== 'all';
+  const short = affected ? null : comparedNote(known);
   return (
     <>
       {all ? null : <span className="ws-row-meta">at least </span>}{counted(link, affected, dependenciesLink(of), 'advisories', row.fullName)}
-      {possible ? <span className="ws-row-meta"> +{possible} may</span> : null}{isPart ? <span className="ws-row-meta"> in part<span className="ws-sr">: not every package was compared</span></span> : null}
+      {possible ? <span className="ws-row-meta"> +{possible} may</span> : null}{short ? <span className="ws-row-meta">{possible ? ', ' : ' '}{short}{compared === 'some' ? <span className="ws-sr">: not every package was compared</span> : null}</span> : null}
     </>
   );
 }
@@ -94,6 +95,7 @@ function advisoriesText(row: Pick<PostureRow, 'known'>): string {
   const some = `${all ? '' : 'at least '}${affected || possible} ${(affected || possible) === 1 ? 'advisory' : 'advisories'}`;
   if (affected) return `${some}${possible ? `, +${possible} may match` : ''}`;
   if (possible) return `${some} may match`;
+  if (compared === 'empty') return 'No package listed';
   return compared === 'all' ? 'No advisories' : 'Advisories compared in part';
 }
 /* What is open there and past due; beside it, of how many no day to act is known. */

@@ -823,7 +823,7 @@ export function resultSummary(detail: ScanDetail): string | null {
     if (complete) return `${older ? 'No findings are listed.' : 'No findings.'} Every eligible file was read.${older}`;
     return detail.coverage === null
       ? 'No findings were reported, but coverage was not, so this is not a clean result.'
-      : 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.';
+      : `No findings ${older ? 'are listed ' : ''}in the files that were read. Coverage was incomplete, so this is not a clean result.${older}`;
   }
   const parts = groupFindings(detail.findings).map(group => `${group.findings.length} ${group.severity}`);
   const said = `${count} ${count === 1 ? 'finding' : 'findings'}: ${parts.join(', ')}.`;

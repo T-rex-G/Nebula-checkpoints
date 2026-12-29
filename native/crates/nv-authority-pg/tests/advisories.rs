@@ -48,14 +48,16 @@ const fn new(changed: usize, older: i64) -> Taken {
     Taken::New { changed, older }
 }
 
+/// Of so many packages.
 #[allow(clippy::unnecessary_wraps)] // as a repository that was judged is counted
-const fn count(affected: i64, possible: i64, current: bool) -> Option<KnownCount> {
+const fn count(affected: i64, possible: i64, current: bool, packages: i64) -> Option<KnownCount> {
     Some(KnownCount {
         affected,
         possible,
         current,
         of_latest: true,
         all: true,
+        packages,
         compared: Compared::None,
     })
 }
@@ -107,11 +109,11 @@ impl World {
         Ok(())
     }
 
-    /// How many advisories name each repository, the least first, and how much of it was compared.
+    /// How many packages each repository lists, the fewest first, and how much of it was compared.
     async fn compared(&self, who: &Account) -> Result<Vec<(i64, Compared)>, Failure> {
         let counted = self.counted(who).await?.into_iter().flatten();
-        let mut all: Vec<_> = counted.map(|one| (one.affected, one.compared)).collect();
-        all.sort_by_key(|(affected, _)| *affected);
+        let mut all: Vec<_> = counted.map(|one| (one.packages, one.compared)).collect();
+        all.sort_by_key(|(packages, _)| *packages);
         Ok(all)
     }
 
@@ -199,7 +201,7 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
     let by = world.known(&alice, &a).await?.judged.ok_or("judged")?;
     assert!(!by.current);
     let counted = world.counted(&alice).await?;
-    assert_eq!(counted, [count(1, 0, false)], "not by the feed as it is");
+    assert_eq!(counted, [count(1, 0, false, 3)], "not by the feed as it is");
     assert_eq!(world.judge(&a).await?, judged(2, 0));
     assert_eq!(
         told(&world.known(&alice, &a).await?.found),
@@ -248,7 +250,7 @@ async fn what_is_known_changes_and_the_code_does_not() -> Outcome {
     assert!(over.is_err(), "nor by its id");
 
     // Beside the findings: how many stand of each, and none said of what no feed judged.
-    assert_eq!(world.counted(&alice).await?, [count(0, 1, true)]);
+    assert_eq!(world.counted(&alice).await?, [count(0, 1, true, 3)]);
 
     // Each judgement that changed something is in the activity of its workspace, and no scan was made for it.
     let activity = async |who: &Account| {
@@ -537,7 +539,7 @@ async fn a_scan_without_an_inventory_does_not_stop_the_judging() -> Outcome {
     let known = world.known(&alice, &a).await?;
     let by = known.judged.ok_or("judged")?;
     assert_eq!((by.current, by.of_latest), (true, false));
-    let before = count(1, 0, false).map(|one| KnownCount {
+    let before = count(1, 0, false, 1).map(|one| KnownCount {
         of_latest: false,
         ..one
     });
@@ -577,7 +579,7 @@ async fn what_is_new_and_graver_takes_the_place_of_what_stood() -> Outcome {
     assert_eq!(ended, [&Some("not_kept".to_owned())]);
     let by = known.judged.ok_or("judged")?;
     assert_eq!((by.found, by.kept), (2002, 2000));
-    let short = count(2, 0, true).map(|one| KnownCount { all: false, ..one });
+    let short = count(2, 0, true, 2002).map(|one| KnownCount { all: false, ..one });
     assert_eq!(world.counted(&alice).await?, [short], "and it says so");
 
     // Told of by a finding of the scan too, by another name it goes by.
@@ -664,7 +666,7 @@ async fn what_cannot_be_taken_or_judged_leaves_what_stood() -> Outcome {
     assert!(!stands.looked_at, "no plane has the file any more");
     let mut counted = world.counted(&alice).await?;
     counted.sort_by_key(Option::is_none);
-    assert_eq!(counted, [count(1, 0, false), None], "nor by any it has");
+    assert_eq!(counted, [count(1, 0, false, 1), None], "nor by any it has");
 
     // As many as may be kept are there already.
     sqlx::query(
@@ -851,7 +853,7 @@ async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Out
         assert_eq!(by, [&whose], "feed {n}");
         assert_eq!(
             world.compared(&alice).await?,
-            [(0, Compared::All), (1, compared)],
+            [(0, Compared::All), (4, compared)],
             "feed {n}: an empty list is left nothing out of"
         );
     }
@@ -870,7 +872,7 @@ async fn what_a_feed_leaves_out_of_an_inventory_is_told_of_each_package() -> Out
     assert_eq!(left_out(&world.known(&alice, a).await?), Some(vec![]));
     assert_eq!(
         world.compared(&alice).await?,
-        [(0, Compared::None), (1, Compared::Some)]
+        [(0, Compared::None), (4, Compared::Some)]
     );
     world.end().await
 }

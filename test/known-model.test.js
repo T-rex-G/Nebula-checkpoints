@@ -10,7 +10,7 @@
  */
 const assert = require('node:assert/strict');
 const {
-  JUDGED_WHAT, readKnown, readKnownCount, countText, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, earlierText, sourceText, otherSourceText, unnamedText, idOnlyText,
+  JUDGED_WHAT, readKnown, readKnownCount, countText, comparedNote, isTold, isAwaited, feedProblem, knownVerdict, knownLimits, versionText, stateText, sinceText, earlierText, sourceText, otherSourceText, unnamedText, idOnlyText,
   matchesOf, sourcesOf, endedText, endedCount, advisorySeverity, wholeText
 } = require('../apps/web/src/features/code-security/known-model.ts');
 
@@ -116,14 +116,23 @@ assert.match(knownVerdict(read({ feed: { ...FEED, name: null, asOf: null, takenA
 
 /* The same, from how many there are alone. */
 const two = { affected: 2, possible: 0, current: true, all: true, compared: 'all' };
-const told = { ...two, ofLatest: true };
+const told = { ...two, ofLatest: true, packages: 3 };
 const without = key => Object.fromEntries(Object.entries(told).filter(([name]) => name !== key));
-assert.deepEqual([undefined, null, told, ...Object.keys(two).map(without), 3, { ...told, compared: true }].map(readKnownCount), [null, null, two, ...Array.from({ length: 7 }, () => undefined)]);
-/* A judgement of an earlier result's packages, or one that does not say of which, compared none of those that the latest lists; what it names is named all the same. */
-assert.deepEqual([{ ...told, ofLatest: false }, without('ofLatest')].map(readKnownCount), Array(2).fill({ ...two, compared: 'none' }));
+assert.deepEqual([undefined, null, told, ...Object.keys(two).map(without), 3, { ...told, compared: true }, { ...told, packages: 1.5 }].map(readKnownCount), [null, null, two, ...Array.from({ length: 8 }, () => undefined)]);
+/* A judgement of an earlier result's packages compared none of those that the latest lists, and one that does not say of which, or of how many, says nothing; what it names is named all the same. */
+const comparedAs = over => readKnownCount({ ...told, ...over });
+assert.deepEqual([{ ofLatest: false }, { ofLatest: undefined }, { packages: undefined }, { packages: null }, { compared: 'some' }, { compared: 'none', packages: 0 }].map(comparedAs), ['earlier', 'none', 'none', 'none', 'some', 'none'].map(compared => ({ ...two, compared })));
+/* An inventory that is whole and lists no package has nothing that was compared: it says that of itself, and is told apart. */
+assert.deepEqual([{ packages: 0 }, { packages: 0, ofLatest: false }].map(comparedAs).map(one => one.compared), ['empty', 'earlier']);
+/* None named is a nought where a package was compared or there is none, and nowhere else. */
+assert.deepEqual(['all', 'some', 'empty', 'none', 'earlier'].map(compared => [isTold({ ...two, affected: 0, compared }), isTold({ ...two, compared })]), [[true, true], [true, true], [true, true], [false, true], [false, true]]);
+assert.deepEqual(['all', 'some', 'empty', 'none', 'earlier'].map(compared => comparedNote({ ...two, compared })), [null, 'in part', 'no package listed', 'comparison unknown', 'by an earlier scan'], 'in part is said of what was compared in part alone');
 for (const current of [true, false]) assert.equal(countText({ ...two, affected: 0, current }), null, 'none is not said to be clean');
 assert.equal(countText({ ...two, compared: 'some' }), '2 advisories name a version this repository uses. Not every package of it was compared.');
 assert.equal(countText({ ...two, compared: 'none' }), '2 advisories name a version this repository uses. None of its packages is known to have been compared.', 'by a feed that does not say what it covers');
+for (const current of [true, false]) {
+  assert.equal(countText({ ...two, compared: 'earlier', current }), '2 advisories name a version this repository uses. That is by the packages of an earlier scan: what the latest lists was not compared.', 'and does not say of the same that none was compared and that it was judged');
+}
 assert.equal(countText({ ...two, affected: 1, possible: 2 }), '1 advisory names a version this repository uses, and 2 more may.');
 assert.equal(countText({ ...two, all: false }), 'At least 2 advisories name a version this repository uses.', 'more was found than is kept');
 assert.match(countText({ ...two, current: false }), /^2 advisories name a version this repository uses\. That is as it was last judged, and not by its latest scan and the feed/);
@@ -146,6 +155,12 @@ assert.match(listing(2).join(), /lists 2 advisories .* whether they are new/);
 const limits = knownLimits(read({ feed: { ...FEED, old: true }, judged: { ...JUDGED, current: false, whole: false, found: 9, kept: 8 }, found: [{ ...FOUND, stated: false }] }));
 assert.deepEqual(limits.map(line => line.split(' ').slice(0, 3).join(' ')), ['A newer scan', 'The inventory is', '9 matches of', 'The gravest 1', 'What the feed', 'One marked “not']);
 assert.deepEqual(knownLimits(read({ judged: { ...JUDGED, ofLatest: false } })), ['The latest scan published no list of packages, so what is shown is of the last one that did.']);
+/* What an earlier scan listed was judged: the feed is not said to cover what is listed now. */
+{
+  const earlier = over => read({ judged: { ...JUDGED, current: false, ofLatest: false, uncovered: [], ...over }, ...(over ? { found: [] } : {}) });
+  assert.equal(knownVerdict(earlier({ found: 0, kept: 0 })), 'The feed was last compared with the packages of an earlier scan, and named none of them. Nothing of the latest scan is known to have been compared, so this is not a clean result.');
+  assert.ok(knownLimits(earlier()).includes('That is by the packages of an earlier scan: of what the latest lists none is known to have been compared.'));
+}
 
 const stopped = knownLimits(read({ feed: { ...FEED, lookedAt: false }, judged: { ...JUDGED, current: false } }));
 assert.deepEqual(stopped, ['The service does not read the feed any more, so a change in it, or a newer scan, is not judged.'], 'and it is not said to be a matter of seconds');

@@ -169,7 +169,7 @@ export function AdvisoryPanel({ posture, view, rows, named, link }: PanelProps):
           </>
         ) : null}
         {feed?.asOf ? <Line mark={null} label="Feed as of">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
-        {isShown ? <Line mark={null} label="Repositories compared">{count(figures.current)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}</Line> : null}
+        {isShown ? <Line mark={null} label="Repositories compared">{count(figures.asked)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}{figures.earlier ? `, ${count(figures.earlier)} by an earlier scan` : ''}</Line> : null}
       </ul>
       {isShown && figures.atLeast ? <p className="ws-row-meta">At least: more was found in a repository than is kept.</p> : null}
       {/* A feed that something is wrong with is said to be so beside its figures. */}

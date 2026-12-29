@@ -12,7 +12,7 @@ use sqlx::postgres::PgConnection;
 
 use super::{ASSET_WRITES, Account, Failure, Outcome, PATIENT, Scratch, account};
 
-const APP: u64 = 42;
+pub(crate) const APP: u64 = 42;
 pub(crate) const CORRELATION: &str = "test:advisory";
 
 pub(crate) fn fail<E: std::fmt::Debug>(error: E) -> Failure {

@@ -23,7 +23,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::advisories::{Compared, KnownCount, counted};
-use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Refused, Scope};
+use crate::assets::{AssetStore, Outcome, PLANNED_BY_VALUES, Refused, Scope, selected};
 use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
 
@@ -631,7 +631,7 @@ pub(crate) async fn assessed(
 ) -> Result<Vec<Assessed>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, r.default_branch, r.presence,
-                EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified') AS selected,
+                {is_selected} AS selected,
                 EXISTS (SELECT 1 FROM nv_asset_grants g
                           JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
                          WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()
@@ -659,10 +659,10 @@ pub(crate) async fn assessed(
               ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) ss ON true
            LEFT JOIN LATERAL ({known}) k ON true
           WHERE r.workspace_id = $1::uuid AND ($2::uuid IS NULL OR r.asset_id = $2::uuid)
-            AND (ls.scan_id IS NOT NULL
-                 OR EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified'))
+            AND (ls.scan_id IS NOT NULL OR {is_selected})
           ORDER BY r.full_name, r.asset_id
           LIMIT {over_assets}",
+        is_selected = selected("$1::uuid"),
         latest = scan_columns("ls", "l_"),
         succeeded = scan_columns("ss", "s_"),
         known = counted(),

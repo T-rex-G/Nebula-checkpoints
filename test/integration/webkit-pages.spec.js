@@ -28,7 +28,7 @@ function mistakes(page) {
 const past = page => page.evaluate(asked => {
   const wide = document.documentElement.scrollWidth;
   if (wide <= asked) return [];
-  const parts = [...document.querySelectorAll('.ws *')].map(one => ({ one, box: one.getBoundingClientRect() })).filter(({ one, box }) => box.right > asked + 1 && !one.closest('.ws-sr'));
+  const parts = [...document.querySelectorAll('.ws *')].map(one => ({ one, box: one.getBoundingClientRect() })).filter(({ box }) => box.right > asked);
   return [`${wide} wide, asked ${asked}`, ...parts.slice(0, 12).map(({ one, box }) => `${one.tagName}.${one.getAttribute('class')} ${Math.round(box.left)} to ${Math.round(box.right)}: ${one.textContent.slice(0, 40)}`)];
 }, page.viewportSize().width);
 

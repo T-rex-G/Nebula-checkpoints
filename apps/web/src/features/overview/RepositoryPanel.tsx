@@ -74,12 +74,13 @@ const nothing = <span className="ws-muted">–<span className="ws-sr"> not known
 const counted = (link: PageLinkOf, value: number, to: string, what: string, fullName: string, shown: ReactNode = value): ReactNode => (value ? link(to, shown, `${value} ${what} in ${fullName}: see them`, 'ws-cell-link') : shown);
 /* What advisories name of a repository: null where none does and no package is known to have been compared. */
 const namedOf = ({ known }: Pick<PostureRow, 'known'>): KnownCount | null => (known && isTold(known) ? known : null);
+/* None named where not every package was compared is less than none; and whatever an earlier scan's list was judged by is said to be by that. */
+const shortOf = (known: KnownCount): string | null => (known.affected && known.compared !== 'earlier' ? null : comparedNote(known));
 function advisoriesOf({ row, link }: Pick<RowProps, 'row' | 'link'>, of: OverviewView): ReactNode {
   const known = namedOf(row);
   if (!known) return nothing;
   const { affected, possible, all, compared } = known;
-  /* None named where not every package was compared is less than none. */
-  const short = affected ? null : comparedNote(known);
+  const short = shortOf(known);
   return (
     <>
       {all ? null : <span className="ws-row-meta">at least </span>}{counted(link, affected, dependenciesLink(of), 'advisories', row.fullName)}
@@ -93,8 +94,8 @@ function advisoriesText(row: Pick<PostureRow, 'known'>): string {
   if (!known) return 'Advisories unknown';
   const { affected, possible, all, compared } = known;
   const some = `${all ? '' : 'at least '}${affected || possible} ${(affected || possible) === 1 ? 'advisory' : 'advisories'}`;
-  if (affected) return `${some}${possible ? `, +${possible} may match` : ''}`;
-  if (possible) return `${some} may match`;
+  const more = possible ? `${some}, +${possible} may match` : some;
+  if (affected || possible) return [affected ? more : `${some} may match`, shortOf(known)].filter(Boolean).join(', ');
   if (compared === 'empty') return 'No package listed';
   return compared === 'all' ? 'No advisories' : 'Advisories compared in part';
 }

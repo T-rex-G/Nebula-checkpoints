@@ -757,7 +757,7 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await expect(named).toHaveAttribute('href', `/workspace/security/code/dependencies?repo=${fixtures.REPOSITORIES[0].assetId}`);
   await expect(repositories.getByRole('row').filter({ hasText: 'octo-owner/payments-api' })).toContainText('+1 may');
   /* One that nobody could compare has no figure, and not a nought. */
-  await expect(repositories.getByRole('row').filter({ hasText: 'octo-owner/mobile-app' })).toContainText('no package compared');
+  await expect(repositories.getByRole('row').filter({ hasText: 'octo-owner/mobile-app' })).toContainText('no package known to be compared');
   await repositories.getByRole('button', { name: 'Show scans: octo-owner/website' }).click();
   await expect(repositories.getByRole('button', { name: 'Shown below: octo-owner/website' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/website' })).toBeVisible();
@@ -1782,7 +1782,7 @@ test('what is counted of a repository by an earlier scan is told as that, and in
   const row = page.getByRole('row').filter({ hasText: payments.fullName });
   const count = row.getByRole('link', { name: /^1 advisory names a version this repository uses, and 1 more may\./ });
   await page.goto('/workspace/security/code');
-  await expect(count).toHaveAccessibleName(/more may\. That is by the packages of an earlier scan: what the latest lists was not compared\. See the packages/);
+  await expect(count).toHaveAccessibleName(/more may\. That is by the packages of an earlier scan: of what the latest lists none is known to have been compared\. See the packages/);
   await expect(row).toContainText('by an earlier scan');
   await expect(row).not.toContainText('in part');
   over = { compared: 'some' };
@@ -1794,7 +1794,7 @@ test('what is counted of a repository by an earlier scan is told as that, and in
   await expect(row).toContainText('0 no package listed');
   over = { affected: 0, possible: 0, packages: undefined };
   await page.goto('/workspace/security/code');
-  await expect(row).toContainText('no package compared');
+  await expect(row).toContainText('no package known to be compared');
 });
 /* A CSV says what it holds in the row of each finding: where it has none, the page says what it cannot. */
 test('beside a findings export without a finding stands what was left out of the results', async ({ page }) => {

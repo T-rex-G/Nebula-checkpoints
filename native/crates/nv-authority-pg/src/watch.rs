@@ -1027,7 +1027,7 @@ impl AssetStore {
                             live.scan_id::text AS live_scan
                        FROM (SELECT DISTINCT ON (asset_id) * FROM nv_asset_watches WHERE workspace_id = $1::uuid
                               ORDER BY asset_id, ended_at IS NULL DESC, approved_at DESC) w
-                       JOIN nv_asset_repositories r ON r.asset_id = w.asset_id AND r.workspace_id = w.workspace_id
+                       JOIN nv_asset_repositories r ON r.asset_id = w.asset_id AND r.workspace_id = $1::uuid
                        LEFT JOIN nv_code_scans live ON live.asset_id = w.asset_id AND live.state IN ('queued', 'running')
                       ORDER BY r.full_name, w.asset_id",
                     owed = owed()

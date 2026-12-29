@@ -95,7 +95,7 @@ export const namings = (components: readonly NamedComponent[], judged: Pick<Judg
   return [
     { key: 'named', label: 'Named by an advisory', look: { tone: 'serious', glyph: 'alert' }, count: count('named') },
     { key: 'unnamed', label: judged && judged.kept < judged.found ? 'Named by none listed here' : 'Named by none known here', look: { tone: 'neutral', glyph: 'dot' }, count: count('unnamed') },
-    { key: 'uncompared', label: 'Not compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
+    { key: 'uncompared', label: compared ? 'Not compared' : 'Not known to be compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
   ];
 };
 /*

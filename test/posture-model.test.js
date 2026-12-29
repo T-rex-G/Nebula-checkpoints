@@ -165,7 +165,7 @@ assert.match(model.changeSentence({ ...changed, results: 0, leftOut: 2 }), /^No 
 assert.match(model.changeSentence({ ...changed, results: 1, compared: 1, first: 0, notCompared: 0 }), /^1 of 1 result was compared with the one before\. Verified resolved/);
 /* Where not every result was looked at, that none of those that were is of these days does not say that no scan finished. */
 assert.equal(model.changeSentence({ ...changed, results: 0, leftOut: 0 }, true), 'Not all results were looked at, and none that was is of these days, so nothing is known to have changed or not.');
-assert.match(model.changeSentence(changed, true), /^12 of 15 results .* Not all results were looked at, so there are more\. Verified resolved/);
+assert.match(model.changeSentence(changed, true), /^12 of 15 results .* Not all that they changed was looked at, so more may have come and gone than is told here\. Verified resolved/);
 
 /* Of one repository alone, and of fewer days. */
 const week = model.readPosture(answerOf(`?days=7&assetId=${website.assetId}`));
@@ -174,7 +174,7 @@ assert.equal(fixtures.answer(`/api/code-security/v1/posture?days=7&assetId=${pay
 
 /* ---- What is not known is said ---------------------------------------------------------------------- */
 const advisories = model.advisoryFigures(posture, rows);
-assert.deepEqual(advisories, { affected: 1, possible: 1, grave: 1, begun: 3, ended: 1, of: 2, compared: 1, current: 1, asked: 1, partly: 0, unasked: 0, earlier: 0, isKnown: true, atLeast: false });
+assert.deepEqual(advisories, { affected: 1, possible: 1, grave: 1, begun: 3, ended: 1, of: 2, compared: 1, current: 1, asked: 1, partly: 0, unasked: 0, earlier: 0, empty: 0, isKnown: true, atLeast: false });
 /* One that was judged and is not of now is not one that never was; and where the matches of one were cut, the figures are at least what they say. */
 const judgedOf = (change, over = {}) => model.advisoryFigures({ ...posture, advisories: { ...posture.advisories, ...over } }, rows.map(one => (one.known ? { ...one, known: change(one.known) } : one)));
 const by = more => known => ({ ...known, ...more });
@@ -187,8 +187,14 @@ assert.equal(judgedOf(by({ compared: 'none' })).isKnown, true, 'a feed that does
 {
   const scanned = rows.filter(one => one.result);
   const unnamed = compared => ({ affected: 0, possible: 0, current: compared !== 'earlier', all: true, compared });
-  const isKnown = (...each) => model.advisoryFigures({ ...posture, advisories: { ...posture.advisories, open: [] } }, [...scanned.map((one, at) => ({ ...one, known: each[at] && unnamed(each[at]) })), ...rows.filter(one => !one.result)]).isKnown;
+  const figured = (...each) => model.advisoryFigures({ ...posture, advisories: { ...posture.advisories, open: [] } }, [...scanned.map((one, at) => ({ ...one, known: each[at] && unnamed(each[at]) })), ...rows.filter(one => !one.result)]);
+  const isKnown = (...each) => figured(...each).isKnown;
   assert.equal(scanned.length, 2);
+  /* It is not one of those of which a package was compared, and the feed is not said to cover what was: nothing was. */
+  assert.deepEqual([figured('empty', 'all'), figured('empty', 'empty')].map(one => [one.asked, one.empty]), [[1, 1], [0, 2]]);
+  const sentence = (...each) => model.feedSentence(posture, figured(...each), at);
+  assert.match(sentence('empty', null), /1 of 2 repositories has yet to be compared with it as of the latest scan\. No repository that was judged lists a package, so nothing was compared with it\.$/);
+  assert.match(sentence('empty', 'all'), / It covers every package that was compared with it\.$/);
   assert.deepEqual([isKnown('empty', 'none'), isKnown('empty', 'earlier'), isKnown('empty', null), isKnown('empty', 'some'), isKnown('empty', 'all'), isKnown('empty', 'empty')], [false, false, false, true, true, true]);
 }
 /* A repository that something is named of makes it known, also where what is named of an account's together is not. */
@@ -221,7 +227,7 @@ assert.match(saidOf({ ...feed, old: true }), /more than a week old/);
 const unread = { ...feed, lookedAt: false };
 assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0 }), /Nothing reads the feed any more, .* will not be heard\. It covers every package/, 'each was compared: that nobody reads the feed does not undo it');
 /* What an earlier scan listed has words of its own: neither in part, nor an earlier feed's, nor covered. */
-assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0, earlier: 2 }), /will not be heard\. 2 of 2 repositories were scanned again since, and what they list now was not compared\.$/);
+assert.match(saidOf(unread, { ...advisories, compared: 2, current: 0, earlier: 2 }), /will not be heard\. 2 of 2 repositories were scanned again since: of what they list now no package is known to have been compared\.$/);
 assert.match(saidOf(unread, { ...advisories, compared: 1, current: 0 }), /will not be heard\. 1 of 2 repositories was never compared with one\. It covers/);
 for (const none of [null, { ...feed, asOf: null, takenAt: null }]) assert.match(saidOf(none), /has taken no feed .* not a clean result/);
 /* One was taken, and has nothing of what these repositories use: then its own date is of what others use, and is not told. */

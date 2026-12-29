@@ -672,7 +672,7 @@ export function changeText({ findings, complete, since, added, gone, alike }: Re
   const said = (parts: readonly (string | null)[]): string => [...parts, short].filter(Boolean).join(' ');
   if (since === null) return said([`${held}, in the repository's first result.`]);
   const before = shortCommit(since);
-  const unlike = 'The two scans did not look at the same things';
+  const unlike = 'The two scans did not look at the same things, or one is from before waived findings were listed';
   if (!added && !gone) return said([`${held}, the same as at ${before}.`, alike ? null : `${unlike}.`]);
   const [came, went] = alike ? [`New since ${before}`, `Verified resolved since ${before}`] : [`Not in the result at ${before}`, `In the result at ${before}, and not here`];
   const why = alike ? null : `${unlike}, so this need not be a change in the code.`;

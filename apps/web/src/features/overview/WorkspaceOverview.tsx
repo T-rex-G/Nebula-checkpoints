@@ -33,7 +33,7 @@ import { Kpis } from './OverviewKpis.tsx';
 import { ActionsPanel, AdvisoryPanel, AssurancePanel, CoveragePanel, MonitoringPanel, SeverityPanel } from './OverviewPanels.tsx';
 import { Line, Panel } from './Panel.tsx';
 import { RepositoryPanel } from './RepositoryPanel.tsx';
-import { agoText, historyOf, isHistoryOf } from './overview-figures.ts';
+import { agoText, historyOf, isHistoryOf, namedNow } from './overview-figures.ts';
 import { datesOf, dayOf, isOfAccount, ofAccount, ofKind, readView, searchOf, trendsPath } from './overview-view.ts';
 import type { OverviewView } from './overview-view.ts';
 import { activityLink, isAwaiting, openFigures, posturePath, postureRows, readPosture } from './posture-model.ts';
@@ -168,6 +168,8 @@ const takeActivity = (answer: Answer | null): Loaded<Activity> => loaded(answer,
 const takeSites = (answer: Answer | null): Loaded<SiteList> => loaded(answer, readSiteList, UNREADABLE);
 const takeWatches = (answer: Answer | null): Loaded<Watches> => loaded(answer, readWatches, UNREADABLE);
 const ready = <T,>(value: Loaded<T> | null): T | null => (value?.kind === 'ready' ? value.value : null);
+/* Selected and listed, as the repositories are that the service counts. */
+const isInUse = ({ selected, presence }: Overview['repositories'][number]): boolean => selected && presence === 'listed';
 /* The records about domains and sites: they move no figure of the repositories. */
 const OF_SITES = 'site';
 
@@ -218,8 +220,8 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const { again: watchesAgain, ...watched } = useHeld(send, can.code ? WATCHES_PATH : null, takeWatches);
   const [activity, sites] = [readOf(can.activity, recent), readOf(can.sites, named)];
   const sv = ready(readOf(mayList, listed));
-  /* The service knows an account by its connection, which the list of repositories names. */
-  const connectionId = view.account === null ? null : sv?.repositories.find(one => isOfAccount(view, one.fullName))?.connectionId ?? null;
+  /* The service knows an account by its connection, which the list of repositories names. One that was connected anew has its old connection too, of which no repository is counted. */
+  const connectionId = view.account === null ? null : sv?.repositories.find(one => isInUse(one) && isOfAccount(view, one.fullName))?.connectionId ?? null;
   const isAskable = can.findings && (view.account === null || connectionId !== null);
   const { again: pastAgain, ...past } = useHeld(send, isAskable ? trendsPath(view, today, Intl.DateTimeFormat().resolvedOptions().timeZone, connectionId) : null, takeTrends);
   const readAll = useCallback((): void => { [again, listAgain, tellAgain, sitesAgain, pastAgain, watchesAgain].forEach(read => read()); }, [again, listAgain, tellAgain, sitesAgain, pastAgain, watchesAgain]);
@@ -279,7 +281,7 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const steps = nextSteps({ open: can, overview: sv, rows, counted, sites: ready(sites) });
   const failed = notRead([['Findings', refused || null], ['Connected assets', whyNot(listed)], ['Recent activity', whyNot(recent)], ['Domains & sites', whyNot(named)]]);
   const choices = useMemo((): readonly Choice[] => {
-    const all = [...(sv?.repositories.filter(one => one.selected && one.presence === 'listed') ?? []), ...(value?.assets ?? [])];
+    const all = [...(sv?.repositories.filter(isInUse) ?? []), ...(value?.assets ?? [])];
     return [...new Map(all.map(({ assetId, fullName }) => [assetId, { assetId, fullName }])).values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
   }, [sv, value]);
   const watches = useMemo(() => { const read = ready(watched.read); return read && new Map(read.watches.map(one => [one.assetId, one])); }, [watched.read]);
@@ -298,7 +300,7 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const onDates = (dates: NonNullable<OverviewView['dates']>): void => { open({ ...view, dates }); setIsOpened(true); };
   const goBack = (): void => { setIsOpened(false); back(); button.current?.focus({ preventScroll: true }); };
 
-  const panel = shown && { posture: shown.posture, view: shown.view, rows: shown.rows, history: kept, link };
+  const panel = shown && { posture: shown.posture, view: shown.view, rows: shown.rows, history: kept, named: namedNow(shown.posture, view, isOfView ? history : null, today), link };
   const hasResult = shown?.rows.some(one => one.result) ?? false;
   return (
     <div className="ws-overview" aria-busy={busy || undefined}>
@@ -338,7 +340,7 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
           </div>
         </LeavesFocus>
       ) : null}
-      {panel && shown?.rows.length ? <RepositoryPanel {...panel} view={{ ...panel.view, severities: [] }} rows={shown.counted} watches={shown.posture.looks ? watches : null} part={part} onAllParts={() => setPart(null)} /> : null}
+      {panel && shown?.rows.length ? <RepositoryPanel {...panel} rows={shown.counted} watches={shown.posture.looks ? watches : null} part={part} onAllParts={() => setPart(null)} /> : null}
       {/* Where only sites are served, their figures are the first page: no panel about findings nobody here can have. */}
       {!can.findings && !can.sites ? (
         <Panel id="wsOverviewPostureTitle" title="Findings summary">

@@ -38,7 +38,10 @@ export function loadSettings(env: NodeJS.ProcessEnv) {
   const secrets = loadServerSecrets(env);
   const settings = loadServerSettings(env, secrets);
   /* The staging access boundary (ADR-103): required on a hosted deployment, refused at startup if malformed. */
-  const stagingAccess = loadStagingAccessConfig(env, { required: stagingAccessRequired(env, secrets.hostingProfile) });
+  const isHosted = stagingAccessRequired(env, secrets.hostingProfile);
+  const stagingAccess = loadStagingAccessConfig(env, { required: isHosted });
+  /* The secret, the cookies, the database's TLS and its role's rights are held to by NODE_ENV alone, so a hosted deployment without it would have none of them. */
+  if (isHosted && env.NODE_ENV !== 'production') throw new Error('NODE_ENV must be production on a hosted deployment: another value starts a development server');
   return Object.freeze({ secrets, settings, stagingAccess });
 }
 

@@ -60,18 +60,20 @@ node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACK
   `src/config-registry.js`, which names every variable this project reads, and
   exits non-zero when something the selected profile requires is absent. It
   calls the server's own configuration loaders rather than repeating their
-  rules, so a pass is the answer the process will give at startup. It reports
-  only whether a value is set, never the value, and is safe to run on the
-  server.
+  rules, so a pass is the answer the server will give at startup. It reports
+  only whether a value is set, never the value. It is run from a checkout and
+  judges the Node server alone: the host of the image asks for more, and says
+  what it misses in its log (`host-refused`).
 - Create and verify a fresh encrypted backup.
 - Record migration compatibility and rollback decision.
 - Tell nobody that it is open until the candidate-bound readiness gate passes.
   Obtain the expected digests from the reviewed frozen archive and not from the
-  running service. Unpack it, run `npm ci && npm run build:web` there, and for a
-  deployment that runs the compiled server `npm run build:server` too; a compiled
-  deployment is refused without its digest. The second command below prints them,
-  for `NV_EXPECTED_RELEASE_TREE_SHA256`, `NV_EXPECTED_SERVED_ASSETS_SHA256` and
-  `NV_EXPECTED_SERVER_BUILD_SHA256`. Run
+  running service. Unpack it and run `npm ci && npm run build:web` there. The
+  second command below then prints `NV_EXPECTED_RELEASE_TREE_SHA256` and
+  `NV_EXPECTED_SERVED_ASSETS_SHA256` for a deployment of the image, which is what
+  both guides make. One that runs from a checkout has other digests: the third
+  command gives them, and for the compiled server, after `npm run build:server`,
+  its `NV_EXPECTED_SERVER_BUILD_SHA256` too. Run
   `npm run check:deployment` with `NV_ALPHA_BASE_URL` and those values. Its default `open` purpose requires
   the candidate's digests, its latest migration, a live database, no
   maintenance, and an account route that asks who has no session to sign in.
@@ -98,6 +100,12 @@ git rev-parse HEAD
 node --version
 npm run doctor                 # exits non-zero if the profile is incomplete
 sha256sum "$NV_BACKUP_FILE" "$NV_BACKUP_MANIFEST"
+```
+
+```bash
+set -euo pipefail
+cd "$NV_CANDIDATE_CHECKOUT"
+node scripts/image-tree.js
 ```
 
 ```bash

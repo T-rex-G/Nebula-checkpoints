@@ -22,6 +22,12 @@ const FORBIDDEN_SEGMENTS: readonly string[] = Object.freeze([
   'dist', 'build', 'out'
 ]);
 const FORBIDDEN_NAMES: readonly string[] = Object.freeze(['.DS_Store', '.eslintcache']);
+/*
+ * The plane's program, compiled inside the image (deploy/genesis/Dockerfile). Its bytes are of the build and not of the
+ * sources: counted, no checkout could say by which digest the image is known, and every deployment would look like
+ * another release. From which commit it was built is in the record of whoever built the image.
+ */
+const PLANE_PROGRAM = 'bin/nv-control-plane';
 /* The one part of .claude that is the repository's own: its skills, tracked and reviewed as any document is. */
 const OWN_SKILLS = '.claude/skills/';
 
@@ -65,7 +71,7 @@ export function shouldIncludeReleasePath(relative: unknown): boolean {
   if (normalized === null || hasForbiddenLocation(normalized)) return false;
   const parts = normalized.split('/');
   const name = parts[parts.length - 1] ?? '';
-  if (FORBIDDEN_NAMES.includes(name) || name.startsWith('._')) return false;
+  if (normalized === PLANE_PROGRAM || FORBIDDEN_NAMES.includes(name) || name.startsWith('._')) return false;
   if (/\.(?:log|zip|sha256)$/i.test(name)) return false;
   if (/-Public-Alpha-(?:Qualification\.json|Closeout\.md)$/i.test(name)) return false;
   if (/(?:provider[-_]?credential|credential[-_]?provider).*\.log$/i.test(name)) return false;

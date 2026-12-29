@@ -50,6 +50,13 @@ assert.deepEqual(figures.happenedIn(posture, plain, null), { ...figures.happened
 const unlooked = { ...posture, changes: { ...posture.changes, moved: [], movedTruncated: true } };
 const cutShort = { ...history, trends: readTrends({ ...raw, changesCut: true, changes: raw.changes.map(one => ({ ...one, moved: one.moved.filter(each => each.how !== 'back') })) }) };
 assert.deepEqual([figures.happenedIn(unlooked, plain, null), figures.happenedIn(posture, plain, cutShort)].map(({ fresh, back }) => [fresh, back]), [[null, null], [life.new, null]]);
+/* Where no result could be compared, nobody knows what came, and that is no nought: by the history as by the answer of now. */
+{
+  const uncompared = { ...history, trends: { ...trends, changes: trends.changes.map(one => one && { ...one, compared: 0, moved: [] }) } };
+  const unread = { ...posture, changes: { ...posture.changes, moved: [], days: posture.changes.days.map(one => ({ ...one, compared: 0, added: 0, gone: 0 })) } };
+  const quiet = { ...posture, changes: { ...posture.changes, moved: [] } };
+  assert.deepEqual([figures.happenedIn(posture, plain, uncompared), figures.happenedIn(unread, plain, null), figures.happenedIn(quiet, plain, null)].map(({ fresh, back }) => [fresh, back]), [[null, null], [null, null], [0, 0]]);
+}
 for (const severity of ['critical', 'serious', 'warning']) {
   const now = sum(posture.open.filter(one => one.severity === severity).map(one => one.open));
   assert.equal(figures.backlogOf(trends, plain).at(-1)[severity], now, `${severity}: the last bucket is now`);
@@ -72,6 +79,25 @@ assert.deepEqual(paris.map(one => [one.dates.from, one.dates.to]), [['2026-10-24
 const day = figures.historyOf(readTrends(body(pathOf({ ...plain, dates: { from: '2026-12-09', to: '2026-12-09' } }))), TODAY);
 assert.deepEqual([day.names.length, day.within, day.before], [1, 'on Dec 9', 'the day before']);
 assert.ok(figures.isHistoryOf(history, { ...views.datesOf(plain, TODAY), assetId: null, connectionId: null }) && !figures.isHistoryOf(history, { ...views.datesOf({ ...plain, days: 7 }, TODAY), assetId: null, connectionId: null }));
+
+/* What is known from later on than the period began says since when, by the calendar of the answer's zone; what is of all of it says nothing. */
+assert.deepEqual(['2026-12-17T23:30:00Z', trends.from, '2026-01-01T00:00:00Z', null].map(from => figures.sinceText(history, from)), ['since Dec 17', null, null, null]);
+assert.equal(figures.sinceText({ trends: { ...trends, zone: 'Europe/Paris' } }, '2026-12-17T23:30:00Z'), 'since Dec 18');
+assert.equal(figures.sinceText(quarter, quarter.trends.advisoriesFrom), 'since Sep 30');
+
+/* What advisories name now: of all repositories as the answer of now says, and of one account as its history does, where that ends today. */
+{
+  const own = { ...plain, account: 'octo-platform' };
+  const { connectionId } = body('/api/assets/v1/overview').repositories.find(one => one.fullName.startsWith('octo-platform/'));
+  const historyIn = view => figures.historyOf(readTrends(body(pathOf(view, connectionId))), TODAY);
+  const last = historyIn(own);
+  assert.equal(figures.namedNow(posture, plain, null, TODAY), posture.advisories.open);
+  assert.equal(figures.namedNow(posture, own, last, TODAY), last.trends.advisories.at(-1).counts);
+  assert.notDeepEqual(last.trends.advisories.at(-1).counts, posture.advisories.open, 'which are not those of the workspace');
+  assert.deepEqual([historyIn({ ...own, dates: { from: '2026-12-01', to: '2026-12-09' } }), null].map(one => figures.namedNow(posture, own, one, TODAY)), [null, null], 'nor what was so on another day');
+  const unjudged = { ...last, trends: { ...last.trends, advisories: last.trends.advisories.map(() => null) } };
+  assert.deepEqual(figures.namedNow(posture, own, unjudged, TODAY), [], 'nothing is named of it, and whether anything was compared its repositories say');
+}
 
 /* ---- The address ------------------------------------------------------------------------------------------------------- */
 const assetId = posture.assets[0].assetId;
@@ -101,8 +127,8 @@ for (const view of [plain, { ...plain, verdict: 'confirmed' }, { ...plain, accou
 /* ---- Coverage of one account is of its rows, and of all of them as the answer has it -------------------------------------------- */
 const rows = postureRows(posture, NOW);
 const byRows = figures.coverageOf({ ...posture, coverage: null }, rows, plain);
-const { repositories, complete, partial, unsuccessful, running, never, notCurrent, files } = posture.coverage;
-assert.deepEqual([byRows.repositories, byRows.complete, byRows.partial, byRows.unsuccessful, byRows.running, byRows.never, byRows.notCurrent], [repositories, complete, partial, unsuccessful, running, never, notCurrent]);
+const { repositories, complete, partial, unsuccessful, running, never, current, notCurrent, files } = posture.coverage;
+assert.deepEqual([byRows.repositories, byRows.complete, byRows.partial, byRows.unsuccessful, byRows.running, byRows.never, byRows.current, byRows.notCurrent], [repositories, complete, partial, unsuccessful, running, never, current, notCurrent]);
 assert.deepEqual(byRows.files, { eligible: files.eligible, read: files.read, of: files.of });
 assert.deepEqual(byRows.ages, posture.coverage.ages);
 assert.deepEqual(['2026-12-20T09:39:00Z', '2026-12-20T02:20:00Z', '2026-12-18T10:20:00Z', '2026-10-10T10:20:00Z'].map(at => figures.agoText(at, '2026-12-20T10:20:00Z')), ['41 min', '8 h', '2 d', '71 d']);

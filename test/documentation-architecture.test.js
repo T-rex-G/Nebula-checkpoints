@@ -171,6 +171,11 @@ for (const documentPath of markdown) {
   }
 }
 assert.deepStrictEqual(linkFailures, [], `documentation link failures:\n- ${linkFailures.join('\n- ')}`);
+/* The index leads to every guide and every reference: one that it leaves out is found by nobody who begins there. */
+{
+  const indexed = new Set(repositoryRelativeLinks('docs/README.md').map(target => path.relative(root, resolveRepositoryLink('docs/README.md', target)).split(path.sep).join('/')));
+  assert.deepStrictEqual(markdown.filter(file => /^docs\/(operations|reference)\/[^/]+$/.test(file) && !indexed.has(file)), [], 'docs/README.md does not lead to these');
+}
 
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 /* A fresh checkout runs as the README says: the page is built before the server that refuses to start without it. */

@@ -696,7 +696,8 @@ async fn held(c: &mut sqlx::PgConnection, look: &Look) -> Result<bool, sqlx::Err
 }
 
 /// What the repository's scans say of `sha`, of those the engine and the rules
-/// on offer made: after either changes, a commit is read again.
+/// on offer made: after either changes, a commit is read again. So is one whose
+/// result is from before what a repository waives was listed (ADR-130).
 async fn known(
     c: &mut sqlx::PgConnection,
     look: &Look,
@@ -706,7 +707,7 @@ async fn known(
     let succeeded = sqlx::query_scalar(
         "SELECT scan_id::text FROM nv_code_scans
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state = 'succeeded' AND engine_version = $4 AND ruleset = $5
-            AND ($6::text IS NULL OR ruleset_digest = $6)
+            AND ($6::text IS NULL OR ruleset_digest = $6) AND coverage ->> 'waived' = 'listed'
           ORDER BY requested_at DESC LIMIT 1",
     )
     .bind(&look.workspace_id)

@@ -194,7 +194,7 @@ process.exitCode = 1;
   }
   console.log('  ok  the server refuses to start without the variable on a hosted deployment, and with a malformed or too long-lived one');
 
-  const closed = await start({ RENDER: 'true', NV_STAGING_ACCESS: 'closed' });
+  const closed = await start({ RENDER: 'true', NODE_ENV: 'production', NV_STAGING_ACCESS: 'closed' });
   assert.equal((await closed.ask('/healthz')).status, 200);
   for (const [method, route] of [['GET', '/'], ['GET', '/account'], ['POST', '/api/account/session'], ['GET', '/api/account/keys'], ['GET', '/readyz']]) {
     assert.equal((await closed.ask(route, { method, headers: { 'x-nv-staging-token': full.token } })).status, 401, `closed: ${method} ${route}`);

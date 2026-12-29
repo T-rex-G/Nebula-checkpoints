@@ -4450,6 +4450,29 @@ async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_see
         (0, 0, true, true)
     );
     assert_eq!(none.assets, last.assets, "every asset stays");
+    // The same digest, and a scan that lists what the repository waives after one that left it out without a word.
+    succeed(7, true, RULESET, &["a", "x"]).await?;
+    succeed(8, true, RULESET, &["a", "w"]).await?;
+    for (listing, trend, went) in [
+        ("none", "new", "x no_longer_found 07-07 08"),
+        ("08", "first_reported", "x rules_changed 07-07 never"),
+        ("07", "new", "x no_longer_found 07-07 08"),
+    ] {
+        sqlx::query("UPDATE nv_code_scans SET coverage = coverage || '{\"waived\": \"listed\"}' WHERE scan_id::text LIKE '%' || $1")
+            .bind(listing)
+            .execute(&mut owner)
+            .await?;
+        let standing = read().await?;
+        assert_eq!(
+            trends(&standing),
+            said(&[("a", "persisting"), ("w", trend)])
+        );
+        assert!(
+            gone(&standing).contains(&went.to_owned()),
+            "{listing}: {:?}",
+            gone(&standing)
+        );
+    }
     owner.close().await?;
     scratch.drop().await
 }

@@ -78,9 +78,11 @@ function stepsOf({ of }: Tries): readonly Step[] {
       if (!isRead(each)) { const isNew = !isLost; isLost = true; return isNew ? [{ at, said: `${name}: could not be read`, came: 0, went: 0 }] : []; }
       const now = new Set(each.findings.map(found => found.findingId)), before = shown, wasLost = isLost;
       [shown, isLost] = [now, false];
-      const came = [...now].filter(id => !before?.has(id)).length, went = [...before ?? []].filter(id => !now.has(id)).length;
-      if (before && !came && !went) return wasLost ? [{ at, said: `${name}: read again, and the same`, came: 0, went: 0 }] : [];
-      const parts = [!before && 'first read', came > 0 && `${came} appeared`, went > 0 && `${went} ended`].filter(Boolean).join(', ');
+      /* Whether what the oldest read shows began with it, or was there before, no try that is kept says. */
+      if (!before) return [{ at, said: `${name}: the oldest read kept, ${now.size ? `with ${now.size} found` : 'with nothing found'}`, came: 0, went: 0 }];
+      const came = [...now].filter(id => !before.has(id)).length, went = [...before].filter(id => !now.has(id)).length;
+      if (!came && !went) return wasLost ? [{ at, said: `${name}: read again, and the same`, came: 0, went: 0 }] : [];
+      const parts = [came > 0 && `${came} appeared`, went > 0 && `${went} ended`].filter(Boolean).join(', ');
       return [{ at, said: `${name}: ${parts}`, came, went }];
     });
   });
@@ -88,10 +90,13 @@ function stepsOf({ of }: Tries): readonly Step[] {
   return instants.map(at => { const own = said.filter(one => one.at === at); return { at, said: own.map(one => one.said).join('; '), came: own.reduce((sum, one) => sum + one.came, 0), went: own.reduce((sum, one) => sum + one.went, 0) }; });
 }
 
-/* What became of a record between two moments. That one is there or not is known only where its check had been read by then, and not where a try since came to nothing. */
+/*
+ * What became of a record between two moments. That one is there or not is known only where its check had been read by
+ * then, and not where a try since came to nothing: what a later read shows may have been there already.
+ */
 function changeOf(before: AssessmentNode | undefined, after: AssessmentNode | undefined, [first, second]: readonly [Known | undefined, Known | undefined]): Change {
   const [then, now] = [first ? isSure(first) : true, second ? isSure(second) : true];
-  if (!before) return first && !first.read ? 'untold' : 'began';
+  if (!before) return then ? 'began' : 'untold';
   if (!after) return 'ended';
   if (!then || !now) return 'untold';
   return before.status === after.status ? 'same' : 'changed';
@@ -112,13 +117,14 @@ function compared(tries: Tries, first: string, second: string): SiteComparison {
   return { nodes, edges: [...edges.values()], count: { changed: count('changed'), began: count('began'), ended: count('ended'), same: count('same'), untold: count('untold'), passed: passed.size } };
 }
 
-/* What became of the findings and the checks at each instant: beside the instant before it, or, at the first, beside nothing. */
-function happenedAt(steps: readonly Step[], graphs: readonly AssessmentGraph[]): readonly Happening<AssessmentNode>[] {
+/* What became of the findings and the checks at each instant, beside the one before it. What a check's oldest read shows may have been there before: that it began is not known. */
+function happenedAt({ of }: Tries, steps: readonly Step[], graphs: readonly AssessmentGraph[]): readonly Happening<AssessmentNode>[] {
+  const oldest = new Map([...of].map(([one, tries]) => { const first = tries.findLast(isRead); return [one, first ? doneAt(first) : null] as const; }));
   return steps.flatMap(({ at }, nth) => {
     const [before, now] = [graphs[nth - 1]?.nodes ?? [], graphs[nth]?.nodes ?? []].map(nodes => new Map(nodes.filter(one => one.check !== null).map(one => [one.id, one])));
     const came = [...now?.values() ?? []].filter(one => !before?.has(one.id)), went = [...before?.values() ?? []].filter(one => !now?.has(one.id));
     const other = [...now?.values() ?? []].filter(one => { const then = before?.get(one.id); return then !== undefined && then.status !== one.status; });
-    return [...came.map(node => ({ at, node, change: 'began' as const })), ...other.map(node => ({ at, node, change: 'changed' as const })), ...went.map(node => ({ at, node: { ...node, isOver: true }, change: 'ended' as const }))];
+    return [...came.map(node => ({ at, node, change: nth === 0 || (node.check !== null && oldest.get(node.check) === at) ? 'untold' as const : 'began' as const })), ...other.map(node => ({ at, node, change: 'changed' as const })), ...went.map(node => ({ at, node: { ...node, isOver: true }, change: 'ended' as const }))];
   });
 }
 
@@ -128,7 +134,7 @@ const AS_NOW = 'The proof and the policy are told as they are now: earlier ones 
 export function pastOf(tries: Tries): SitePast {
   const steps = stepsOf(tries), graphs = steps.map(({ at }) => graphAt(tries, at));
   return {
-    steps, at: moment => graphAt(tries, moment), between: (first, second) => compared(tries, first, second), happened: happenedAt(steps, graphs),
+    steps, at: moment => graphAt(tries, moment), between: (first, second) => compared(tries, first, second), happened: happenedAt(tries, steps, graphs),
     ever: [...new Map([...graphs.flatMap(one => one.nodes), ...buildAssessmentGraph([tries.site]).nodes].map(one => [one.id, one])).values()],
     limits: [KEPT, ...(tries.cut.length ? [`Of ${tries.cut.map(classLabel).join(', ')} only the latest ${TRIES_MOST} tries are read here: older ones are in Domains & sites.`] : []), AS_NOW]
   };

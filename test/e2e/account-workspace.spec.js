@@ -3065,6 +3065,8 @@ test('activity asks again for what it shows when older records are refused, and 
   let ended = false;
   let whole = 0;
   await openPopulated(page, '/workspace');
+  /* The first page reads the activity as well: what is still under way there is not to be counted here. */
+  await leave(page);
   await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
     const isOlder = new URL(route.request().url()).searchParams.has('before');
     if (!isOlder) whole += 1;

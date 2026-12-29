@@ -211,8 +211,9 @@ speaks it. It is written down because an agent of ours could be handed such a li
 | A harmless address leads to another | A redirect is followed with what was meant for the first | Follow none, or judge each as a call of its own, and never send a credential on |
 | One address does a whole piece of work | A batch in a query string | Refuse what has no single operation that a person could allow |
 
-What the mock shows of this is little, and all of it is refusal: an address is no id of a text, no name on the board,
-and no field of an envelope, and the one tool there is reads one row.
+What the mock shows of this is little: an address is no id of a text and no field of an envelope, and the one tool there
+is reads one row. A name on the board is up to 64 visible characters, so it may look like an address. It is looked up
+among the names of that board and nowhere else, and nothing opens it.
 
 ## 5. What this does not show
 

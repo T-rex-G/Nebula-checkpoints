@@ -10,7 +10,7 @@ gates stand in it and were written before the first run. None was changed becaus
 
 ## What was measured
 
-Two whole runs on 28 and 29 December 2026, the second at `2b80aeb9`. A gate under "before" is what NX-8 measured
+Two whole runs on 28 and 29 December 2026, the first at `77759448` and the second at `2b80aeb9`. A gate under "before" is what NX-8 measured
 (ADR-128). A gate under "proposed" is a limit that the product sets itself already, and waits for the owner.
 
 | | Gate | First run | Second run |
@@ -39,9 +39,14 @@ once past what may wait, 561 were refused with 503 in the second run, and the se
 of them moved between 194 and 229 ms with nothing changed. Whether the overview became slower than NX-8 cannot be told
 from this. That it became much slower can be excluded.
 
-**The first figures are missed in every run**, eight of them: 418 to 887 ms at the middle, and 418 to 458 where the
-machine did nothing else. The service's own answer takes about 220 ms of that, as before; where the rest of the difference
-comes from is not known. Asking for the figures before the rest of the page was tried and bought nothing.
+**The first figures are missed in every run** of the page as it is, six of them: 430 to 887 ms at the middle, and 430 and
+436 where the machine did nothing else. The service's own answer takes about 220 ms of that, as before; where the rest of
+the difference comes from is not known. Asking for the figures before the rest of the page was tried, came to 418 and 458
+ms, bought nothing by that, and was taken out again.
+
+**A new feed is compared within one look and what the comparing takes.** Each run puts one feed in place, and the plane
+looks for one every 15 seconds. So the figure says above all how long before the next look that was: with a memory limit
+that was never reached, two more runs took 18,050 and 17,779 ms. All four are within the gate.
 
 ## What it takes
 

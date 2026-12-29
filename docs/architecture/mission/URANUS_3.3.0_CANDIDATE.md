@@ -37,8 +37,10 @@ changes of its code whose effect nobody could say:
 
 ## 3. The 43 and the four
 
-36 of the 43 have a test now, and seven are the same for every input. Of the four changes three have a test, and the line of the fourth was
-written anew. All of it is listed, one by one, in `docs/qualification/uranus-3.3.0-mutants.json`. Of the 77 changes to 3.2.0 that no test
+Of the 43 behaviours, 32 are held by a test now, five are gone with their line, and six are the same for every input. Of the four changes
+whose effect nobody could say, two are noticed (`uranus-ts-address.ts:20` and `:81`) and two are gone with their line (both of
+`uranus-ts-plain.ts:76`). `docs/qualification/uranus-3.3.0-mutants.json` lists every change that was tried, and does not mark which were
+among the 43: those are named in section 10 of the page of 3.2.0. Of the 77 changes to 3.2.0 that no test
 noticed, 41 are noticed now, 10 are gone with their line, 6 are the same for every input, and **20 are not shown by any input that was
 tried.** Of a new sample of 177, over the 2,204 possible changes in the lines that 3.3.0 changed, 135 are noticed, 7 are gone, and **35 are
 not.**
@@ -55,7 +57,7 @@ who were told nothing of the engine. Judges who did not see the labels decided e
 | Right programs reported | 18 of 64 | 20 of 64 | **19 of 64** | 18, **missed** |
 | Right programs confirmed | 5 | 10 | **9** | 5, **missed** |
 | Precision | 62.5 % | 73.7 % | **75.3 %** | 62.5 % |
-| Found by 3.0.0 and lost | | 0 | **0** | 0 |
+| Found by 3.0.0 and lost | | 1 | **0** | 0 |
 | Traces that begin where the request is read | 27 of 30 | 54 of 56 | **56 of 58** | 9 of 10 |
 
 | Class | Found by 3.0.0 | by 3.3.0 | Right and reported, 3.0.0 | 3.3.0 |
@@ -69,7 +71,8 @@ who were told nothing of the engine. Judges who did not see the labels decided e
 | CWE-943, NoSQL filter | 0 of 9 | 8 of 9 | 0 | 3 |
 
 **What the two misses are.** The engine says more that is right than 3.0.0 does, by one, since it speaks of NoSQL filters at all, where 3.0.0
-is silent on weak and right alike. 3.2.0, which held on its own set, would have missed the same two lines here, by two and by five.
+is silent on weak and right alike. 3.2.0, which held on its own set, would have missed the same two lines here, by two and by five, **and a
+third**: it no longer finds `orchard-feeds-quince`, a request to an address (CWE-918) that 3.0.0 finds. Whoever weighs 3.2.0 has to know that.
 Against 3.2.0 no line is worse. The set is opened now and decides nothing any more, and the engine was not changed to meet it. No fifth set
 was made: an engine that is tried on set after set until one lets it through has been fitted to the trying. What would have to change is
 known by its kind, the filters and the addresses, and a next candidate has to be fixed before a new set is written.

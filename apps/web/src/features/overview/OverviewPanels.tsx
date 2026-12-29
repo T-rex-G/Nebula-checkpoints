@@ -55,12 +55,15 @@ export function ActionsPanel({ posture, view, rows, link }: PanelProps): ReactEl
   const [isOpen, setIsOpen] = useState(false);
   const items = lookFirst(posture, view, rows);
   const { open } = openFigures(posture);
+  /* What the repository waives is open here until somebody decides about it, and an older result left it out. */
+  const without = rows.filter(one => one.stale.includes('waived_not_listed')).length;
+  const none = without ? `No finding that is listed asks for action. Findings waived in the code were left out in ${things(without, 'repository', 'repositories')}: a new scan lists them.` : 'Nothing that was read asks for action.';
   return (
     <Panel id="wsActionsTitle" title="Priority actions" className="ws-actions-card" end={items.length > SHOWN_ACTIONS ? (
       <button type="button" className="ws-reset" aria-haspopup="dialog" onClick={() => setIsOpen(true)}>View all<span className="ws-sr"> {items.length} priority actions</span></button>
     ) : null}>
       {items.length ? <Actions items={items.slice(0, SHOWN_ACTIONS)} asOf={posture.asOf} link={link} /> : (
-        <p className="ws-text ws-muted">{open ? <>None of the gravest findings is of what is chosen. {link(openLink(view), `See all ${count(open)} in Findings`)}</> : 'Nothing that was read asks for action.'}</p>
+        <p className="ws-text ws-muted">{open ? <>None of the gravest findings is of what is chosen. {link(openLink(view), `See all ${count(open)} in Findings`)}</> : none}</p>
       )}
       <NotNarrowed by={view.account ? 'account' : null} what="Advisories and monitoring are left out: they" />
       <Sheet isOpen={isOpen} title={`Priority actions (${items.length})`} onClose={() => setIsOpen(false)}>
@@ -145,7 +148,9 @@ export function AdvisoryPanel({ posture, view, rows, named, link }: PanelProps):
   /* Named as affected or as possibly so. */
   const versions = components ? components.affected + components.possible : 0;
   const isShown = Boolean(feed?.takenAt) && figures.isKnown && named !== null;
-  const isOff = feed !== null && (feed.problem !== null || feed.old || !feed.lookedAt);
+  /* While no package is compared with the feed as it is now, the figures are by the one before, or by none. */
+  const isBehind = !figures.asked && figures.empty < figures.of;
+  const isOff = feed !== null && (feed.problem !== null || feed.old || !feed.lookedAt || isBehind);
   const why = feed?.takenAt && !named ? 'Unknown: the matches of one account are told only where its history can be read and the period ends today.' : feedSentence(posture, figures, formatInstant);
   return (
     <Panel id="wsAdvisoriesTitle" title="Advisory impact" metrics={['Advisory matches']} about={<p>{feedSentence(posture, figures, formatInstant)}</p>} end={link(dependenciesLink(view), 'Dependencies')}>
@@ -169,7 +174,7 @@ export function AdvisoryPanel({ posture, view, rows, named, link }: PanelProps):
           </>
         ) : null}
         {feed?.asOf ? <Line mark={null} label="Feed as of">{agoText(feed.asOf, posture.asOf)} ago{feed.old ? ', over a week old' : ''}</Line> : null}
-        {isShown ? <Line mark={null} label="Repositories compared">{count(figures.asked)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}{figures.earlier ? `, ${count(figures.earlier)} by an earlier scan` : ''}</Line> : null}
+        {isShown ? <Line mark={null} label="Repositories compared">{count(figures.asked)} of {count(figures.of)}{figures.partly ? `, ${count(figures.partly)} in part` : ''}{figures.earlier ? `, ${count(figures.earlier)} by an earlier scan` : ''}{figures.empty ? `, ${count(figures.empty)} with no package` : ''}</Line> : null}
       </ul>
       {isShown && figures.atLeast ? <p className="ws-row-meta">At least: more was found in a repository than is kept.</p> : null}
       {/* A feed that something is wrong with is said to be so beside its figures. */}

@@ -240,7 +240,7 @@ export function changeSentence(figures: Pick<ChangeFigures, 'results' | 'compare
     figures.notCompared ? `${figures.notCompared} could not be compared, since one of the two read a part, ran other rules, asked other sources or got no whole answer from one, named credentials by another key, or is from before changes were kept or waived findings were listed` : ''
   ].filter(Boolean);
   const compared = `${figures.compared} of ${figures.results} ${figures.results === 1 ? 'result was' : 'results were'} compared with the one before`;
-  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}.${isCut ? ' Not all results were looked at, so there are more.' : ''} Verified resolved does not say that anybody repaired it.${without}`;
+  return `${compared}${left.length ? `; ${left.join('; ')}` : ''}.${isCut ? ' Not all that they changed was looked at, so more may have come and gone than is told here.' : ''} Verified resolved does not say that anybody repaired it.${without}`;
 }
 
 export interface AdvisoryFigures {
@@ -252,9 +252,10 @@ export interface AdvisoryFigures {
   readonly of: number; readonly compared: number; readonly current: number;
   /*
    * Of those compared as they and the feed are now, or by the last word there is where nobody reads it any more: of how many a package of the latest result is
-   * known to have been compared, or there is none to compare; of how many of these not every one was; of how many none is known to be; and how many were judged by what an earlier scan listed.
+   * known to have been compared; of how many of these not every one was; of how many none is known to be; how many were judged by what an earlier scan listed; and how
+   * many list no package, so that there was none to compare.
    */
-  readonly asked: number; readonly partly: number; readonly unasked: number; readonly earlier: number;
+  readonly asked: number; readonly partly: number; readonly unasked: number; readonly earlier: number; readonly empty: number;
   /*
    * Whether there is a figure to give: a package that is known to have been compared, or one that is named all the same, or every repository is known to list none.
    * None named of none compared is no nought, and that one repository lists no package says nothing of the others.
@@ -276,12 +277,12 @@ export function advisoryFigures({ advisories }: Posture, rows: readonly Reposito
     affected: total(open.map(one => one.affected)), possible: total(open.map(one => one.possible)),
     grave: total(open.filter(one => GRAVE.has(one.severity)).map(one => one.affected)),
     begun: advisories.begun, ended: total(advisories.ended.map(one => one.count)), of: known.length, compared: known.filter(Boolean).length, current: current.length,
-    asked: among('all', 'some', 'empty'), partly: among('some'), unasked: among('none'), earlier: among('earlier'),
+    asked: among('all', 'some'), partly: among('some'), unasked: among('none'), earlier: among('earlier'), empty: among('empty'),
     isKnown: isEmpty || open.length > 0 || known.some(one => one && one.compared !== 'empty' && isTold(one)), atLeast: known.some(one => one?.all === false)
   };
 }
 /* What is known of advisories, and why no more is: the gravest reason first. While nobody reads the feed, no repository is known to be compared with it as it is now, and that is one reason, not one for each. */
-export function feedSentence({ advisories: { feed } }: Posture, { compared, current, partly, unasked, earlier, of }: AdvisoryFigures, when: (at: string) => string): string {
+export function feedSentence({ advisories: { feed } }: Posture, { compared, current, asked, partly, unasked, earlier, empty, of }: AdvisoryFigures, when: (at: string) => string): string {
   /* That a later file was not taken, and why, is said wherever something is said by the feed. */
   const problem = feed && feedProblem(feed);
   if (!feed?.takenAt) return `This deployment has taken no feed of advisories, so nothing is known here of the packages in use. That is not a clean result.${problem ? ` ${problem}` : ''}`;
@@ -294,8 +295,9 @@ export function feedSentence({ advisories: { feed } }: Posture, { compared, curr
   /* What it is silent of: whatever it does not hold, or, where it says what it covers and that was asked, what of these repositories was left out: by the feed, or by the inventory. */
   const left = [partly ? `Not every package of ${each(partly)} was compared with it` : '', unasked ? `No package of ${each(unasked)} is known to have been compared with it` : ''].filter(Boolean);
   /* What an earlier scan listed was judged by this feed, or by one before it: of what is listed now that says nothing. */
-  const since = earlier ? ` ${each(earlier)} ${earlier === 1 ? 'was scanned again since, and what it lists' : 'were scanned again since, and what they list'} now was not compared.` : '';
-  const all = since ? '' : ' It covers every package that was compared with it.';
+  const since = earlier ? ` ${each(earlier)} ${earlier === 1 ? 'was scanned again since: of what it lists' : 'were scanned again since: of what they list'} now no package is known to have been compared.` : '';
+  const none = empty ? ' No repository that was judged lists a package, so nothing was compared with it.' : '';
+  const all = since ? '' : (asked && ' It covers every package that was compared with it.') || none;
   const covers = left.length ? ` ${left.join('. ')}: of those nothing is said but what an earlier feed stated.` : all;
   const silent = `${feed.source === null || !(feed.lookedAt ? current : compared) ? ' A feed says nothing of what it does not hold.' : covers}${since}`;
   if (!feed.lookedAt) return `${dated}.${old} Nothing reads the feed any more, so what comes next will not be heard.${never ? ` ${each(never)} ${never === 1 ? 'was' : 'were'} never compared with one.` : ''}${silent}`;

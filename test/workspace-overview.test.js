@@ -134,12 +134,6 @@ assert.deepEqual([nextSteps({ open: all, overview: assets, rows: whole, standing
 const aside = whole.map(row => ({ ...row, result: { ...row.result, coverage: { ...row.result.coverage, limits: ['secrets_not_listed'] } } }));
 const reviewed = nextSteps({ open: all, overview: assets, rows: aside, standing: decided })[3];
 assert.deepEqual([reviewed.state, reviewed.detail], ['attention', 'Nothing open at the latest scans, but values that look like credentials were set aside in 1 repository.']);
-/* Nor one with findings waived in the code that an older result left out: they are open here until somebody decides. */
-const withWaived = [whole, aside].map(some => nextSteps({ open: all, overview: assets, rows: some.map(row => ({ ...row, stale: ['waived_not_listed'] })), standing: decided })[3]);
-assert.deepEqual(withWaived.map(one => [one.state, one.detail]), [
-  ['attention', 'No open finding is listed at the latest scans, but findings waived in the code were left out in 1 repository: a new scan lists them.'],
-  ['attention', 'No open finding is listed at the latest scans, but values that look like credentials were set aside in 1 repository, and findings waived in the code were left out in 1 repository: a new scan lists them.']
-]);
 
 /* ---- Domains and sites: their own steps where they are served alone, and figures never called clean ------------- */
 const { siteFigures, siteSentence } = overview;

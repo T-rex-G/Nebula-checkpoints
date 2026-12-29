@@ -499,6 +499,7 @@ test('advisories are told as far as they are known: not compared, not certain, o
   await page.goto('/workspace');
   await expect(tile).toContainText(/^Advisory matches[^]*0/);
   await expect(tile).not.toContainText('Unknown');
+  await expect(impact).toContainText(/Repositories compared\s*0 of 11, 11 with no package/);
   await expect(line).toContainText(isPhone(info) ? 'No package listed' : 'no package listed');
   /* Nobody reads the feed any more, and each was scanned again since: by an earlier scan, and not in part. */
   open = body => body.advisories.open;
@@ -506,8 +507,17 @@ test('advisories are told as far as they are known: not compared, not certain, o
   known = one => ({ ...one, current: false, ofLatest: false });
   await page.goto('/workspace');
   await expect(impact).toContainText(/Repositories compared\s*0 of 11, 11 by an earlier scan/);
-  await expect(impact).toContainText('11 of 11 repositories were scanned again since, and what they list now was not compared.');
+  await expect(impact).toContainText('11 of 11 repositories were scanned again since: of what they list now no package is known to have been compared.');
   await expect(impact).not.toContainText(/in part|Not every package/);
+  await expect(line).toContainText('by an earlier scan');
+  /* A new feed was taken and nobody was judged by it yet: what is shown is by the one before, and the panel says so beside it. */
+  feed = {};
+  known = one => ({ ...one, current: false });
+  await page.goto('/workspace');
+  await expect(impact).toContainText(/Repositories compared\s*0 of 11/);
+  await expect(impact).toContainText('11 of 11 repositories have yet to be compared with it as of the latest scan.');
+  feed = { lookedAt: false };
+  known = one => ({ ...one, current: false, ofLatest: false });
   /* Of one account over days that ended what is named is not told together, and its repositories are named all the same. */
   await page.goto('/workspace?account=octo-platform&from=2026-12-01&to=2026-12-09');
   await expect(tile).toContainText(/Unknown.*\+\d+ −\d+/s);
@@ -587,6 +597,13 @@ test('results from before waived findings were listed are not of now, and a row 
   await expect(region(page, 'Assurance')).toContainText('Not all reassessed yet.');
   await noSidewaysScroll(page);
   await shoot(page, info, 'overview-older');
+  /* Where nothing asks for action, that what is waived was left out is said: it is open here until somebody decides. */
+  await denseWith(page, POSTURE, body => ({
+    ...body, open: [], first: [], assurance: [], advisories: { ...body.advisories, open: [] }, followed: { ...body.followed, ended: [], failing: 0 },
+    assets: body.assets.filter(one => one.latestSucceeded).map(one => ({ ...one, latestScan: one.latestSucceeded, authorityCurrent: true, latestSucceeded: { ...one.latestSucceeded, coverage: { ...one.latestSucceeded.coverage, waived: false } } }))
+  }));
+  await page.goto('/workspace');
+  await expect(region(page, 'Priority actions')).toContainText('No finding that is listed asks for action. Findings waived in the code were left out in 11 repositories: a new scan lists them.');
 });
 
 test('what the overview could not read again is said, and the focus goes on when it can', async ({ page }) => {

@@ -281,8 +281,10 @@ impl Lived {
     }
 }
 
-/// A row for each scan or repository there is, in each table that `beside`
-/// leaves empty and whose policy runs its function for every row.
+/// A row for each scan or repository there is, those of the one that asks among
+/// them, in each table that `beside` leaves empty and whose policy runs its
+/// function for every row; and in those of what is followed, whose pages go on
+/// from there to such a table.
 const OF_EVERY_KIND: &str = "INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
        SELECT scan_id, workspace_id, 'every/package.json', 'blob', repeat('c', 40), 1 FROM nv_code_scans;
      INSERT INTO nv_code_scan_manifests(scan_id, workspace_id, attempt, path, blob_sha, names, versions)
@@ -299,6 +301,10 @@ const OF_EVERY_KIND: &str = "INSERT INTO nv_code_scan_files(scan_id, workspace_i
        SELECT gen_random_uuid(), workspace_id, asset_id, 'f-every', 'false_positive', 'Synthetic', principal_id, 'every-' || asset_id FROM nv_asset_repositories JOIN nv_account_workspace_members USING (workspace_id);
      INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by)
        SELECT gen_random_uuid(), workspace_id, asset_id, '{}', false, principal_id FROM nv_asset_repositories JOIN nv_account_workspace_members USING (workspace_id);
+     INSERT INTO nv_asset_watches(watch_id, workspace_id, asset_id, approved_by, on_push, expires_at)
+       SELECT gen_random_uuid(), workspace_id, asset_id, principal_id, true, now() + interval '30 days' FROM nv_asset_repositories JOIN nv_account_workspace_members USING (workspace_id);
+     INSERT INTO nv_asset_events(event_id, version, workspace_id, asset_id, watch_id, authority_id, authority_epoch, issuer_id, source, kind, branch, after_sha, state)
+       SELECT gen_random_uuid(), 1, w.workspace_id, w.asset_id, w.watch_id, g.authority_id, g.epoch, g.proof_issuer, 'look', 'branch_moved', 'main', repeat('b', 40), 'pending' FROM nv_asset_watches w JOIN nv_asset_grants g USING (asset_id);
      INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, registered_by)
        SELECT gen_random_uuid(), workspace_id, 'host', 'every-' || substr(workspace_id::text, 1, 8) || '.example.test', 'pending', principal_id FROM nv_account_workspace_members;
      INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget, approved_by, expires_at)

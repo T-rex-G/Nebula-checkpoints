@@ -92,7 +92,7 @@ for (const assetId of [null, payments.assetId, website.assetId]) {
   const of = model.openFigures(model.readPosture(answerOf(`?days=7${assetId ? `&assetId=${assetId}` : ''}`)));
   assert.equal(listed(view, {}), of.open);
   assert.equal(listed(view, { verdict: 'confirmed' }), of.confirmed);
-  assert.equal(listed(view, { due: 'overdue' }), of.overdue);
+  assert.equal(listed(view, { due: 'overdue' }), of.overdue ?? 0);
   for (const severity of ['critical', 'serious', 'warning']) assert.equal(listed(view, { severity }), of.bySeverity[severity], `${severity} of ${assetId ?? 'all'}`);
 }
 assert.deepEqual([model.dependenciesLink({ days: 7, assetId: null }), model.assuranceLink({ days: 7, assetId: payments.assetId })],
@@ -101,10 +101,18 @@ assert.deepEqual([model.dependenciesLink({ days: 7, assetId: null }), model.assu
 /* Each repository's row is the other pages' own, the gravest first; one with no result has no counts. */
 const theirs = new Map(repositoryRows(standing, now).map(row => [row.assetId, row]));
 assert.equal(rows.length, theirs.size);
-for (const { overdue, relied, ...row } of rows) assert.deepEqual(row, theirs.get(row.assetId), row.fullName);
+for (const { overdue, undated, relied, ...row } of rows) assert.deepEqual(row, theirs.get(row.assetId), row.fullName);
 assert.deepEqual(rows.map(row => [row.fullName, row.open && row.openTotal, row.overdue]), [
-  ['octo-owner/payments-api', 4, 1], ['octo-owner/website', 1, 0], ['octo-owner/infra', null, 0], ['octo-owner/mobile-app', null, 0]
+  ['octo-owner/payments-api', 4, 1], ['octo-owner/website', 1, null], ['octo-owner/infra', null, 0], ['octo-owner/mobile-app', null, 0]
 ]);
+/* Where findings are open and no day to act is known of any, none is said to be past due or near it: for the workspace as for a repository. Where that is so of some, the figure is the others', and how many they are is told. */
+{
+  const undatedOf = count => ({ ...posture, open: posture.open.map((one, at) => (at < count ? { ...one, overdue: 0, soon: 0, undated: one.open } : { ...one, undated: 0 })) });
+  const [none, some] = [undatedOf(posture.open.length), undatedOf(1)];
+  assert.deepEqual([model.openFigures(none), model.openFigures(some)].map(one => [one.overdue === null, one.soon === null, one.undated]), [[true, true, open.open], [false, false, posture.open[0].open]]);
+  assert.ok(model.postureRows(none, now).every(row => (row.openTotal ? row.overdue === null && row.undated === row.openTotal : row.overdue === 0)));
+  assert.deepEqual(['overdue', 'soon', 'undated'].map(key => model.openFigures({ ...posture, open: [] })[key]), [0, 0, 0], 'where nothing is open, none is past due');
+}
 const coverage = coverageOf(posture, rows, { account: null });
 assert.equal(COVERAGE_PARTS.reduce((sum, part) => sum + coverage[part], 0), coverage.repositories, 'each repository is in one part');
 assert.deepEqual([coverage.repositories, coverage.files.of, coverage.complete, coverage.unsuccessful, coverage.running, coverage.notCurrent], [4, 2, 1, 2, 1, 1]);
@@ -172,6 +180,12 @@ assert.deepEqual([judgedOf(by({ current: false })), judgedOf(() => null), judged
 /* A nought is given where a package was compared, and none where none is known to have been: what is named all the same is counted. */
 assert.deepEqual(['all', 'some', 'none', null].map(compared => judgedOf(known => (compared ? { ...known, compared } : null), { open: [] }).isKnown), [true, true, false, false]);
 assert.equal(judgedOf(by({ compared: 'none' })).isKnown, true, 'a feed that does not say what it covers names one');
+/* Of one account what is named is given apart, and what names another's packages makes nothing known of its own. */
+{
+  const uncompared = rows.map(one => ({ ...one, known: null }));
+  assert.deepEqual([model.advisoryFigures(posture, uncompared).isKnown, model.advisoryFigures(posture, uncompared, []).isKnown], [true, false]);
+  assert.deepEqual([model.advisoryFigures(posture, rows, [{ severity: 'high', affected: 2, possible: 1 }])].map(one => [one.affected, one.possible, one.grave, one.isKnown]), [[2, 1, 2, true]]);
+}
 /* What the feed before covered is not told of the one that is there, for as long as that one is read; where nobody reads it, the last word stands. */
 assert.deepEqual([true, false].map(lookedAt => judgedOf(by({ compared: 'some', current: false }), { feed: { ...posture.advisories.feed, lookedAt } }).partly), [0, 1]);
 const saidOf = (feed, figures = advisories) => model.feedSentence({ ...posture, advisories: { ...posture.advisories, feed } }, figures, at);
@@ -268,9 +282,18 @@ const ofPayments = `/workspace/security/code?asset=${payments.assetId}`;
 assert.deepEqual(order.filter(one => !one.severity).map(one => one.to), ['/workspace/management/integrations', ofPayments, ofPayments, ofPayments, `/workspace/security/code/assurance?repo=${payments.assetId}&state=again`, `/workspace/security/code/assurance?repo=${payments.assetId}&state=failed`,
   ofPayments.replace(payments.assetId, infra.assetId)],
   'the repository the page is of is kept, and one that it is about is named');
+assert.equal(order.find(one => one.id === 'failed').why, 'Checked here or stated by a record', 'the answer does not tell the two apart');
 const wide = model.lookFirst(bad, model.NO_VIEW, model.postureRows(bad, now));
 assert.deepEqual(wide.filter(one => ['unsuccessful', 'followed', 'unanswered', 'never'].includes(one.id)).map(one => one.to),
   ['/workspace/security/code/scans', '/workspace/activity?stage=watch', '/workspace/security/code', `/workspace/security/code?asset=${infra.assetId}`], 'and where it is of none, the one that is meant, or where each is named');
+/* Of one account the answer tells neither the monitoring nor how grave the advisories are, so nothing is asked for by them; what each repository says of itself stays. */
+{
+  const named = { ...bad, advisories: everywhere.advisories };
+  const idsOf = view => model.lookFirst(named, view, model.postureRows(named, now)).map(one => one.id);
+  const [all, own] = [idsOf(model.NO_VIEW), idsOf({ ...model.NO_VIEW, account: 'octo-owner' })];
+  assert.deepEqual(all.filter(id => !own.includes(id)), ['followed', 'unanswered', 'advisories']);
+  assert.deepEqual(own, all.filter(id => own.includes(id)), 'in the same order');
+}
 /* Where the service told of some repositories alone, what it did not tell is not said to be nothing. */
 const cut = { ...bad, assuranceTruncated: true };
 assert.equal(model.assuranceFigures(cut).atLeast, true);

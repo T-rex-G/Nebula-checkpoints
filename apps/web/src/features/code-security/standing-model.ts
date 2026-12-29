@@ -607,8 +607,9 @@ const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freez
   not_seen: 'The latest scan did not read the repository in full, or the source it comes from was not asked or did not answer, so it is not said to be fixed.'
 });
 export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
+/* "Verified resolved" is the word of the first page's lifecycle, whose rule is stricter: of two results, one after the other, that can be compared. */
 const RESOLVED_LABELS: Readonly<Record<ResolvedState, string>> = Object.freeze({
-  no_longer_found: 'Verified resolved', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by the latest scan'
+  no_longer_found: 'No longer found', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by the latest scan'
 });
 export const resolvedLabel = (state: ResolvedState): string => RESOLVED_LABELS[state];
 /* The whole days a finding stood, from its first sighting to the scan that no longer found it; null when none has said so. */

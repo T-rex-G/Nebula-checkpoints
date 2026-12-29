@@ -167,7 +167,11 @@ for (const size of [100, 500, 2000]) {
   /* The latest first, as they are read: found, found with one more, a try that came to nothing, and one without the first. */
   const tries = [seen('4', '10', ['dmarc_missing']), seen('3', '08', [], 'unavailable'), seen('2', '05', ['spf_missing', 'dmarc_missing']), seen('1', '02', ['spf_missing'])];
   const time = past.pastOf({ site, of: new Map([['dns_email_policy', tries]]), cut: [] });
-  assert.deepEqual(time.steps.map(one => [one.at.slice(8, 10), one.came, one.went]), [['02', 1, 0], ['05', 1, 0], ['08', 0, 0], ['10', 0, 1]]);
+  assert.deepEqual(time.steps.map(one => [one.at.slice(8, 10), one.came, one.went]), [['02', 0, 0], ['05', 1, 0], ['08', 0, 0], ['10', 0, 1]]);
+  assert.match(time.steps[0].said, /the oldest read kept, with 1 found$/, 'whether it began with that read no try that is kept says');
+  const became = (day, rule) => time.happened.find(one => one.at.slice(8, 10) === day && one.node.id.endsWith(`/${rule}`))?.change;
+  assert.deepEqual([became('02', 'spf_missing'), became('05', 'dmarc_missing'), became('10', 'spf_missing')], ['untold', 'began', 'ended']);
+  assert.ok(time.happened.filter(one => one.at.slice(8, 10) === '02').every(one => one.change === 'untold'), 'nor of the check itself');
   assert.match(time.steps[2].said, /could not be read/);
   const found = moment => time.at(moment).nodes.filter(one => one.kind === 'finding').map(one => one.id.split('/').at(-1)).sort();
   assert.deepEqual([found('2026-12-01T00:00:00Z'), found('2026-12-06T00:00:00Z'), found('2026-12-11T00:00:00Z')], [[], ['dmarc_missing', 'spf_missing'], ['dmarc_missing']]);
@@ -176,6 +180,11 @@ for (const size of [100, 500, 2000]) {
   assert.equal(changeOf('2026-12-06T00:00:00Z', '2026-12-09T00:00:00Z', 'spf_missing'), 'untold', 'a try that came to nothing ends nothing: how it stood then is not known');
   assert.equal(changeOf('2026-12-03T00:00:00Z', '2026-12-06T00:00:00Z', 'dmarc_missing'), 'began');
   assert.equal(changeOf('2026-12-06T00:00:00Z', '2026-12-07T00:00:00Z', 'dmarc_missing'), 'same');
+  /* Nothing found, a try that came to nothing, and then a finding: it began since the read, and since the try nobody knows. */
+  const late = past.pastOf({ site, of: new Map([['dns_email_policy', [seen('3', '10', ['spf_missing']), seen('2', '08', [], 'unavailable'), seen('1', '05', [])]]]), cut: [] });
+  const lateOf = first => late.between(first, '2026-12-11T00:00:00Z').nodes.find(one => one.id.endsWith('/spf_missing'))?.change;
+  assert.deepEqual(['06', '09', '01'].map(day => lateOf(`2026-12-${day}T00:00:00Z`)), ['began', 'untold', 'untold']);
+  assert.match(late.steps[0].said, /with nothing found$/);
   assert.ok(time.limits.some(one => /90 days/.test(one)));
   assert.ok(past.pastOf({ site, of: new Map([['dns_email_policy', tries]]), cut: ['dns_email_policy'] }).limits.some(one => /latest 50 tries/.test(one)), 'older tries that are not read are said to be left out');
   assert.equal(past.triesPath('a/b', 'dns_email_policy'), '/api/assets/v1/sites/a%2Fb/observations?class=dns_email_policy&limit=50');

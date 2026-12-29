@@ -121,7 +121,8 @@ export const conditionWords = (d: Read): readonly string[] => conditionsOf(d).ma
 
 /*
  * The figures at the head of the page, over the repositories that were read of `all` there are. An advisory is counted
- * once, as on the first page. Where nobody compared a package there is no figure, and never a nought.
+ * once, as on the first page. Where no package is known to have been compared, and none is named all the same, there is
+ * no figure, and never a nought.
  */
 export interface DependencyFigures {
   readonly affected: number | null; readonly possible: number | null; readonly affectedIn: number | null; readonly isAtLeast: boolean;
@@ -135,17 +136,17 @@ export interface DependencyFigures {
 const total = (numbers: readonly number[]): number => numbers.reduce((sum, one) => sum + one, 0);
 export function dependencyFigures(read: readonly Dependencies[], all: number): DependencyFigures {
   const [certain, matches] = [(one: Match): boolean => one.isCertain, matchesOf(read)];
-  const isJudged = read.some(one => one.known?.judged);
   const inventories = read.flatMap(({ scan }) => (scan?.inventory ? [scan] : []));
   const asked = read.flatMap(one => { const judged = judgedOf(one); return judged?.uncovered ? [judged.components - judged.uncovered.length] : []; });
   const [packages, compared] = [inventories.length ? total(inventories.map(one => one.kept)) : null, asked.length ? total(asked) : null];
+  const isKnown = Boolean(compared) || matches.length > 0;
   const feed = read.find(one => one.known?.feed)?.known?.feed ?? null;
   const some = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'repository' : 'repositories'}`;
   const held = ALL_CONDITIONS.map(key => ({ key, count: read.filter(one => conditionsOf(one).includes(key)).length })).filter(one => one.count);
   const left = (packages ?? 0) - (compared ?? 0);
   return {
-    affected: isJudged ? matches.filter(certain).length : null, possible: isJudged ? matches.filter(one => !certain(one)).length : null,
-    affectedIn: isJudged ? read.filter(one => matchesOf([one]).some(certain)).length : null,
+    affected: isKnown ? matches.filter(certain).length : null, possible: isKnown ? matches.filter(one => !certain(one)).length : null,
+    affectedIn: isKnown ? read.filter(one => matchesOf([one]).some(certain)).length : null,
     isAtLeast: read.length < all || held.some(one => one.key === 'cut'),
     packages, listed: total(inventories.map(one => one.listed)), inventories: inventories.length, compared, feed, asOf: read.flatMap(one => one.known?.feed?.asOf ?? []).sort()[0] ?? null,
     limits: [

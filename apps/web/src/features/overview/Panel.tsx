@@ -14,8 +14,10 @@ import type { OverviewView } from './overview-view.ts';
 import { METRICS } from './posture-model.ts';
 import type { MetricName, Posture, PostureRow } from './posture-model.ts';
 
-/* What every part of the page is given: the answer as the view narrows it, its repositories, its history where there is one, and how a link is made. */
-export interface PanelProps { readonly posture: Posture; readonly view: OverviewView; readonly rows: readonly PostureRow[]; readonly history: History | null; readonly link: PageLinkOf }
+/* What every part of the page is given: the answer as the view narrows it, its repositories, its history where there is one, what advisories name now where that is known, and how a link is made. */
+export interface PanelProps {
+  readonly posture: Posture; readonly view: OverviewView; readonly rows: readonly PostureRow[]; readonly history: History | null; readonly named: Posture['advisories']['open'] | null; readonly link: PageLinkOf;
+}
 
 /* What a figure is counted from, out of what, when, and what it does not say. */
 export function MetricText({ names, children }: { readonly names: readonly MetricName[]; readonly children?: ReactNode }): ReactElement {

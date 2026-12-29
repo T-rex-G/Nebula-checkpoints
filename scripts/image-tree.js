@@ -5,14 +5,20 @@
  * stage takes out again. A test then runs what production runs without building the image, and a file the list leaves
  * out is missing here first.
  *
+ *   npm ci && npm run build:web && node scripts/image-tree.js
+ *
+ * says, in the unpacked archive of a release, by which digests a deployment of its image is known at /api/version: what
+ * scripts/check-deployment-readiness.js is given. A checkout's own are others, since the image holds a part of it.
+ *
  * Only the forms the Dockerfile uses are read, and any other is an error: a line misread would prove nothing. The
- * plane's program is made by another stage and is not here.
+ * plane's program is made by another stage and is not here, and no digest counts it (release-fingerprint.ts).
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { candidateIdentity } = require('../apps/api/src/platform/release/deployment-identity.ts');
 
-const ROOT = path.resolve(__dirname, '..', '..');
+const ROOT = path.resolve(__dirname, '..');
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8');
 const within = (folder, name) => name === folder || name.startsWith(`${folder}/`);
 
@@ -62,6 +68,14 @@ function imageTree() {
     else take(name, from => !ignored(path.relative(ROOT, from)));
   }
   return image;
+}
+
+if (require.main === module) {
+  const image = imageTree();
+  try {
+    const { releaseTreeSha256, servedAssetsSha256 } = candidateIdentity(image, { requireClean: false });
+    process.stdout.write(`NV_EXPECTED_RELEASE_TREE_SHA256=${releaseTreeSha256}\nNV_EXPECTED_SERVED_ASSETS_SHA256=${servedAssetsSha256}\n`);
+  } finally { fs.rmSync(image, { recursive: true, force: true }); }
 }
 
 module.exports = { COPIED, REMOVED, ignored, imageTree, packagesKept, within };

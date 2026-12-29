@@ -37,7 +37,7 @@ const plural = (count: number, one: string, many = `${one}s`): string => `${coun
 
 /* From this width what stands beside the stage does; below it, it comes from below (neural.css says the same). And from this one all choices stand in the row of tools. */
 const BESIDE = '(min-width: 960px)';
-const ROOMY = 1400;
+const ROOMY = 1440;
 export const sideBySide = (): boolean => window.matchMedia(BESIDE).matches;
 const store = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
 /* The view that the address names; or the one that the reader chose last; or the map. */

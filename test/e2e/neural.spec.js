@@ -95,11 +95,14 @@ test('the tools stand in one row at every width of a desktop, with a filter set 
   test.skip(isPhone(info), 'the sizes are set here; once is enough');
   await openNeural(page, ofMade(), saying(made.sized(100)));
   await expect(page.locator('.ws-map-card').first()).toBeVisible();
-  const rows = () => page.locator('.ws-bench-tools > *').evaluateAll(all => new Set(all.filter(one => one.offsetWidth).map(one => { const { top, height } = one.getBoundingClientRect(); return Math.round(top + height / 2); })).size);
+  /* In how many rows they stand; and the search, which gives way to the others, still has room for some words. */
+  const rows = () => page.locator('.ws-bench-tools > *').evaluateAll(all => new Set(all.map(one => { const { top, height } = one.getBoundingClientRect(); return Math.round(top + height / 2); })).size);
+  const search = async () => (await page.locator('.ws-bench-search').boundingBox()).width;
   const everywhere = async said => {
-    for (const width of [1920, 1440, 1425, 1400, 1399, 1366, 1360, 1280, 1024]) {
+    for (const width of [1920, 1455, 1440, 1439, 1400, 1366, 1280, 1024]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(rows, `at ${width}, ${said}`).toBe(1);
+      expect(await search(), `at ${width}, ${said}, the search`).toBeGreaterThan(200);
       await noSidewaysScroll(page);
     }
   };
@@ -110,6 +113,13 @@ test('the tools stand in one row at every width of a desktop, with a filter set 
   await page.keyboard.press('Escape');
   await expect(bench(page).getByRole('button', { name: /^Filters \d/ })).toBeVisible();
   await everywhere('a filter set');
+  /* With larger letters they go on in as many rows as they take, and none of them past the window. */
+  for (const [width, percent] of [[1440, 125], [1440, 150], [1440, 200], [1920, 150], [1024, 200]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(to => { document.documentElement.style.fontSize = `${to}%`; }, percent);
+    await noSidewaysScroll(page);
+    expect(await search(), `at ${width} with letters of ${percent} %, the search`).toBeGreaterThan(140);
+  }
 });
 
 test('on a narrow screen the search is its glass until it is used, and then has room for its hint and for what is typed', async ({ page }) => {
@@ -429,7 +439,7 @@ test('an investigation is gone through by keyboard alone: the map, its details, 
   /* Escape puts the details away, and the focus is on the card again. */
   await page.keyboard.press('Escape');
   await expect(details(page)).toHaveCount(0);
-  expect(await page.evaluate(() => document.activeElement.matches('.ws-map-card')), 'the focus is on a card').toBe(true);
+  await expect(page.locator('.ws-map-card:focus'), 'the focus is on a card').toHaveCount(1);
 
   /* Out to the page that has the evidence, and back to the link that led there. */
   const version = recordOf('dependency', () => true, NAMED);
@@ -549,14 +559,14 @@ test('on a phone the map is moved by one finger and zoomed by two, and the view 
   await expect.poll(zoomOf).toBeGreaterThan(zoom);
   await expect(page, 'neither chose anything').not.toHaveURL(/node=/);
   /*
-   * A tap a tenth of a second after two fingers have left is one that Chromium itself may take for the end of their
-   * gesture: it gives the button the press and no click, on a page of nothing but a button as well. So it is pressed
-   * until it is heard, as a reader would.
+   * A tap a tenth of a second after two fingers have left may be taken for the end of their gesture by Chromium itself:
+   * the button gets the press, and no click arrives even at the window. So the next one is on the page opened anew,
+   * where a single tap has to do.
    */
-  await expect(async () => {
-    await tool(page, 'List').tap();
-    await expect(page.locator('.ws-neural-list')).toBeVisible({ timeout: 1000 });
-  }).toPass();
+  await page.reload();
+  await expect(tool(page, 'Map')).toHaveAttribute('aria-pressed', 'true');
+  await tool(page, 'List').tap();
+  await expect(page.locator('.ws-neural-list')).toBeVisible();
   await page.goto('/workspace/neural');
   await expect(tool(page, 'List')).toHaveAttribute('aria-pressed', 'true');
 });

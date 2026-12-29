@@ -42,9 +42,8 @@
 .ws-bench-tools{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:none;padding:0 var(--space-4) var(--space-2)}
 /* Its basis is what the longest hint takes: with less room than that beside it, the tools go on in another row. */
 .ws-bench-search{position:relative;flex:1 1 14rem;min-width:0;max-width:22rem}
-/* Where all choices stand in the row it stays one row, and the search gives way: a second one would push the map down. */
-.ws-bench-tools:has(>.ws-neural-choice){flex-wrap:nowrap}
-.ws-bench-tools:has(>.ws-neural-choice)>:not(.ws-bench-search){flex-shrink:0}
+/* Beside all the choices it asks for less, so that a filter that is counted does not push the map down by a second row, and then takes what is left. */
+.ws-bench-tools:has(>.ws-neural-choice)>.ws-bench-search{flex-basis:9rem}
 .ws-bench-search .ws-neural-glyph{position:absolute;left:var(--space-2);top:50%;width:16px;height:16px;margin-top:-8px;color:var(--text-secondary);pointer-events:none}
 .ws-bench-search .ws-input{min-height:32px;padding-left:2rem;padding-right:var(--space-2)}
 .ws-neural-button,.ws-neural-tool,.ws-neural-segment{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;border:1px solid var(--border-control);background:transparent;
@@ -69,7 +68,7 @@
 .ws-neural-choice .ws-select{width:7.5rem;min-height:32px;padding:0 var(--space-1);font-size:var(--font-size-xs);text-overflow:ellipsis}
 /* It opens under its button where there is room beside that, and else under the row, so that no edge cuts it. */
 .ws-neural-panel{flex:none}
-@media (min-width:1400px){.ws-bench:not([data-side]) .ws-neural-panel{position:relative}.ws-bench:not([data-side]) .ws-neural-popover{left:0}}
+@media (min-width:1440px){.ws-bench:not([data-side]) .ws-neural-panel{position:relative}.ws-bench:not([data-side]) .ws-neural-popover{left:0}}
 .ws-neural-popover{position:absolute;top:calc(100% + var(--space-1));left:var(--space-4);z-index:5;display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));align-items:end;gap:var(--space-3);width:min(34rem,calc(100vw - 2rem));max-height:min(30rem,70dvh);
   overflow-y:auto;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--surface-overlay);box-shadow:var(--shadow-overlay)}
 .ws-neural-popover[hidden]{display:none}

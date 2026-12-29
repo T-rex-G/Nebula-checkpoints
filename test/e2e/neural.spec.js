@@ -102,7 +102,8 @@ test('the tools stand in one row at every width of a desktop, with a filter set 
     for (const width of [1920, 1455, 1440, 1439, 1400, 1366, 1280, 1024]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(rows, `at ${width}, ${said}`).toBe(1);
-      expect(await search(), `at ${width}, ${said}, the search`).toBeGreaterThan(200);
+      /* Waited for as well: the choices leave the row a moment after the window has changed. */
+      await expect.poll(search, `at ${width}, ${said}, the search`).toBeGreaterThan(200);
       await noSidewaysScroll(page);
     }
   };
@@ -118,7 +119,7 @@ test('the tools stand in one row at every width of a desktop, with a filter set 
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(to => { document.documentElement.style.fontSize = `${to}%`; }, percent);
     await noSidewaysScroll(page);
-    expect(await search(), `at ${width} with letters of ${percent} %, the search`).toBeGreaterThan(140);
+    await expect.poll(search, `at ${width} with letters of ${percent} %, the search`).toBeGreaterThan(140);
     /* Nor does what they open run past it. */
     await openChoices(page);
     const panel = await page.getByRole('group', { name: 'Filters', exact: true }).boundingBox(), main = await page.locator('.ws-bench-main').boundingBox();

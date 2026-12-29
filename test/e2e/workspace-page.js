@@ -132,8 +132,11 @@ async function noGraveViolation(page) {
   const blocking = results.violations.filter(violation => ['critical', 'serious'].includes(violation.impact || ''));
   expect(blocking.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
 }
-/* Against the size that was asked for: on a phone a page that is too wide makes the window it is measured against as wide. */
-const noSidewaysScroll = async page => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+/*
+ * Against the size that was asked for: on a phone a page that is too wide makes the window it is measured against as wide.
+ * A chart is drawn anew a frame after the window has changed, so it is the page come to rest that must not be too wide.
+ */
+const noSidewaysScroll = page => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
 
 /* In the browser's own place, streams that a test speaks through: each one opened is kept, with its address, and the last is the one spoken to. */
 const followable = page => page.addInitScript(() => {

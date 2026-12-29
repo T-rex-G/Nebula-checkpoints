@@ -258,8 +258,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 
 /* -- Assets, Integrations and Code Security ---------------------------------------- */
 /* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
-/* At the left of what holds it: left where the words before it end, WebKit once put it 40 pixels past the window's side, and the page grew with it. */
-.ws-sr{position:absolute;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ws-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .ws-notice{margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--border-default);border-left:2px solid var(--ink);
   border-radius:var(--radius-sm);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem;overflow-wrap:anywhere}
 
@@ -274,7 +273,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-section-text{margin:0;font-size:var(--font-size-sm);color:var(--text-secondary);max-width:36rem}
 .ws-section-body{display:grid;gap:var(--space-4);min-width:0;align-content:start}
 /* A full-width block: its heading above what it holds, ruled off from the one before. */
-.ws-block{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
+.ws-block{display:grid;gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
 /* A block that stands on the page itself takes the card's material, so every page reads as cards on its ground. */
 .ws-page>.ws-block,.ws-investigate>.ws-block{padding:var(--space-4);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-md);--ws-ground:var(--surface-raised)}
 /* A box that is there for the page's own sake and lays nothing out. */
@@ -311,7 +310,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-table .ws-cell-end{white-space:nowrap}
 /* With large letters on a small screen the action has no room on one line: it goes on under itself, and the page does not grow sideways. */
 .ws-block:has(>.ws-table){container:ws-block/inline-size}
-@container ws-block (max-width:17rem){.ws-table .ws-cell-end{white-space:normal}.ws-cell-end .ws-cell-action{flex-wrap:wrap}}
+@container ws-block (max-width:17rem){.ws-table .ws-cell-end{white-space:normal}.ws-cell-end .ws-cell-action{flex-wrap:wrap}.ws-cell-end .ws-chip{overflow-wrap:normal}}
 .ws-row>.ws-cell-action{flex-wrap:wrap}
 .ws-cell-stack{display:grid;gap:2px;min-width:0}
 .ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
@@ -380,9 +379,9 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"]{background:var(--surface-selected);
   box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem;overflow-wrap:anywhere}
-/* It may be narrower than the widest choice of a select in it, which WebKit otherwise keeps room for. */
-.ws-field{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1);min-width:0;max-width:28rem}
-.ws-select{appearance:auto;min-height:36px;width:100%;max-width:100%;padding:0 var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-sm);
+.ws-field{display:grid;gap:var(--space-1);max-width:28rem}
+/* WebKit counts the words of a choice that is longer than the select as the page's width, though it cuts them. Contained, they count for the select alone. */
+.ws-select{contain:layout;appearance:auto;min-height:36px;width:100%;max-width:100%;padding:0 var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-sm);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
 /* A disclosure with a caret of its own, drawn in ink: pointing at what it holds, turned down once open. The browser's marker, in either engine's way of drawing it, is not drawn. */
 :is(.ws-commit,.ws-ids)>summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs);list-style:none}

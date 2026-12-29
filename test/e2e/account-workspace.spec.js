@@ -534,7 +534,8 @@ for (const [set, open] of [['twelve repositories', openCounted], ['a few', openP
             const walk = document.createTreeWalker(one, NodeFilter.SHOW_TEXT), found = [];
             while (walk.nextNode()) {
               if (walk.currentNode.parentElement.closest('.ws-sr') || one.closest('thead')?.offsetWidth === 1) continue;
-              for (const word of walk.currentNode.data.matchAll(/\S+/g)) {
+              /* At a hyphen or a stroke a line may break: what is between them is a word. */
+              for (const word of walk.currentNode.data.matchAll(/[\p{L}\p{N}]+/gu)) {
                 const range = document.createRange();
                 range.setStart(walk.currentNode, word.index);
                 range.setEnd(walk.currentNode, word.index + word[0].length);

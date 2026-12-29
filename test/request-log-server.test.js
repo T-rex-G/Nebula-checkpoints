@@ -69,6 +69,18 @@ process.exitCode = 1;
       assert.deepEqual([JSON.parse(answer.text).correlationId, answer.text.includes('held')], [answer.reference, false]);
       assert.deepEqual([requestsOf(lines).length, lines.length, lines.join().includes('held')], [1, 1, false], lines.join('\n'));
     }
+
+    /* ---- A part of a built file that is not there, or a version that is not: the refusal is no such file, and nobody keeps it for the year that the file is kept ---- */
+    const [file] = (await (await fetch(`${application.url}/`)).text()).match(/\/build\/[^"]+\.js/);
+    for (const [headers, status] of [[{}, 200], [{ range: 'bytes=99999999-' }, 416], [{ 'if-match': '"nope"' }, 412]]) {
+      const { answer: response } = await said(() => fetch(`${application.url}${file}`, { headers }));
+      const told = Object.fromEntries(['content-type', 'cache-control', 'etag', 'last-modified', 'content-range'].map(name => [name, response.headers.get(name)]));
+      assert.equal(response.status, status);
+      if (status === 200) { assert.match(told['cache-control'], /immutable/); await response.text(); continue; }
+      assert.deepEqual([told['cache-control'], told['last-modified'], (await response.json()).correlationId.length > 0], ['no-store', null, true], JSON.stringify(told));
+      assert.match(told['content-type'], /^application\/json/);
+      assert.equal(Boolean(told['content-range']), status === 416, 'how long the file is, where a part of it was asked for');
+    }
   } finally {
     await said(application.close);
     await database.drop();
@@ -80,7 +92,7 @@ process.exitCode = 1;
   const responder = () => {
     const answered = { headersSent: false, destroyed: false, locals: { correlationId: 'nvx-00000000000000aa' }, headers: {} };
     return Object.assign(answered, {
-      destroy() { answered.destroyed = true; }, setHeader(name, value) { answered.headers[name] = value; },
+      destroy() { answered.destroyed = true; }, setHeader(name, value) { answered.headers[name] = value; }, removeHeader(name) { delete answered.headers[name]; },
       status(code) { answered.code = code; return answered; }, json(body) { answered.body = body; return answered; }
     });
   };

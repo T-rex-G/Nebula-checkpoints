@@ -459,7 +459,7 @@ impl World {
         let mut owner = self.scratch.owner().await?;
         let ended = sqlx::query(
             "UPDATE nv_code_scans SET state = $2, reason = $3, stage = 'finished', finished_at = clock_timestamp(),
-                    coverage = CASE WHEN $2 = 'succeeded' THEN '{}'::jsonb END, finding_count = CASE WHEN $2 = 'succeeded' THEN 0 END,
+                    coverage = CASE WHEN $2 = 'succeeded' THEN '{\"waived\": \"listed\"}'::jsonb END, finding_count = CASE WHEN $2 = 'succeeded' THEN 0 END,
                     requested_at = requested_at - interval '10 minutes'
               WHERE asset_id = $1::uuid AND state IN ('queued', 'running')",
         )
@@ -845,6 +845,16 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     };
     let settled = world.settle_on(look, 'a', offer).await?;
     assert_eq!(settled, Ok(Settled::Nothing("no_new_commit")));
+    // By the same digest, and from before a scan listed what the repository waives: it is read once more.
+    let unlisted = "UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE asset_id = $1::uuid AND state = 'succeeded'";
+    world.sql(unlisted, asset).await?;
+    let look = world.look(asset, 5).await?;
+    let offer = Offer {
+        ruleset_digest: Some(NOW.to_owned()),
+        ..world.offer(asset).await?
+    };
+    let settled = world.settle_on(look, 'a', offer).await?.map_err(fail)?;
+    assert!(matches!(settled, Settled::Scan(_)), "{settled:?}");
     world.scratch.drop().await
 }
 

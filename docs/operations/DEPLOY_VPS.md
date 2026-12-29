@@ -761,6 +761,12 @@ of a provider. On the owner's word, and with the backup of step 3 at hand, they 
 owner's decision, and no migration makes it: [what there is to decide, and how to export
 them first](../../db/candidates/README.md).
 
+**What a scan said before this upgrade** left out what the repository itself waives, without a
+word. Every result from before it is therefore shown as made by other rules, and no longer as
+one to rely on. A repository whose owner has pushes followed is scanned again by itself, within
+the bounds of a watch. Every other one waits until somebody asks for a scan. Findings that the
+new scan lists besides are told as reported for the first time, and never as new.
+
 **Going back.** When the release fails after its migration, follow
 [runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the
 order, and what is lost. Its steps that are this machine's own:
@@ -815,13 +821,15 @@ no recorded migration, is refused, and the first names of what it holds are said
 
 ## 9. Moving from Neon and Render
 
-1. **Prepare.** Bootstrap the VPS (§1 to §3) with accounts only. Lower the domain's DNS
-   TTL to 300 seconds a day ahead. Choose the window.
+1. **Prepare.** Bootstrap the VPS (§1 to §3) with accounts only, and of §1's step 7 only the
+   start of the database and `CREATE DATABASE`: do not migrate, do not start the app. The copy
+   of step 4 brings the tables, and stops at the first one that is there already. Lower the
+   domain's DNS TTL to 300 seconds a day ahead. Choose the window.
 2. **Role parity.** On the VPS, create the same four roles as on Neon (read them with
    `\du` there), with the same attributes and new passwords. No Neon password moves.
    Ownership is checked by role, not by name (`pg_has_role(current_user, relowner, …)`
    in the migrations), and the grant statements take the names, so keeping the names keeps
-   the procedure the same. Then run the grants as in §8 step 5.
+   the procedure the same. The grants wait for the tables (step 5).
 3. **Freeze.** Suspend the service on Render, so that nothing more is written to Neon.
    `NV_MAINTENANCE_MODE=1` is not enough: it refuses requests, and the retention sweep and
    the plane still write.
@@ -832,8 +840,9 @@ no recorded migration, is refused, and the first names of what it holds are said
    `pg_dump --format=custom --no-owner --no-privileges "$NEON_OWNER_URL" | pg_restore --no-owner --no-privileges --role=<owner> --exit-on-error -d "$VPS_OWNER_URL"`,
    with the VPS reached through the tunnel of §8.
 5. **Verify.** On both sides, `nv_schema_migrations` must hold the same rows and
-   checksums, and the row counts of every `nv_` table must match. Run the grants (§8
-   step 5) and the runtime role's check (§8 step 6).
+   checksums, and the row counts of every `nv_` table must match. Where this release has a
+   migration that the copy lacks, apply it now, with a backup of the copy (§8 steps 3 and 4).
+   Then run the grants (§8 step 5) and the runtime role's check (§8 step 6).
 6. **Cut over.** Start the app on the VPS. Check `/healthz` and `/readyz`, and sign in
    with a test user. Then move DNS. If the origin changes, update the Clerk authorized
    parties and `NV_PUBLIC_ORIGIN`, and, once connected assets are on, the GitHub App's

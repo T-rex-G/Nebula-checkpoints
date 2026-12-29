@@ -2040,6 +2040,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         ),
         ("change-0008", ["trend-kept", "change-g"], unchecked),
         ("change-0009", ["trend-kept", "change-h"], unchecked),
+        ("change-0010", ["trend-kept", "change-i"], unchecked),
+        ("change-0011", ["trend-kept", "change-j"], unchecked),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
         // The one before as an earlier release left it: it never said what it had asked of licences and registries.
@@ -2068,10 +2070,15 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             )
             .await?
         );
-        let claim = serde_json::json!({
+        let mut claim = serde_json::json!({
             "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
             "limits": [limit], "change": { "findings": 99, "added": 99 }
         });
+        // The last two list what the repository waives.
+        if key >= "change-0010" {
+            let fields = claim.as_object_mut().ok_or("a coverage")?;
+            fields.insert("waived".to_owned(), "listed".into());
+        }
         let verdict = store
             .publish_scan(
                 &scan,
@@ -2108,10 +2115,12 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(
         changes
             .iter()
-            .take(9)
+            .take(11)
             .map(|(_, change)| change.clone())
             .collect::<Vec<_>>(),
         [
+            of(2, true, 1, 1, true),  // Both list what the repository waives.
+            of(2, true, 1, 1, false), // The one before said nothing of that.
             of(2, true, 1, 1, false), // The one before does not say what it asked.
             of(2, true, 1, 1, false), // Registries left a question unanswered.
             of(2, true, 1, 1, true),  // Neither asked for licences.

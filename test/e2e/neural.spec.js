@@ -90,6 +90,28 @@ test('the map takes the middle of the page: most of the window, all the width, a
   await noGraveViolation(page);
 });
 
+/* A tool that goes on in a second row pushes the map down, so nothing that takes a little more room may do that: a filter that is counted, a bar to scroll, another machine's letters. */
+test('the tools stand in one row at every width of a desktop, with a filter set as well', async ({ page }, info) => {
+  test.skip(isPhone(info), 'the sizes are set here; once is enough');
+  await openNeural(page, ofMade(), saying(made.sized(100)));
+  await expect(page.locator('.ws-map-card').first()).toBeVisible();
+  const rows = () => page.locator('.ws-bench-tools > *').evaluateAll(all => new Set(all.filter(one => one.offsetWidth).map(one => { const { top, height } = one.getBoundingClientRect(); return Math.round(top + height / 2); })).size);
+  const everywhere = async said => {
+    for (const width of [1920, 1440, 1425, 1400, 1399, 1366, 1360, 1280, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(rows, `at ${width}, ${said}`).toBe(1);
+      await noSidewaysScroll(page);
+    }
+  };
+  await everywhere('nothing set');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openChoices(page);
+  await bench(page).getByRole('group', { name: 'Show' }).getByRole('button').first().click();
+  await page.keyboard.press('Escape');
+  await expect(bench(page).getByRole('button', { name: /^Filters \d/ })).toBeVisible();
+  await everywhere('a filter set');
+});
+
 test('on a narrow screen the search is its glass until it is used, and then has room for its hint and for what is typed', async ({ page }) => {
   await openNeural(page, `/workspace/neural?open=${payments.assetId}&view=list&fold=none`);
   const search = bench(page).getByRole('searchbox', { name: 'Search' }), filters = bench(page).getByRole('button', { name: /^Filters/ });

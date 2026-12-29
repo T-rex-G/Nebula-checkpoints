@@ -429,6 +429,8 @@ test('with an account chosen the overview tells its own figures, and says which 
     return { ...body, connections: [{ ...body.connections[1], connectionId: former, state: 'revoked', reason: 'disconnected' }, ...body.connections], repositories: [...old, ...body.repositories] };
   });
   await denseWith(page, POSTURE, body => ({ ...body, followed: { ...body.followed, failing: 2 } }));
+  /* The page of the whole workspace is left first: what it still asks for is not to be counted here. */
+  await leave(page);
   page.on('request', request => { const url = new URL(request.url()); if (url.pathname === TRENDS) asked.push(url.searchParams.get('connectionId')); });
   await page.goto(`/workspace?account=${account}`);
   await expect(figure(page, 'New in period')).not.toContainText('Unknown');
@@ -735,6 +737,7 @@ test('the overview fits every width and either theme, without motion and in forc
       await page.emulateMedia({ colorScheme });
       await openCounted(page, '/workspace');
       await expect(region(page, 'Recent activity')).toBeVisible();
+      await expect(lineOf(page, 'octo-owner/payments-api'), 'the widest part of the page is there').toBeVisible();
       await page.evaluate(() => document.querySelectorAll('main details').forEach(one => { one.open = true; }));
       await noSidewaysScroll(page);
       expect(await page.evaluate(() => document.getAnimations().length), 'and nothing moves').toBe(0);
@@ -745,7 +748,9 @@ test('the overview fits every width and either theme, without motion and in forc
   }
   /* The text twice as large: nothing runs past the page, and no figure is cut. */
   await openCounted(page, '/workspace');
+  await expect(lineOf(page, 'octo-owner/payments-api'), 'the widest part of the page is there').toBeVisible();
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await expect(lineOf(page, 'octo-owner/payments-api')).toBeVisible();
   await noSidewaysScroll(page);
   const cut = await page.evaluate(() => [...document.querySelectorAll('.ws-kpi b, .ws-kpi a, .ws-line-value')].filter(one => one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).overflow === 'hidden').map(one => one.textContent));
   expect(cut).toEqual([]);

@@ -28,7 +28,7 @@ const record = (over = {}) => ({
   rulesetDigest: DIGEST, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
   finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, lapsedAt: null, ...over
 });
-const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, ...over });
+const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, waived: true, ...over });
 const asset = (n, over = {}) => ({
   assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, head: null, latestScan: null, latestSucceeded: null, ...over
 });
@@ -252,6 +252,15 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(run.versionControlProvenance[0].revisionId, 'c'.repeat(40));
   assert.deepEqual([json.counts.complete, json.counts.zeroFindings, json.counts.scanned], [1, 1, 1]);
   assert.deepEqual(json.engine, { name: 'uranus', version: '3.0.0', rulesetDigests: [DIGEST] });
+}
+
+/* Read in full before scans listed what the repository waives: each of the three says that something may be missing, and why. */
+{
+  const { json, csv, sarif } = exportsOf(answer({ assets: [done(1, 1, 0, { waived: false })] }));
+  assert.deepEqual([json.assets[0].stale, json.assets[0].staleReasons, json.assets[0].latestSucceeded.coverage.waived, json.counts.stale], [true, ['waived_not_listed'], false, 1]);
+  assert.deepEqual([csv[0].stale, csv[0].stale_reasons], ['yes', 'waived_not_listed']);
+  assert.deepEqual(sarif.runs[0].invocations[0].toolExecutionNotifications.map(one => [one.level, one.descriptor.id, one.message.text]),
+    [['warning', 'waived_not_listed', 'Results may be missing: its result was made before findings waived in the code were listed.']]);
 }
 
 /* Read in part, nothing found: partial, never clean; the run ran, found nothing in what it read, and warns of each limit. */

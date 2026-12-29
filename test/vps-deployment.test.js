@@ -300,8 +300,9 @@ assert.match(rules, /accept\n\s+meta skuid \d+ counter reject\n\s+\}/);
   const probing = /nv-site-probe|site-probe-egress|NV_SITE_PROBE=public|NV_SITE_PROBE: *["']?public/;
   const image = fs.readFileSync(path.join(DIR, '..', 'genesis', 'Dockerfile'), 'utf8');
   assert.match(image, /cargo build --locked --release -p nv-control-plane --bin nv-control-plane$/m, 'one program is built');
-  /* And one is taken: a build of the whole workspace, copied as a directory, would bring the prober without naming it. */
-  assert.deepEqual(image.match(/^COPY --from=native .*$/gm), ['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane']);
+  /* And one is taken, with the digest of its sources: a build of the whole workspace, copied as a directory, would bring the prober without naming it. */
+  assert.deepEqual(image.match(/^COPY --from=native .*$/gm), ['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane',
+    'COPY --from=native /build/plane.sources /app/bin/nv-control-plane.sources']);
   for (const [name, text] of [['Dockerfile', image], ...['compose.yaml', 'app-entrypoint.sh', 'app.env.example'].map(file => [file, read(file)])]) {
     assert(!probing.test(text), `${name} has nothing of the prober`);
   }

@@ -13,7 +13,7 @@ use crate::assurance::ACCESS;
 use crate::dependencies::one_spelling;
 use crate::findings::{Decision, decision_of, decisions_query};
 use crate::provenance::heeded;
-use crate::scans::{ADVISORY_COLUMNS, Finding, finding_of};
+use crate::scans::{ADVISORY_COLUMNS, Finding, changed, finding_of};
 
 /// How many advisories that go by one id are told of.
 const GOES_BY: usize = 10;
@@ -569,9 +569,10 @@ pub(super) async fn latest(
 fn scan_columns() -> String {
     format!(
         "SELECT s.scan_id::text AS scan_id, s.commit_sha, s.trigger, s.finding_count, to_char(s.finished_at AT TIME ZONE 'UTC', {TIME}) AS finished_at,
-                COALESCE(s.coverage -> 'complete' = 'true'::jsonb, false) AS complete, (s.coverage -> 'change' ->> 'alike')::boolean AS alike,
+                COALESCE(s.coverage -> 'complete' = 'true'::jsonb, false) AS complete, ({change} ->> 'alike')::boolean AS alike,
                 EXISTS (SELECT 1 FROM nv_code_scan_findings f WHERE f.scan_id = s.scan_id AND f.finding_id = $4) AS has
-           FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'"
+           FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'",
+        change = changed("s")
     )
 }
 

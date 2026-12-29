@@ -239,7 +239,7 @@ test('the chart and its table have the same numbers, a part put out of sight lea
   await lifecycle.getByRole('button', { name: 'Open backlog' }).click();
   await expect(lifecycle).toContainText(/Open at the end\s*74/);
   await lifecycle.getByRole('button', { name: 'Time to resolution' }).click();
-  await expect(lifecycle).toContainText(/Critical.*Median.*p90.*resolved.*still open/s);
+  await expect(lifecycle).toContainText(/Critical.*Median.*p90.*resolved.*still found/s);
 });
 
 test('without a history the figures of now stand, and it is said what is missing and why', async ({ page }) => {
@@ -293,7 +293,7 @@ test('the overview never shows one view\'s figures as another\'s, and says when 
 });
 
 /* An answer about the first page after which nothing is to come that nobody tells of, so that the page asks for nothing by itself: the packages of each repository are compared with the feed as it is now. */
-const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', ...one.known, current: true, all: true } })) });
+const atRest = body => ({ ...body, assets: body.assets.map(one => ({ ...one, known: { affected: 0, possible: 0, compared: 'all', ...one.known, current: true, ofLatest: true, all: true } })) });
 const postureOf = url => structuredClone(fixtures.answer(url.href).body);
 
 test('the overview moves when a scan is published or an advisory changes, and says of which moment it is', async ({ page }) => {
@@ -378,7 +378,7 @@ test('where nothing was compared, dated, asked about again or looked at yet, the
   await expect(lifecycle.locator('.ws-legend').getByRole('button')).toHaveText(['NewUnknown', 'ReappearedUnknown', 'Verified resolvedUnknown']);
   await lifecycle.getByRole('button', { name: 'Time to resolution' }).click();
   await expect(lifecycle.getByRole('listitem')).toContainText(Array(3).fill('None with a known beginning'));
-  await expect(lifecycle).not.toContainText(/0 resolved|0 still open/);
+  await expect(lifecycle).not.toContainText(/0 resolved|0 still found/);
   /* The tile, the panel and each repository say the same of the days to act. */
   await expect(figure(page, 'Overdue')).toContainText(/Unknown.*No days to act are known/s);
   await expect(region(page, 'Open by severity and validation').getByRole('listitem').filter({ hasText: /^(Overdue|Due soon)/ })).toHaveText(['OverdueUnknown', 'Due soonUnknown']);
@@ -387,6 +387,7 @@ test('where nothing was compared, dated, asked about again or looked at yet, the
   const advisories = region(page, 'Advisory impact').getByRole('listitem');
   await expect(advisories.filter({ hasText: /^(Versions|Direct|Affected)/ })).toHaveText(['Versions named3', 'Direct dependencies3 of 3']);
   await expect(figure(page, 'Requalification required')).toContainText(/Unknown.*of 45 results, 45 pending reassessment/s);
+  await expect(region(page, 'Assurance').getByRole('listitem').filter({ hasText: /^(Requalification|Failed)/ })).toHaveText(['Requalification requiredUnknown', 'Failed, checked or statedUnknown']);
   if (!isPhone(info)) await expect(reposOf(page).locator('tbody')).not.toContainText('0 / 0');
   /* One of those monitored was not looked at yet; and where none is active, nothing is said of when. */
   const monitoring = region(page, 'Continuous monitoring');
@@ -462,6 +463,79 @@ test('a figure of a period says in how many repositories and since when it is kn
   await expect(figure(page, 'Advisory matches')).toContainText(/\+\d+ −\d+ since Dec 17/);
   await expect(region(page, 'Continuous monitoring')).toContainText(/of \d+ moves since Dec 1/);
   await expect(region(page, 'Coverage and freshness')).toContainText(/Results not current\s*4 of 11/);
+  await expect(figure(page, 'Repositories covered')).toContainText('files, in 2 repositories');
+  await expect(region(page, 'Continuous monitoring')).toContainText('Times of 100 scans with a result.');
+  /* Of a period that has ended: 2 repositories had a result by then, and the figure of now is of 11; what is known of a part of it has both its ends. */
+  await denseWith(page, TRENDS, body => ({ ...body, advisoriesFrom: '2026-12-05T08:00:00Z', scope: { ...body.scope, withResult: 2 }, openSame: { ...body.openSame, repositories: 2 } }));
+  await page.goto('/workspace?from=2026-12-01&to=2026-12-09');
+  await expect(figure(page, 'Critical & serious open')).toContainText('Dec 1 – Dec 9, in 2 repositories');
+  await expect(figure(page, 'Advisory matches')).toContainText(/\+\d+ −\d+ Dec 5 – Dec 9/);
+});
+
+test('advisories are told as far as they are known: not compared, not certain, or more than are kept', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  let known = one => one;
+  let open = body => body.advisories.open;
+  await denseWith(page, POSTURE, body => ({ ...body, advisories: { ...body.advisories, open: open(body) }, assets: body.assets.map(one => (one.known ? { ...one, known: known(one.known) } : one)) }));
+  const [tile, line] = [figure(page, 'Advisory matches'), lineOf(page, 'octo-owner/payments-api')];
+  /* By an earlier scan's packages alone: no figure, none of what came and went, and no line at nought. */
+  open = () => [];
+  known = one => ({ ...one, affected: 0, possible: 0, current: false, ofLatest: false });
+  await page.goto('/workspace');
+  await expect(tile).toContainText(/Unknown.*None known to be compared/s);
+  await expect(tile.locator('.ws-spark')).toHaveCount(0);
+  await expect(tile).not.toContainText('+');
+  await expect(line).toContainText(isPhone(info) ? 'Advisories unknown' : 'not known');
+  /* None for certain, and two that may. */
+  open = () => [{ severity: 'high', affected: 0, possible: 2 }];
+  known = one => ({ ...one, affected: 0, possible: 2 });
+  await page.goto('/workspace');
+  await expect(line).toContainText(isPhone(info) ? '2 advisories may match' : '+2 may');
+  /* More than are kept. */
+  open = body => body.advisories.open;
+  known = one => ({ ...one, all: false });
+  await page.goto('/workspace');
+  await expect(tile).toContainText('at least');
+  await expect(region(page, 'Advisory impact')).toContainText('At least: more was found in a repository than is kept.');
+  await expect(line).toContainText('at least 2');
+  if (isPhone(info)) await page.setViewportSize({ width: 320, height: 640 });
+  await noSidewaysScroll(page);
+  await shoot(page, info, 'overview-advisories');
+});
+
+test('a view of one kind says nothing of the other, a history that was cut gives no nought, and without one the days of now are not told as others', async ({ page }) => {
+  await openCounted(page, '/workspace?validation=confirmed');
+  const severity = region(page, 'Open by severity and validation');
+  await expect(severity).toContainText('Confirmed');
+  await expect(severity).not.toContainText('Needs validation');
+  /* What came is of what was looked at: none of it is not known, in the figure, in the legend and by day. */
+  await denseWith(page, TRENDS, body => ({ ...body, changesCut: true, changes: body.changes.map(one => ({ ...one, moved: one.moved.filter(each => each.how === 'gone') })) }));
+  await page.goto('/workspace');
+  const lifecycle = region(page, 'Finding lifecycle');
+  await expect(figure(page, 'New in period')).toContainText('Unknown');
+  await expect(lifecycle.locator('.ws-legend').getByRole('button')).toHaveText(['NewUnknown', 'ReappearedUnknown', /^Verified resolved\d+$/]);
+  await lifecycle.getByText('Show as table').click();
+  await expect(lifecycle.getByRole('row').filter({ hasText: 'Not all were looked at' }).filter({ hasText: 'Unknown' })).not.toHaveCount(0);
+  /* Without a history the answer of now is of its own days and of all repositories. */
+  await answerWith(page, TRENDS, () => refused);
+  const about = async address => { await page.goto(address); await page.getByRole('button', { name: 'About Finding lifecycle' }).click(); return page.getByRole('group', { name: 'About Finding lifecycle' }); };
+  await expect(await about('/workspace')).toContainText('results were compared with the one before');
+  for (const address of ['/workspace?account=octo-platform', '/workspace?from=2026-12-01&to=2026-12-09']) await expect(await about(address)).not.toContainText('compared with the one before;');
+});
+
+test('results from before waived findings were listed are not of now, and a row says what is known of its earlier results', async ({ page }, info) => {
+  await openCounted(page, '/workspace');
+  await denseWith(page, POSTURE, body => ({
+    ...body, coverage: undefined, assets: body.assets.map(one => (one.latestSucceeded ? { ...one, latestSucceeded: { ...one.latestSucceeded, coverage: { ...one.latestSucceeded.coverage, waived: false } } } : one)),
+    assurance: body.assurance.map((one, at) => (at ? one : { ...one, asked: false, reviewedAt: null, unasked: one.holds + one.failed, holds: 0, stated: 0, signed: 0, failed: 0, again: 3 }))
+  }));
+  await page.goto('/workspace');
+  await expect(region(page, 'Coverage and freshness')).toContainText(/Results not current\s*11 of 11/);
+  await expect(lineOf(page, 'octo-owner/payments-api')).toContainText('its result was made before findings waived in the code were listed');
+  if (!isPhone(info)) await expect(lineOf(page, 'octo-owner/payments-api')).toContainText(/3 \/ 0, \d+ pending/);
+  await expect(region(page, 'Assurance')).toContainText('Not all reassessed yet.');
+  await noSidewaysScroll(page);
+  await shoot(page, info, 'overview-older');
 });
 
 test('what the overview could not read again is said, and the focus goes on when it can', async ({ page }) => {

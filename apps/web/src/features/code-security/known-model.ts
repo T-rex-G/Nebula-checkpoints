@@ -152,12 +152,15 @@ interface Counts { readonly affected: number; readonly possible: number }
 /* How many of a repository's packages the feed was asked about: all of them where its inventory is whole and the feed covers each. */
 const COMPARED = Object.freeze(['all', 'some', 'none'] as const);
 type Compared = (typeof COMPARED)[number];
-/* As the service counts them beside the findings, whether that is by the latest scan and the feed as it is now, whether it is of all that was found, and how much was compared. */
+/*
+ * As the service counts them beside the findings, whether that is by the latest scan and the feed as it is now, whether it is of all that was found, and how
+ * much of what the latest result lists was compared: nothing of it where the judgement is of an earlier one, or does not say that it is not.
+ */
 export interface KnownCount extends Counts { readonly current: boolean; readonly all: boolean; readonly compared: Compared }
 export function readKnownCount(value: unknown): KnownCount | null | undefined {
   if (value === undefined || value === null) return null;
   if (!isRecord(value) || !isCount(value.affected) || !isCount(value.possible) || !isBool(value.current) || !isBool(value.all) || !oneOf(COMPARED, value.compared)) return undefined;
-  return { affected: value.affected, possible: value.possible, current: value.current, all: value.all, compared: value.compared };
+  return { affected: value.affected, possible: value.possible, current: value.current, all: value.all, compared: value.ofLatest === true ? value.compared : 'none' };
 }
 /* Said of them in one sentence; null where there is none, which is not said to be clean. */
 function countsText({ affected, possible }: Counts): string | null {

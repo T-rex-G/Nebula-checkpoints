@@ -72,7 +72,7 @@ const MOST_ASKED: i64 = 1000;
 /// Whether the workspace may read the repository `r` now: it is selected, for
 /// long enough, by a connection that is neither suspended nor to be proven again.
 pub(crate) const ACCESS: &str = "EXISTS (SELECT 1 FROM nv_asset_grants g JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
-                 WHERE g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now() AND c.state = 'verified')";
+                 WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now() AND c.state = 'verified')";
 /// How far ahead of the clock a record may say that it was observed.
 const AHEAD_MINUTES: i64 = 5;
 /// After how many minutes without a word of the plane that says the rules in

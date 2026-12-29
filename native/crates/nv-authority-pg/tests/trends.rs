@@ -1005,6 +1005,21 @@ async fn only_what_can_be_compared_is_no_longer_found() -> Outcome {
         .map(|one| one.counts.iter().map(|one| one.count).sum())
         .collect();
     assert_eq!(open, [1, 1, 1, 0, 2, 0, 2, 0, 0, 0]);
+    let compared = |trends: &Trends| -> [i64; 2] {
+        let moved = |one: &Changed| i64::try_from(one.moved.len()).unwrap_or(i64::MAX);
+        let changes = trends.changes.iter();
+        [
+            changes.clone().map(|one| one.compared).sum(),
+            changes.map(moved).sum(),
+        ]
+    };
+    assert!(compared(&trends).iter().all(|many| *many > 0));
+
+    // The same results, silent of what the repository waives: what they lack says nothing, so nothing came or went.
+    let silent = "UPDATE nv_code_scans SET coverage = coverage - 'waived'";
+    world.set(silent.to_owned()).await?;
+    let trends = world.told(&alice, &span).await?;
+    assert_eq!((compared(&trends), trends.lasting.len()), ([0, 0], 0));
     world.end().await
 }
 
@@ -1520,7 +1535,7 @@ async fn what_is_over_a_bound_is_told_as_cut() -> Outcome {
                                              state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at, started_at, claimed_at, finished_at, coverage, finding_count)
                     SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, g.grantee_principal_id, 'big-result-{ago}', repeat('a', 40), 'uranus', '3.0.0', 'test', repeat('0', 64), 'succeeded', 'published',
                            'finished', 1, 3, 10, 1000, 60, now() - interval '{ago} days', now() - interval '{ago} days', now() - interval '{ago} days', now() - interval '{ago} days',
-                           jsonb_build_object('complete', true, 'change', jsonb_build_object('since', CASE WHEN {alike} THEN 'x' END, 'alike', {alike}, 'added', 1, 'gone', 1)), {half}
+                           jsonb_build_object('complete', true, 'waived', 'listed', 'change', jsonb_build_object('since', CASE WHEN {alike} THEN 'x' END, 'alike', {alike}, 'added', 1, 'gone', 1)), {half}
                       FROM nv_asset_grants g WHERE g.asset_id = '{}' AND g.state = 'verified' RETURNING *)
          INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict, title, why, fix, path, line)
          SELECT s.scan_id, s.workspace_id, 'f{ago}-' || n, s.asset_id, s.commit_sha, s.engine_version, s.ruleset, 'SEC-001', 'security', 'warning', 'confirmed', 'x', '', '', 'a.js', 1 FROM s, generate_series(1, {half}) n",
@@ -1586,7 +1601,7 @@ async fn what_is_over_a_bound_is_told_as_cut() -> Outcome {
         "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine, engine_version, ruleset, ruleset_digest,
                                    state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at, started_at, claimed_at, finished_at, coverage, finding_count)
          SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, g.grantee_principal_id, 'many-results-' || n, repeat('a', 40), 'uranus', '3.0.0', 'test', repeat('0', 64), 'succeeded', 'published', 'finished',
-                1, 3, 10, 1000, 60, at, at, at, at, '{{\"complete\": true, \"change\": {{\"since\": \"x\", \"alike\": true, \"added\": 0, \"gone\": 0}}}}', 0
+                1, 3, 10, 1000, 60, at, at, at, at, '{{\"complete\": true, \"waived\": \"listed\", \"change\": {{\"since\": \"x\", \"alike\": true, \"added\": 0, \"gone\": 0}}}}', 0
            FROM nv_asset_grants g, generate_series(1, {MOST_RESULTS}) n CROSS JOIN LATERAL (SELECT now() - n * interval '1 second' AS at) t WHERE g.asset_id = '{}' AND g.state = 'verified'",
         hers[2]
     )).await?;
@@ -2010,7 +2025,7 @@ async fn what_another_has_is_not_looked_through() -> Outcome {
         "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key, commit_sha, engine, engine_version, ruleset, ruleset_digest,
                                    state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at, started_at, claimed_at, finished_at, coverage, finding_count)
          SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, g.grantee_principal_id, 'theirs-' || n, repeat('a', 40), 'uranus', '3.0.0', 'test', repeat('0', 64), 'succeeded', 'published', 'finished',
-                1, 3, 10, 1000, 60, at, at, at, at, '{{\"complete\": true, \"change\": {{\"since\": \"x\", \"alike\": true, \"added\": 1, \"gone\": 1}}}}', 1
+                1, 3, 10, 1000, 60, at, at, at, at, '{{\"complete\": true, \"waived\": \"listed\", \"change\": {{\"since\": \"x\", \"alike\": true, \"added\": 1, \"gone\": 1}}}}', 1
            FROM nv_asset_grants g, generate_series(1, 10000) n CROSS JOIN LATERAL (SELECT now() - n * interval '5 minutes' AS at) t WHERE g.asset_id = '{asset}' AND g.state = 'verified';
          INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict, title, why, fix, path, line)
          SELECT s.scan_id, s.workspace_id, 'f1', s.asset_id, s.commit_sha, s.engine_version, s.ruleset, 'SEC-001', 'security', 'warning', 'confirmed', 'x', '', '', 'a.js', 1 FROM nv_code_scans s WHERE s.asset_id = '{asset}';

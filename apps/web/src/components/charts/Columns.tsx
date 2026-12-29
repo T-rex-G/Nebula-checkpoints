@@ -183,15 +183,18 @@ export function Columns<K extends string>({ name, series, off, buckets, onOpen }
   );
 }
 
-/* What each colour of a chart stands for and how much there is of it, null where that is not known: a button that puts it out of sight, and says that it is. */
+/* How much there is of each kind; null where that is not known, of one of them or of all. */
+export type Totals<K extends string> = Readonly<Record<K, number | null>> | null;
+/* What each colour of a chart stands for and how much there is of it: a button that puts it out of sight, and says that it is. */
 export function Legend<K extends string>({ series, totals, off, onToggle }: {
-  readonly series: readonly Series<K>[]; readonly totals: Readonly<Record<K, number>> | null; readonly off: ReadonlySet<K>; readonly onToggle: (key: K) => void;
+  readonly series: readonly Series<K>[]; readonly totals: Totals<K>; readonly off: ReadonlySet<K>; readonly onToggle: (key: K) => void;
 }): ReactElement {
+  const said = (value: number | null | undefined): string => (typeof value === 'number' ? valueText(value) : 'Unknown');
   return (
     <>
       {series.map(({ key, label, fill, texture }) => (
         <button key={key} type="button" className="ws-legend-one" aria-pressed={!off.has(key)} onClick={() => onToggle(key)}>
-          <Swatch fill={fill} texture={texture} />{label}<b>{totals ? valueText(totals[key]) : 'Unknown'}</b>
+          <Swatch fill={fill} texture={texture} />{label}<b>{said(totals?.[key])}</b>
         </button>
       ))}
     </>

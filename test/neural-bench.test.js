@@ -184,9 +184,16 @@ for (const size of [100, 500, 2000]) {
   const late = past.pastOf({ site, of: new Map([['dns_email_policy', [seen('3', '10', ['spf_missing']), seen('2', '08', [], 'unavailable'), seen('1', '05', [])]]]), cut: [] });
   const lateOf = first => late.between(first, '2026-12-11T00:00:00Z').nodes.find(one => one.id.endsWith('/spf_missing'))?.change;
   assert.deepEqual(['06', '09', '01'].map(day => lateOf(`2026-12-${day}T00:00:00Z`)), ['began', 'untold', 'untold']);
+  /* The same of one that a later read did not show: from the try on nobody knows whether it was there still. And where the second moment is not known, neither is that it appeared or ended by then. */
+  const gone = past.pastOf({ site, of: new Map([['dns_email_policy', [seen('3', '10', []), seen('2', '08', [], 'unavailable'), seen('1', '05', ['spf_missing'])]]]), cut: [] });
+  const shown = past.pastOf({ site, of: new Map([['dns_email_policy', [seen('3', '10', [], 'unavailable'), seen('2', '08', ['spf_missing']), seen('1', '05', [])]]]), cut: [] });
+  const between = (told, first, second) => told.between(`2026-12-${first}T00:00:00Z`, `2026-12-${second}T00:00:00Z`).nodes.find(one => one.id.endsWith('/spf_missing'))?.change;
+  assert.deepEqual([between(gone, '06', '11'), between(gone, '09', '11'), between(shown, '06', '09'), between(shown, '06', '11')], ['ended', 'untold', 'began', 'untold']);
   assert.match(late.steps[0].said, /with nothing found$/);
   assert.ok(time.limits.some(one => /90 days/.test(one)));
-  assert.ok(past.pastOf({ site, of: new Map([['dns_email_policy', tries]]), cut: ['dns_email_policy'] }).limits.some(one => /latest 50 tries/.test(one)), 'older tries that are not read are said to be left out');
+  const cutTries = past.pastOf({ site, of: new Map([['dns_email_policy', tries]]), cut: ['dns_email_policy'] });
+  assert.ok(cutTries.limits.some(one => /latest 50 tries/.test(one)), 'older tries that are not read are said to be left out');
+  assert.match(cutTries.steps[0].said, /the oldest read here, with 1 found$/, 'and the first of these is not the oldest one kept');
   assert.equal(past.triesPath('a/b', 'dns_email_policy'), '/api/assets/v1/sites/a%2Fb/observations?class=dns_email_policy&limit=50');
   assert.ok(time.at('2026-12-11T00:00:00Z').nodes.every(one => sitesOf.knownBy(one)));
 }

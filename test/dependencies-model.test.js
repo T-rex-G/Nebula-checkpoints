@@ -236,6 +236,13 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   const silent = [{ uncovered: [0, 1, 2, 3] }, { uncovered: null }, { ofLatest: false }].map(over => [[], [found]].map(matches => dependencyFigures([of('one', { feed, judged: { ...judged, found: matches.length, kept: matches.length, ...over }, found: matches, ended: [] })], 1)));
   assert.deepEqual(silent.map(both => both.map(one => [one.affected, one.possible, one.affectedIn])), Array(3).fill([[null, null, null], [1, 0, 1]]));
   assert.deepEqual(silent.map(([none]) => none.compared), [0, null, null]);
+  /* That it was not compared is said of what the feed is known not to cover, and of the rest that it is not known. */
+  assert.deepEqual(silent.map(([none]) => [none.unsaid, none.limits]), [[0, ['4 of 4 packages not compared with the feed']], [4, ['4 of 4 packages not known to have been compared']], [4, ['4 of 4 packages not known to have been compared']]]);
+  /* A whole list without a package has none that an advisory could name, which is known; one that is not whole, or that nobody judged, is not. */
+  const none = { ...judged, components: 0, found: 0, kept: 0 };
+  const emptied = known => dependencyFigures([of('one', known, { listed: 0, kept: 0 })], 1);
+  assert.deepEqual([{ feed, judged: none, found: [], ended: [] }, { feed, judged: { ...none, whole: false }, found: [], ended: [] }, { feed, judged: null, found: [], ended: [] }].map(emptied).map(one => [one.affected, one.possible, one.affectedIn]),
+    [[0, 0, 0], [null, null, null], [null, null, null]]);
   const unscanned = dependencyFigures([{ ...never, known: null }], 1);
   assert.deepEqual([unscanned.packages, unscanned.inventories, unscanned.affected], [null, 0, null]);
   /* What is not read, not covered, not listed or due is told, and the figure is then the least that there is. */

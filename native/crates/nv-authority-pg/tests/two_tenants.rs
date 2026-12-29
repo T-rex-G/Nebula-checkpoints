@@ -253,14 +253,10 @@ impl Lived {
     }
 }
 
-/// What the pages of an owner read of each table, and then what is read where a
-/// record is handed in: where another workspace uses so many packages with an
-/// advisory of each, and so many more have two repositories each, and ten builds
-/// of each that somebody signed. The one that asks has such a build as well.
-async fn read_for_the_pages(
-    packages: usize,
-    workspaces: u64,
-) -> Result<[BTreeMap<String, [i64; 2]>; 2], Failure> {
+/// A workspace beside another that uses so many packages with an advisory of
+/// each, and so many more that have two repositories each, and of each of these
+/// so many builds that somebody signed. The one that asks has one as well.
+async fn beside(packages: usize, workspaces: u64, builds: i32) -> Result<Lived, Failure> {
     let theirs: Vec<String> = (0..packages)
         .map(|n| format!("acme-private-{n:04}"))
         .collect();
@@ -286,7 +282,7 @@ async fn read_for_the_pages(
             .await?
             .map_err(fail)?;
     }
-    lived.of_others_more(9).await?;
+    lived.of_others_more(builds.saturating_sub(1)).await?;
     let of = |id: &str, name: &str| {
         advisory(id, 1, "Synthetic: of a package", "HIGH", &[(name, "2.0.0")])
     };
@@ -299,6 +295,16 @@ async fn read_for_the_pages(
     sqlx::raw_sql("VACUUM ANALYZE")
         .execute(&mut lived.world.owner)
         .await?;
+    Ok(lived)
+}
+
+/// What the pages of an owner read of each table, and then what is read where a
+/// record is handed in, beside so many packages and workspaces of others.
+async fn read_for_the_pages(
+    packages: usize,
+    workspaces: u64,
+) -> Result<[BTreeMap<String, [i64; 2]>; 2], Failure> {
+    let mut lived = beside(packages, workspaces, 10).await?;
     // The store that judged is let go of, and what it read is counted before anything is asked.
     lived.read_alone().await?;
     let before = lived.read_so_far().await?;
@@ -772,6 +778,41 @@ async fn an_owner_s_pages_go_through_no_rows_of_others() -> Outcome {
     for table in of_each {
         let read = many.get(table).map(all).ok_or("the table is counted")?;
         assert!((1..160).contains(&read), "{table}: {read}");
+    }
+    Ok(())
+}
+
+/// Where a table is small, to go through all of it is planned as the shortest
+/// way, and the few rows of others are gone through as well. That takes no time
+/// that could be told, but where the policy of the table runs its function for
+/// each: some tens of microseconds a row. So every lookup in such a table names
+/// the workspace too. That is compared first, and the function is only ever
+/// asked about a row of the one that asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_s_pages_ask_about_no_row_of_others() -> Outcome {
+    for (workspaces, builds) in [(0, 1), (2, 2)] {
+        let mut lived = beside(1, workspaces, builds).await?;
+        // Which way is the shortest is next to a tie here, and falls out one way or the other. Without a single index there is
+        // one way left, through all of every table: whatever is planned elsewhere asks about no more than this does. Whoever
+        // acts for nobody is the plane itself, and may read everything.
+        sqlx::raw_sql(
+            "UPDATE pg_index SET indisvalid = false WHERE indrelid IN (SELECT oid FROM pg_class WHERE relname LIKE 'nv\\_%');
+             CREATE OR REPLACE FUNCTION nv_asset_scope(workspace uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$ BEGIN
+               IF current_setting('nv.asset_scope', true) = 'system'
+                  OR EXISTS (SELECT 1 FROM nv_account_workspace_members m WHERE m.workspace_id = workspace AND m.principal_id = nv_request_principal())
+               THEN RETURN true; END IF;
+               RAISE EXCEPTION 'asked about a row of another workspace'; END $$",
+        )
+        .execute(&mut lived.world.owner)
+        .await?;
+        let pages = lived.told().await?;
+        assert!(pages.values().any(|one| one.contains(WEAK)));
+        let answered = lived.told_of_a_record().await?;
+        assert!(
+            answered.values().all(|one| one.contains("RecordAhead")),
+            "{answered:?}"
+        );
+        lived.world.end().await?;
     }
     Ok(())
 }

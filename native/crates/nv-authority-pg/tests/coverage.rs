@@ -17,7 +17,7 @@ use common::{Account, Failure, Outcome};
 fn read(files: i64, inventoried: bool) -> Value {
     json!({
         "complete": files == 10, "treeTruncated": false, "inventoryComplete": inventoried, "limits": [], "eligible": 10, "read": files,
-        "unreadable": i32::from(files != 10), "skipped": { "oversize": 2 }, "ineligible": { "unsupported": 5 },
+        "unreadable": i32::from(files != 10), "skipped": { "oversize": 2 }, "ineligible": { "unsupported": 5 }, "waived": "listed",
     })
 }
 
@@ -139,9 +139,9 @@ async fn each_repository_is_in_one_part() -> Outcome {
             unsuccessful: 1,
             running: 1,
             never: 1,
-            // The one of now, the part of three days ago, and the one of three weeks ago.
-            current: 3,
-            not_current: 5,
+            // The one of now, and the part of three days ago. The one of three weeks ago is silent of what the repository waives.
+            current: 2,
+            not_current: 6,
             files: Files {
                 eligible: 70,
                 read: 67,

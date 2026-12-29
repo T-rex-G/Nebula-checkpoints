@@ -762,7 +762,9 @@ owner's decision, and no migration makes it: [what there is to decide, and how t
 them first](../../db/candidates/README.md).
 
 **What a scan said before this upgrade** left out what the repository itself waives, without a
-word. So Assurance relies on no result from before it, and says that the rules changed. That
+word. So Assurance relies on no result from before it, and says that the rules changed. The
+other pages and every export call such a result not current, and say why. What changed between
+two of them is told as not comparable, in the figures of the days before the upgrade too. That
 such a result lacks a finding says nothing: the finding is not told as gone, and what the next
 scan lists besides is told as reported for the first time, never as new or as back again.
 A repository whose owner has pushes followed is scanned again by itself, within the bounds of a

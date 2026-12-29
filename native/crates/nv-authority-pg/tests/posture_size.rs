@@ -117,7 +117,7 @@ impl World {
                                          state, reason, stage, attempts, max_attempts, budget_files, budget_bytes, budget_seconds, requested_at, started_at, claimed_at, finished_at, finding_count, coverage)
                SELECT gen_random_uuid(), g.workspace_id, g.asset_id, g.authority_id, g.epoch, g.grantee_principal_id, 'made-' || r || '-' || g.asset_id, lpad(to_hex(r), 40, '0'), 'uranus', '3.0.0', 'test', repeat('a', 64),
                       'succeeded', 'published', 'finished', 1, 3, 10, 1000, 60, t.at - interval '1 minute', t.at - interval '1 minute', t.at - interval '1 minute', t.at, 4,
-                      jsonb_build_object('complete', true, 'eligible', 10, 'read', 10, 'limits', '[]'::jsonb, 'sla', '{{"critical": 7, "serious": 30, "warning": 90, "source": "default"}}'::jsonb,
+                      jsonb_build_object('complete', true, 'waived', 'listed', 'eligible', 10, 'read', 10, 'limits', '[]'::jsonb, 'sla', '{{"critical": 7, "serious": 30, "warning": 90, "source": "default"}}'::jsonb,
                         'change', jsonb_build_object('alike', r > 1, 'since', CASE WHEN r > 1 THEN repeat('0', 40) END, 'added', (r > 1 AND r % 3 = 0)::int, 'gone', (r > 1 AND r % 3 = 0)::int))
                  FROM nv_asset_grants g CROSS JOIN generate_series(1, 12) r CROSS JOIN LATERAL (SELECT now() - make_interval(days => 12 - r, mins => 5) AS at) t WHERE g.workspace_id = '{w}' AND g.state = 'verified';
                INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset, rule_id, category, severity, verdict, title, why, fix, path, line, evidence)

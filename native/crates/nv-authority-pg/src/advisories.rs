@@ -206,6 +206,9 @@ pub struct KnownCount {
     pub possible: i64,
     /// Whether that is by its latest scan and the feed as it is now.
     pub current: bool,
+    /// Whether it is by its latest scan, whatever became of the feed since.
+    /// Else `compared` is of the packages that an earlier one listed.
+    pub of_latest: bool,
     /// Whether every match found is kept, and so counted.
     pub all: bool,
     pub compared: Compared,
@@ -583,7 +586,7 @@ pub(crate) fn counted() -> String {
         "SELECT n.known_affected, n.known_possible, j.kept = j.found AS known_all,
                 CASE WHEN j.whole AND COALESCE(cardinality(j.uncovered) = 0, j.components = 0) THEN 'all'
                      WHEN cardinality(j.uncovered) < j.components THEN 'some' ELSE 'none' END AS known_compared,
-                j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
+                j.scan_id = ss.scan_id AS known_of_latest, j.scan_id = ss.scan_id AND j.seq = f.seq AND f.checked_at > now() - interval '{LOOKED_MINUTES} minutes' AS known_current
            FROM nv_asset_advisory_judgements j CROSS JOIN nv_advisory_feed f CROSS JOIN LATERAL (
                 SELECT count(*) FILTER (WHERE a.affected) AS known_affected, count(*) FILTER (WHERE NOT a.affected) AS known_possible
                   FROM (SELECT bool_or(o.state = 'affected') AS affected FROM nv_asset_advisories o

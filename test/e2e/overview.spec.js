@@ -604,6 +604,8 @@ test('results from before waived findings were listed are not of now, and a row 
   }));
   await page.goto('/workspace');
   await expect(region(page, 'Priority actions')).toContainText('No finding that is listed asks for action. Findings waived in the code were left out in 11 repositories: a new scan lists them.');
+  await page.goto('/workspace?severity=critical');
+  await expect(region(page, 'Priority actions')).toContainText('Nothing of what is chosen asks for action. Findings waived in the code were left out in 11 repositories');
 });
 
 test('what the overview could not read again is said, and the focus goes on when it can', async ({ page }) => {

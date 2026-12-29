@@ -1180,7 +1180,7 @@ impl AssetStore {
                 }
                 sqlx::query(retired(
                     "WITH gone AS (
-                       DELETE FROM nv_asset_sites WHERE asset_id IN (
+                       DELETE FROM nv_asset_sites WHERE workspace_id = $1::uuid AND asset_id IN (
                          SELECT asset_id FROM nv_asset_sites
                           WHERE workspace_id = $1::uuid AND state = 'removed' AND removed_at < {AT} - interval '{DAYS} days'
                           LIMIT {LIMIT} FOR UPDATE SKIP LOCKED)

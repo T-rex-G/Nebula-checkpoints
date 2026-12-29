@@ -272,7 +272,7 @@ function RepositorySummary({ rows, newOpen, chosen, onChoose, link }: {
   };
   /* What is known of its packages now, which may have changed since the result was made (ADR-125). A nought is one only where a package was compared, or there is none, and what it is short of is said beside it. */
   const knownOf = ({ known, assetId, fullName }: RepositoryRow): ReactNode => {
-    if (!known || !isTold(known)) return <NotKnown why="no package compared" />;
+    if (!known || !isTold(known)) return <NotKnown why="no package known to be compared" />;
     const { affected, possible, current, all } = known;
     const some = `${all ? '' : 'at least '}${affected}`;
     const notes = [possible ? `+${possible} may` : null, comparedNote(known), current ? null : 'reassessment due'].filter(Boolean);

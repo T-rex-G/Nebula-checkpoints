@@ -219,16 +219,9 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   if (open) return { ...base, state: 'todo', detail: `${plural(open, 'open finding', 'open findings')} to decide on; ${decided} decided.`, action: 'Review findings' };
   const rows = input.rows ?? [];
   const look = { ...base, state: 'attention' as const, action: 'Open Findings' };
-  /* What an older result left out is open here until somebody decides about it, so of such a one nothing is said not to be open. */
-  const waived = rows.filter(one => one.stale.includes('waived_not_listed')).length;
-  const none = waived ? 'No open finding is listed' : 'Nothing open';
-  if (rows.some(one => !one.complete)) return { ...look, detail: `${none} in what was read; not every repository was read in full.` };
+  if (rows.some(one => !one.complete)) return { ...look, detail: 'Nothing open in what was read; not every repository was read in full.' };
   const aside = rows.filter(one => setsAside(one.result?.coverage.limits ?? [])).length;
-  const left = [
-    aside ? `values that look like credentials were set aside in ${plural(aside, 'repository', 'repositories')}` : '',
-    waived ? `findings waived in the code were left out in ${plural(waived, 'repository', 'repositories')}: a new scan lists them` : ''
-  ].filter(Boolean);
-  if (left.length) return { ...look, detail: `${none} at the latest scans, but ${left.join(', and ')}.` };
+  if (aside) return { ...look, detail: `Nothing open at the latest scans, but values that look like credentials were set aside in ${plural(aside, 'repository', 'repositories')}.` };
   return { ...look, state: 'done', detail: `Nothing open at the latest scans; ${decided} decided.` };
 }
 

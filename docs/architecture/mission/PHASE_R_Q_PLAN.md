@@ -112,7 +112,7 @@ reads them from repository variables.
 9. **The manual assistive-technology check.**
 
 The GitHub fixtures, the sandbox repository and the GitHub App for live
-events are as [ALPHA17_LIVE_DISPATCH.md](../../operations/ALPHA17_LIVE_DISPATCH.md)
+events are as `docs/operations/ALPHA17_LIVE_DISPATCH.md` (deleted in NX-9)
 describes them.
 
 ## 3. Migration safety and historical compatibility

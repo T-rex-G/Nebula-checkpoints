@@ -35,10 +35,13 @@ const GATE_STEPS = [
   'node native/differential/contracts.cjs',
   'npm ci --ignore-scripts',
   'node native/differential/authority.cjs',
+  'node test/sbom.test.js',
   'sha256sum Cargo.lock target/release/nv-control-plane target/release/nv-site-probe target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
 /* The prober's run under the kernel's rules is skipped where nobody asked for it; naming the program built above is what asks. */
 const PROBER_ASKED = '      - run: node test/site-probe-namespace.test.js\n        env:\n          NV_SITE_PROBE_BINARY: target/release/nv-site-probe\n';
+/* And so it is with the bill of materials of the program built above (ADR-132): unnamed, a made-up one is all that is read. */
+const SBOM_ASKED = '      - run: node test/sbom.test.js\n        env:\n          NV_SBOM_PROGRAM: target/release/nv-control-plane\n';
 /* What the native slice must run, whatever else it does. */
 const SLICE_STEPS = [
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
@@ -70,14 +73,14 @@ function problems(workflow, install, gates = GATES) {
   const gate = jobText(workflow, 'ci-gate') || '';
   const needs = /^ {4}needs: \[([^\]]*)\]$/m.exec(gate);
   if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native')) found.push('ci-gate does not wait for the native job');
-  if (!gates.ci.jobs.native || gates.ci.jobs.native.when !== 'always') found.push('the aggregate gate does not require the native job to succeed');
+  if (!gates.ci.jobs.includes('native')) found.push('the aggregate gate does not require the native job to succeed');
 
   /* The local vertical slice (native/slice/vertical-slice.cjs): built for release, run, waited for, and never excused. */
   const slice = jobText(workflow, 'native-slice');
   if (!slice) found.push('the workflow has no native-slice job');
   else {
     if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native-slice')) found.push('ci-gate does not wait for the native slice');
-    if (!gates.ci.jobs['native-slice'] || gates.ci.jobs['native-slice'].when !== 'always') found.push('the aggregate gate does not require the native slice to succeed');
+    if (!gates.ci.jobs.includes('native-slice')) found.push('the aggregate gate does not require the native slice to succeed');
     if (/^ {4}(if|continue-on-error|permissions):/m.test(slice)) found.push('the native slice can be skipped, excused or widened as a whole');
     if (!/^ {4}services:\n {6}postgres:\n {8}image: postgres:17\n/m.test(slice)) found.push('the native slice has no PostgreSQL service');
     const sliceSteps = stepsOf(slice);
@@ -118,6 +121,7 @@ function problems(workflow, install, gates = GATES) {
   }
   if (JSON.stringify(runs) !== JSON.stringify(GATE_STEPS)) found.push(`the native gates are not the required ones in order: ${JSON.stringify(runs)}`);
   if (!job.includes(PROBER_ASKED)) found.push('the prober\'s run under the kernel\'s rules may be skipped');
+  if (!job.includes(SBOM_ASKED)) found.push('the bill of materials of the built program may be left unread');
 
   if (!/^set -euo pipefail$/m.test(install)) found.push('the install script does not stop at the first failure');
   if (!/^readonly RUSTUP_VERSION=\d+\.\d+\.\d+$/m.test(install)) found.push('rustup is not pinned to a version');
@@ -154,6 +158,7 @@ const workflowMutations = {
   'install scripts run in the native job': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
   'prober not built': text => replace(text, '      - run: cargo build --release --locked -p nv-site-probe --bin nv-site-probe\n', ''),
   'prober\'s run free to skip': text => replace(text, PROBER_ASKED, '      - run: node test/site-probe-namespace.test.js\n'),
+  'bill of materials of no program': text => replace(text, SBOM_ASKED, '      - run: node test/sbom.test.js\n'),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
   'differential excused': text => replace(text, 'run: node native/differential/contracts.cjs', 'run: node native/differential/contracts.cjs || true'),
   'golden check dropped': text => replace(text, 'codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl', 'codeowners.cjs'),
@@ -186,13 +191,11 @@ for (const [name, mutate] of Object.entries(installMutations)) {
   assert(problems(WORKFLOW, mutate(INSTALL)).length > 0, `the contract misses: ${name}`);
 }
 {
-  const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
-  delete gates.ci.jobs.native;
+  const gates = { ci: { jobs: GATES.ci.jobs.filter(job => job !== 'native') } };
   assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: native dropped from the aggregate gate');
 }
 {
-  const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
-  delete gates.ci.jobs['native-slice'];
+  const gates = { ci: { jobs: GATES.ci.jobs.filter(job => job !== 'native-slice') } };
   assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: the native slice dropped from the aggregate gate');
 }
 
@@ -200,7 +203,7 @@ for (const [name, mutate] of Object.entries(installMutations)) {
 {
   const { main } = require('../ci/aggregate-gate');
   const run = (native, event) => {
-    const needs = Object.fromEntries(Object.keys(GATES.ci.jobs).map(job => [job, { result: job === 'native' ? native : 'success' }]));
+    const needs = Object.fromEntries(GATES.ci.jobs.map(job => [job, { result: job === 'native' ? native : 'success' }]));
     return main(['ci'], { NV_GATE_NEEDS: JSON.stringify(needs), NV_GATE_EVENT: event }, () => {});
   };
   for (const event of GATES.ci.events) {

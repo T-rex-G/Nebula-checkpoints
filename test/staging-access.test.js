@@ -5,8 +5,8 @@
  * (ADR-103). What the running server does on every route is held by
  * test/staging-access-server.test.js; here, the parts a clock and a fake
  * request reach more exactly:
- *   - the configuration is read strictly: required where accounts run
- *     hosted, refused when malformed, repeated, too many or too long-lived,
+ *   - the configuration is read strictly: required on a hosted deployment,
+ *     refused when malformed, repeated, too many or too long-lived,
  *     and an expired entry kept but admitting nothing;
  *   - a credential matches only its own entry, by digest, and only while
  *     the entry lives;
@@ -41,18 +41,16 @@ function closeAll() { for (const server of openServers) { server.closeAllConnect
 
 process.exitCode = 1;
 (async () => {
-  /* Required exactly where accounts run on a hosted deployment, by any of the three signs of one. */
-  assert.equal(stagingAccessRequired({}, { hostingProfile: 'local', accountsEnabled: true }), false);
-  assert.equal(stagingAccessRequired({}, { hostingProfile: 'hosted-alpha', accountsEnabled: true }), true);
-  assert.equal(stagingAccessRequired({ NODE_ENV: 'production' }, { hostingProfile: 'local', accountsEnabled: true }), true);
-  assert.equal(stagingAccessRequired({ RENDER: 'true' }, { hostingProfile: 'local', accountsEnabled: true }), true);
-  assert.equal(stagingAccessRequired({ RENDER: 'true', NODE_ENV: 'production' }, { hostingProfile: 'hosted-alpha', accountsEnabled: false }), false,
-    'without accounts the boundary is not this control\'s to require (production authentication is separate)');
+  /* Required on a hosted deployment, by any of the three signs of one. */
+  assert.equal(stagingAccessRequired({}, 'local'), false);
+  assert.equal(stagingAccessRequired({}, 'hosted-alpha'), true);
+  assert.equal(stagingAccessRequired({ NODE_ENV: 'production' }, 'local'), true);
+  assert.equal(stagingAccessRequired({ RENDER: 'true' }, 'local'), true);
   assert.throws(() => loadStagingAccessConfig({}, { required: true }), /NV_STAGING_ACCESS is required/);
   assert.throws(() => loadStagingAccessConfig({ NV_STAGING_ACCESS: '   ' }, { required: true }), /NV_STAGING_ACCESS is required/);
   assert.deepStrictEqual(loadStagingAccessConfig({}, { required: false }), { mode: 'off' });
   assert.deepStrictEqual(loadStagingAccessConfig({ NV_STAGING_ACCESS: 'closed' }, { required: true }), { mode: 'closed' });
-  console.log('  ok  required where accounts run hosted; off only where not required and empty; closed admits no one');
+  console.log('  ok  required on a hosted deployment; off only where not required and empty; closed admits no one');
 
   const full = issueStagingCredential({ keyId: 'k7a1', scope: 'full', expiresAt: NOW + 7 * DAY });
   const monitor = issueStagingCredential({ keyId: 'm2b4', scope: 'monitor', expiresAt: NOW + 30 * DAY });
@@ -111,7 +109,7 @@ process.exitCode = 1;
   async function serve(stepConfig, secureCookies, key = cookieKey, signedDeliveries = undefined) {
     const app = express();
     app.use(stagingAccess({ config: stepConfig, cookieKey: key, secureCookies, now: () => now, log: line => lines.push(line), signedDeliveries }));
-    app.all('*', (req, res) => res.json({ reached: true, sawHeader: req.get('x-nv-staging-token') !== undefined }));
+    app.all('/{*page}', (req, res) => res.json({ reached: true, sawHeader: req.get('x-nv-staging-token') !== undefined }));
     const server = http.createServer(app);
     openServers.add(server);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

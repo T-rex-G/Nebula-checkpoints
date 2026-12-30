@@ -129,7 +129,7 @@ function recorder() {
 }
 
 async function run(options, deps = {}) {
-  const { chromium, request } = deps.playwright || require('playwright-core');
+  const { chromium, request } = deps.playwright || require('@playwright/test');
   /* A browser does not read the shell's proxy settings: where one is needed, it is named. */
   const proxy = options.proxy ? { server: options.proxy, bypass: 'localhost,127.0.0.1' } : undefined;
   const { checks, check } = recorder();

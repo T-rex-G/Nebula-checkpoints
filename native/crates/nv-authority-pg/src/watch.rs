@@ -67,7 +67,7 @@ pub const LOOK_SECONDS: i64 = 60;
 /// How often a branch is looked at although no push was delivered.
 const CATCH_UP_SECONDS: i64 = 3_600;
 /// How long an event is kept.
-const EVENT_DAYS: i32 = 90;
+pub(crate) const EVENT_DAYS: i32 = 90;
 /// The most files of dropped listings one call lets go of.
 const FILES_AT_ONCE: u64 = 5_000;
 /// The most events one call lets go of.
@@ -696,7 +696,12 @@ async fn held(c: &mut sqlx::PgConnection, look: &Look) -> Result<bool, sqlx::Err
 }
 
 /// What the repository's scans say of `sha`, of those the engine and the rules
-/// on offer made: after either changes, a commit is read again.
+/// on offer made: after either changes, a commit is read again. So is one whose
+/// result is from before what a repository waives was listed (ADR-130). No more
+/// of those are left out of the tries than a commit has in a day: a worker of
+/// that release that still runs would else be asked for it every hour. One whose
+/// last scan somebody ended is left alone all the same: when that was, by which
+/// release, nothing says.
 async fn known(
     c: &mut sqlx::PgConnection,
     look: &Look,
@@ -706,7 +711,7 @@ async fn known(
     let succeeded = sqlx::query_scalar(
         "SELECT scan_id::text FROM nv_code_scans
           WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND commit_sha = $3 AND state = 'succeeded' AND engine_version = $4 AND ruleset = $5
-            AND ($6::text IS NULL OR ruleset_digest = $6)
+            AND ($6::text IS NULL OR ruleset_digest = $6) AND coverage ->> 'waived' = 'listed'
           ORDER BY requested_at DESC LIMIT 1",
     )
     .bind(&look.workspace_id)
@@ -732,7 +737,7 @@ async fn known(
     .fetch_optional(&mut *c)
     .await?;
     let tries = sqlx::query_scalar(
-        "SELECT count(*) FROM nv_code_scans
+        "SELECT count(*) - LEAST(count(*) FILTER (WHERE state = 'succeeded' AND coverage ->> 'waived' IS DISTINCT FROM 'listed'), $6) FROM nv_code_scans
           WHERE asset_id = $1::uuid AND commit_sha = $2 AND trigger <> 'person' AND requested_at > clock_timestamp() - interval '1 day'
             AND engine_version = $3 AND ruleset = $4 AND ($5::text IS NULL OR ruleset_digest IS NULL OR ruleset_digest = $5)",
     )
@@ -741,6 +746,7 @@ async fn known(
     .bind(offer.engine_version)
     .bind(offer.ruleset)
     .bind(&offer.ruleset_digest)
+    .bind(TRIES_PER_COMMIT)
     .fetch_one(&mut *c)
     .await?;
     Ok(Known {
@@ -1021,7 +1027,7 @@ impl AssetStore {
                             live.scan_id::text AS live_scan
                        FROM (SELECT DISTINCT ON (asset_id) * FROM nv_asset_watches WHERE workspace_id = $1::uuid
                               ORDER BY asset_id, ended_at IS NULL DESC, approved_at DESC) w
-                       JOIN nv_asset_repositories r ON r.asset_id = w.asset_id AND r.workspace_id = w.workspace_id
+                       JOIN nv_asset_repositories r ON r.asset_id = w.asset_id AND r.workspace_id = $1::uuid
                        LEFT JOIN nv_code_scans live ON live.asset_id = w.asset_id AND live.state IN ('queued', 'running')
                       ORDER BY r.full_name, w.asset_id",
                     owed = owed()

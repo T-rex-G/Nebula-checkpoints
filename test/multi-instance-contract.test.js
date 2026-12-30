@@ -25,6 +25,7 @@ const { Client } = require('pg');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
 const { RateLimitStore } = require('../apps/api/src/platform/rate-limit/rate-limit-store.ts');
+const { accountSettings } = require('./helpers/account-settings');
 const { freePort } = require('./helpers/free-port');
 
 const root = path.resolve(__dirname, '..');
@@ -35,7 +36,8 @@ if (!ADMIN_URL) {
   );
 }
 
-const SECRET = 'multi-instance-contract-secret-0123456789abcdef-0123456789abcdef';
+/* One secret for both, as two instances of one deployment have: what a request is counted as is a digest under it. */
+const SECRET = crypto.randomBytes(40).toString('hex');
 const scratch = `nvx_multi_instance_${crypto.randomBytes(6).toString('hex')}`;
 
 function urlFor(databaseName) {
@@ -51,27 +53,14 @@ async function withClient(connectionString, run) {
 }
 
 function startInstance(port, databaseUrl) {
-  const withoutTls = databaseUrl
-    ? `${databaseUrl}${databaseUrl.includes('?') ? '&' : '?'}sslmode=disable`
-    : '';
   const child = spawn(process.execPath, [serverEntry()], {
     cwd: root,
-    env: {
-      ...process.env,
-      PORT: String(port),
-      NODE_ENV: 'test',
-      SESSION_SECRET: SECRET,
-      DATABASE_URL: withoutTls,
-      NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
-      /*
-       * The test server is a container on the same host, not a hosted
-       * database, and it speaks no TLS. Production still refuses to disable it
-       * -- apps/api/src/platform/config/config.ts throws on sslmode=disable when NODE_ENV is production
-       * regardless of this flag -- so the switch cannot be turned on where it
-       * would matter.
-       */
-      NV_DB_INSECURE: '1'
-    },
+    /*
+     * The test server is a container on the same host, not a hosted database,
+     * and it speaks no TLS. Production refuses to disable it without the flag
+     * the settings carry (normalizeDatabaseUrl in platform/config/config.ts).
+     */
+    env: { ...process.env, ...accountSettings({ port, databaseUrl: `${databaseUrl}${databaseUrl.includes('?') ? '&' : '?'}sslmode=disable` }), SESSION_SECRET: SECRET },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.logs = '';
@@ -120,7 +109,7 @@ let instanceB = null;
       try {
         const storeA = new SingleUseStore({ pool: poolA });
         const storeB = new SingleUseStore({ pool: poolB });
-        const claim = { kind: 'step-up', key: `grant-${crypto.randomUUID()}`, expiresAt: Date.now() + 300_000 };
+        const claim = { kind: 'account-token', key: `token-${crypto.randomUUID()}`, expiresAt: Date.now() + 300_000 };
 
         assert.strictEqual(await storeA.consumeOnce(claim), true, 'the first connection claims the grant');
         assert.strictEqual(
@@ -129,22 +118,13 @@ let instanceB = null;
         );
 
         /* And simultaneously, which is the case a sequential test cannot see. */
-        const contended = { kind: 'github-app-state', key: `state-${crypto.randomUUID()}`, expiresAt: Date.now() + 300_000 };
+        const contended = { kind: 'account-token', key: `token-${crypto.randomUUID()}`, expiresAt: Date.now() + 300_000 };
         const raced = await Promise.all([storeA.consumeOnce(contended), storeB.consumeOnce(contended)]);
         assert.strictEqual(
           raced.filter(Boolean).length, 1,
           'exactly one of two simultaneous connections may claim one grant'
         );
 
-        /* All three kinds, since each replaced a separate Map. */
-        for (const kind of ['step-up', 'github-app-state', 'restore-authorization']) {
-          const key = `kind-${crypto.randomUUID()}`;
-          assert.strictEqual(await storeA.consumeOnce({ kind, key, expiresAt: Date.now() + 300_000 }), true);
-          assert.strictEqual(
-            await storeB.consumeOnce({ kind, key, expiresAt: Date.now() + 300_000 }), false,
-            `${kind} must be single-use across connections`
-          );
-        }
       } finally {
         await poolA.end(); await poolB.end();
       }
@@ -176,10 +156,8 @@ let instanceB = null;
     }
 
     /*
-     * Now the same claim through two real servers. The limiter runs before
-     * authentication, so an anonymous request is enough to be counted, and
-     * both instances see the same address -- which is the identity the limiter
-     * falls back to and therefore the one they must share.
+     * Now the same claim through two real servers. An anonymous request is
+     * counted as the network it came from, and both instances see the same one.
      */
     instanceA = startInstance(portA, databaseUrl);
     instanceB = startInstance(portB, databaseUrl);
@@ -191,7 +169,7 @@ let instanceB = null;
       /* Generous: the ceiling is 300, and a per-process pair would need 600. */
       for (let i = 0; i < 420 && refusedBy === null; i += 1) {
         const port = i % 2 === 0 ? portA : portB;
-        const response = await fetch(`http://127.0.0.1:${port}/api/config`);
+        const response = await fetch(`http://127.0.0.1:${port}/api/account`);
         if (response.body) await response.body.cancel();
         sent += 1;
         if (response.status === 429) refusedBy = port;
@@ -205,20 +183,6 @@ let instanceB = null;
         `the shared ceiling of 300 was reached after ${sent} requests split across two instances; `
         + 'a per-process count would not have refused before 600'
       );
-    }
-
-    /* Without a database an instance still boots and serves, on its own. */
-    {
-      const portC = freePort();
-      const solo = startInstance(portC, '');
-      try {
-        await waitReady(solo, portC);
-        const response = await fetch(`http://127.0.0.1:${portC}/healthz`);
-        if (response.body) await response.body.cancel();
-        assert.strictEqual(response.ok, true, 'the no-database profile must still serve');
-      } finally {
-        solo.kill('SIGTERM');
-      }
     }
 
     console.log('multi-instance contract tests passed (two processes, one database)');

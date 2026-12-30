@@ -37,8 +37,8 @@ Recorded from this tree before anything moved, and compared at every later check
 | Oracle | File | What it holds | Reproduced |
 |---|---|---|---|
 | Route policy | [`test/oracles/route-policy.json`](../../../test/oracles/route-policy.json) | 195 routes and 14 pipeline steps in registration order; each route's guard chain as written; which routes sit in front of the alpha access boundary | Read twice from source; identical |
-| Negative-request matrix | [`test/oracles/negative-matrix.json`](../../../test/oracles/negative-matrix.json) | 1,011 status-and-code answers across 8 caller contexts: anonymous, missing app header, cross-site, foreign origin, forged session, reader without CSRF, reader, administrator without step-up | Two runs, 0 differences |
-| DOM contract | [`test/oracles/dom-contract/`](../../../test/oracles/dom-contract/) | Visible IDs, classes, roles, data attributes and accessible labels for 19 views (7 pages, 13 workbench tabs) on desktop and mobile | Recorded with 3 workers, re-read in compare mode, 38 of 38 equal |
+| Negative-request matrix | `test/oracles/negative-matrix.json` (deleted in NX-9) | 1,011 status-and-code answers across 8 caller contexts: anonymous, missing app header, cross-site, foreign origin, forged session, reader without CSRF, reader, administrator without step-up | Two runs, 0 differences |
+| DOM contract | `test/oracles/dom-contract/` (deleted in NX-9) | Visible IDs, classes, roles, data attributes and accessible labels for 19 views (7 pages, 13 workbench tabs) on desktop and mobile | Recorded with 3 workers, re-read in compare mode, 38 of 38 equal |
 
 The route policy and the matrix are held by `test/architecture-oracles.test.js`; the DOM contract by `test/e2e/dom-contract.spec.js`.
 
@@ -50,7 +50,7 @@ Written by `scripts/architecture-inventory.js` from the baseline commit; `--chec
 |---|---|
 | [FILE_INVENTORY.json](FILE_INVENTORY.json) | All 859 files: class, owner, proof. 616 active, 170 fixtures, 34 immutable history, 32 vendor, 6 generated, 1 unreferenced, 0 unknown |
 | [DEPENDENCIES.json](DEPENDENCIES.json) | Backend require graph with fan-in and fan-out, packages, built-ins, the one dependency cycle, and the three entry files loaded by path |
-| [ROUTE_INVENTORY.json](ROUTE_INVENTORY.json) | The 195 routes by owning module |
+| [ROUTE_INVENTORY.json](ROUTE_INVENTORY.json) | The routes that the server has now, from their recorded policy, by who answers them. At the baseline there were 195 |
 | [FRONTEND_SURFACE.json](FRONTEND_SURFACE.json) | Script order, published and consumed globals, HTML sinks, listeners and API calls per browser file |
 | [RESIDUE_REGISTER.md](RESIDUE_REGISTER.md) | Files outside active source, and the mechanisms the architecture retires |
 

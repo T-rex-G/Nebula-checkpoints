@@ -23,17 +23,16 @@
  *  - The analysis worker, which reads a customer's source, loads none of the
  *    server's transport, sessions, persistence or provider clients, and only
  *    the packages named below, each for a reason.
+ *  - The server that people and GitHub's deliveries reach loads no client of
+ *    a provider and none of the engine, so nothing it is asked acts at GitHub.
  *  - The platform imports only the platform and the shared contracts: the
  *    modules stand on it, so it depends on none of them, nor on the server
  *    code still in src/.
  *  - No dependency cycle anywhere in the backend: one graph over src, apps
  *    and packages, so a cycle that runs through a TypeScript module and back
  *    into the CommonJS code still in src/ is seen as well.
- *  - The design's WebGL pieces are reached only through their loader, and
- *    only when it asks for them: the loader probes the device and the
- *    reader's data saver first, so a page that imported a piece itself would
- *    download three.js for a device that cannot draw it, into the first
- *    paint. three.js is imported by the pieces alone.
+ *
+ * What the page may import of others' work is test/page-names.test.js's.
  */
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -268,10 +267,6 @@ const DOMAIN_FILE = /^apps\/api\/src\/modules\/([^/]+)\/domain\//;
 /* The two ways into a module from outside it: everything it offers, or its decisions alone. */
 const MODULE_SURFACES = new Set(['index.ts', 'domain.ts']);
 const DOMAIN_SURFACE = /^apps\/api\/src\/modules\/[^/]+\/domain\.ts$/;
-const ARTWORK = /^apps\/web\/src\/visualizations\/nebula-(?:galaxy|singularity)\.(?:js|ts)$/;
-const ARTWORK_LOADER = 'apps/web/src/visualizations/nebula-visuals.ts';
-const artworkImports = [];
-const threeImporters = [];
 const edges = new Map();
 /* What evaluating a file loads: its static edges, and what it imports or resolves on demand. */
 const loads = new Map();
@@ -305,7 +300,6 @@ for (const file of scoped) {
     if (!target) {
       if (specifier.startsWith('.')) violations.push(`${name}: ${specifier} does not resolve`);
       else packages.push(specifier);
-      if (specifier === 'three' || specifier.startsWith('three/')) threeImporters.push(name);
       if (DOMAIN_FORBIDDEN.test(specifier)) {
         forbiddenPackages.set(name, [...(forbiddenPackages.get(name) || []), specifier]);
         if (DOMAIN_FILE.test(name)) violations.push(`${name}: domain code imports ${specifier}`);
@@ -313,7 +307,6 @@ for (const file of scoped) {
       continue;
     }
     const to = rel(target);
-    if (ARTWORK.test(to)) artworkImports.push({ name, to, statically: statics.includes(specifier) });
     if (name.startsWith('packages/') && to.startsWith('apps/')) violations.push(`${name}: the contracts import ${to}`);
     if (name.startsWith('apps/web/') && to.startsWith('apps/api/')) violations.push(`${name}: the page imports the server (${to})`);
     if (name.startsWith('apps/api/') && to.startsWith('apps/web/')) violations.push(`${name}: the server imports the page (${to})`);
@@ -414,43 +407,30 @@ assert.deepStrictEqual(Object.keys(WORKER_PACKAGES).filter(specifier => !workerP
 console.log(`  ok  the analysis worker loads ${workerFiles.size} files and ${workerPackages.size} named packages: no module index, transport, session, persistence or provider client`);
 
 /*
- * The GitHub webhook intake (ADR-110, NX-3 C2): retired where accounts sign
- * in, and kept in the GitHub profile only for hooks made before their route
- * was retired. A delivery is checked against its hook's sealed secret,
- * recorded and broadcast, and nothing more: what the intake loads is held
- * here to no provider client, no session or sign-in code, no repository write
- * path, no composition and no HTTP layer, so a delivery changes nothing at
- * GitHub and acts as nobody. Each exclusion is shown to bite.
+ * The server itself, from its entry: it signs people in, answers from the
+ * database and passes GitHub's deliveries and the workspace's requests on to
+ * the native plane. It holds no provider's client and none of the code that
+ * reads a customer's source, so a request or a delivery can do neither here.
+ * The scan worker, which does read source, is a process of its own. Each
+ * exclusion is shown to bite.
  */
-const INTAKE_ENTRY = 'apps/api/src/modules/pulsar/application/webhook-intake.ts';
-const INTAKE_EXCLUDED = /^apps\/api\/src\/(?:modules\/(?:github-provider|identity-access|workbench)\/|modules\/corona\/(?:http\/|application\/recovery)|modules\/[^/]+\/(?:index\.ts$|client\/|http\/)|platform\/authorization\/|composition\/|http\/|main\.ts$)/;
-const closureOf = entry => {
-  const seen = new Set();
-  const pending = [entry];
-  while (pending.length) {
-    const next = pending.pop();
-    if (seen.has(next)) continue;
-    seen.add(next);
-    pending.push(...(loads.get(next) || []));
-  }
-  return seen;
-};
-const intakeFiles = closureOf(INTAKE_ENTRY);
-assert(intakeFiles.has(INTAKE_ENTRY) && intakeFiles.size > 1, 'the intake and what it loads are followed');
-const intakeBreaches = [...intakeFiles].filter(file => INTAKE_EXCLUDED.test(file)).sort();
-assert.deepStrictEqual(intakeBreaches, [], `the webhook intake loads what could write or act for someone:\n- ${intakeBreaches.join('\n- ')}`);
-for (const reached of ['apps/api/src/modules/github-provider/index.ts', 'apps/api/src/modules/identity-access/application/provider-sessions.ts', 'apps/api/src/modules/corona/application/recovery.ts', 'apps/api/src/modules/workbench/http/content-routes.ts', 'apps/api/src/http/errors.ts']) {
-  assert(INTAKE_EXCLUDED.test(reached), `the intake's fence would miss ${reached}`);
+const SERVER_EXCLUDED = /^apps\/api\/src\/modules\/(?:[^/]+\/client\/|(?:uranus|quasar|kepler|posture)\/)/;
+const serverFiles = new Set();
+const serverPending = ['apps/api/src/main.ts'];
+while (serverPending.length) {
+  const next = serverPending.pop();
+  if (serverFiles.has(next)) continue;
+  serverFiles.add(next);
+  serverPending.push(...(loads.get(next) || []));
 }
-console.log(`  ok  the webhook intake loads ${intakeFiles.size} files: no provider client, session, repository write path, composition or transport`);
-
-/* The WebGL pieces, each asked for by the loader once it has probed the device, and three.js beneath them alone. */
-const artworkFiles = [...new Set(artworkImports.map(entry => entry.to))].sort();
-assert.equal(artworkFiles.length, 2, `both WebGL pieces are imported somewhere (found ${artworkFiles.join(', ') || 'none'})`);
-assert.deepStrictEqual(artworkImports.filter(entry => entry.name !== ARTWORK_LOADER || entry.statically).map(entry => `${entry.name} -> ${entry.to}${entry.statically ? ' (static)' : ''}`), [],
-  `only ${ARTWORK_LOADER} may import a WebGL piece, and only when it asks for one`);
-assert.deepStrictEqual([...new Set(threeImporters)].filter(name => !ARTWORK.test(name)), [], 'three.js is imported by the WebGL pieces alone');
-console.log('  ok  the WebGL pieces are reached only through their loader, and three.js only through them');
+for (const followed of ['apps/api/src/composition/application.ts', 'apps/api/src/http/routes/native-assets.ts']) {
+  assert(serverFiles.has(followed), `${followed} is followed from the server's entry`);
+}
+assert.deepStrictEqual([...serverFiles].filter(file => SERVER_EXCLUDED.test(file)).sort(), [], 'the server loads a provider client or the engine');
+for (const reached of ['apps/api/src/modules/quasar/client/provider-reads.ts', 'apps/api/src/modules/uranus/client/advisory-lookup.ts', 'apps/api/src/modules/uranus/index.ts']) {
+  assert(SERVER_EXCLUDED.test(reached) && fs.existsSync(path.join(root, reached)), `the server's fence would miss ${reached}`);
+}
+console.log(`  ok  the server loads ${serverFiles.size} files: no provider client and nothing of the engine`);
 
 /* --- the CommonJS server code that remains in src/ -------------------------- */
 

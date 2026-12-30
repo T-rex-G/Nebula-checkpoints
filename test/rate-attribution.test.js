@@ -83,13 +83,7 @@ const hmacKey = deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY);
     cookieName: () => 'nv_account', issued: value => accountSessionValueIssued(value, tagKey), lineageOf: accountSessionLineage,
     sessionFor: async (req, value) => { reads.push(value); return answers.get(value) ?? null; }
   };
-  const legacySession = { sid: 'l'.repeat(48) };
-  const attributionOf = withAccounts => createRequestAttribution({
-    hmacKey, readCookie: (req, name) => (req.cookies || {})[name] ?? null, unseal: value => (value === 'sealed' ? legacySession : null),
-    accounts: withAccounts ? accounts : null, now: () => now
-  });
-  const withAccounts = attributionOf(true);
-  const withoutAccounts = attributionOf(false);
+  const attribution = createRequestAttribution({ hmacKey, readCookie: (req, name) => (req.cookies || {})[name] ?? null, accounts, now: () => now });
   const request = ({ ip = '198.51.100.4', method = 'GET', baseUrl = '/api', path = '/version', cookies = {}, length } = {}) => ({
     ip, method, baseUrl, path, cookies, headers: length === undefined ? {} : { 'content-length': String(length) }
   });
@@ -99,23 +93,23 @@ const hmacKey = deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY);
   const ceilings = claim => claim.bounds.map(bound => bound.ceiling);
   const noRawIdentity = claim => {
     const text = JSON.stringify({ ...claim, identity: undefined });
-    for (const raw of ['198.51.100.4', live, replaced, invented, PRINCIPAL, lineage, legacySession.sid]) assert(!text.includes(raw), `${raw.slice(0, 12)} is not in the claim`);
+    for (const raw of ['198.51.100.4', live, replaced, invented, PRINCIPAL, lineage]) assert(!text.includes(raw), `${raw.slice(0, 12)} is not in the claim`);
   };
 
   /* Anonymous: its network, bounded as the network's anonymous traffic. */
-  const anonymous = withAccounts.classify(request());
+  const anonymous = attribution.classify(request());
   assert.equal(anonymous.network, network);
   assert.deepEqual(anonymous.bounds, [{ key: `${network}#anonymous`, ceiling: LOCAL_ADMISSION_CEILING }], 'bounded apart from the network\'s credentialed traffic');
   assert.equal(await anonymous.identity(), address);
   noRawIdentity(anonymous);
 
   /* An invented value is not looked up at all, and is its network. */
-  const forged = withAccounts.classify(request({ cookies: { nv_account: invented } }));
+  const forged = attribution.classify(request({ cookies: { nv_account: invented } }));
   assert.equal(await forged.identity(), address);
   assert.deepEqual(reads, [], 'a value the server did not issue costs no read');
 
   /* An issued, live, confirmed value is its principal: credentialed traffic, its own local bound, one read. */
-  const signedIn = withAccounts.classify(request({ cookies: { nv_account: live } }));
+  const signedIn = attribution.classify(request({ cookies: { nv_account: live } }));
   assert.deepEqual(ceilings(signedIn), [NETWORK_LOCAL_CEILING, LOCAL_ADMISSION_CEILING]);
   assert.equal(signedIn.bounds[0].key, `${network}#credentialed`);
   assert.equal(await signedIn.identity(), key('principal', [PRINCIPAL]));
@@ -123,72 +117,69 @@ const hmacKey = deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY);
   assert.deepEqual(signedIn.remember, [signedIn.bounds[1].key], 'a refusal of the principal is remembered under the value too');
   noRawIdentity(signedIn);
   /* From another network, the same principal. */
-  assert.equal(await withAccounts.classify(request({ ip: '2001:db8::9', cookies: { nv_account: live } })).identity(), key('principal', [PRINCIPAL]));
+  assert.equal(await attribution.classify(request({ ip: '2001:db8::9', cookies: { nv_account: live } })).identity(), key('principal', [PRINCIPAL]));
 
   /* A replaced value, or one waiting for confirmation, is its network -- and is not read again while the window lasts. */
   for (const value of [replaced, waiting]) {
     reads.length = 0;
-    assert.equal(await withAccounts.classify(request({ cookies: { nv_account: value } })).identity(), address);
-    assert.equal(await withAccounts.classify(request({ cookies: { nv_account: value } })).identity(), address);
+    assert.equal(await attribution.classify(request({ cookies: { nv_account: value } })).identity(), address);
+    assert.equal(await attribution.classify(request({ cookies: { nv_account: value } })).identity(), address);
     assert.deepEqual(reads, [value], 'a value found to open nothing is remembered as such');
   }
   now += 60_001;
   reads.length = 0;
-  await withAccounts.classify(request({ cookies: { nv_account: replaced } })).identity();
+  await attribution.classify(request({ cookies: { nv_account: replaced } })).identity();
   assert.deepEqual(reads, [replaced], 'and read again once the window passed');
   /* A failed read is not remembered as opening nothing: it fails the request. */
   const failing = createRequestAttribution({
-    hmacKey, readCookie: (req, name) => (req.cookies || {})[name] ?? null, unseal: () => null,
+    hmacKey, readCookie: (req, name) => (req.cookies || {})[name] ?? null,
     accounts: { ...accounts, sessionFor: async () => { throw new Error('down'); } }
   });
   await assert.rejects(failing.classify(request({ cookies: { nv_account: live } })).identity(), /down/);
 
   /* A sign-in: counted by its route as the subject its token names; until then only local bounds, asked of nobody. */
-  const signingIn = withAccounts.classify(request({ method: 'POST', path: '/account/session', length: 900 }));
+  const signingIn = attribution.classify(request({ method: 'POST', path: '/account/session', length: 900 }));
   assert.equal(signingIn.identity, undefined);
   assert.deepEqual(signingIn.bounds, [{ key: `${network}#signing-in`, ceiling: NETWORK_LOCAL_CEILING }]);
-  const confirming = withAccounts.classify(request({ method: 'POST', path: '/account/session', length: 900, cookies: { nv_account: live } }));
+  const confirming = attribution.classify(request({ method: 'POST', path: '/account/session', length: 900, cookies: { nv_account: live } }));
   assert.equal(confirming.identity, undefined);
   assert.deepEqual(ceilings(confirming), [NETWORK_LOCAL_CEILING, LOCAL_ADMISSION_CEILING]);
   assert.notEqual(confirming.bounds[1].key, signedIn.bounds[1].key, 'a confirmation is bounded apart from its value\'s other requests');
-  assert.equal(withAccounts.subjectKey({ authority: 'https://a.clerk.accounts.dev', subject: 'user_x' }), key('subject', ['clerk', 'https://a.clerk.accounts.dev', 'user_x']));
-  assert.notEqual(withAccounts.subjectKey({ authority: 'https://b.clerk.accounts.dev', subject: 'user_x' }), withAccounts.subjectKey({ authority: 'https://a.clerk.accounts.dev', subject: 'user_x' }));
+  assert.equal(attribution.subjectKey({ authority: 'https://a.clerk.accounts.dev', subject: 'user_x' }), key('subject', ['clerk', 'https://a.clerk.accounts.dev', 'user_x']));
+  assert.notEqual(attribution.subjectKey({ authority: 'https://b.clerk.accounts.dev', subject: 'user_x' }), attribution.subjectKey({ authority: 'https://a.clerk.accounts.dev', subject: 'user_x' }));
   /* One that declares a body larger than a token, or none, is not taken as a sign-in: it is counted on arrival, as its network. */
   for (const length of [SIGN_IN_BODY_BYTES + 1, undefined]) {
-    const oversized = withAccounts.classify(request({ method: 'POST', path: '/account/session', length }));
+    const oversized = attribution.classify(request({ method: 'POST', path: '/account/session', length }));
     assert.equal(await oversized.identity(), address);
   }
   /* Every spelling the router answers as the sign-in route is that route -- any letter case, one trailing slash -- and nothing else is. */
   for (const [baseUrl, path] of [['/api', '/account/session/'], ['/API', '/Account/SESSION'], ['/Api', '/ACCOUNT/session/']]) {
-    assert.equal(withAccounts.classify(request({ method: 'POST', baseUrl, path, length: 900 })).identity, undefined, `${baseUrl}${path} is the sign-in route`);
-    assert.equal(await withAccounts.classify(request({ method: 'DELETE', baseUrl, path, cookies: { nv_account: replaced } })).identity(), key('lineage', [lineage]),
+    assert.equal(attribution.classify(request({ method: 'POST', baseUrl, path, length: 900 })).identity, undefined, `${baseUrl}${path} is the sign-in route`);
+    assert.equal(await attribution.classify(request({ method: 'DELETE', baseUrl, path, cookies: { nv_account: replaced } })).identity(), key('lineage', [lineage]),
       `${baseUrl}${path} is the sign-out route`);
   }
   for (const path of ['/account/session//', '/account/sessions', '/account/session/x', '/account/session.json', '/account/%73ession', '/account/session%2F']) {
-    assert.equal(await withAccounts.classify(request({ method: 'POST', path, length: 900 })).identity(), address, `${path} is not the sign-in route`);
+    assert.equal(await attribution.classify(request({ method: 'POST', path, length: 900 })).identity(), address, `${path} is not the sign-in route`);
   }
 
   /* A sign-out with an issued value: the logical session it ends, without a read. */
   reads.length = 0;
-  const signingOut = withAccounts.classify(request({ method: 'DELETE', path: '/account/session', cookies: { nv_account: replaced } }));
+  const signingOut = attribution.classify(request({ method: 'DELETE', path: '/account/session', cookies: { nv_account: replaced } }));
   assert.equal(await signingOut.identity(), key('lineage', [lineage]));
   assert.deepEqual(reads, []);
-  assert.equal(await withAccounts.classify(request({ method: 'DELETE', path: '/account/session', cookies: { nv_account: invented } })).identity(), address);
+  assert.equal(await attribution.classify(request({ method: 'DELETE', path: '/account/session', cookies: { nv_account: invented } })).identity(), address);
 
-  /* Where accounts sign in, GitHub's cookie opens nothing and counts for nothing; where GitHub signs people in, a sealed session is itself. */
-  assert.equal(await withAccounts.classify(request({ cookies: { nv_session: 'sealed' } })).identity(), address);
-  const github = withoutAccounts.classify(request({ cookies: { nv_session: 'sealed' } }));
-  const own = rateLimitIdentity({ session: legacySession, address: '198.51.100.4', hmacKey, namespace: 'api' }).key;
-  assert.equal(await github.identity(), own);
-  assert.deepEqual(github.bounds, [{ key: `${network}#credentialed`, ceiling: NETWORK_LOCAL_CEILING }, { key: own, ceiling: LOCAL_ADMISSION_CEILING }]);
-  assert.equal(await withoutAccounts.classify(request({ cookies: { nv_session: 'forged' } })).identity(), address);
-  assert.equal(await withoutAccounts.classify(request({ cookies: { nv_account: live } })).identity(), address, 'an account value where accounts do not sign in is nothing');
+  /* A cookie of the earlier GitHub sign-in opens nothing, counts for nothing and costs no read. */
+  reads.length = 0;
+  const legacy = attribution.classify(request({ cookies: { nv_session: 'sealed' } }));
+  assert.equal(await legacy.identity(), address);
+  assert.deepEqual([legacy.bounds, reads], [anonymous.bounds, []]);
 
   /* A request with no address shares one bucket and one network with every other such request. */
-  const nowhere = withAccounts.classify(request({ ip: null }));
+  const nowhere = attribution.classify(request({ ip: null }));
   assert.equal(nowhere.network, key('network', ['unattributed']));
   assert.equal(await nowhere.identity(), rateLimitIdentity({ address: undefined, hmacKey, namespace: 'api' }).key);
-  assert.equal(withAccounts.classify(request({ ip: 'not-an-address' })).network, nowhere.network);
+  assert.equal(attribution.classify(request({ ip: 'not-an-address' })).network, nowhere.network);
 
   console.log('rate attribution: ok');
   process.exitCode = 0;

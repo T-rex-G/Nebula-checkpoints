@@ -65,8 +65,8 @@ for (const [what, name, edit] of [
   ['a comment', ENGINE_FILE, text => `/* A note for the next reader. */\n${text}`],
   ['a comment inside a function', SUMMARY_FILE, text => text.replace('  const capacity = 256;', '  // Admission stays bounded.\n  const capacity = 256;')],
   ['a reflow', ENGINE_FILE, text => text.replace('  return selectWith(entries, limits, POLICY_PATH, providerSkips);', '  return selectWith(\n    entries,\n    limits,\n    POLICY_PATH,\n    providerSkips\n  );\n\n')],
-  ['an edit to a route', 'apps/api/src/modules/corona/http/recovery-routes.ts', text => `${text}\nexport const UNRELATED = 1;\n`],
-  ['an edit to a session module', 'apps/api/src/modules/identity-access/application/session-security.ts', text => `${text}\nexport const UNRELATED = 1;\n`],
+  ['an edit to a route', 'apps/api/src/http/routes/probes.ts', text => `${text}\nexport const UNRELATED = 1;\n`],
+  ['an edit to a session module', 'apps/api/src/modules/identity-access/persistence/account-sessions.ts', text => `${text}\nexport const UNRELATED = 1;\n`],
   ['the product version', 'package.json', text => text.replace(/"version": "[^"]+"/, '"version": "99.0.0"')],
   ['a test or build tool upgraded', 'package-lock.json', text => {
     const lock = JSON.parse(text);

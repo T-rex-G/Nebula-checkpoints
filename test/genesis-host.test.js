@@ -18,8 +18,8 @@ const { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvi
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
-  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_AUTOMATIC_SCANS', 'NV_ADVISORY_FEED_FILE', 'NV_DEPENDENCY_LOOKUPS',
-  'NV_DEPENDENCY_LOOKUP_BASE']) {
+  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_AUTOMATIC_SCANS', 'NV_ADVISORY_FEED_FILE', 'NV_PROVENANCE_TRUST_FILE',
+  'NV_DEPENDENCY_LOOKUPS', 'NV_DEPENDENCY_LOOKUP_BASE']) {
   assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
 }
 /* The operator's switch for automatic scans reaches the plane as it is set, a misspelt one too, which the plane refuses to start on. */
@@ -27,7 +27,7 @@ for (const value of ['0', '1', 'off', '']) {
   assert.equal(planeEnvironment({ NODE_ENV: 'production', NV_AUTOMATIC_SCANS: value }).NV_AUTOMATIC_SCANS, value);
 }
 /* The server's, kept from the plane. (NV_NATIVE_ASSETS_URL is the host's to set for the server, to the plane's loopback address.) */
-for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA', 'NV_NATIVE_PUSH_MAX_MB']) {
+for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA']) {
   assert(!PLANE_ONLY.test(name), `${name} is not the plane's`);
 }
 /* The plane runs in production when the host does: NODE_ENV reaches it, and nothing of the server's does. */
@@ -112,7 +112,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
   const everything = {
     PATH: '/usr/bin', HOME: '/home/node', NODE_ENV: 'production', NV_SCAN_WORKER_NAME: 'worker-1', PORT: '10000',
     DATABASE_URL: 'postgresql://r', SESSION_SECRET: 's', NV_CLERK_ISSUER: 'https://clerk.example', NODE_OPTIONS: '--max-old-space-size=4096',
-    NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_NATIVE_PUSH_MAX_MB: '25',
+    NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w',
     NV_GITHUB_APP_ID: '1', NV_GITHUB_PRIVATE_KEY_FILE: '/run/secrets/key', NV_GITHUB_WEBHOOK_SECRET_FILE: '/run/secrets/hook',
     NV_SNAPSHOT_BUCKET: 'b', NV_SNAPSHOT_ACCESS_KEY: 'k', NV_PUBLIC_ORIGIN: 'https://nebula.example', NV_SCAN_RULESET_DIGEST: 'd'.repeat(64),
     NV_SCAN_BROKER_URL: 'http://127.0.0.1:1', NV_SCAN_WORKER_SECRET_FILE: '/elsewhere', NV_HOST_MEASURE_MS: '1000', NV_HOST_PLANE_BINARY: '/bin/plane'

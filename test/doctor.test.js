@@ -3,34 +3,37 @@
 /*
  * The doctor's job is to give the same answer the server will.
  *
- * These are the cases that make it worth running: a bare development
- * environment is fine and must not be reported as broken, a bare production
- * environment is not fine and must say why, and a correctly configured one
- * must come back clean. A checker that cries wolf on a working local setup
- * gets ignored, which is worse than not having one.
+ * These are the cases that make it worth running: a bare environment is not
+ * fine, in development or in production, and must say why; a configured one
+ * must come back clean. A checker that cries wolf on a working setup gets
+ * ignored, which is worse than not having one.
  *
  * The secret cases matter most. This runs on servers and its output gets
- * pasted into issues, so it must never echo a value -- and it must never
- * report an either/or as two missing variables, because a reader who sets both
- * GitHub App private keys is rejected by the loader outright. Both of those
- * were real defects in the first version of this script.
+ * pasted into issues, so it must never echo a value.
  */
 
 const assert = require('assert');
 const { evaluate } = require('../scripts/doctor');
 
 const SECRET = 'x'.repeat(64);
-/* Production signs snapshots with a key of its own, never the session secret. */
-const SIGNING = Object.freeze({ NV_SNAPSHOT_SIGNING_KEY_ID: 'doctor-snapshot-key', NV_SNAPSHOT_SIGNING_SECRET: 'y'.repeat(64) });
+/* What an account needs to sign in, and to be kept. */
+const ACCOUNTS = Object.freeze({
+  NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: 'https://fixture-doctor.clerk.accounts.dev', NV_CLERK_AUTHORIZED_PARTIES: 'https://nebula.example.com',
+  NV_CLERK_JWKS: '{"keys":[]}', DATABASE_URL: 'postgresql://u:p@db.example.com:5432/nv?sslmode=verify-full'
+});
+const CONFIGURED = Object.freeze({ NODE_ENV: 'production', SESSION_SECRET: SECRET, PUBLIC_BASE_URL: 'https://nebula.example.com', NV_STAGING_ACCESS: 'closed', ...ACCOUNTS });
 const bare = extra => Object.assign({ PATH: '/usr/bin' }, extra);
+const said = result => result.problems.map(problem => problem.detail).join('\n');
 
-/* A local development environment with nothing set is a working one. */
+/* A development environment needs what an account needs, and nothing more. */
 {
   const result = evaluate(bare({}));
-  assert.deepStrictEqual(result.problems, [],
-    `a bare development environment must be reported as usable, got: ${result.problems.map(p => p.detail).join('; ')}`);
-  assert.strictEqual(result.production, false);
-  assert.strictEqual(result.profile, 'local');
+  for (const name of Object.keys(ACCOUNTS)) assert.match(said(result), new RegExp(`\\b${name}\\b`), `a bare environment must name ${name}`);
+  assert.match(said(result), /NV_IDENTITY_PROVIDER must be clerk: this server runs the account workspace/, 'in the server\'s own words');
+  assert.strictEqual(result.problems.filter(problem => problem.detail.includes('NV_IDENTITY_PROVIDER')).length, 1, 'once');
+  assert.deepStrictEqual([result.production, result.profile], [false, 'local']);
+  const configured = evaluate(bare(ACCOUNTS));
+  assert.deepStrictEqual(configured.problems, [], `a configured development environment must be reported as usable, got: ${said(configured)}`);
 }
 
 /* Production with nothing set is not, and names what is wrong. */
@@ -38,12 +41,11 @@ const bare = extra => Object.assign({ PATH: '/usr/bin' }, extra);
   const result = evaluate(bare({ NODE_ENV: 'production' }));
   const text = result.problems.map(problem => problem.detail).join('\n');
   assert(result.problems.length > 0, 'bare production must report problems');
-  for (const expected of ['SESSION_SECRET', 'DATABASE_URL', 'PUBLIC_BASE_URL', 'NV_SNAPSHOT_SIGNING_KEY_ID', 'NV_SNAPSHOT_SIGNING_SECRET']) {
+  for (const expected of ['SESSION_SECRET', 'DATABASE_URL', 'NV_IDENTITY_PROVIDER']) {
     assert(text.includes(expected), `bare production must name ${expected}`);
   }
 
-  assert(!JSON.stringify(result).includes('NV_GIT_HOST_ALLOWLIST'),
-    'GitHub-only deployments must not recommend configuring retired custom hosts');
+  assert.doesNotMatch(JSON.stringify(result), /GITHUB_(?:CLIENT|APP)|NV_ALPHA_INVITE|NV_SNAPSHOT_|NV_GOVERNANCE_/, 'nothing of the earlier product is asked for or listed');
   /* One fact, one line: the generic requirement must not restate a precise one. */
   const sessionLines = result.problems.filter(problem => problem.detail.includes('SESSION_SECRET'));
   assert.strictEqual(sessionLines.length, 1,
@@ -52,60 +54,31 @@ const bare = extra => Object.assign({ PATH: '/usr/bin' }, extra);
 
 /* A correctly configured production deployment is clean. */
 {
-  const result = evaluate(bare({
-    NODE_ENV: 'production',
-    SESSION_SECRET: SECRET,
-    ...SIGNING,
-    PUBLIC_BASE_URL: 'https://nebula.example.com',
-    DATABASE_URL: 'postgresql://u:p@db.example.com:5432/nv?sslmode=verify-full'
-  }));
-  assert.deepStrictEqual(result.problems, [],
-    `a configured production deployment must be clean, got: ${result.problems.map(p => p.detail).join('; ')}`);
+  const result = evaluate(bare(CONFIGURED));
+  assert.deepStrictEqual(result.problems, [], `a configured production deployment must be clean, got: ${said(result)}`);
+}
+
+/* Each thing the server refuses is said once, in its words, whatever else is right. */
+for (const [changed, words] of [
+  [{ NV_IDENTITY_PROVIDER: 'github' }, /NV_IDENTITY_PROVIDER must be clerk/],
+  [{ NV_ALPHA_ACCESS_MODE: 'invite' }, /this server has no invitation gate/],
+  [{ NV_STAGING_ACCESS: '' }, /NV_STAGING_ACCESS is required on a hosted deployment/],
+  [{ NV_CLERK_ISSUER: 'https://clerk.example.com' }, /NV_CLERK_ISSUER must be a Clerk development instance/],
+  [{ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }, /NV_NATIVE_ASSETS_URL must be the native control plane's loopback origin/]
+]) {
+  const { problems } = evaluate(bare({ ...CONFIGURED, ...changed }));
+  assert.strictEqual(problems.length, 1, problems.map(problem => problem.detail).join(' | '));
+  assert.match(problems[0].detail, words);
 }
 
 /* hosted-alpha in production must verify migrations rather than apply them. */
 {
-  const hosted = {
-    NODE_ENV: 'production', NV_DEPLOYMENT_PROFILE: 'hosted-alpha',
-    SESSION_SECRET: SECRET, ...SIGNING, PUBLIC_BASE_URL: 'https://nebula.example.com',
-    DATABASE_URL: 'postgresql://u:p@db.example.com:5432/nv?sslmode=verify-full'
-  };
+  const hosted = { ...CONFIGURED, NV_DEPLOYMENT_PROFILE: 'hosted-alpha' };
   const applying = evaluate(bare(hosted));
   assert(applying.problems.some(problem => problem.detail.includes('NV_DATABASE_MIGRATION_MODE=verify')),
     'hosted-alpha in production must require verify');
   const verifying = evaluate(bare({ ...hosted, NV_DATABASE_MIGRATION_MODE: 'verify' }));
   assert.deepStrictEqual(verifying.problems, [], 'verify must satisfy the hosted-alpha rule');
-}
-
-/* An either/or is one requirement, never two missing variables. */
-{
-  const result = evaluate(bare({ GITHUB_APP_ID: '12345', GITHUB_APP_SLUG: 'demo-app' }));
-  const keyProblems = result.problems.filter(problem =>
-    /GITHUB_APP_PRIVATE_KEY/.test(problem.detail) && problem.kind === 'requirement');
-  assert(keyProblems.length <= 1,
-    'the two private-key forms must never be reported as two separate requirements');
-  const keyRows = result.rows.filter(row =>
-    ['GITHUB_APP_PRIVATE_KEY', 'GITHUB_APP_PRIVATE_KEY_BASE64'].includes(row.name));
-  for (const row of keyRows) {
-    assert(row.alternative, `${row.name} must be presented as one of a choice`);
-  }
-}
-
-/* Setting both halves of an exclusive either/or is itself the error. */
-{
-  const result = evaluate(bare({
-    GITHUB_APP_ID: '12345', GITHUB_APP_SLUG: 'demo-app',
-    GITHUB_APP_PRIVATE_KEY: 'a', GITHUB_APP_PRIVATE_KEY_BASE64: 'b'
-  }));
-  assert(result.problems.some(problem => /only one may be/.test(problem.detail)),
-    'setting both private-key forms must be reported as the conflict it is');
-}
-
-/* A GitHub App either/or has nothing to say when there is no GitHub App. */
-{
-  const result = evaluate(bare({ NODE_ENV: 'production' }));
-  assert(!result.problems.some(problem => /GITHUB_APP_CALLBACK_URL/.test(problem.detail)),
-    'a deployment with no GitHub App must not be told to configure its callback');
 }
 
 /*
@@ -121,39 +94,33 @@ const bare = extra => Object.assign({ PATH: '/usr/bin' }, extra);
 {
   const compose = (...parts) => parts.join('-');
   const values = {
-    NODE_ENV: 'production',
     SESSION_SECRET: compose('session', 'fixture', '0123456789abcdef', '0123456789abcdef'),
-    NV_GOVERNANCE_AUDIT_SECRET: compose('audit', 'fixture', 'fedcba9876543210', 'fedcba9876543210'),
-    NV_SNAPSHOT_SIGNING_KEY_ID: 'doctor-snapshot-key',
-    NV_SNAPSHOT_SIGNING_SECRET: compose('snapshot', 'fixture', '0123456789abcdef', 'fedcba9876543210'),
     DATABASE_URL: `postgresql://someuser:${compose('pw', 'fixture')}@db.example.com:5432/nv?sslmode=verify-full`,
-    PUBLIC_BASE_URL: 'https://nebula.example.com',
+    NV_CLERK_JWKS: `{"keys":[{"kid":"${compose('ins', 'fixture')}"}]}`,
+    /* Left by the earlier product: not listed, and not repeated either. */
     GITHUB_APP_WEBHOOK_SECRET: compose('webhook', 'fixture', '01234567')
   };
-  const result = evaluate(bare(values));
-  const rendered = JSON.stringify(result);
+  const rendered = JSON.stringify(evaluate(bare({ ...CONFIGURED, ...values })));
   for (const [name, value] of Object.entries(values)) {
-    if (name === 'NODE_ENV' || name === 'PUBLIC_BASE_URL' || name === 'NV_SNAPSHOT_SIGNING_KEY_ID') continue;
-    assert(!rendered.includes(value), `${name}'s value must never appear in the report`);
+    assert(!rendered.includes(value) && !rendered.includes(JSON.stringify(value).slice(1, -1)), `${name}'s value must never appear in the report`);
   }
   assert(!rendered.includes(compose('pw', 'fixture')), 'a database password must never appear in the report');
 }
 
 /*
  * Nor when the server refuses it. The doctor reports the server's own startup
- * refusals as the server words them, so a keyring the server cannot read must
- * be refused without quoting what it was given.
+ * refusals as the server words them, so a value the server cannot read must be
+ * refused without quoting what it was given.
  */
 {
   const compose = (...parts) => parts.join('-');
-  const keyring = '["' + compose('legacy', 'fixture', '0123456789abcdef', '0123456789abcdef');
-  const result = evaluate(bare({
-    NODE_ENV: 'production', SESSION_SECRET: SECRET, ...SIGNING, NV_SNAPSHOT_LEGACY_KEYS_JSON: keyring,
-    PUBLIC_BASE_URL: 'https://nebula.example.com', DATABASE_URL: 'postgresql://u:p@db.example.com:5432/nv?sslmode=verify-full'
-  }));
-  assert(result.problems.some(problem => /Legacy snapshot keyring must be valid JSON/.test(problem.detail)),
-    'an unreadable keyring is a refusal the doctor reports');
-  assert(!JSON.stringify(result).includes(compose('legacy', 'fixture')), 'and the keyring it could not read never appears in the report');
+  const entry = `key1/full/${compose('digest', 'fixture', '0123456789abcdef')}`;
+  const refused = evaluate(bare({ ...CONFIGURED, NV_STAGING_ACCESS: entry }));
+  assert.match(said(refused), /NV_STAGING_ACCESS entry 1/, 'an unreadable entry is a refusal the doctor reports');
+  const wrong = `mysql://someuser:${compose('pw', 'fixture')}@db.example.com/nv`;
+  const elsewhere = evaluate(bare({ ...CONFIGURED, DATABASE_URL: wrong }));
+  assert.match(said(elsewhere), /DATABASE_URL must use postgres/);
+  for (const result of [refused, elsewhere]) assert.doesNotMatch(JSON.stringify(result), /fixture-0123456789abcdef|pw-fixture/, 'and what it could not read never appears in the report');
 }
 
 console.log('doctor tests passed');

@@ -8,7 +8,8 @@
  * From what a build left behind:
  *
  *   node scripts/qualification-record.js --archive <zip> --out <record> [--report <check>=<file>]... [--sbom <file>] [--image <name>]
- *   node scripts/qualification-record.js --archive <zip> --verify <record> [the same files]
+ *        [--repository <GitHub's number>:<owner>/<name>] [--sign <file with a private key>]
+ *   node scripts/qualification-record.js --archive <zip> --verify <record> [the same files] [--key <file with a public key>]
  *
  * What a check came to is taken from its report alone, and only from one that is of this archive and comes to its own hash
  * where it has one, which is of everything but when the run was and how long it took. What such a report does not hold is
@@ -19,9 +20,14 @@
  * where it was read, and none is taken for another: what is declared, what that was resolved to, what is installed, which
  * only an image can show, and what is deployed, which nobody looks at here.
  *
- * Beside the record stands an in-toto Statement of it, not signed. --verify makes both again from the same files and names
- * whatever differs. A record names the commit it was made at, so no commit can hold its own: it is not written into the
- * checkout.
+ * Beside the record stands an in-toto Statement of it: of the archive, of the commit, and of which repository, which a run
+ * of GitHub Actions knows and anybody else names. --verify makes both again from the same files and names whatever differs.
+ * A record names the commit it was made at, so no commit can hold its own: it is not written into the checkout.
+ *
+ * --sign signs the statement as well, by a key of Ed25519 or of ECDSA on P-256 or P-384, into an envelope (DSSE) beside the two. The
+ * owner adds that in the place of the record, and it is told by the signer's name where the service's operator trusts the
+ * key (docs/operations/DEPLOY_VPS.md). The key is read where it is, made nowhere here and never printed: what is printed is
+ * its id, the SHA-256 of its public half. --verify with that half shows that the envelope was signed by it.
  *
  * Or as whoever ran the checks says, printed, and marked as typed in each result:
  *
@@ -33,7 +39,7 @@
  * Somebody's word stands in no build's record: it is under a policy of its own, which can be taken back alone.
  */
 const { execFileSync, spawnSync } = require('node:child_process');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash, createPrivateKey, createPublicKey, randomUUID, sign, verify: isSignedBy } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -415,7 +421,7 @@ function recordOfBuild(root, { archive, reports = {}, sbom = null, image = null,
 const PREDICATE = 'https://nebulavisory.com/qualification/v1';
 /* Each is a question of its own, and the answer to one is none to another. */
 const NOT_SHOWN = Object.freeze({
-  authenticity: 'This statement is not signed. It proves nothing about who wrote it, nor that it is as it was written. Who made it is what the machine it was made on said of itself.',
+  authenticity: 'By itself this statement proves nothing about who wrote it, nor that it is as it was written: a signature over it does, to whoever trusts that key. Who made it is what the machine it was made on said of itself.',
   authorization: 'It does not say that anybody allowed this archive to be released, or to be run anywhere.',
   truth: 'Its digests can be worked out again from the same files. What a check came to, and when it ran, is the word of its report, or of whoever typed it.',
   provenance: 'It says what was checked of the archive, and not how that was built. No SLSA build level is claimed, and none is reached.'
@@ -427,16 +433,58 @@ function makerOf(env) {
   return run.every(number => /^\d{1,20}$/.test(number ?? '')) ? { madeBy: 'a CI run', invocationId: `github-actions/${run.join('/')}` } : { madeBy: 'a local build', invocationId: null };
 }
 
+/* Which repository it is of: by GitHub's number, since another may have its name tomorrow, and by that name, for people. None where they are not such. */
+const repositoryOf = (id, name) => (/^[1-9]\d{0,15}$/.test(id) && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(name) ? { provider: 'github', id: Number(id), name } : null);
+
 /* A moment as in-toto and SLSA write it, to the second. */
 const moment = ms => (ms === null ? null : new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z'));
 /* `startedOn`, `finishedOn` and `invocationId` are SLSA's names; the first two are of the checks. */
-const statementOf = ({ record, began, ended }, name, { madeBy, invocationId }) => ({
+const statementOf = ({ record, began, ended }, name, { madeBy, invocationId }, repository = null) => ({
   _type: 'https://in-toto.io/Statement/v1',
-  subject: [{ name, digest: { sha256: record.artifact.replace('sha256:', '') } }],
+  subject: [{ name, digest: { sha256: record.artifact.replace('sha256:', '') } }, { name: repository?.name ?? 'source', digest: { gitCommit: record.revision } }],
   predicateType: PREDICATE,
-  predicate: { madeBy, invocationId, startedOn: moment(began), finishedOn: moment(ended), notShown: NOT_SHOWN, record }
+  predicate: { madeBy, invocationId, startedOn: moment(began), finishedOn: moment(ended), notShown: NOT_SHOWN, repository, record }
 });
-const statementPath = file => file.replace(/(?:\.json)?$/, '.statement.json');
+/* What stands beside a record: its statement, and that in its envelope. */
+const beside = (file, what) => file.replace(/(?:\.json)?$/, `.${what}.json`);
+
+/* ---- And signed ---- */
+
+const PAYLOAD_TYPE = 'application/vnd.in-toto+json';
+/* What DSSE has signed: the type and the text, each after its length, so that neither can be read as a part of the other. */
+const encoded = payload => Buffer.concat([Buffer.from(`DSSEv1 ${PAYLOAD_TYPE.length} ${PAYLOAD_TYPE} ${payload.length} `), payload]);
+/* The digest that a key signs by, of the kinds that the service reads: P-256, P-384, and Ed25519, which has its own. */
+const DIGESTS = new Map([['prime256v1', 'sha256'], ['secp384r1', 'sha384']]);
+function digestOf(key) {
+  if (key.asymmetricKeyType === 'ed25519') return null;
+  const digest = DIGESTS.get(key.asymmetricKeyDetails.namedCurve);
+  if (!digest) throw new Error(`A key of ${key.asymmetricKeyType} is not read here: one of Ed25519 is, or of ECDSA on P-256 or P-384`);
+  return digest;
+}
+/* A key is known by the SHA-256 of its public half, as the service works it out. */
+const keyId = key => sha256((key.type === 'private' ? createPublicKey(key) : key).export({ type: 'spki', format: 'der' }));
+function keyIn(file, read, what) {
+  try {
+    return read(fs.readFileSync(file));
+  } catch (cause) {
+    throw new Error(`${file} holds no ${what} key that can be read: ${cause.message}`, { cause });
+  }
+}
+
+/* The statement in an envelope (DSSE) that this private key signs. */
+function envelopeOf(statement, key) {
+  const payload = Buffer.from(JSON.stringify(statement));
+  const signature = { keyid: keyId(key), sig: sign(digestOf(key), encoded(payload), key).toString('base64') };
+  return { payloadType: PAYLOAD_TYPE, payload: payload.toString('base64'), signatures: [signature] };
+}
+
+/* The statement that an envelope holds, if the other half of this public key signed it: none of it is read before that is known. */
+function opened(envelope, key) {
+  const { payloadType, payload, signatures } = envelope ?? {};
+  const text = Buffer.from(String(payload), 'base64');
+  const isBy = one => isSignedBy(digestOf(key), encoded(text), key, Buffer.from(String(one?.sig), 'base64'));
+  return payloadType === PAYLOAD_TYPE && Array.isArray(signatures) && signatures.some(isBy) ? JSON.parse(text) : null;
+}
 
 /* ---- Working it out again ---- */
 
@@ -474,14 +522,18 @@ function verify(root, { record, statement = null }, given) {
   /* Who made it is worked out from the run it names, so a word that no maker would write is seen. */
   const [, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT] = /^github-actions\/(\d+)\/(\d+)$/.exec(statement?.predicate?.invocationId) ?? [];
   const maker = makerOf({ GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT });
+  const repository = repositoryOf(statement?.predicate?.repository?.id, statement?.predicate?.repository?.name);
   /* What differs in the record is told of the record alone where its statement holds the same. */
   const held = isSame(statement?.predicate?.record, record) ? record : again.record;
-  const stated = statementOf({ ...again, record: held }, path.basename(given.archive), maker);
+  const stated = statementOf({ ...again, record: held }, path.basename(given.archive), maker, repository);
   return {
     other: [...differences('record', record, again.record), ...(statement ? differences('statement', statement, stated) : [])],
     unseen: [
       ...(again.ended === null ? ['when it was made, which no report says'] : []),
-      statement ? `who made it, which by its statement was ${[maker.madeBy, maker.invocationId].filter(Boolean).join(', ')}` : 'its statement, which is not beside it'
+      ...(statement ? [
+        `who made it, which by its statement was ${[maker.madeBy, maker.invocationId].filter(Boolean).join(', ')}`,
+        `which repository it is of, which ${repository ? `by its statement is GitHub's ${repository.id}, ${repository.name}` : 'its statement does not say'}`
+      ] : ['its statement, which is not beside it'])
     ]
   };
 }
@@ -514,34 +566,69 @@ function readJson(file) {
   }
 }
 
-/* Writes the record and its statement, over nothing that is there, and never into the checkout. */
-function writeBuild(out, made, name) {
-  const [folder, both] = [fs.realpathSync(path.dirname(path.resolve(out))), [out, statementPath(out)]];
+/* Writes the record, its statement and, by a key, that in its envelope, over nothing that is there, and never into the checkout. */
+function writeBuild(out, made, statement, key) {
+  const folder = fs.realpathSync(path.dirname(path.resolve(out)));
   if (!path.relative(fs.realpathSync(ROOT), folder).startsWith('..')) throw new Error('A record is not kept in the repository that it is of: --out is a file outside the checkout');
-  const there = both.find(file => fs.existsSync(file));
-  if (there) throw new Error(`${there} is there already, and is not written over`);
-  [made.record, statementOf(made, name, makerOf(process.env))].forEach((one, at) => fs.writeFileSync(both[at], `${JSON.stringify(one, null, 2)}\n`, { flag: 'wx', mode: 0o600 }));
-  return [`Wrote ${both.join(' and ')}, of the archive ${made.record.artifact} at the commit ${made.record.revision}.`, ...made.record.claims.map(one => `  ${one.key}: ${one.outcome}. ${one.scope}`)];
+  const all = [[out, made.record], [beside(out, 'statement'), statement], ...(key ? [[beside(out, 'envelope'), envelopeOf(statement, key)]] : [])];
+  const there = all.find(([file]) => fs.existsSync(file));
+  if (there) throw new Error(`${there[0]} is there already, and is not written over`);
+  all.forEach(([file, one]) => fs.writeFileSync(file, `${JSON.stringify(one, null, 2)}\n`, { flag: 'wx', mode: 0o600 }));
+  return [
+    `Wrote ${all.map(([file]) => file).join(' and ')}, of the archive ${made.record.artifact} at the commit ${made.record.revision}.`,
+    ...(key ? [`Signed by the key ${keyId(key)}, for GitHub's repository ${statement.predicate.repository.id}, ${statement.predicate.repository.name}.`] : []),
+    ...made.record.claims.map(one => `  ${one.key}: ${one.outcome}. ${one.scope}`)
+  ];
+}
+
+/* The repository that is named, or that a run of GitHub Actions says that it is of. */
+function namedRepository(word, env) {
+  if (word === undefined) return repositoryOf(env.GITHUB_REPOSITORY_ID, env.GITHUB_REPOSITORY);
+  const [id, ...name] = word.split(':');
+  const named = repositoryOf(id, name.join(':'));
+  if (!named) throw new Error(`--repository ${word} is not <GitHub's number>:<owner>/<name>`);
+  return named;
+}
+
+/* What stands beside a record, worked out again; and by whose key its envelope was signed, where the public half of that is given. */
+function verified(file, key, given) {
+  const [of, enclosing] = ['statement', 'envelope'].map(what => beside(file, what)).map(one => (fs.existsSync(one) ? readJson(one) : null));
+  if (key && !enclosing) throw new Error(`--key shows who signed ${beside(file, 'envelope')}, which is not there`);
+  const inside = key && opened(enclosing, key);
+  if (key && !inside) throw new Error(`${beside(file, 'envelope')} was not signed by the key ${keyId(key)}, or was changed since: nothing in it is read`);
+  const { other, unseen } = verify(ROOT, { record: readJson(file), statement: inside || of }, given);
+  if (inside && of) other.push(...differences('the statement beside its envelope', of, inside));
+  if (other.length) throw new Error(['The record is not what these files give:', ...other.map(one => `  ${one}`)].join('\n'));
+  if (enclosing && !key) unseen.push('who signed its envelope, which a public key shows: --key');
+  return [
+    'The record is what these files give, each part and each result.',
+    ...(key ? [`The key ${keyId(key)} signed it, and nobody changed it since. Whose key that is, no file here says.`] : []),
+    'What none of them shows:', ...unseen.map(one => `  ${one}`)
+  ];
 }
 
 /* What to print, for these arguments. */
 function answer(args) {
   const text = { type: 'string' };
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { archive: text, out: text, verify: text, report: { ...text, multiple: true }, sbom: text, image: text } });
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true,
+    options: { archive: text, out: text, verify: text, report: { ...text, multiple: true }, sbom: text, image: text, repository: text, sign: text, key: text }
+  });
   const { archive, out, verify: file, report = [], sbom, image } = values;
   if (!archive && Object.keys(values).length) throw new Error('--archive names what was built: without it the other files are of nothing');
   if (archive && Boolean(out) === Boolean(file)) throw new Error('--archive takes --out <file>, to make a record, or --verify <record>, to work one out again');
+  if (file ? values.sign ?? values.repository : values.key) throw new Error('--repository and --sign are of a record that is made, and --key of one that is worked out again');
   if (archive && positionals.length) throw new Error('--archive takes no typed word: what somebody says is a record of its own, made without it');
   const typed = readArguments(positionals);
   const given = { archive, reports: readReports(report), sbom, image };
   /* A tree that was changed since is not the one its commit names. */
   if (git(ROOT, 'status', '--porcelain', '--untracked-files=no')) throw new Error('The checkout has changes that no commit holds, so no commit says what was checked');
   if (!archive) return [JSON.stringify(recordOf(ROOT, typed), null, 2)];
-  if (out) return writeBuild(out, recordOfBuild(ROOT, given), path.basename(archive));
-  const beside = statementPath(file);
-  const { other, unseen } = verify(ROOT, { record: readJson(file), statement: fs.existsSync(beside) ? readJson(beside) : null }, given);
-  if (other.length) throw new Error(['The record is not what these files give:', ...other.map(one => `  ${one}`)].join('\n'));
-  return ['The record is what these files give, each part and each result.', 'What none of them shows:', ...unseen.map(one => `  ${one}`)];
+  if (file) return verified(file, values.key && keyIn(values.key, createPublicKey, 'public'), given);
+  const [repository, key] = [namedRepository(values.repository, process.env), values.sign && keyIn(values.sign, createPrivateKey, 'private')];
+  if (key && !repository) throw new Error('--sign needs to know which repository the build is of: --repository <GitHub\'s number>:<owner>/<name>');
+  const made = recordOfBuild(ROOT, given);
+  return writeBuild(out, made, statementOf(made, path.basename(archive), makerOf(process.env), repository), key);
 }
 
 if (require.main === module) {
@@ -553,4 +640,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { CHECKS, makerOf, readArguments, readReports, recordOf, recordOfBuild, statementOf, verify };
+module.exports = { CHECKS, envelopeOf, keyId, makerOf, opened, readArguments, readReports, recordOf, recordOfBuild, statementOf, verify };

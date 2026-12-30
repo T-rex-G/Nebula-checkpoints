@@ -26,6 +26,7 @@ const { LOCK_PARSERS } = require('../apps/api/src/modules/uranus/domain/dependen
 const { plausibleSecret } = require('../apps/api/src/modules/quasar/domain.ts');
 const { suppression } = require('../apps/api/src/modules/uranus/domain/audit-text.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
+const { POLICY_PATHS: LICENCE_PATHS } = require('../apps/api/src/modules/uranus/domain/licences.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
 const { POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
 
@@ -122,6 +123,23 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
   assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
   assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
+  /* A note in the scanned code decides nothing here: what it waives is published under the same id, and says that it was. */
+  {
+    const note = `// nv-audit-ignore ${traced.ruleId} -- operators alone reach this`;
+    const text = FILES[sha(1)].text.replace('res.send(out));', `res.send(out)); ${note}`);
+    const noted = broker({ files: { ...FILES, [sha(1)]: { ...FILES[sha(1)], text } } });
+    assert.equal(await runOnce({ broker: noted, worker: 'test-worker' }), 'published');
+    const { findings } = noted.calls.find(call => call.path.endsWith('/publish')).body;
+    const ids = list => list.map(one => one.findingId).sort();
+    assert.deepEqual(ids(findings), ids(published.findings), 'a note takes nothing out of a result');
+    const waived = findings.find(one => one.findingId === traced.findingId);
+    assert.deepEqual([waived.severity, waived.verdict, waived.evidence.waived], [traced.severity, traced.verdict, 'source']);
+    assert(published.findings.every(one => !Object.hasOwn(one.evidence ?? {}, 'waived')), 'and of one that nobody waived nothing is said');
+    assert.equal(published.coverage.waived, 'listed', 'the result says so: one from before it was is compared with none since');
+    assert(!JSON.stringify(findings).includes('operators alone'), 'the words of the note are the source\'s, and stay there');
+    /* What the repository's own policy file clears is told as that. */
+    assert.equal(evidenceOf({ evidence: 'fact', rule: 'LIC-001', suppression: { reason: 'Legal said yes', line: null, policy: LICENCE_PATHS[0] } }).waived, 'policy');
+  }
   /* No audit policy file in the whole tree: the defaults apply, and the result says so. */
   assert.deepEqual(published.coverage.sla, { critical: 7, serious: 30, warning: 90, source: 'default' });
   /* The repository's own clock (Kepler): its days by severity, an alias read as the severity it names. */
@@ -1050,8 +1068,8 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(await runOnce({ broker: held, worker: 'test-worker' }), 'published');
     const took = Math.round(performance.now() - from);
     assert(took < 8000, `three lines held the worker for ${took} ms`);
-    const found = held.calls.find(call => call.path.endsWith('/publish')).body.findings.filter(({ ruleId }) => ruleId === 'SEC-005').map(({ line }) => line);
-    assert.deepEqual(found, [1, 2], 'the first two waive nothing, and the last one does');
+    const found = held.calls.find(call => call.path.endsWith('/publish')).body.findings.filter(({ ruleId }) => ruleId === 'SEC-005').map(({ line, evidence }) => [line, evidence.waived ?? null]);
+    assert.deepEqual(found, [[1, null], [2, null], [3, 'source']], 'the first two waive nothing, and the last one does');
   }
 
   console.log('scan worker tests passed');

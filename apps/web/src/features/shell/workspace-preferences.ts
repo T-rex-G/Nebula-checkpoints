@@ -1,11 +1,11 @@
 /*
  * What the workspace keeps in this browser for the person (NX-6): the appearance, the motion switch and whether the
- * rail is narrowed to its marks. Each is kept under the key the rest of the product already reads -- nv_theme and
- * nv_settings, which theme-boot.js applies before the first paint, and the legacy rail's nv_rail_collapsed -- so a
- * choice made here holds on every page and after a reload. No DOM here: the store and the root are given.
+ * rail is narrowed to its marks. Each is kept under the key that the earlier product had for it -- nv_theme and
+ * nv_settings, which theme-boot.js applies before the first paint, and nv_rail_collapsed -- so a choice made there
+ * still holds, and one made here holds after a reload. No DOM here: the store and the root are given.
  *
- * What is kept is read back only as what it may be (appearance.ts). Motion is one field of nv_settings, which also
- * holds the editor's settings: it is written into what is there, never over it.
+ * What is kept is read back only as what it may be (appearance.ts). Motion is one field of nv_settings, which may still
+ * hold the earlier product's other settings: it is written into what is there, never over it.
  */
 import { appearanceFrom, resolveTheme, themeColor } from './appearance.ts';
 import type { AppearanceChoice } from './appearance.ts';

@@ -108,6 +108,8 @@ export interface Coverage {
   readonly ineligible: Readonly<Record<string, number>> | null;
   /* What looks like a credential and is not listed as a finding (ADR-120): null for a scan that was lent no key to name them. */
   readonly secrets: { readonly waived: number; readonly inTestPaths: number } | null;
+  /* Whether the findings that the repository itself waives are listed with the others: a scan of before left them out. */
+  readonly waived: boolean;
 }
 
 /* One class of the engine's selection, as the scanner counts it: how many of its files the tree holds, and how many it was given. The store holds the totals, not each class, to the broker's record. */
@@ -226,7 +228,7 @@ function readCoverage(one: unknown): Coverage | null {
   if (secrets !== undefined && !setAside) return null;
   return {
     filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[],
-    classes: counted, ineligible: reasons, secrets: setAside
+    classes: counted, ineligible: reasons, secrets: setAside, waived: one.waived === 'listed'
   };
 }
 
@@ -533,7 +535,7 @@ export const stageTitle = (stage: ScanStage): string => STAGE_TITLES[stage];
 
 /* An earlier attempt of a scan still going stopped somewhere: said once a later attempt runs, and not for a lapsed one (retryText says that). */
 export function earlierAttemptText(scan: Scan): string | null {
-  if (!isActive(scan.state) || lapseOf(scan) || !scan.failedStage || (scan.attempts ?? 0) < 2) return null;
+  if (!isActive(scan.state) || lapseOf(scan) || !scan.failedStage || (scan.attempts ?? 0) <= 1) return null;
   return `An earlier attempt stopped while ${stageLabel(scan.failedStage)}; this is attempt ${scan.attempts}${scan.maxAttempts ? ` of ${scan.maxAttempts}` : ''}.`;
 }
 
@@ -712,6 +714,8 @@ const NOT_LISTED = 'secrets_not_listed';
 export const setsAside = (limits: readonly string[]): boolean => limits.includes(NOT_LISTED);
 /* A scan with no credential pass has the engine's own findings, which pass over these without a word. */
 const SILENT = 'Credentials in test files, and those waived in the source, are not reported by this scan.';
+/* Said of a scan from before what the repository waives, in its code or its policy file, was listed. */
+const WAIVED_OUT = 'Findings waived in the code were left out of this scan: a new one lists them.';
 /* The limit with its numbers, where the scan kept them. */
 function notListedText({ secrets }: Coverage): string {
   const parts = [
@@ -769,7 +773,7 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const unfollowed = others.map(([key, count]) => NOT_FOLLOWED[key]?.(count) ?? `${count} skipped as ${key}`);
   const notFollowed = others.length ? `${joined(unfollowed)} in the tree ${was(others.reduce((sum, [, count]) => sum + count, 0))} not followed.` : null;
   const limits = [
-    ...(coverage.secrets || setsAside(coverage.limits) ? [] : [SILENT]),
+    ...(coverage.secrets || setsAside(coverage.limits) ? [] : [SILENT]), ...(coverage.waived ? [] : [WAIVED_OUT]),
     ...coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limit => (limit === NOT_LISTED ? notListedText(coverage) : limitText(limit)))
   ];
   if (isComplete(coverage) && !notFollowed) {
@@ -812,13 +816,14 @@ export function resultSummary(detail: ScanDetail): string | null {
   const count = detail.findings.length;
   const complete = detail.coverage !== null && coverageStatement(detail.coverage).complete;
   if (count === 0) {
+    const older = detail.coverage?.waived === false ? ` ${WAIVED_OUT}` : '';
     if (complete && detail.coverage && setsAside(detail.coverage.limits)) {
-      return 'No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.';
+      return `No findings are listed. Every eligible file was read, and values that look like credentials were found and set aside.${older}`;
     }
-    if (complete) return 'No findings. Every eligible file was read.';
+    if (complete) return `${older ? 'No findings are listed.' : 'No findings.'} Every eligible file was read.${older}`;
     return detail.coverage === null
       ? 'No findings were reported, but coverage was not, so this is not a clean result.'
-      : 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.';
+      : `No findings ${older ? 'are listed ' : ''}in the files that were read. Coverage was incomplete, so this is not a clean result.${older}`;
   }
   const parts = groupFindings(detail.findings).map(group => `${group.findings.length} ${group.severity}`);
   const said = `${count} ${count === 1 ? 'finding' : 'findings'}: ${parts.join(', ')}.`;

@@ -15,22 +15,30 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
+import { top25Words } from '../../../../../packages/contracts/src/cwe-top25.ts';
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, motionAllowed, succeeded, useRecordAddress, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, goTo, loaded, motionAllowed, succeeded, useRecordAddress, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { Parts } from '../../components/charts/marks.tsx';
+import { About } from '../../components/controls.tsx';
+import { MetricText } from '../overview/Panel.tsx';
+import { Tile, Tiles, count } from '../overview/Tile.tsx';
+import type { Opens } from '../overview/Tile.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, repositoryChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
-  DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, withAnswers
+  toEvidenceJson, trendLabel, assess, coverageCaveat, emptyCsvText, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
+  DUE_STATES, RESOLVED_STATES, SECRET_GONE, SEVERITY_CHOICES, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, severityChoiceLabel, shortAssets, stoodDays,
+  waivedSentence, withAnswers
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
-import type { Assessment, Clock, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, ResolvedState, Standing, Summary, Tracked, Trend } from './standing-model.ts';
+import { SeverityMark } from './Severity.tsx';
+import type { Clock, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, ResolvedState, Standing, Summary, Tracked, Trend } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
 import { findingInNeural, investigateFinding } from '../neural/neural-address.ts';
 
@@ -54,19 +62,7 @@ function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonl
   return { standing, reload: useCallback(() => setAttempt(n => n + 1), []) };
 }
 
-/* A severity's mark: a shape for each, so the three differ without their tint. */
-const SEVERITY_SHAPES: Readonly<Record<Severity, string>> = Object.freeze({
-  critical: 'M8 1.5 14.5 8 8 14.5 1.5 8z',
-  serious: 'M8 2 14.5 13.5h-13z',
-  warning: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z'
-});
-/* The shape alone, where the word is said beside it. */
-export const SeverityIcon = ({ severity }: { readonly severity: Severity }): ReactElement =>
-  <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>;
-/* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). A count of none recedes. */
-export function SeverityMark({ severity, zero = false, children }: { readonly severity: Severity; readonly zero?: boolean; readonly children?: ReactNode }): ReactElement {
-  return <span className="ws-sev" data-tone={severity} data-zero={zero ? 'true' : undefined}><SeverityIcon severity={severity} />{children ?? severityLabel(severity)}</span>;
-}
+export { SeverityIcon, SeverityMark } from './Severity.tsx';
 
 export function download(name: string, type: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -164,111 +160,127 @@ function findingsOffers(shown: readonly Tracked[] | null): readonly Offer[] {
   ];
 }
 
+/* What the CSV of these findings cannot say itself, beside its button. */
+function EmptyCsv({ standing, findings }: { readonly standing: Standing; readonly findings: readonly Tracked[] }): ReactElement | null {
+  const said = emptyCsvText(standing, findings);
+  return said ? <p className="ws-row-meta">{said}</p> : null;
+}
+
+/*
+ * How a page shows the findings that a figure counts: the Findings page narrows its own list to them, another links to it.
+ * What is no longer in a latest result is in a list of its own.
+ */
+type See = (narrowed: Partial<Filters> | 'gone') => Opens;
+const seeThrough = (link: PageLinkOf): See => narrowed => (content, name, className) =>
+  link(`/workspace/findings${narrowed === 'gone' ? '' : filtersSearch({ ...NO_FILTERS, ...narrowed }, null)}`, content, name, className);
+
 /*
  * What is open, by severity: a bar to see the shares at a glance, and the legend that says them, the bar's whole
- * text equivalent. Every severity is in the legend, a count of none receding; the bar has a part only for a
- * severity that has some, each as wide as its share and no wider.
+ * text equivalent and the way to each. Every severity is in the legend, a count of none receding; the bar has a part only
+ * for a severity that has some, each as wide as its share and no wider. Beside it how sure the engine is of them, apart
+ * from how severe: a severity says what a finding would be if real, a verdict whether the engine proved it.
  */
-function SeveritySplit({ summary, assessment }: { readonly summary: Summary; readonly assessment: Assessment }): ReactElement {
+function SeveritySplit({ standing, summary, see }: { readonly standing: Standing; readonly summary: Summary; readonly see: See }): ReactElement {
   const caption = useId();
   const parts = severitySplit(summary);
-  if (!parts) return <p className="ws-text ws-muted">{nothingOpenText(assessment)}</p>;
+  if (!parts) return <p className="ws-text ws-muted">{nothingOpenText(assess(standing, new Date()))}</p>;
+  const leads = standing.tracked.filter(one => statusOf(one) === 'open' && one.verdict === 'needs-validation').length;
+  const [sure, unsure] = [`${count(summary.open - leads)} confirmed`, `${count(leads)} ${leads === 1 ? 'needs' : 'need'} validation`];
   return (
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>Open findings by severity</p>
-      <div className="ws-split" aria-hidden="true">
-        {parts.map(part => <span key={part.severity} className="ws-split-part" data-tone={part.severity} style={{ flexGrow: part.count }} />)}
+      <Parts parts={parts.map(({ severity, count: some }) => ({ key: severity, count: some, fill: severity }))} />
+      <div className="ws-notes">
+        <ul className="ws-split-legend" aria-labelledby={caption}>
+          {SEVERITIES.map(severity => {
+            const some = summary.openBySeverity[severity];
+            const word = severityLabel(severity).toLowerCase();
+            const mark = <SeverityMark severity={severity} zero={some === 0}><b>{count(some)}</b> {word}</SeverityMark>;
+            return <li key={severity}>{some ? see({ severity })(mark, `${count(some)} ${word} of ${count(summary.open)} open: see them`, 'ws-cell-link') : mark}</li>;
+          })}
+        </ul>
+        <p className="ws-row-meta ws-confidence">
+          {leads === summary.open ? sure : see({ verdict: 'confirmed' })(sure, `${sure} of ${count(summary.open)} open: see them`, 'ws-cell-link')}
+          <span aria-hidden="true">·</span>
+          {leads ? see({ verdict: 'needs-validation' })(unsure, `${unsure} of ${count(summary.open)} open: see them`, 'ws-cell-link') : unsure}
+          <About of="validation"><p>A severity says how serious a finding would be, not that it was proved. Confirmed: the engine proved it from what the scan read. Needs validation: a lead that it could not settle.</p></About>
+        </p>
       </div>
-      <ul className="ws-split-legend" aria-labelledby={caption}>
-        {SEVERITIES.map(severity => {
-          const count = summary.openBySeverity[severity];
-          return (
-            <li key={severity}>
-              <SeverityMark severity={severity} zero={count === 0}><b>{count}</b> {severityLabel(severity).toLowerCase()} of {summary.open} open</SeverityMark>
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }
 
-/* A count of a list the service cut short is only what it holds at least. */
-const least = (count: number, cut: boolean): string => `${cut ? 'At least ' : ''}${count.toLocaleString('en')}`;
-
+const NOTHING_OPEN = 'No open finding listed';
 /*
  * New since the scan before, out of the open findings a scan before could have seen. When no scan before could have
  * seen any, nothing was compared, so no figure is given: a 0 there would read as a comparison that found nothing.
  */
-function NewSince({ summary, comparable, cut }: { readonly summary: Summary; readonly comparable: number; readonly cut: boolean }): ReactElement {
-  if (summary.open > 0 && comparable === 0) {
-    return (
-      <Stat label="New since the scan before" detail="No scan before could have seen them">
-        <span aria-hidden="true">—</span><span className="ws-sr">Not compared</span>
-      </Stat>
-    );
-  }
-  return <Stat label="New since the scan before" detail={summary.open ? `of ${comparable} open that a scan before could have seen` : 'Nothing is open'}>{least(summary.newOpen, cut)}</Stat>;
-}
-
-/* How a page shows the findings a due count is of: the Findings page filters its own list, another links to it. */
-type SeeDue = (state: 'overdue' | 'due_soon', text: string) => ReactElement;
-const seeDueThrough = (link: PageLinkOf): SeeDue => (state, text) => link(`/workspace/findings${filtersSearch({ ...NO_FILTERS, due: state }, null)}`, text);
-
-/* Open findings past their day and near it, out of those whose day is known and on whose days; never a 0 for days not known. */
-function PastDue({ standing, open, see }: { readonly standing: Standing; readonly open: number; readonly see: SeeDue }): ReactElement | null {
-  if (!open) return null;
-  const due = overdueOf(standing, new Date());
-  if (due.unknown === open) return <Stat label="Past due" detail="The days to act are not known">Not known</Stat>;
-  const unknown = due.unknown ? `; ${due.unknown} more with no day known` : '';
+function NewSince({ standing, summary, see }: { readonly standing: Standing; readonly summary: Summary; readonly see: See }): ReactElement {
+  const comparable = comparableOpen(standing);
+  const isCompared = !summary.open || comparable > 0;
   return (
-    <Stat label="Past due" detail={(
-      <>
-        of {open - due.unknown} open, {clocksText(due.sources)}{unknown}
-        {due.overdue || due.soon ? (
-          <span className="ws-stat-see">
-            {due.overdue ? see('overdue', `See ${due.overdue} past due`) : null}
-            {due.soon ? see('due_soon', `See ${due.soon} due soon`) : null}
-          </span>
-        ) : null}
-      </>
-    )}>{least(due.overdue, standing.trackedTruncated)}</Stat>
+    <Tile label="New since last scan" value={isCompared ? summary.newOpen : null} isAtLeast={standing.trackedTruncated} opens={isCompared && summary.newOpen ? see({ trend: 'new' }) : null} see="See these findings"
+      change={isCompared ? `of ${count(comparable)} comparable` : 'No earlier scan to compare'}
+      about={<><p>Open findings that the result before did not have, out of those that a scan before could have seen.</p><p>A finding of a first scan, or one first reported by other rules or after a partial scan, is not compared: nobody knows whether it is new.</p></>} />
   );
 }
+
+/* Open findings past their day and near it, out of those whose day is known and on whose days; never a 0 for days not known. */
+function PastDue({ standing, open, see }: { readonly standing: Standing; readonly open: number; readonly see: See }): ReactElement {
+  const due = overdueOf(standing, new Date());
+  const isKnown = !open || due.unknown < open;
+  const soon = `${count(due.soon)} due soon`;
+  return (
+    <Tile label="Overdue" value={isKnown ? due.overdue : null} isAtLeast={standing.trackedTruncated} opens={due.overdue ? see({ due: 'overdue' }) : null} see="See these findings"
+      change={open ? <>{due.soon ? see({ due: 'due_soon' })(soon, `${soon}: see them`, 'ws-cell-link') : null}{due.soon && due.unknown ? ', ' : null}{due.unknown ? `${count(due.unknown)} with no day known` : null}{due.soon || due.unknown ? null : `of ${count(open)} open`}</> : NOTHING_OPEN}
+      about={<><MetricText names={['Overdue']} />{isKnown && open ? <p>Counted {clocksText(due.sources)}.</p> : null}</>} />
+  );
+}
+
+const decidedText = (what: string): ReactElement => <p>{what} It is kept with its reason and its history, and says nothing of whether the code was changed.</p>;
+/* What was decided of them: each figure is of the findings that the service returned. */
+function Decided({ standing, summary, see, of }: { readonly standing: Standing; readonly summary: Summary; readonly see: See; readonly of: string }): ReactElement {
+  const cut = standing.trackedTruncated;
+  return (
+    <>
+      <Tile label="Accepted risk" value={summary.accepted} isAtLeast={cut} opens={summary.accepted ? see({ status: 'accepted_risk' }) : null} see="See these findings"
+        change={summary.lapsed ? `${count(summary.lapsed)} lapsed, counted open` : of} about={decidedText('Findings whose risk somebody of this workspace accepted until a day that has not passed. After that day the finding counts as open again.')} />
+      <Tile label="False positive" value={summary.falsePositive} isAtLeast={cut} opens={summary.falsePositive ? see({ status: 'false_positive' }) : null} see="See these findings"
+        change={of} about={decidedText('Findings that somebody of this workspace marked as wrong.')} />
+    </>
+  );
+}
+const inRepositories = (scanned: number): string => `in ${count(scanned)} ${scanned === 1 ? 'repository' : 'repositories'}`;
 
 /*
  * The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity; with no
  * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
  */
-export function Posture({ standing, link, see = seeDueThrough(link) }: { readonly standing: Standing; readonly link: PageLinkOf; readonly see?: SeeDue }): ReactElement {
+export function Posture({ standing, link, see = seeThrough(link) }: { readonly standing: Standing; readonly link: PageLinkOf; readonly see?: See }): ReactElement {
   const assessment = assess(standing, new Date());
   if (standing.assetsScanned === 0) return <p className="ws-text">{noResultText(assessment)}</p>;
   const summary = summarise(standing);
   const caveat = coverageCaveat(assessment);
-  const assets = `${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`;
-  /* Out of the findings the service returned: the callout under the tiles says when that is not all of them, on every page that shows them. */
-  const tracked = `of ${standing.tracked.length} tracked`;
-  const lapsed = summary.lapsed ? `; ${summary.lapsed} lapsed, counted open` : '';
-  const notFixed = [
-    summary.notSeen ? `${summary.notSeen} more not seen by the latest scan` : null, summary.rulesChanged ? `${summary.rulesChanged} more not reported by the rules now` : null
-  ].filter(Boolean).join('; ');
   const cut = standing.trackedTruncated;
+  const others = [summary.notSeen ? `${count(summary.notSeen)} not seen by the latest scan` : null, summary.rulesChanged ? `${count(summary.rulesChanged)} not reported by the rules now` : null].filter(Boolean);
   return (
     <>
-      <dl className="ws-stats ws-tiles">
-        <Stat label="Open findings" detail={`in ${assets} scanned`}>{least(summary.open, cut)}</Stat>
-        <NewSince summary={summary} comparable={comparableOpen(standing)} cut={cut} />
+      <Tiles name="Key figures">
+        <Tile label="Open findings" value={summary.open} isAtLeast={cut} opens={summary.open ? see({}) : null} see="See these findings" change={inRepositories(summary.assetsScanned)} about={<MetricText names={['Open findings']} />} />
+        <NewSince standing={standing} summary={summary} see={see} />
         <PastDue standing={standing} open={summary.open} see={see} />
-        <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{least(summary.accepted, cut)}</Stat>
-        <Stat label="False positive" detail={tracked}>{least(summary.falsePositive, cut)}</Stat>
-        <Stat label="No longer found" detail={notFixed || null}>{least(summary.resolved, standing.resolvedTruncated)}</Stat>
-      </dl>
-      <SeveritySplit summary={summary} assessment={assessment} />
-      <ConfidenceLine standing={standing} />
-      {caveat && summary.open > 0 ? <p className="ws-text ws-muted">{caveat}</p> : null}
+        <Decided standing={standing} summary={summary} see={see} of={`of ${count(standing.tracked.length)} tracked`} />
+        <Tile label={resolvedLabel('no_longer_found')} value={summary.resolved} isAtLeast={standing.resolvedTruncated} opens={standing.resolved.length ? see('gone') : null} see="See what is no longer in the latest results"
+          change={others.length ? `${others.join(', ')}` : 'in the last 20 results'} about={<>
+            {RESOLVED_STATES.map(state => <p key={state}><b>{resolvedLabel(state)}.</b> {resolvedSentence(state)}</p>)}
+            <p>For no longer found, any later scan of that kind is enough, whatever scans came between. Verified resolved, on the Overview, is stricter: it compares each result with the next one alone.</p>
+          </>} />
+      </Tiles>
+      <SeveritySplit standing={standing} summary={summary} see={see} />
+      {caveat && summary.open > 0 ? <p className="ws-row-meta">{caveat} {link('/workspace/security/code', 'Code review')}</p> : null}
       {assessment.notCounted > 0 ? (
-        <p className="ws-text ws-muted">
-          {assessment.notCounted} {assessment.notCounted === 1 ? 'repository is' : 'repositories are'} not counted: no longer selected or no longer listed. Their earlier findings are kept, not counted here.
+        <p className="ws-row-meta">
+          {assessment.notCounted} {assessment.notCounted === 1 ? 'repository is' : 'repositories are'} not counted: no longer selected or listed. Their earlier findings are kept.
         </p>
       ) : null}
       {standing.trackedTruncated || standing.resolvedTruncated ? (
@@ -280,22 +292,6 @@ export function Posture({ standing, link, see = seeDueThrough(link) }: { readonl
         </Callout>
       ) : null}
     </>
-  );
-}
-
-/*
- * How sure the open findings are, apart from how severe: a severity says what a finding would be if real, a verdict
- * whether the engine proved it. Said once under the split, so "serious" is never read as "confirmed".
- */
-function ConfidenceLine({ standing }: { readonly standing: Standing }): ReactElement | null {
-  const open = standing.tracked.filter(one => statusOf(one) === 'open');
-  if (!open.length) return null;
-  const leads = open.filter(one => one.verdict === 'needs-validation').length;
-  return (
-    <p className="ws-text ws-muted ws-confidence">
-      Of the {open.length} open, {open.length - leads} {open.length - leads === 1 ? 'is' : 'are'} confirmed and {leads} {leads === 1 ? 'needs' : 'need'} validation:
-      a severity says how serious a finding would be, not that it was proved.
-    </p>
   );
 }
 
@@ -345,8 +341,8 @@ function FilterBar({ filters, setFilters, standing }: {
       <Select label="Status" value={filters.status} onChange={set('status')}
         options={[{ value: 'all', label: 'Any status' }, ...DISPOSITIONS.map(state => ({ value: state, label: statusLabel(state) }))]} />
       <Select label="Severity" value={filters.severity} onChange={set('severity')}
-        options={[{ value: 'all', label: 'Any severity' }, ...SEVERITIES.map(severity => ({ value: severity, label: severityLabel(severity) }))]} />
-      <Select label="Confidence" value={filters.verdict} onChange={set('verdict')}
+        options={[{ value: 'all', label: 'Any severity' }, ...SEVERITY_CHOICES.map(choice => ({ value: choice, label: severityChoiceLabel(choice) }))]} />
+      <Select label="Validation" value={filters.verdict} onChange={set('verdict')}
         options={[{ value: 'all', label: 'Any' }, ...VERDICTS.map(verdict => ({ value: verdict, label: verdictLabel(verdict) }))]} />
       <Select label="Since" value={filters.trend} onChange={set('trend')}
         options={[{ value: 'all', label: 'Any' }, ...TRENDS.map(trend => ({ value: trend, label: trendLabel(trend) }))]} />
@@ -416,11 +412,13 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
   const { evidence } = finding;
   if (!evidence) return <p className="ws-text ws-muted">This finding was published before evidence was kept: only its rule, place and words are known.</p>;
   const cwe = evidence.standards ? cweUrl(evidence.standards.cwe) : null;
+  const top25 = evidence.standards ? top25Words(evidence.standards.cwe) : null;
   return (
     <div className="ws-evidence">
       <p className="ws-text">{kindSentence(evidence.kind)}{evidence.origin ? ` Input: ${evidence.origin}.` : ''}</p>
+      {evidence.waived ? <p className="ws-text">{waivedSentence(evidence.waived)}</p> : null}
       {evidence.trace.length ? (
-        <ol className="ws-trace" data-tone={finding.severity} aria-label={`Flow in ${evidence.trace.length} steps, from where input enters to where it is used`}>
+        <ol className="ws-trace" data-severity={finding.severity} aria-label={`Flow in ${evidence.trace.length} steps, from where input enters to where it is used`}>
           {evidence.trace.map((step, at) => (
             <li key={`${step.path}:${step.line}:${at}`} className={`ws-trace-step ws-trace-${step.role}`}>
               <span className="ws-trace-role">{roleLabel(step.role)}<span className="ws-sr">{`, step ${at + 1} of ${evidence.trace.length}`}</span></span>
@@ -445,7 +443,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
                 {cwe ? <a className="ws-link" href={cwe} target="_blank" rel="noopener noreferrer">{evidence.standards.cwe}</a> : evidence.standards.cwe}
                 {evidence.standards.cweName ? ` ${evidence.standards.cweName}` : ''}
                 {evidence.standards.owasp ? ` · OWASP ${evidence.standards.owasp}${evidence.standards.owaspName ? ` ${evidence.standards.owaspName}` : ''}` : ''}
-                {evidence.standards.top25 ? ` · CWE Top 25 #${evidence.standards.top25}` : ''}
+                {top25 ? ` · ${top25}` : ''}
               </dd></div>
           ) : null}
           {evidence.subject ? Object.entries(evidence.subject).map(([key, value]) => (
@@ -625,7 +623,7 @@ function Detail({ finding, standing, send, link, onDecided, onBack }: {
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
         {status === 'open' ? (
           <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={dueDetail(clock, due)}>
-            {due ? <When at={due.dueAt} /> : 'Not known'}
+            {due ? <When at={due.dueAt} /> : 'Unknown'}
           </Stat>
         ) : null}
         <Stat label="Found in">{finding.occurrences} {finding.occurrences === 1 ? 'scan' : 'scans'}</Stat>
@@ -667,7 +665,7 @@ function FindingRow({ finding, due, selected, onSelect }: {
   const status = statusOf(finding);
   return (
     <li>
-      <button type="button" className="ws-row-button ws-finding-row" data-tone={finding.severity} aria-pressed={selected} onClick={onSelect}
+      <button type="button" className="ws-row-button ws-finding-row" data-severity={finding.severity} aria-pressed={selected} onClick={onSelect}
         data-finding={`${finding.assetId}/${finding.findingId}`}>
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />
@@ -679,6 +677,7 @@ function FindingRow({ finding, due, selected, onSelect }: {
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
           {MARKED.has(finding.trend) ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
           {status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
+          {status === 'open' && finding.evidence?.waived ? <><span aria-hidden="true"> · </span>Waived in the repository, not here</> : null}
           {due ? <><span aria-hidden="true"> · </span>{due.overdue ? <StatusMark look={OVERDUE_LOOK}>Overdue since <When at={due.dueAt} /></StatusMark> : <>Due <When at={due.dueAt} /></>}</> : null}
           <span aria-hidden="true"> · </span><StatusMark look={verdictLook(finding.verdict)}>{verdictLabel(finding.verdict)}</StatusMark>
           {typeof finding.evidence?.subject?.credential === 'string' ? <><span aria-hidden="true"> · </span>{finding.evidence.subject.credential}</> : null}
@@ -695,25 +694,24 @@ function FindingRow({ finding, due, selected, onSelect }: {
  */
 export interface FindingsScope {
   readonly categories: readonly string[];
+  /* What its summary is called, where a page has more than one. */
+  readonly title?: string;
   readonly lead: ReactNode;
   readonly none: string;
 }
 
 /* What a part of Code Security holds: its open findings by severity, and what was decided, each out of what it holds. */
-function ScopeSummary({ standing, scope, see }: { readonly standing: Standing; readonly scope: FindingsScope; readonly see: SeeDue }): ReactElement {
+function ScopeSummary({ standing, scope, see }: { readonly standing: Standing; readonly scope: FindingsScope; readonly see: See }): ReactElement {
   const summary = summarise(standing);
-  const cut = standing.trackedTruncated;
-  const held = `of ${standing.tracked.length} in this area`;
   return (
     <>
       <div className="ws-scope-lead">{scope.lead}</div>
-      <dl className="ws-stats ws-tiles">
-        <Stat label="Open" detail={`in ${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'} scanned`}>{least(summary.open, cut)}</Stat>
+      <Tiles name="Key figures of these findings">
+        <Tile label="Open" value={summary.open} isAtLeast={standing.trackedTruncated} opens={summary.open ? see({}) : null} see="See these findings" change={inRepositories(summary.assetsScanned)} about={<MetricText names={['Open findings']} />} />
         <PastDue standing={standing} open={summary.open} see={see} />
-        <Stat label="Accepted risk" detail={held}>{least(summary.accepted, cut)}</Stat>
-        <Stat label="False positive" detail={held}>{least(summary.falsePositive, cut)}</Stat>
-      </dl>
-      <SeveritySplit summary={summary} assessment={assess(standing, new Date())} />
+        <Decided standing={standing} summary={summary} see={see} of={`of ${count(standing.tracked.length)} in this area`} />
+      </Tiles>
+      <SeveritySplit standing={standing} summary={summary} see={see} />
     </>
   );
 }
@@ -739,7 +737,7 @@ function NoLongerListed({ standing }: { readonly standing: Standing }): ReactEle
   return (
     <section className="ws-card" aria-labelledby="wsGoneTitle">
       <div className="ws-card-head">
-        <h2 className="ws-card-title" id="wsGoneTitle">No longer in the latest results</h2>
+        <h2 className="ws-card-title" id="wsGoneTitle" tabIndex={-1}>No longer in the latest results</h2>
         <p className="ws-row-meta">Among each repository&apos;s last 20 results before its latest{standing.resolvedTruncated ? `; the first ${resolved.length.toLocaleString('en')} are listed` : ''}</p>
       </div>
       {groups.map(({ state, rows }) => (
@@ -783,6 +781,7 @@ function noneText({ tracked, trackedTruncated }: Standing, scope: FindingsScope 
 const keyOf = (finding: Tracked): string => `${finding.assetId}/${finding.findingId}`;
 /* From this width a finding opened stands beside the list (workspace.css says the same); below it, it is the page. */
 const sideBySide = (): boolean => window.matchMedia('(min-width: 1200px)').matches;
+const LIST_ID = 'wsFindingsListTitle';
 const findingIn = (search: string): string | null => addressFilters(search).finding;
 
 export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope?: FindingsScope }): ReactElement {
@@ -832,21 +831,28 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   const shown = filterFindings(value, filters, now);
   const narrowed = scope !== undefined || narrows(filters);
   const refilter = (next: Filters): void => { setFilters(next); setSelected(null); };
-  const seeDue: SeeDue = (state, text) => <button type="button" className="ws-link-button" onClick={() => refilter({ ...NO_FILTERS, due: state })}>{text}</button>;
+  /* A figure pressed narrows the list to what it counts, and reading goes on at the head of that list. */
+  const see: See = narrowed => (content, name, className) => (
+    <button type="button" className={className} aria-label={name} onClick={() => {
+      if (narrowed !== 'gone') refilter({ ...NO_FILTERS, ...narrowed });
+      goTo(narrowed === 'gone' ? 'wsGoneTitle' : LIST_ID);
+    }}>{content}</button>
+  );
   /* The finding opened stays open after a decision moves it out of the filters, so its outcome and focus are kept. */
   const current = value.tracked.find(one => keyOf(one) === selected) ?? null;
   return (
     <div className="ws-findings" data-open={current ? 'true' : 'false'}>
       <section className="ws-card" aria-labelledby="wsPostureTitle">
-        <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
-        {scope ? <ScopeSummary standing={value} scope={scope} see={seeDue} /> : <Posture standing={value} link={link} see={seeDue} />}
+        <h2 className="ws-card-title" id="wsPostureTitle">{scope?.title ?? 'Findings summary'}</h2>
+        {scope ? <ScopeSummary standing={value} scope={scope} see={see} /> : <Posture standing={value} link={link} see={see} />}
       </section>
       {scope ? null : <AssetCoverage standing={value} link={link} headingId="wsFindingsCoverageTitle" />}
       <div className="ws-investigate" data-open={current ? 'true' : 'false'}>
-        <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">
+        <section className="ws-block ws-investigate-list" aria-labelledby={LIST_ID}>
           <div className="ws-block-head">
-            <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
+            <h2 className="ws-section-title" id={LIST_ID} tabIndex={-1}>Findings</h2>
             <Exports offers={findingsOffers(narrowed ? shown : null)} standing={value} send={narrowed ? null : send} label="Export the findings shown, findings only" />
+            <EmptyCsv standing={value} findings={shown} />
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
@@ -934,13 +940,14 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
           The findings alone, with their evidence, history and decision: a repository with no finding, or none read, is not in these. Use the assessment for what was covered.
         </p>
         <Exports offers={findingsOffers(null)} standing={value} send={send} label="Export every finding, findings only" />
+        <EmptyCsv standing={value} findings={value.tracked} />
         <p className="ws-text ws-muted">No source code is in any export: the service keeps none.</p>
       </section>
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />
       <section className="ws-card ws-card-quiet" aria-labelledby="wsSbomTitle">
         <h2 className="ws-card-title" id="wsSbomTitle">Software bill of materials</h2>
         <p className="ws-text">
-          Each repository&apos;s bill of materials is on Dependencies: a CycloneDX 1.5 document of the packages its latest successful scan kept. SPDX is not offered.
+          Each repository&apos;s bill of materials is on Dependencies: a CycloneDX 1.7 document of the packages its latest successful scan kept. SPDX is not offered.
         </p>
         <div className="ws-actions">{link('/workspace/security/code/dependencies', 'Go to Dependencies')}</div>
       </section>

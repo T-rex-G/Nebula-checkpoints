@@ -1,26 +1,20 @@
 /*
- * Every live-event write went out as `try { client.write(...) } catch {}`.
+ * Writing to a live stream without buffering for a reader that stopped.
  *
- * That catch does nothing for the failure it looks like it is guarding. A
- * response stream does not throw when the reader stops reading -- write()
+ * A response stream does not throw when the reader stops reading -- write()
  * returns false and Node buffers the payload in memory until it can be sent.
  * A paused tab, a phone that lost signal, a proxy that stalls: the socket stays
  * open, the writes keep being accepted, and nothing in the process ever finds
- * out. With a hundred streams admitted by default and intelligence events fanning
- * out to each of them, that is unbounded growth on a instance that has 512MB.
- *
- * The download path already knew this -- it awaits 'drain' before its next
- * chunk -- but an event fan-out cannot wait: it is called from a request that
- * has its own work to finish, and one stalled reader would hold up everyone
- * else's events.
+ * out. With a hundred streams admitted by default, that is unbounded growth on
+ * an instance that has 512MB.
  *
  * So a reader that has fallen too far behind is disconnected instead. That is
- * safe here precisely because it is not a loss: intelligence events are
- * persisted, and the browser reconnects and resumes from its cursor, which is
- * the same path it takes after any dropped connection. Ending the stream tells
- * it to do that. Silently skipping the write would not -- the client would sit
- * on an open socket believing it was current, which is the one outcome worth
- * avoiding.
+ * safe here precisely because it is not a loss: what a stream carries is kept
+ * by the native control plane, and the browser reconnects and resumes from its
+ * cursor, which is the same path it takes after any dropped connection. Ending
+ * the stream tells it to do that. Silently skipping the write would not -- the
+ * client would sit on an open socket believing it was current, which is the
+ * one outcome worth avoiding.
  */
 import { read } from '../../../platform/values/fields.ts';
 

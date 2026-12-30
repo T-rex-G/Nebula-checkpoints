@@ -1,0 +1,315 @@
+/*
+ * The workspace's first page (NX-9; features/overview): the filters, six figures in one band, and a grid whose rows end
+ * together. It is laid out by the room it has and not by the window's, since the rail beside it can be narrowed.
+ */
+.ws-overview{container:ws-overview/inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}
+.ws-figures{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}
+.ws-setup{margin-top:calc(-1*var(--space-2))}
+
+/* -- The filters ------------------------------------------------------------------------- */
+.ws-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);min-width:0}
+/* In view while the page goes by, where there is the height for it; the ground reaches past the figures' edges, so that none is seen beside it. */
+@media (min-width:720px){.ws-bar{position:sticky;top:var(--ws-bar);z-index:3;margin:calc(-1*var(--space-2)) -2px;padding:var(--space-2) 2px;background:var(--surface-canvas)}}
+.ws-bar>.ws-filter b{max-width:12rem}
+
+/* -- Six figures ---------------------------------------------------------------------------- */
+.ws-kpis-block{display:grid;gap:var(--space-2);min-width:0}
+/* One band parted by hairlines: the ground of the list shows in the room of a pixel between two tiles. */
+.ws-kpis{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;overflow:hidden;border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--border-default)}
+/* In rem, so that with larger letters fewer stand beside each other and no word of theirs is broken. */
+@container ws-overview (max-width:13rem){.ws-kpis{grid-template-columns:minmax(0,1fr)}}
+@container ws-overview (min-width:40rem){.ws-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container ws-overview (min-width:66.25rem){.ws-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.ws-kpi{position:relative;grid-row:span 4;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:subgrid;gap:2px var(--space-1);padding:10px var(--space-3) var(--space-3);background:var(--surface-raised);--ws-ground:var(--surface-raised)}
+.ws-kpi:hover{background:var(--surface-overlay)}
+.ws-kpi p{margin:0}
+.ws-kpi-label{align-self:center;overflow-wrap:anywhere;font-size:var(--font-size-xs);line-height:1rem;color:var(--text-secondary)}
+.ws-kpi>.ws-about{position:relative;z-index:1;margin-right:-6px}
+.ws-kpi-main{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);height:2.25rem}
+.ws-kpi-change,.ws-kpi-note{grid-column:1/-1;font-size:var(--font-size-xs);line-height:1rem;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-kpi-note{display:flex;flex-wrap:wrap;gap:0 var(--space-2);color:var(--text-tertiary)}
+/* The whole tile is its link; its button stands over it. */
+.ws-kpi-link{color:var(--text-primary);text-decoration:none}
+.ws-kpi-link::after{content:"";position:absolute;inset:0}
+.ws-kpi-link:focus-visible{outline:none}
+.ws-kpi:has(.ws-kpi-link:focus-visible)::after{content:"";position:absolute;inset:0;border:2px solid var(--focus-ring);pointer-events:none}
+.ws-kpi-figure{font-family:var(--font-display);font-size:1.75rem;line-height:2.25rem;font-weight:var(--font-weight-semibold);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.ws-kpi-figure small{font-size:var(--font-size-md);font-weight:var(--font-weight-regular);letter-spacing:0;color:var(--text-tertiary)}
+/* None is quiet, and what is not known is a word on the same line. */
+.ws-kpi[data-none] .ws-kpi-figure{color:var(--text-tertiary)}
+.ws-kpi-figure[data-words]{font-size:var(--font-size-lg);font-weight:var(--font-weight-medium);letter-spacing:0}
+.ws-kpi-parts{flex:0 1 84px;min-width:2rem}
+.ws-kpi-parts .ws-part-rest{background:var(--chart-track)}
+@media (max-width:359.98px){.ws-kpi-main .ws-spark,.ws-kpi-parts{display:none}}
+
+/* -- The grid ----------------------------------------------------------------------------------- */
+.ws-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}
+.ws-grid:empty{display:none}
+/* A phone has what to do before how it went. */
+.ws-grid>.ws-actions-card{order:-1}
+@container ws-overview (min-width:640px){
+  .ws-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ws-grid>:is(.ws-lifecycle,.ws-actions-card,:only-child){grid-column:1/-1}
+}
+/* Two panels to a row, and the fifth of the seven alone in its own. */
+@container ws-overview (min-width:640px) and (max-width:979.98px){.ws-grid>:last-child:nth-child(odd){grid-column:1/-1}}
+@container ws-overview (min-width:980px){
+  .ws-grid{grid-template-columns:repeat(12,minmax(0,1fr))}
+  .ws-grid>*{grid-column:span 4}
+  .ws-grid>.ws-lifecycle{grid-column:span 8}
+  .ws-grid>.ws-actions-card{order:0;grid-column:span 4}
+  .ws-grid>:nth-child(n+6),.ws-grid-halves>:not(:only-child){grid-column:span 6}
+}
+.ws-card-name{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.ws-part-card .ws-card-head .ws-link{color:var(--text-secondary);text-decoration:none}
+.ws-part-card .ws-card-head .ws-link:hover{color:var(--text-primary);text-decoration:underline}
+.ws-part-card p{margin:0}
+.ws-nothing{display:grid;justify-items:center;align-content:center;gap:var(--space-2);min-height:12rem;padding:var(--space-4);border:1px dashed var(--border-strong);border-radius:var(--radius-sm);text-align:center}
+
+/* -- How it went ------------------------------------------------------------------------------------- */
+/* The chart takes what the list beside it leaves over, so that the two end together. */
+.ws-lifecycle{display:flex;flex-direction:column}
+.ws-lifecycle>:is(.ws-chart,.ws-nothing,.ws-lasting){flex:1 1 220px}
+.ws-lifecycle .ws-chart{min-height:220px}
+/* Every bar is on one scale, so every track is as wide as the others whatever its figures say. */
+.ws-lasting .ws-line{display:grid;grid-template-columns:6rem minmax(0,1fr) 19.5rem;min-height:56px}
+.ws-lasting-said{display:grid;grid-template-columns:5.5rem 5rem 1fr;font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+:is(.ws-lasting-said,.ws-took-said) b{color:var(--text-primary);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+@container ws-overview (max-width:639.98px){.ws-lasting .ws-line{grid-template-columns:6rem minmax(0,1fr);align-content:center;row-gap:var(--space-1)}.ws-lasting-said{grid-column:1/-1}}
+
+/* -- What to do first ------------------------------------------------------------------------------------ */
+.ws-todo{list-style:none;margin:0;padding:0;display:grid;align-content:start}
+/* Its mark, what it is, since when, and under it why, in a few words. */
+.ws-todo-item{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:0 var(--space-2);padding:7px 0;border-top:1px solid var(--border-subtle);font-size:var(--font-size-sm);line-height:1.125rem}
+.ws-todo-item:first-child{border-top:0;padding-top:2px}
+.ws-todo-item:hover{background:linear-gradient(var(--surface-hover),var(--surface-hover))}
+.ws-todo-mark{display:inline-flex;align-items:center;height:1.125rem}
+.ws-todo-link{min-width:0;color:var(--text-primary);text-decoration:none}
+.ws-todo-link::after{content:"";position:absolute;inset:0}
+.ws-todo-why{grid-column:2/-1;grid-row:2;min-width:0;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-todo-since{grid-column:3;grid-row:1;font-size:var(--font-size-xs);color:var(--text-tertiary);font-variant-numeric:tabular-nums}
+.ws-todo-item:has(.ws-todo-link:focus-visible){outline:2px solid var(--focus-ring);outline-offset:-1px;border-radius:var(--radius-xs)}
+.ws-todo-link:focus-visible{outline:none}
+
+/* -- Lines of a breakdown ---------------------------------------------------------------------------------- */
+.ws-lines{list-style:none;margin:0;padding:0;display:grid;font-size:var(--font-size-sm)}
+.ws-line{position:relative;display:flex;align-items:center;gap:var(--space-3);min-height:30px;border-top:1px solid var(--border-subtle)}
+.ws-line:first-child{border-top:0}
+.ws-line-label{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;color:var(--text-secondary)}
+.ws-line .ws-sev{font-size:var(--font-size-sm);font-weight:var(--font-weight-regular);color:var(--text-secondary);gap:var(--space-2)}
+.ws-line-figure{margin-left:auto;font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+.ws-line-figure small{font-size:inherit;font-weight:var(--font-weight-regular);color:var(--text-secondary)}
+.ws-line[data-none] :is(.ws-line-label,.ws-line-figure,.ws-sev){color:var(--text-tertiary)}
+.ws-line[data-none] .ws-line-figure{font-weight:var(--font-weight-regular)}
+/* The whole line is its link. */
+.ws-line-link{appearance:none;padding:0;border:0;background:none;font:inherit;color:var(--text-primary);text-decoration:none;cursor:pointer}
+.ws-line-link::after{content:"";position:absolute;inset:0;border-radius:var(--radius-xs)}
+.ws-line:has(.ws-line-link):hover{background:var(--surface-hover)}
+.ws-line-link:focus-visible{outline:none}
+.ws-line-link:focus-visible::after{outline:2px solid var(--focus-ring);outline-offset:-1px}
+.ws-lines-bars .ws-line{display:grid;grid-template-columns:5.75rem minmax(0,1fr) auto;border-top:0}
+.ws-lines-bars .ws-line-figure{min-width:2.25rem;text-align:right}
+.ws-rating{width:9px;height:9px;flex:none;border-radius:var(--radius-2xs);background:var(--tone)}
+@container ws-overview (min-width:980px){.ws-lines-two{grid-template-columns:1fr 1fr;column-gap:var(--space-6)}.ws-lines-two .ws-line:nth-child(2){border-top:0}}
+/* Two panels beside one another end together: the chart of the shorter one takes what is left. */
+.ws-tall{display:flex;flex-direction:column}
+.ws-tall .ws-stats{--ws-stat-min:6rem}
+.ws-small-chart{flex:1;display:flex;flex-direction:column;gap:var(--space-2)}
+.ws-small-chart .ws-chart{flex:1 1 132px;min-height:132px}
+.ws-small-chart>.ws-chart-table{flex:none}
+/* A quiet button stands on the edge of what it is beside, its room for the ring outside. */
+.ws-card-head .ws-reset{margin-right:calc(-1*var(--space-1))}
+.ws-part-card>.ws-reset{margin-left:calc(-1*var(--space-1))}
+.ws-line.ws-took{display:grid;grid-template-columns:4.5rem minmax(0,1fr) auto}
+.ws-took-said{display:grid;grid-template-columns:repeat(2,minmax(0,7rem));font-size:var(--font-size-xs);color:var(--text-secondary)}
+@container ws-overview (max-width:639.98px){.ws-line.ws-took{grid-template-columns:4.5rem minmax(0,1fr);padding-block:var(--space-2);row-gap:2px}.ws-took-said{grid-column:2}}
+
+/* The same chart over the records of the Activity page. */
+.ws-activity-chart{flex:none}
+.ws-activity-chart .ws-chart{flex:none;height:132px}
+.ws-activity-chart .ws-keys b{font-weight:var(--font-weight-medium);color:var(--text-primary)}
+
+/* -- Each repository ------------------------------------------------------------------------------------------- */
+.ws-head-end{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-3)}
+/* The head stays under the bar and the filters. */
+.ws-repos thead th{top:calc(var(--ws-bar) + 48px);padding-block:var(--space-1)}
+.ws-sort{appearance:none;display:inline-flex;align-items:center;gap:var(--space-1);min-height:24px;padding:0;border:0;border-radius:var(--radius-xs);background:none;color:inherit;font:inherit;cursor:pointer}
+.ws-num .ws-sort{flex-direction:row-reverse}
+.ws-sort:hover{color:var(--text-primary)}
+[aria-sort] .ws-sort{color:var(--text-primary)}
+.ws-sort-mark{width:0;border-inline:3px solid transparent}
+[aria-sort="ascending"] .ws-sort-mark{border-bottom:4px solid currentColor}
+[aria-sort="descending"] .ws-sort-mark{border-top:4px solid currentColor}
+.ws-cell-link{color:inherit;text-decoration:none;border-radius:var(--radius-xs)}
+.ws-cell-link:hover{color:var(--text-primary);text-decoration:underline;text-underline-offset:3px}
+.ws-num .ws-cell-link{display:inline-flex;align-items:center;justify-content:flex-end;min-width:24px;min-height:20px}
+.ws-cell-pair .ws-cell-link{min-width:0}
+.ws-repos .ws-sev{font-size:var(--font-size-sm);font-weight:var(--font-weight-regular)}
+:is(.ws-repos,.ws-dense,.ws-dep-name,.ws-proofs,.ws-card-title) .ws-repo{font-family:inherit;font-size:inherit}
+:is(.ws-repos,.ws-repo-items,.ws-dense,.ws-dep-name,.ws-proofs,.ws-card-title) .ws-repo-part:first-child{color:var(--text-tertiary);font-weight:var(--font-weight-regular)}
+.ws-cover-cell{display:inline-flex;align-items:baseline;gap:var(--space-2);white-space:nowrap}
+.ws-cell-line .ws-row-meta{white-space:nowrap}
+.ws-repos :is(td,th)+:is(td,th){padding-left:var(--space-2)}
+.ws-more{justify-self:start}
+/* As a table where its ten columns have room, and as items of two lines where they have not. One is drawn, never both. */
+.ws-repo-items{list-style:none;margin:0;padding:0}
+/* In rem, so that larger letters turn the table into the list as well. */
+@container ws-overview (min-width:61.25rem){.ws-repo-items{display:none}}
+@container ws-overview (max-width:61.24rem){.ws-repos{display:none}}
+.ws-repo-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px var(--space-3);padding:10px 0;border-top:1px solid var(--border-subtle);font-size:var(--font-size-sm)}
+.ws-repo-item:first-child{border-top:0;padding-top:2px}
+.ws-repo-items .ws-repo{font-family:inherit;font-size:inherit}
+.ws-repo-counts{display:grid;grid-template-columns:repeat(3,2.25rem);align-items:center;gap:var(--space-1)}
+.ws-repo-more{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:0 var(--space-3);font-size:var(--font-size-xs);color:var(--text-secondary)}
+
+/* -- The rows of the pages behind the first -------------------------------------------------------------------------- */
+/* Nothing in a card is wider than the card, however large the text: what is long shrinks or wraps in its own place. */
+:where(.ws-card,.ws-block,.ws-rows,.ws-row-button)>*,.ws-head-end{min-width:0}
+:where(.ws-card-head,.ws-block-head,.ws-toggles,.ws-actions)>*{min-width:0;max-width:100%}
+:is(.ws-toggles,.ws-actions) :is(.ws-toggle,.ws-btn){max-width:100%;white-space:normal}
+.ws-finding-row .ws-sev{white-space:normal}
+/* What is laid out by the room it has on any page, as the first page's figures are. */
+.ws-room{container:ws-overview/inline-size;min-width:0}
+/* Four figures are one row or two, and never leave a hole in the band. */
+@container ws-overview (min-width:40rem){.ws-kpis:has(>:nth-child(4):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* Within a card the band has no frame of its own, and reaches the card's edges. */
+.ws-card>.ws-room>.ws-kpis{margin-inline:calc(-1*var(--space-4));border-inline:0;border-radius:0}
+button:is(.ws-kpi-link,.ws-cell-link){appearance:none;padding:0;border:0;background:none;font:inherit;text-align:start;cursor:pointer}
+/* A way of its own within a tile stands over the tile's. */
+.ws-kpi-change :is(a,button){position:relative;z-index:1;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--border-strong)}
+/* Short remarks after each other on a line, parted by a dot. */
+.ws-notes{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-4)}
+.ws-notes-parted{justify-content:flex-start;gap:2px var(--space-2)}
+.ws-notes-parted>li:not(:last-child)::after{content:"·";margin-left:var(--space-2)}
+.ws-notes-parted:empty{display:none}
+.ws-confidence{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1)}
+.ws-confidence .ws-cell-link{color:var(--text-primary)}
+.ws-nothing.ws-nothing-low{min-height:7rem}
+/* A list to choose from at the end of a card's head: as wide as it needs, and as quiet as the filters of the first page. */
+.ws-select.ws-select-quiet{width:auto;min-width:0;min-height:32px;max-width:min(16rem,100%);border-color:var(--border-default)}
+/* What folds under a card stands in one line, and has the whole of it once it is open. */
+.ws-folds{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);min-width:0}
+.ws-folds>details{min-width:0}
+.ws-folds>details[open]{flex:1 1 100%}
+
+.ws-cell-row{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-2);margin:0}
+.ws-read{display:inline-flex;align-items:center;gap:var(--space-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ws-read .ws-meter{width:48px;flex:none;margin:0}
+.ws-open-cell{display:inline-grid;grid-template-columns:repeat(3,2.5rem);align-items:center}
+.ws-dense .ws-sev{font-size:var(--font-size-sm);font-weight:var(--font-weight-regular)}
+.ws-dense .ws-row-meta .ws-sev{font-size:inherit}
+.ws-dense :is(td,th)+:is(td,th){padding-left:var(--space-3)}
+.ws-dense .ws-under{white-space:normal}
+.ws-dense .ws-line-label{color:var(--text-primary)}
+/* Where each row is a group of its own, for what it opens to, the rows are ruled apart all the same. The room is measured by the text, so that larger text has it as a list sooner. */
+@container ws-overview (min-width:56.25rem){
+  .ws-dense tbody+tbody>tr:first-child :is(td,th){border-top:1px solid var(--border-subtle)}
+  .ws-dense tr[aria-current="true"] :is(td,th){background:var(--surface-hover)}
+}
+.ws-matches{table-layout:fixed}
+.ws-matches thead th:nth-child(1){width:6.25rem}
+.ws-matches thead th:nth-child(3){width:14rem}
+.ws-matches thead th:nth-child(4){width:14rem}
+.ws-matches thead th:nth-child(5){width:5.5rem}
+.ws-matches thead th:nth-child(6){width:8.5rem}
+/* What identifies it stands under its name, past the mark of the fold. */
+.ws-matches th .ws-under{padding-left:18px}
+/* The name of a row that opens: a button that reads as the name. */
+.ws-row-fold{color:var(--text-primary);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+.ws-row-fold:hover{text-decoration:underline;text-underline-offset:3px}
+/* What a row opens to: each place with its evidence, on a well under its row. */
+.ws-dense .ws-row-more>td{padding:0 0 var(--space-3);border-top:0;white-space:normal}
+.ws-dense tr[data-open] :is(td,th){border-bottom:0}
+.ws-dense .ws-row-more:hover>td{background:none}
+.ws-proofs{list-style:none;margin:0;padding:0 var(--space-4);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--surface-wash)}
+.ws-proofs>li{display:grid;gap:var(--space-2);padding:var(--space-3) 0;border-top:1px solid var(--border-subtle)}
+.ws-proofs>li:first-child{border-top:0}
+.ws-proofs p{margin:0;max-width:52rem}
+
+/* A repository's packages: one line, which opens to the rest. */
+.ws-deps>div+div{border-top:1px solid var(--border-subtle)}
+.ws-dep{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
+.ws-dep-name{margin:0;font-size:var(--font-size-sm);line-height:1.25rem;font-weight:var(--font-weight-medium);color:var(--text-primary)}
+.ws-dep .ws-dep-line{display:grid;grid-template-columns:auto minmax(0,1fr) 7rem 13rem 10rem minmax(0,14rem);align-items:center;gap:0 var(--space-3);width:100%;min-height:40px;margin:0;font-size:var(--font-size-sm);color:var(--text-primary)}
+.ws-dep div.ws-dep-line{grid-template-columns:minmax(0,1fr)}
+.ws-dep summary.ws-dep-line:hover{background:var(--surface-hover)}
+.ws-dep-count{font-variant-numeric:tabular-nums}
+/* Its table of packages is short cards as soon as the text leaves the columns no room. */
+@container ws-overview (max-width:42rem){.ws-dep .ws-only-wide{display:none}.ws-dep .ws-only-narrow{display:grid}}
+/* What was said of a package can be a whole clause, and takes the lines it needs. */
+.ws-dep .ws-sev{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ws-dep>details>.ws-opened{padding:0 0 var(--space-4) 18px}
+
+/* An earlier result: what may be said of it now, what was checked, of when, why, and what is next, each at its place in every card. */
+.ws-result{border-top:1px solid var(--border-subtle)}
+.ws-result:first-child{border-top:0}
+.ws-claims-fold{padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
+.ws-claims-fold:first-child{border-top:0;padding-top:0}
+.ws-result-line{display:grid;grid-template-columns:10.5rem minmax(0,1.2fr) 11rem minmax(0,1fr) 7.5rem;align-items:center;gap:0 var(--space-3);min-height:40px;padding:var(--space-1) 0}
+/* A state repeated down a column is its mark and its word, without the frame that sets one off alone. */
+.ws-result-state .ws-chip{padding-inline:0;border-color:transparent;background:none}
+.ws-result-line:hover{background:var(--surface-hover)}
+.ws-result-why{color:var(--text-primary)}
+.ws-result-next{text-align:end}
+.ws-result-next .ws-link{font-size:inherit}
+.ws-result-more{padding:var(--space-3) var(--space-4);margin-bottom:var(--space-3);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--surface-wash)}
+.ws-result-more[hidden]{display:none}
+
+/* Where the columns have no room each row is an item: its name on a line of its own, and its cells after each other under it. */
+@container ws-overview (max-width:56.24rem){
+  .ws-table.ws-dense,.ws-dense :is(tbody,td,th){display:block}
+  .ws-dense thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .ws-dense tr{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--space-4);padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
+  .ws-dense tbody:first-of-type>tr:first-child{border-top:0}
+  .ws-table.ws-dense :is(td,th),.ws-table.ws-dense tbody tr:hover :is(td,th){height:auto;padding:0;border:0;background:none;text-align:start}
+  .ws-dense tr[aria-current="true"]{background:var(--surface-hover);box-shadow:0 0 0 var(--space-2) var(--surface-hover);clip-path:inset(0 calc(-1*var(--space-2)))}
+  .ws-dense :is(tbody th,[data-wide],.ws-row-more>td){flex:1 1 100%}
+  .ws-dense .ws-num .ws-cell-link{justify-content:flex-start;min-width:0}
+  .ws-dense td[data-name]::before{content:attr(data-name) " ";font-size:var(--font-size-xs);color:var(--text-tertiary)}
+  .ws-dense .ws-row-more{padding-top:0;border-top:0}
+  .ws-table.ws-dense .ws-row-more>td{padding-bottom:var(--space-2)}
+  /* How grave it is and whether it is certain stand over the name, and the package on a line of its own. */
+  .ws-matches td:is(:first-child,:last-child):not([colspan]){order:-1}
+  .ws-matches td:nth-child(3){flex:1 1 100%}
+  .ws-matches td .ws-under{display:inline;margin-left:var(--space-2)}
+  /* What was read stands across from what is open, and in the next line what is new and named across from what can be done. What does not fit beside goes on under it. */
+  .ws-reviews tr::after{content:"";order:1;flex:0 0 100%}
+  .ws-reviews td:nth-child(n+5){order:2}
+  .ws-reviews td:is(:nth-child(4),:last-child){margin-left:auto}
+  .ws-dep .ws-dep-line{display:flex;flex-wrap:wrap;padding:var(--space-2) 0}
+  .ws-dep-line>.ws-dep-name{flex:1 1 calc(100% - 2rem)}
+  .ws-dep-line>:is(.ws-dep-count,.ws-dep-notes):empty{display:none}
+  .ws-dep>details>.ws-opened{padding-left:0}
+  .ws-result-line{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);padding:var(--space-2) 0}
+  .ws-result-line>.ws-row-fold{order:1;flex:1 1 100%}
+  .ws-result-state{flex:1 1 auto}
+  .ws-result-line>.ws-result-why{order:1;flex:1 1 60%}
+  .ws-result-next{order:1;margin-left:auto}
+}
+
+/* -- The latest records --------------------------------------------------------------------------------------------- */
+.ws-feed{list-style:none;margin:0;padding:0;display:grid}
+.ws-feed-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:0 var(--space-3);padding:6px 0;border-top:1px solid var(--border-subtle);font-size:var(--font-size-sm)}
+.ws-feed-item:first-child{border-top:0}
+.ws-feed-item .ws-sev{min-width:0;font-size:inherit;font-weight:var(--font-weight-regular);white-space:normal}
+.ws-feed-where{grid-column:1;padding-left:19px;font-size:var(--font-size-xs);color:var(--text-secondary);overflow-wrap:anywhere}
+.ws-feed-when{grid-column:2;grid-row:1;font-size:var(--font-size-xs);color:var(--text-tertiary);white-space:nowrap}
+
+@media (pointer:coarse){
+  .ws-kpi>.ws-about,.ws-card-name .ws-about{width:36px;height:36px;margin:-6px}
+  .ws-lines:has(.ws-line-link)>.ws-line,.ws-todo-item{min-height:44px}
+  .ws-todo-item{align-content:center}
+  .ws-sort,.ws-repos .ws-cell-link{min-height:44px}
+  .ws-dense .ws-cell-link,.ws-split-legend .ws-cell-link,.ws-confidence .ws-cell-link,.ws-result-next .ws-link,.ws-proofs .ws-link{position:relative;display:inline-flex;align-items:center;min-height:44px}
+  .ws-open-cell{grid-template-columns:repeat(3,44px)}
+  .ws-open-cell .ws-cell-link{min-width:44px}
+  /* A figure is narrower than a finger: what is pressed for it reaches past its sides, and over the line that a tile's own remark stands on. */
+  .ws-dense td[data-name] .ws-cell-link::after{content:"";position:absolute;inset:0 -14px}
+  .ws-kpi-change :is(a,button)::after{content:"";position:absolute;inset:-14px -8px}
+  .ws-matches th .ws-under{margin-top:calc(-1*var(--space-2))}
+  .ws-dep .ws-dep-line,.ws-select.ws-select-quiet{min-height:44px}
+  .ws-repo-item .ws-cell-link{display:inline-flex;align-items:center;min-width:28px;min-height:32px}
+}
+@media (forced-colors:active){
+  .ws-kpis{gap:1px;background:CanvasText}
+}

@@ -13,8 +13,8 @@
  * the principal row-level security reads (nv.request_principal) -- and that
  * request's own COMMIT would commit the work its owner was told had failed.
  *
- *   1. Governance's and the alpha's transactions: a stalled body, then the
- *      next request takes the pool's only connection.
+ *   1. The platform's transaction, which every store runs its work in: a
+ *      stalled body, then the next request takes the pool's only connection.
  *   2. The identity directory's transaction: BEGIN itself stalls.
  *   3. Row-level security: a request that names no principal still sees
  *      nobody's workspace, never the failed request's.
@@ -36,8 +36,8 @@ const { stallingProxy } = require('./helpers/stalling-proxy');
 const { serverModule } = require('./helpers/server-module');
 const { loadMigrations, runMigrations, verifyMigrations } = serverModule('apps/api/src/platform/persistence/migrations.ts');
 const { createDatabaseLifecycle } = serverModule('apps/api/src/platform/persistence/database-lifecycle.ts');
-const { GovernanceStore } = serverModule('apps/api/src/modules/kepler/index.ts');
-const { AlphaAccessStore, createIdentityDirectory } = serverModule('apps/api/src/modules/identity-access/index.ts');
+const { withTransaction } = serverModule('apps/api/src/platform/persistence/transactions.ts');
+const { createIdentityDirectory } = serverModule('apps/api/src/modules/identity-access/index.ts');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
 const QUERY_TIMEOUT_MS = 400;
@@ -104,12 +104,12 @@ async function eventually(condition) {
 }
 
 /*
- * A transaction run by the given store's own helper: it acts for tenant A,
- * writes, then the network stalls. Answers the server session it ran on.
+ * A transaction that acts for tenant A and writes, then the network stalls.
+ * Answers the server session it ran on.
  */
-async function strandedTransaction(proxy, runInTransaction) {
+async function strandedTransaction(proxy, pool) {
   let pid = null;
-  await assert.rejects(runInTransaction(async client => {
+  await assert.rejects(withTransaction(pool, async client => {
     pid = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
     await client.query("SELECT set_config('nv.request_principal', $1, true)", [TENANT_A]);
     await client.query('INSERT INTO a4_probe(tenant) VALUES ($1)', ['tenant-a']);
@@ -137,30 +137,25 @@ async function main() {
     await admin.query(`GRANT SELECT ON nv_account_workspaces, nv_account_workspace_members TO ${runtimeRole}`);
     await admin.query(`GRANT SELECT, INSERT ON a4_probe TO ${runtimeRole}`);
 
-    /* 1. Governance's and the alpha's transactions. */
-    for (const [name, open] of [
-      ['governance', pool => { const store = new GovernanceStore(pool, { secret: 's'.repeat(40) }); return work => store.transaction(work); }],
-      ['alpha access', pool => { const store = new AlphaAccessStore({ pool, pepper: 'p'.repeat(40) }); return work => store.withTransaction(work); }]
-    ]) {
-      await admin.query('TRUNCATE a4_probe');
+    /* 1. The platform's transaction. */
+    {
       const pool = onePool(proxy.url);
       pools.push(pool);
-      const run = open(pool);
       const before = discards.length;
-      const stranded = await strandedTransaction(proxy, run);
+      const stranded = await strandedTransaction(proxy, pool);
       proxy.heal();
       const next = await nextRequest(pool);
-      check(next.pid !== stranded, `${name}: the next request must not be given the session whose ROLLBACK never ran`, { stranded, next: next.pid });
-      check(next.principal === null, `${name}: the next request must not act for the failed request's principal`, next.principal);
-      check(next.writing === false, `${name}: the next request must not be inside the failed request's transaction`, next.writing);
-      check(next.status === 'I', `${name}: the connection handed out is idle`, next.status);
+      check(next.pid !== stranded, 'the next request must not be given the session whose ROLLBACK never ran', { stranded, next: next.pid });
+      check(next.principal === null, 'the next request must not act for the failed request\'s principal', next.principal);
+      check(next.writing === false, 'the next request must not be inside the failed request\'s transaction', next.writing);
+      check(next.status === 'I', 'the connection handed out is idle', next.status);
       /* The next request's own transaction commits only its own work. */
-      await run(async client => { await client.query('SELECT 1'); });
+      await withTransaction(pool, async client => { await client.query('SELECT 1'); });
       const ended = await eventually(async () => (await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid=$1', [stranded])).rows[0].n === 0);
-      check(ended, `${name}: the stranded session ends`, { stranded });
+      check(ended, 'the stranded session ends', { stranded });
       const committed = await probeRows(admin);
-      check(committed === 0, `${name}: a write its owner was told failed is never committed by a later request`, { committedRows: committed });
-      check(discards.slice(before).some(record => record.reason === 'rollback-failed'), `${name}: the discarded connection is reported`, discards.slice(before));
+      check(committed === 0, 'a write its owner was told failed is never committed by a later request', { committedRows: committed });
+      check(discards.slice(before).some(record => record.reason === 'rollback-failed'), 'the discarded connection is reported', discards.slice(before));
     }
 
     /* 2. The identity directory: BEGIN itself stalls. */
@@ -181,14 +176,12 @@ async function main() {
 
     /* 3. Row-level security as a role it applies to: unset, the principal is nobody. */
     {
-      await admin.query('TRUNCATE a4_probe');
       const url = new URL(proxy.url);
       url.username = runtimeRole;
       url.password = runtimePassword;
       const pool = onePool(url.toString());
       pools.push(pool);
-      const store = new GovernanceStore(pool, { secret: 's'.repeat(40) });
-      await strandedTransaction(proxy, work => store.transaction(work));
+      await strandedTransaction(proxy, pool);
       proxy.heal();
       const seen = await pool.query('SELECT workspace_id FROM nv_account_workspaces');
       check(seen.rows.length === 0, 'row-level security: a read that names no principal sees no workspace, never the failed request\'s tenant', seen.rows);
@@ -204,7 +197,6 @@ async function main() {
       pools.push(pool);
       const lifecycle = createDatabaseLifecycle({
         databaseUrl: proxy.url, migrationMode: 'apply', migrationsDirectory: broken, productName: 'A4 fixture',
-        eventRetentionDays: 30, sessionRetentionDays: 30,
         openPool: () => pool,
         migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations }
       });
@@ -231,7 +223,6 @@ async function main() {
       pools.push(applied);
       const succeeded = createDatabaseLifecycle({
         databaseUrl: proxy.url, migrationMode: 'apply', migrationsDirectory: broken, productName: 'A4 fixture',
-        eventRetentionDays: 30, sessionRetentionDays: 30,
         openPool: () => applied,
         migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations }
       });

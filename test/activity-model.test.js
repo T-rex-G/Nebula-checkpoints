@@ -233,13 +233,13 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
 }
 
 /* What a read again says it found: a figure for no more than was read. */
-assert.equal(arrivalsText(0, 12, false), 'Nothing new since the last read.');
-assert.equal(arrivalsText(0, 12, false, 2), 'Nothing new is listed since the last read; 2 steps on the way were recorded.', 'what is not listed is not told as marked in the list');
-assert.equal(arrivalsText(1, 12, false, 2), '1 new since the last read.');
-assert.equal(arrivalsText(1, 12, false), '1 new since the last read.');
-assert.equal(arrivalsText(3, 3, false), '3 new since the last read.', 'every record is new, and the plane returned all it holds');
-assert.equal(arrivalsText(MAX_EVENTS, MAX_EVENTS, true), `${MAX_EVENTS} or more new since the last read.`, 'every record is new and the plane holds more: more may have come');
-assert.equal(arrivalsText(5, MAX_EVENTS, true), '5 new since the last read.', 'a record read before is still there, so nothing newer was left out');
+assert.equal(arrivalsText(0, 12, false), 'Nothing new since the last refresh.');
+assert.equal(arrivalsText(0, 12, false, 2), 'Nothing new is listed since the last refresh; 2 steps on the way were recorded.', 'what is not listed is not told as marked in the list');
+assert.equal(arrivalsText(1, 12, false, 2), '1 new since the last refresh.');
+assert.equal(arrivalsText(1, 12, false), '1 new since the last refresh.');
+assert.equal(arrivalsText(3, 3, false), '3 new since the last refresh.', 'every record is new, and the plane returned all it holds');
+assert.equal(arrivalsText(MAX_EVENTS, MAX_EVENTS, true), `${MAX_EVENTS} or more new since the last refresh.`, 'every record is new and the plane holds more: more may have come');
+assert.equal(arrivalsText(5, MAX_EVENTS, true), '5 new since the last refresh.', 'a record read before is still there, so nothing newer was left out');
 
 /* How much a filter shows: every record only when the plane returned all it holds, otherwise every record read. */
 assert.equal(shownText(12, 12, false), 'Every record shown.');
@@ -291,18 +291,18 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
     assert.equal(readFollowed(text), null, String(text).slice(0, 40));
   }
   assert.deepEqual(['live', 'connecting', 'off'].map(state => followingView(state).label), ['Live', 'Connecting', 'Not live']);
-  assert.match(followingView('off').sentence, /Read again/, 'a page that is not told says what to do');
+  assert.match(followingView('off').sentence, /Refresh/, 'a page that is not told says what to do');
 }
 
 /* What a result changed: new and no longer found are said only where the two scans looked at the same things. */
 {
   const LATER = 'e5a7c9b1'.repeat(5);
   const said = (change, commit = LATER) => meaningOf(readActivity({ events: [event({ stage: 'scan', decision: 'allow', reason: 'published', commit, change: { ...CHANGE, ...change } })], truncated: false }).events[0]);
-  assert.equal(said({}), 'The scan finished and its result was published. 6 findings. New since 3f9a1c2: 2. No longer found since 3f9a1c2: 1.');
-  assert.match(said({ findings: 0, added: 0 }), /published\. No findings\. No longer found since 3f9a1c2: 1\.$/, 'only what there is');
+  assert.equal(said({}), 'The scan finished and its result was published. 6 findings. New since 3f9a1c2: 2. Verified resolved since 3f9a1c2: 1.');
+  assert.match(said({ findings: 0, added: 0 }), /published\. No findings\. Verified resolved since 3f9a1c2: 1\.$/, 'only what there is');
   assert.match(said({ gone: 0 }), /published\. 6 findings\. New since 3f9a1c2: 2\.$/);
   assert.match(said({ findings: 1, added: 0, gone: 0 }), /1 finding, the same as at 3f9a1c2\.$/);
-  assert.match(said({ added: 0, gone: 0, alike: false }), /6 findings, the same as at 3f9a1c2\. The two scans did not look at the same things\.$/, 'the same figures, and not the same scan');
+  assert.match(said({ added: 0, gone: 0, alike: false }), /6 findings, the same as at 3f9a1c2\. The two scans did not look at the same things, or one is from before waived findings were listed\.$/, 'the same figures, and not the same scan');
   /* One commit scanned twice: whatever differs, it is not the code. */
   assert.match(said({ gone: 0 }, COMMIT), /6 findings\. New since 3f9a1c2: 2\. It is the same commit, so this is no change in the code\.$/);
   assert.match(said({ added: 0, alike: false }, COMMIT), /, and not here: 1\. It is the same commit, so this is no change in the code\.$/);
@@ -310,7 +310,7 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.match(said({ since: null, added: 0, gone: 0, alike: false, complete: false }), /first result\. Not every file was read\.$/);
   const unlike = said({ alike: false, complete: false });
   assert.match(unlike, /6 findings\. Not in the result at 3f9a1c2: 2\. In the result at 3f9a1c2, and not here: 1\. The two scans .*need not be a change in the code\. Not every file was read\.$/);
-  assert.doesNotMatch(unlike, /New since|No longer found/);
+  assert.doesNotMatch(unlike, /New since|Verified resolved/);
   assert.equal(meaningOf(event({ stage: 'scan', decision: 'allow', reason: 'published' })), 'The scan finished and its result was published.', 'one of before it was kept');
 }
 
@@ -368,7 +368,7 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   ];
   assert.deepEqual([listedOf(events, PLAIN).listed.length, listedOf(events, PLAIN).steps], [3, 1], 'what was refused is never a step');
   for (const view of [{ ...PLAIN, everything: true }, { ...PLAIN, scanId: SCAN }]) assert.deepEqual(listedOf(events, view), { listed: events, steps: 0 });
-  assert.deepEqual([stepsText(1), stepsText(4)], ['1 step on the way is not listed: Every record has it.', '4 steps on the way are not listed: Every record has them.']);
+  assert.deepEqual([stepsText(1), stepsText(4)], ['1 step on the way is not listed: All events has it.', '4 steps on the way are not listed: All events has them.']);
 }
 
 console.log('activity model tests passed');

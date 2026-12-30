@@ -14,8 +14,7 @@
  *     boundary guards, and the boundary refuses none of it.
  *   - A credential in the query string, an Authorization header or a cookie
  *     of its own name is never read.
- *   - Where accounts run on a hosted deployment the server refuses to start
- *     without the variable, and with a malformed or too long-lived one;
+ *   - On a hosted deployment the server refuses to start without the variable, and with a malformed or too long-lived one;
  *     `closed` starts and admits only liveness.
  *   - Nothing the server writes to its output holds a credential, a digest
  *     or a cookie MAC.
@@ -27,7 +26,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
-const { currentRoutePolicy } = require('./oracles/current-route-policy');
+const { routePolicy } = require('./oracles/route-policy');
 const { issueStagingCredential } = require('../apps/api/src/platform/config/staging-access.ts');
 
 const root = path.join(__dirname, '..');
@@ -51,7 +50,7 @@ function launch(port, env) {
     cwd: root,
     env: {
       PATH: process.env.PATH, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'),
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn', ...env
+      NV_ALPHA_ACCESS_MODE: 'off', NV_DEPLOYMENT_PROFILE: 'local', ...ACCOUNTS, ...env
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -107,12 +106,11 @@ const gateCode = answer => (answer.body && typeof answer.body === 'object' ? Str
 
 process.exitCode = 1;
 (async () => {
-  const policy = currentRoutePolicy(root);
-  const routes = policy.sequence.filter(entry => entry.kind === 'route');
-  assert(routes.length > 150, `the route policy is read (${routes.length} routes)`);
+  const routes = routePolicy(root).sequence.filter(entry => entry.kind === 'route');
+  assert(routes.length > 60, `the route policy is read (${routes.length} routes)`);
   const extra = [
     '/', '/index.html', '/account', '/sw.js', '/manifest.webmanifest', '/assets/app.js', '/robots.txt', '/.well-known/security.txt',
-    '/favicon.ico', '/does-not-exist', '/readyz', '/api', '/api/', '/api/nothing', '/hooks/github/x1', '/__staging', '/__staging/unlockx',
+    '/favicon.ico', '/does-not-exist', '/readyz', '/api', '/api/', '/api/nothing', '/hooks/github/x1', '/api/repo/x1/x1', '/__staging', '/__staging/unlockx',
     '/healthz/', '/HEALTHZ', '//healthz', '/healthz%2F', '/healthz;x', '/%2e%2e/healthz', '/api/../healthz'
   ];
   const requests = [
@@ -177,15 +175,14 @@ process.exitCode = 1;
       passed += 1;
     }
   }
-  const page = await gated.ask('/', { headers: { cookie, accept: 'text/html' } });
+  const page = await gated.ask('/account', { headers: { cookie, accept: 'text/html' } });
   assert.equal(page.status, 200, 'the page is served to an unlocked browser');
-  assert.equal((await gated.ask('/api/version', { headers: { cookie } })).status, 200);
   console.log(`  ok  ${passed} requests with the full credential or the unlocked cookie pass the boundary`);
 
-  /* The variable is required where accounts run hosted, and read strictly wherever it is present. */
+  /* The variable is required on a hosted deployment, and read strictly wherever it is present. */
   for (const [name, env, pattern] of [
-    ['accounts on the hosting platform without the variable', { ...ACCOUNTS, RENDER: 'true' }, /NV_STAGING_ACCESS is required/],
-    ['accounts on the hosting platform with an empty variable', { ...ACCOUNTS, RENDER: 'true', NV_STAGING_ACCESS: ' ' }, /NV_STAGING_ACCESS is required/],
+    ['the hosting platform without the variable', { RENDER: 'true' }, /NV_STAGING_ACCESS is required/],
+    ['the hosting platform with an empty variable', { RENDER: 'true', NV_STAGING_ACCESS: ' ' }, /NV_STAGING_ACCESS is required/],
     ['a malformed variable', { NV_STAGING_ACCESS: 'q1full:full' }, /NV_STAGING_ACCESS entry 1/],
     ['a credential beyond its ceiling', { NV_STAGING_ACCESS: issueStagingCredential({ keyId: 'long', scope: 'full', expiresAt: Date.now() + 20 * DAY }).entry }, /more than 14 days ahead/]
   ]) {
@@ -195,16 +192,16 @@ process.exitCode = 1;
     assert.notEqual(code, 0, name);
     assert.match(server.text(), pattern, name);
   }
-  console.log('  ok  the server refuses to start without the variable where accounts run hosted, and with a malformed or too long-lived one');
+  console.log('  ok  the server refuses to start without the variable on a hosted deployment, and with a malformed or too long-lived one');
 
-  const closed = await start({ ...ACCOUNTS, RENDER: 'true', NV_STAGING_ACCESS: 'closed' });
+  const closed = await start({ RENDER: 'true', NODE_ENV: 'production', NV_STAGING_ACCESS: 'closed' });
   assert.equal((await closed.ask('/healthz')).status, 200);
   for (const [method, route] of [['GET', '/'], ['GET', '/account'], ['POST', '/api/account/session'], ['GET', '/api/account/keys'], ['GET', '/readyz']]) {
     assert.equal((await closed.ask(route, { method, headers: { 'x-nv-staging-token': full.token } })).status, 401, `closed: ${method} ${route}`);
   }
   assert.equal((await closed.ask('/__staging/unlock', { method: 'POST', headers: { 'x-nv-staging-token': full.token } })).status, 401);
   assert.match(closed.text(), /"event":"staging-access","mode":"closed"/);
-  console.log('  ok  closed starts where accounts run hosted and admits only liveness');
+  console.log('  ok  closed starts on a hosted deployment and admits only liveness');
 
   for (const child of children) child.kill('SIGTERM');
   for (const secret of [full.token, monitor.token, expired.token, ...[full, monitor, expired].map(each => each.entry.split('/')[2]), cookie.split('.').pop()]) {

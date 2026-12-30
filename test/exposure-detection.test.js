@@ -34,8 +34,8 @@ const {
   detectInHunks,
   detectInText,
   sanitizeCandidate
-} = require('../apps/api/src/modules/quasar/index.ts');
-const { parsePatch } = require('../apps/api/src/modules/quasar/index.ts').exposureReader;
+} = require('../apps/api/src/modules/quasar/domain.ts');
+const { parsePatch } = require('../apps/api/src/modules/quasar/client/exposure-reader.ts');
 
 /* Split prefixes: this file is scanned by the gate it is testing. */
 const TOKEN_A = `gh${'p'}_${'A'.repeat(36)}`;
@@ -403,7 +403,7 @@ function rulesFor(text) {
    * digest covering only half of them would let the scan-only half change
    * silently.
    */
-  const { EXPOSURE_RULES, PATH_RULES } = require('../apps/api/src/modules/quasar/index.ts');
+  const { EXPOSURE_RULES, PATH_RULES } = require('../apps/api/src/modules/quasar/domain.ts');
   /* And the path rules, which decide findings as surely as a pattern does. */
   const parts = [...RULES, ...EXPOSURE_RULES]
     .map(rule => `${rule.rule}\u0000${rule.regex.source}\u0000${rule.regex.flags}`);
@@ -458,11 +458,12 @@ function rulesFor(text) {
   ].join('\n');
   assert.deepStrictEqual(candidatesOf(noise).candidates, [], 'encoded noise decodes to no finding');
 
-  /* Bounded: a file of thousands of runs stops trying, and says nothing false. */
+  /* Bounded: a file of thousands of runs stops trying, and says that it did, so a credential past the bound is not passed over in silence. */
   const flood = Array.from({ length: 5000 }, (_, index) =>
     Buffer.from(`harmless line number ${index} padding`).toString('base64')).join('\n');
   const started = Date.now();
-  assert.strictEqual(candidatesOf(flood).candidates.length, 0);
+  const bounded = candidatesOf(`${flood}\n${encoded}`);
+  assert.deepStrictEqual([bounded.candidates.length, bounded.truncated], [0, true]);
   assert(Date.now() - started < 2000, 'decoding is bounded per file');
 }
 

@@ -38,7 +38,7 @@ import { LIMITS, type AuditLimits } from '../domain/audit-files.ts';
 import { selectFiles } from './audit-engine.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { POLICY_PATH, slaOf, type Sla } from '../../kepler/domain.ts';
-import { SEVERITIES, findingRows, isObject, type FindingRow } from './scan-findings.ts';
+import { SEVERITIES, findingRows, foundBy, isObject, type FindingRow } from './scan-findings.ts';
 import { exposureOf, exposurePass, keyFileShare, type SecretCoverage, type Share } from './scan-exposure.ts';
 
 /* A finding's row, evidence and advisory claims are scan-findings.ts's; they are named here too, as the worker's own. */
@@ -111,6 +111,8 @@ export interface ScanCoverage {
   readonly sla?: Sla & { readonly source: SlaSource };
   /* What the credential pass searched, and under which scheme; absent where the claim lent no key (scan-exposure.ts). */
   readonly secrets?: SecretCoverage;
+  /* What the repository waives is among the findings (foundBy). Absent in a result from before it was: the plane holds that for one of other rules. */
+  readonly waived?: 'listed';
 }
 export interface AnalysisCounts {
   readonly traced: Readonly<Record<(typeof TRACED_LANGUAGES)[number], number>>;
@@ -676,8 +678,8 @@ export async function runOnce(deps: {
     });
     if (state.halted) return finished(state.halted, state.code);
     const counted = coverageOf(notGiven(audit, { [TIME_SKIP]: window.deferred, [SLOW_SKIP]: tried.held.count }), notFollowed, sources, observed.entries.map(entry => entry.path), lost);
-    const covered = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
-    const findings = Array.isArray(audit.findings) ? audit.findings : [];
+    const covered: ScanCoverage = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated), waived: 'listed' };
+    const findings = foundBy(audit);
     const bounded = boundPublication(findingRows(pass ? pass.merge(findings) : findings), pass ? pass.account(covered) : covered);
     heard('publishing');
     /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */

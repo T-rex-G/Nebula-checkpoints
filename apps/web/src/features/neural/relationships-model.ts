@@ -9,6 +9,7 @@
  */
 import type { Severity } from '../code-security/scan-model.ts';
 import { SEVERITIES } from '../code-security/scan-model.ts';
+import { nameFor, readable } from './record-text.ts';
 
 export const SCHEMA = 'nv.relationships/1';
 export const VIEW = 'code_security';
@@ -57,7 +58,8 @@ function readNode(one: unknown): RelationNode | null {
   if (!orNull(severity, (value): value is Severity => oneOf(SEVERITIES, value)) || !orNull(at, isInstant)) return null;
   const facts = Object.entries(one.facts);
   if (!facts.every(([, value]) => isFact(value))) return null;
-  return { id, kind, label, state, severity, at, facts: Object.fromEntries(facts) as Record<string, Fact> };
+  const said = facts.map(([name, value]) => [name, typeof value === 'string' ? readable(value) : value]);
+  return { id, kind, label: nameFor(label), state, severity, at, facts: Object.fromEntries(said) as Record<string, Fact> };
 }
 
 /* An inferred edge states its rule; an observed or verified one has none. Its evidence is read through the API. */
@@ -143,7 +145,8 @@ const RECORDS: Readonly<Record<string, string>> = Object.freeze({
   /* An investigation's (investigation-model.ts). */
   nv_asset_advisories: 'the comparison of its packages with the feed', nv_assurance_claims: 'the earlier result', nv_assurance_records: 'the qualification record',
   nv_assurance_components: 'the parts that the record states', nv_assurance_needs: 'what the result is recorded to rest on', nv_assurance_changes: 'the answer about the result',
-  nv_assurance_standings: 'the record of where the result stands', nv_advisories: 'the advisory as it was stated last'
+  nv_assurance_standings: 'the record of where the result stands', nv_workspace_advisories: 'what this workspace was told last of the advisory',
+  nv_workspace_advisory_texts: 'what this workspace was told of it before'
 });
 export const recordWords = (record: string): string => own(RECORDS, record) ?? words(record);
 

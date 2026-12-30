@@ -111,9 +111,10 @@ function reliedOf(asset) {
   const failed = live.filter(one => one.state === 'current' && one.outcome === 'fail');
   const again = live.filter(one => one.state === 'stale' || one.state === 'requalifying');
   const unasked = live.filter(one => one.state === null);
+  const signed = holds.filter(one => one.evidence.record?.signature).length;
   return {
     assetId: asset.assetId, fullName: asset.fullName, access: asset.access, asked: asset.asked, reviewedAt: asset.reviewedAt, uncompared: asset.uncompared, truncated: asset.truncated,
-    holds: holds.length, stated: holds.filter(one => one.evidence.record).length, failed: failed.length, again: again.length, unasked: unasked.length,
+    holds: holds.length, stated: holds.filter(one => one.evidence.record).length - signed, signed, failed: failed.length, again: again.length, unasked: unasked.length,
     unknown: live.length - holds.length - failed.length - again.length - unasked.length
   };
 }

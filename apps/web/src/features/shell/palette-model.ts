@@ -1,13 +1,10 @@
 /*
  * What the workspace's command palette offers for what is typed (NX-6): the pages open in this workspace, the
- * person's own pages, and a few actions, ranked by how well the words name them with the workbench palette's own
- * ranking (features/workbench/command-palette.ts). No DOM here.
+ * person's own pages, and a few actions, ranked by how well the words name them. No DOM here.
  *
  * A page that is not open here is never offered: the palette is a way to act, and choosing what cannot open would
  * be a dead end. The name ranks before the group it is in.
  */
-import { pathScore } from '../workbench/command-palette.ts';
-
 export interface PaletteEntry {
   readonly id: string;
   readonly label: string;
@@ -20,13 +17,41 @@ const HINT_PENALTY = 300;
 /* As many as fit a phone's screen above its keyboard and a desktop's without scrolling far. */
 export const PALETTE_LIMIT = 12;
 
+/* A name that is what was typed, one that begins with it, one that holds it, and one that holds only its letters in order. */
+const WHOLE = 1000;
+const START = 800;
+const PART = 650;
+const LETTERS = 200;
+/* What each letter passed over between two of those costs, and how many of one gap count. */
+const PASSED = 4;
+const GAP_MOST = 8;
+/* A short name before a long one: a point for so many letters, and no more than so many points. */
+const LETTERS_A_POINT = 4;
+const LENGTH_MOST = 60;
+
+/* How well what is typed names a text; -1 when it does not. */
+function nameScore(query: string, name: string): number {
+  const [typed, text] = [query.toLowerCase(), name.toLowerCase()];
+  const length = Math.min(LENGTH_MOST, text.length / LETTERS_A_POINT);
+  if (text === typed) return WHOLE - length;
+  if (text.startsWith(typed)) return START - length;
+  if (text.includes(typed)) return PART - length;
+  const places = [...typed].reduce<readonly number[] | null>((found, letter) => {
+    const next = found ? text.indexOf(letter, (found.at(-1) ?? -1) + 1) : -1;
+    return found && next !== -1 ? [...found, next] : null;
+  }, []);
+  if (!places) return -1;
+  const passed = places.slice(1).reduce((sum, place, at) => sum + Math.min(GAP_MOST, place - (places[at] ?? place) - 1), 0);
+  return LETTERS - passed * PASSED - length;
+}
+
 /*
- * How well a query names an entry: its name, by the workbench's ranking, letters in order included; or its group, only
- * where the words typed stand in it as they are, so a few scattered letters do not pull in a whole group. -1: no match.
+ * How well a query names an entry: its name, letters in order included; or its group, only where the words typed stand
+ * in it as they are, so a few scattered letters do not pull in a whole group. -1: no match.
  */
 export function entryScore(query: string, entry: PaletteEntry): number {
-  const own = pathScore(query, entry.label);
-  const placed = `${entry.hint} ${entry.label}`.toLowerCase().includes(query.toLowerCase()) ? pathScore(query, `${entry.hint} ${entry.label}`) - HINT_PENALTY : -1;
+  const own = nameScore(query, entry.label);
+  const placed = `${entry.hint} ${entry.label}`.toLowerCase().includes(query.toLowerCase()) ? nameScore(query, `${entry.hint} ${entry.label}`) - HINT_PENALTY : -1;
   return Math.max(own, placed);
 }
 

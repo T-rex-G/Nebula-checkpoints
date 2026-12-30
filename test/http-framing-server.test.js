@@ -19,9 +19,9 @@
  */
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
+const { accountSettings } = require('./helpers/account-settings');
 
 const assert = require('assert');
-const crypto = require('crypto');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -32,11 +32,7 @@ const child = spawn(process.execPath, [serverEntry()], {
   cwd: root,
   env: {
     ...process.env,
-    PORT: String(port),
-    NODE_ENV: 'test',
-    SESSION_SECRET: crypto.randomBytes(40).toString('hex'),
-    DATABASE_URL: '',
-    NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn'
+    ...accountSettings({ port })
   },
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -44,7 +40,8 @@ let logs = '';
 child.stdout.on('data', chunk => { logs += chunk.toString(); });
 child.stderr.on('data', chunk => { logs += chunk.toString(); });
 
-const TARGET = '/framing-probe';
+/* A file that is not there, whichever method asks: both are answered with a line of text that ends where the next answer begins. */
+const TARGET = '/framing-probe.txt';
 const HIDDEN = 'GET /healthz HTTP/1.1\r\nHost: nebula.test\r\nConnection: close\r\n\r\n';
 const HIDDEN_ANSWER = '"bootId"';
 

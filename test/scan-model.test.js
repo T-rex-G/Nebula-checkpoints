@@ -35,7 +35,7 @@ const finding = (over = {}) => ({
   why: 'Input reaches a query.', fix: 'Use parameters.', path: 'src/db.js', line: 12, ...over
 });
 const coverage = (over = {}) => ({
-  filesInTree: 120, eligible: 80, read: 80, unreadable: 0, skipped: { excluded: 40, oversize: 0, budget: 0 }, treeTruncated: false, complete: true, limits: [], ...over
+  filesInTree: 120, eligible: 80, read: 80, unreadable: 0, skipped: { excluded: 40, oversize: 0, budget: 0 }, treeTruncated: false, complete: true, limits: [], waived: 'listed', ...over
 });
 const detail = (over = {}) => ({ scan: scan(), findings: [], coverage: coverage(), ...over });
 
@@ -49,7 +49,7 @@ for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }
 /* As read: coverage published before it was counted by class has no classes, and one of a scan with no key for credentials no count of them. */
-const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null, secrets: null });
+const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null, secrets: null, waived: true });
 assert.deepEqual(readScanDetail(detail()), { ...detail(), coverage: read(), broker: null }, 'a scan published before the broker kept its record has none');
 const classed = readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: 2, released: 1 } }, ineligible: { excluded: 3 } } })).coverage;
 assert.deepEqual([classed.classes, classed.ineligible], [[{ name: 'application_source', inTree: 2, released: 1 }], { excluded: 3 }], 'coverage by class is read');
@@ -214,6 +214,15 @@ for (const one of [partial, unfollowed]) assert.doesNotMatch(coverageStatement(o
 
 /* The result in one sentence; never clean over less than complete coverage. */
 assert.equal(resultSummary(detail()), 'No findings. Every eligible file was read.', 'no findings over complete coverage says exactly that');
+/* A scan from before what the repository waives was listed left it out: said beside its coverage, and never that there is nothing. */
+{
+  const older = coverage({ waived: undefined });
+  const said = readScanDetail(detail({ coverage: older })).coverage;
+  assert.equal(said.waived, false);
+  assert.ok(coverageStatement(said).details.includes('Findings waived in the code were left out of this scan: a new one lists them.') && !coverageStatement({ ...said, waived: true }).details.some(one => /left out/.test(one)));
+  assert.equal(resultSummary({ ...detail(), coverage: said }), 'No findings are listed. Every eligible file was read. Findings waived in the code were left out of this scan: a new one lists them.');
+  assert.equal(resultSummary({ ...detail(), coverage: { ...said, complete: false } }), 'No findings are listed in the files that were read. Coverage was incomplete, so this is not a clean result. Findings waived in the code were left out of this scan: a new one lists them.');
+}
 assert.equal(resultSummary(detail({ coverage: partial })), 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.');
 assert.match(resultSummary(detail({ coverage: null })), /not a clean result/);
 assert.equal(resultSummary(detail({ findings })), '5 findings: 2 critical, 2 serious, 1 warning.');

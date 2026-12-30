@@ -17,7 +17,7 @@
  *     sign-ins. A login finds whom to look at and decides nothing: every
  *     principal whose provider last gave that login is shown, and the subject
  *     beside each says which account it is. --provider names a provider other
- *     than github.
+ *     than clerk: github is that of the accounts of releases before NX-9.
  *
  * Deciding (each is recorded with who decided and why, and cannot be undone
  * by deleting the record):

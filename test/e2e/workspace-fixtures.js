@@ -82,7 +82,7 @@ const SCANS = {
 };
 
 const coverage = ({ inTree, eligible, read, skipped = {}, complete, limits = [], classes, ineligible }) => ({
-  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, ...(classes ? { classes, ineligible } : {}),
+  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, waived: 'listed', ...(classes ? { classes, ineligible } : {}),
   broker: {
     filesListed: inTree, entriesNotFollowed: 0, filesReserved: read, filesReleased: read, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
     filesUnanswered: 0, bytesReserved: read * 4096, bytesReleased: read * 4096, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: RULESET
@@ -205,7 +205,7 @@ const record = one => ({
 const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60, source: 'repository' } };
 const brief = (c, assetId) => ({
   complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
-  unreadable: c.unreadable, sla: SLA[assetId] ?? null
+  unreadable: c.unreadable, sla: SLA[assetId] ?? null, waived: c.waived === 'listed'
 });
 /* Where each default branch was when it was last checked: payments-api's at the commit of its result, the rest not checked. */
 const HEADS = { [id(1)]: { branch: 'main', sha: COMMIT.payments, checkedAt: '2026-12-20T10:15:00Z' } };
@@ -214,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, ofLatest: true, all: true, compared: 'all', packages: 3 } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -287,13 +287,13 @@ const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = [
 /* What the deployment's own feed of advisories says of payments-api (ADR-125): one it uses, one it may, and one withdrawn since. */
 const known = (advisoryId, name, version, over = {}) => ({
   judgementId: `judged-${advisoryId}`, advisoryId, aliases: [], severity: 'high', summary: '', modified: '2026-12-18T00:00:00Z', ecosystem: 'npm', name, version, source: 'lock',
-  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, statedBy: 'osv', inFindings: false,
+  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, statedBy: 'osv', ofFeed: true, inFindings: false,
   since: '2026-12-20T09:30:03Z', endedAt: null, endedReason: null, ...over
 });
 const KNOWN = {
   feed: { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
   judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2,
-    uncovered: [], source: 'osv', snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64) }] },
+    uncovered: [], sources: [{ source: 'osv', ecosystem: 'npm', sha256: 'a'.repeat(64), asOf: '2026-12-20T00:00:00Z', complete: true, absent: 0 }] },
   found: [
     known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
     known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })
@@ -323,7 +323,7 @@ const DEPENDENCIES = {
 };
 const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], known: null, ...DEPENDENCIES[repo.assetId] });
 const sbom = one => ({
-  bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 1,
+  bomFormat: 'CycloneDX', specVersion: '1.7', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 2,
   metadata: { component: { type: 'application', 'bom-ref': 'asset', name: one.fullName, version: one.scan.commitSha } },
   components: one.components.map(c => ({ type: 'library', 'bom-ref': `component-${c.ordinal}`, name: c.name, version: c.version, purl: c.purl }))
 });
@@ -452,14 +452,16 @@ function watchStore() {
  * on a runtime, with its core, which rests on something else, and with what is deployed not looked at; a scan claimed
  * for itself. `affect` is an advisory that names the runtime. As the plane does, it asks about the results a while after
  * a change and not at once: until `review`, or two reads later, what stood is told as not asked about. A record handed in
- * takes the place of the older result of the same check; a policy taken back recalls what was made under it. What each
+ * takes the place of the older result of the same check; a policy taken back recalls what was made under it. A record may
+ * come in the envelope of its builder's signature, which is taken here as one that counts: the service itself verifies it.
+ * `takeBack` is that builder's key taken back, and what passed by that signature is not known any more. What each
  * result rests on, what became of it and what the build is made of are told of one repository alone. Null for an address
  * that is not one of these.
  */
 function assuranceStore() {
   const [payments, website, , , docs] = REPOSITORIES;
   const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
-  const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
+  const part = (layer, kind, name, version, foundIn, observedAt, signed = false) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt, signed });
   const records = [];
   let claims = [];
   let advisories = [];
@@ -471,11 +473,14 @@ function assuranceStore() {
     const next = { seq: claim.changes.length + 1, at: at(minute), state, because, replacedBy };
     Object.assign(claim, { state, because, replacedBy, since: next.at, changes: [next, ...claim.changes] });
   };
+  const counts = signature => signature?.standing === 'trusted';
   const runtime = claim => claim.restsOn.find(one => one.kind === 'npm' && one.name === 'node' && one.layer === 'installed');
   const reasons = claim => [
     ...(runtime(claim)?.version === '26.15.0' && advisories.length
       ? [{ why: 'advisory_affects', layer: 'installed', kind: 'npm', name: 'node', then: '26.15.0', advisory: 'GHSA-synt-hetc-node', fixed: '26.15.1' }] : []),
     ...(claim.revoked ? [{ why: 'policy_revoked', then: `release-gate ${claim.evidence.record.policyVersion}` }] : []),
+    ...(claim.outcome === 'pass' && claim.evidence.record.signature && !counts(claim.evidence.record.signature)
+      ? [{ why: 'signature_uncounted', then: claim.evidence.record.signature.signer, now: claim.evidence.record.signature.standing }] : []),
     ...claim.restsOn.filter(one => one.version === null).map(({ layer, kind, name, foundIn }) => ({ why: 'not_observed', layer, kind, name, foundIn }))
   ];
   /* Asks about every result again, as the plane does within seconds of a change. */
@@ -484,16 +489,17 @@ function assuranceStore() {
     for (const claim of claims.filter(one => one.state !== 'replaced')) {
       const newer = claims.find(one => one !== claim && one.key === claim.key && one.observedAt > claim.observedAt);
       const because = reasons(claim);
-      const changed = because.some(one => one.why !== 'not_observed') ? 'stale' : because.length ? 'unknown' : 'current';
+      const changed = because.some(one => !['not_observed', 'signature_uncounted'].includes(one.why)) ? 'stale' : because.length ? 'unknown' : 'current';
       if (newer) change(claim, 'replaced', claim.because, newer.claimId);
       else if (claim.state !== changed || JSON.stringify(claim.because) !== JSON.stringify(because)) change(claim, changed, because);
     }
   };
-  const take = document => {
+  const take = (document, signer = null) => {
     const digest = String(records.length + 1).repeat(64);
     const record = {
       recordId: `4e1b2c3d-0000-4000-8000-00000000000${records.length + 1}`, name: document.name, digest, artifact: document.artifact ?? null, policyId: document.policy.id,
-      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments
+      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments,
+      signature: signer && { signer, keyId: '5e'.repeat(32), receivedAt: at(minute), standing: 'trusted', since: at(minute), revokedSince: null, revokedWhy: null }
     };
     records.push({ record, document });
     const named = ({ layer, kind, name }) => document.components.find(one => one.layer === layer && one.kind === kind && one.name === name);
@@ -501,14 +507,14 @@ function assuranceStore() {
       claimId: `3d1b2c3d-0000-4000-8000-0000000000${records.length}${n}`, key: one.key, title: one.title, scope: one.scope, outcome: one.outcome, revision: document.revision,
       engine: one.engine.name, engineVersion: one.engine.version, engineDigest: one.engine.digest, observedAt: document.observedAt, freshUntil: '2027-01-19T10:00:00Z',
       evidence: { scanId: null, record },
-      restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt)),
+      restsOn: one.restsOn.map(named).map(({ layer, kind, name, version, foundIn }) => part(layer, kind, name, version, foundIn, document.observedAt, signer !== null)),
       state: null, since: null, because: [], replacedBy: null, changes: []
     })), ...claims];
     due = 2;
-    return { status: 201, body: { recordId: record.recordId, again: false } };
+    return { status: 201, body: { recordId: record.recordId, again: false, ...(signer ? { signed: { by: [{ signer, keyId: record.signature.keyId }], others: [] } } : {}) } };
   };
   const parts = () => {
-    const all = [...records].reverse().flatMap(({ document }) => document.components.map(one => part(one.layer, one.kind, one.name, one.version, one.foundIn, document.observedAt)));
+    const all = [...records].reverse().flatMap(({ record, document }) => document.components.map(one => part(one.layer, one.kind, one.name, one.version, one.foundIn, document.observedAt, counts(record.signature))));
     return [...new Map([...all].reverse().map(one => [`${one.layer} ${one.kind} ${one.name}`, one])).values()];
   };
   const told = (assetId, all) => {
@@ -546,6 +552,7 @@ function assuranceStore() {
     if (where === `/api/code-security/v1/assets/${website.assetId}/assurance`) return said([other]);
     if (where === `/api/code-security/v1/assets/${docs.assetId}/assurance`) return said([given]);
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance/records` && method === 'POST') {
+      if (body.payloadType) return take(JSON.parse(Buffer.from(body.payload, 'base64').toString()).predicate.record, store.signer);
       if (body.schema !== 'nebulavisory.qualification/1') {
         return { status: 400, body: { code: 'ASSURANCE_RECORD_INVALID', error: 'This is not a qualification record in the form that is read here.' } };
       }
@@ -564,6 +571,11 @@ function assuranceStore() {
     due = 9;
   };
   store.review = review;
+  store.signer = 'Release builder';
+  store.takeBack = (revokedSince, revokedWhy) => {
+    for (const { record } of records.filter(one => one.record.signature)) Object.assign(record.signature, { standing: 'revoked', since: at(minute), revokedSince, revokedWhy });
+    due = 2;
+  };
   take(qualification('2026-12-18T09:00:00Z', '26.15.0'));
   review();
   return store;

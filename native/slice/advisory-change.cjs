@@ -34,18 +34,30 @@ function putInPlace(file, text) {
   fs.renameSync(`${file}.new`, file);
   return Date.now();
 }
-/* A file that says what it covers: all of npm, or the packages that are named. */
-const feed = (asOf, advisories, packages = null) => JSON.stringify({
-  schema: 'nebulavisory.advisory-feed/2', feed: 'Synthetic feed', asOf, madeAt: asOf,
-  source: { id: 'made', without: [], snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64), bytes: 1, records: advisories.length, leftOut: 0 }] },
-  covers: [{ ecosystem: 'npm', ...(packages ? { packages } : { all: true }) }], advisories
+/* A file that says what it covers: all of npm, or the packages that are named, which are of a list that the deployment gave out. */
+const feed = (asOf, advisories, { list, packages } = {}) => JSON.stringify({
+  schema: 'nebulavisory.advisory-feed/3', feed: 'Synthetic feed', asOf, madeAt: asOf, ...(list && { list }),
+  sources: [{
+    id: 'made', without: [],
+    snapshots: [{ ecosystem: 'npm', asOf, sha256: 'a'.repeat(64), bytes: 1, records: advisories.length, leftOut: 0, index: 'c'.repeat(64), complete: true, absent: 0 }],
+    covers: [{ ecosystem: 'npm', ...(packages ? { packages: Object.fromEntries(packages.map(name => [name, 1])) } : { all: true }) }], partly: [], advisories
+  }]
 });
-/* The same made by the program from a folder of records, for every package that the deployment names; answered with the file's text and what the program said. */
+/* The packages that the deployment names, as the program prints them: the list's id, and each name with its turn in it. */
+function listed(program) {
+  const [head, ...lines] = program(['advisories', 'packages']).split('\n').filter(Boolean);
+  assert.match(head, /^# list [0-9a-f-]{36}$/);
+  assert(lines.every(line => /^[1-9][0-9]* [a-z]+\/\S+$/.test(line)), 'by name alone, and nothing of whose it is');
+  return { list: head.slice('# list '.length), named: lines.map(line => line.slice(line.indexOf(' ') + 1)) };
+}
+/* The same made by the program from a folder of records and the list of them, for every package that the deployment names; answered with the file's text and what the program said. */
 function imported(program, asOf, advisories) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-advisories-'));
   try {
     fs.mkdirSync(path.join(folder, 'npm'));
     for (const one of advisories) fs.writeFileSync(path.join(folder, 'npm', `${one.id}.json`), JSON.stringify(one));
+    const lines = advisories.map(one => `${one.modified},${one.id}\n`).sort().reverse();
+    fs.writeFileSync(path.join(folder, 'npm', 'modified_id.csv'), lines.join(''));
     const out = path.join(folder, 'feed.json');
     const said = program(['advisories', 'import', '--first', '--from', folder, '--loose', '--ecosystem', 'npm', '--as-of', asOf, '--out', out]);
     return { text: fs.readFileSync(out, 'utf8'), said };
@@ -94,28 +106,33 @@ async function followAdvisories({ file, program, ask, cookie, stranger, asset, p
   const before = await work();
 
   const lodash = record('GHSA-made-0001', ago(300), 'lodash', '0', '4.17.21', { aliases: ['CVE-2026-90001'] });
-  const first = await changed('the first advisory', feed(ago(240), [lodash], ['lodash']), now => now.found.length === 1, 'lodash 4.17.20, resolved by a lockfile');
+  const { list, named } = listed(program);
+  assert(['npm/left-pad', 'npm/lodash', 'npm/minimist'].every(one => named.includes(one)) && !named.includes('npm/chalk'), 'what is to be covered is asked of the deployment');
+  const first = await changed('the first advisory', feed(ago(240), [lodash], { list, packages: ['lodash'] }), now => now.found.length === 1, 'GHSA-made-0001');
+  await page.locator('.ws-matches .ws-row-fold').first().click();
+  await page.locator('.ws-proofs').getByText('resolved by a lockfile', { exact: true }).first().waitFor();
   assert.deepEqual(told(first.found), [['GHSA-made-0001', 'lodash', '4.17.20', 'lock', 'affected', null, 'inventory']]);
   assert.deepEqual([first.judged.current, first.judged.whole, first.judged.components], [true, true, 3], JSON.stringify(first.judged));
   /* It was asked about one of the three alone, and the other two are not said to be named by none. */
-  assert.deepEqual([first.judged.uncovered.length, first.judged.source], [2, 'made'], JSON.stringify(first.judged));
+  const madeFrom = now => now.judged.sources.map(one => [one.source, one.ecosystem, one.complete]);
+  assert.deepEqual([first.judged.uncovered.length, madeFrom(first)], [2, [['made', 'npm', true]]], JSON.stringify(first.judged));
   await page.getByText('The feed does not cover 2 of its 3 packages: those were not compared.', { exact: false }).first().waitFor();
 
   /* Published since: one that a range alone reaches, one of a version nobody has, and one of a package nobody declares. */
   const [padding, minimist, stray] = [record('GHSA-made-0002', ago(200), 'left-pad', '1.3.0', '1.3.1'), record('GHSA-made-0003', ago(200), 'minimist', '0', '1.2.6'), record('GHSA-made-0004', ago(200), 'chalk', '0', '9.0.0')];
-  const named = program(['advisories', 'packages']).split('\n').filter(Boolean);
-  assert(['npm/left-pad', 'npm/lodash', 'npm/minimist'].every(one => named.includes(one)) && !named.includes('npm/chalk'), 'what is to be covered is asked of the deployment, by name alone');
   const made = imported(program, ago(180), [{ ...lodash, details: DETAILS }, padding, minimist, stray]);
-  const second = await changed('what was published since', made.text, now => now.found.length === 2, 'May be affected: only a range is declared');
+  const second = await changed('what was published since', made.text, now => now.found.length === 2, 'GHSA-made-0002');
+  await page.locator('.ws-matches tbody').filter({ hasText: 'GHSA-made-0002' }).locator('.ws-row-fold').click();
+  await page.locator('.ws-proofs').getByText('May be affected: only a range is declared', { exact: false }).first().waitFor();
   assert.deepEqual(told(second.found)[1], ['GHSA-made-0002', 'left-pad', '1.0.0', 'range', 'possible', 'declared', 'advisory'], JSON.stringify(second.found));
-  assert.deepEqual([second.judged.uncovered, second.judged.source, second.judged.snapshots.length], [[], 'osv', 1], `every package is covered: ${JSON.stringify(second.judged)}, ${made.said}`);
+  assert.deepEqual([second.judged.uncovered, madeFrom(second)], [[], [['osv', 'npm', true]]], `every package is covered: ${JSON.stringify(second.judged)}, ${made.said}`);
   assert(!made.text.includes(DETAILS) && !made.text.includes('GHSA-made-0004'), 'and nothing else is in the file');
   await accessible(page, 'Dependencies, known advisories');
   await shoot(page, 'known-advisories');
 
   /* One corrected and one withdrawn: each ends, and says why. */
   const third = await changed('the correction and the withdrawal',
-    feed(ago(120), [record('GHSA-made-0001', ago(130), 'lodash', '0', '4.17.20'), { ...padding, modified: ago(130), withdrawn: ago(130) }]), now => now.ended.length === 2, 'No longer said of this repository: 2');
+    feed(ago(120), [record('GHSA-made-0001', ago(130), 'lodash', '0', '4.17.20'), { ...padding, modified: ago(130), withdrawn: ago(130) }]), now => now.ended.length === 2, 'Ended matches: 2');
   assert.deepEqual([third.found.length, told(third.ended).map(one => [one[0], one.at(-1)]).sort()], [0, [['GHSA-made-0001', 'corrected'], ['GHSA-made-0002', 'withdrawn']]]);
 
   /* A file cut short, one of before, and none: each is said, and changes nothing. */
@@ -145,7 +162,7 @@ async function measureAdvisories({ file, count, query, spent, eventually, spread
     return found.length === count && found;
   });
   const after = spent();
-  const [{ bytes }] = await query("SELECT (pg_total_relation_size('nv_advisories') + pg_total_relation_size('nv_advisory_packages'))::int8 AS bytes");
+  const [{ bytes }] = await query("SELECT sum(pg_total_relation_size(name))::int8 AS bytes FROM unnest(ARRAY['nv_advisories', 'nv_advisory_packages', 'nv_workspace_advisories']) AS name");
   const judged = rows.map(one => Number(one.judged)).sort((a, b) => a - b);
   console.log(`slice advisories: ${JSON.stringify({
     advisories: MOST, fileBytes: Buffer.byteLength(text), repositories: rows.length, packagesEach: LOCKED, foundEach: [...new Set(rows.map(one => one.found))],

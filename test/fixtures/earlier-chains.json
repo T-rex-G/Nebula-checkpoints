@@ -1,0 +1,692 @@
+{
+ "madeBy": "the release at 7635a76f, with made-up secrets and rows",
+ "secrets": {
+  "SESSION_SECRET": "synthetic session secret of the earlier product, number 2, long enough",
+  "NV_EVIDENCE_RETIRED_SESSION_SECRETS_JSON": "[\"synthetic session secret of the earlier product, number 1, long enough\"]",
+  "NV_GOVERNANCE_AUDIT_SECRET": "synthetic audit secret of the earlier product, number 1, long enough",
+  "NV_SNAPSHOT_SIGNING_KEY_ID": "key-2",
+  "NV_SNAPSHOT_SIGNING_SECRET": "synthetic snapshot secret of the earlier product, number 2, long enough",
+  "NV_SNAPSHOT_RETIRED_KEYS_JSON": "{\"key-1\":\"synthetic snapshot secret of the earlier product, number 1, long enough\"}",
+  "NV_SNAPSHOT_LEGACY_KEYS_JSON": "[\"synthetic snapshot secret of the earlier product, number 0, long enough\"]"
+ },
+ "rows": {
+  "nv_evidence_chain": [
+   {
+    "seq": 1,
+    "kind": "webhook",
+    "repo_key": "github:fixture/notes:k",
+    "record_id": "e1",
+    "created_at": "2026-12-28T17:16:01.285045+00:00",
+    "record_hash": "c21d28694d42cae6bd997bbffdda9736bc42e0c58c0513a1f087fbc83af378fc",
+    "payload_hash": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
+    "previous_hash": "NEBULAVERSE-EVIDENCE-GENESIS-V2"
+   },
+   {
+    "seq": 2,
+    "kind": "webhook",
+    "repo_key": "github:fixture/notes:k",
+    "record_id": "e2",
+    "created_at": "2026-12-28T17:16:01.292008+00:00",
+    "record_hash": "61d56c0a5b76d6baa1927f57625bdd82185ea37e9b1862c9726a147dc8b79729",
+    "payload_hash": "7e8059f495589fcd981232cc11d00b00da3802c01d688fa1cf1f6bed6e5bb33c",
+    "previous_hash": "c21d28694d42cae6bd997bbffdda9736bc42e0c58c0513a1f087fbc83af378fc"
+   },
+   {
+    "seq": 3,
+    "kind": "webhook",
+    "repo_key": "github:fixture/notes:k",
+    "record_id": "e3",
+    "created_at": "2026-12-28T17:16:01.294482+00:00",
+    "record_hash": "57691856fee0f432aa792dd8eb71464a4ab9d06d6216a1427fc0514c7433d728",
+    "payload_hash": "70778ce01ad8d1a82c80a3500bee476f34651238edeb936c4a7b0161b1395169",
+    "previous_hash": "61d56c0a5b76d6baa1927f57625bdd82185ea37e9b1862c9726a147dc8b79729"
+   },
+   {
+    "seq": 4,
+    "kind": "safety-change",
+    "repo_key": "safety:k",
+    "record_id": "e4",
+    "created_at": "2026-12-28T17:16:01.297203+00:00",
+    "record_hash": "f6138650096b41bb40bf3a240ee5bcc2a14790e579b7a9f69c0a5ff9cfee95d4",
+    "payload_hash": "0498f4748e04ca77b88c1b8620474813e25a2ef96324f9f25f48d4adc91d8cf9",
+    "previous_hash": "NEBULAVERSE-EVIDENCE-GENESIS-V2"
+   },
+   {
+    "seq": 5,
+    "kind": "safety-change",
+    "repo_key": "safety:k",
+    "record_id": "e5",
+    "created_at": "2026-12-28T17:16:01.300113+00:00",
+    "record_hash": "6196f687434b44e42b6a2370a32dcae64457c230033f3793ad4788c797d15252",
+    "payload_hash": "fac2a0b48d144722edde657487a0fac7eb208d12568cbea7dce95b77fa8b9ff4",
+    "previous_hash": "f6138650096b41bb40bf3a240ee5bcc2a14790e579b7a9f69c0a5ff9cfee95d4"
+   }
+  ],
+  "nv_governance_audit": [
+   {
+    "seq": 1,
+    "details": {
+     "name": "Sécurité \"main\"",
+     "repo": "Demo",
+     "owner": "Acme",
+     "provider": "github",
+     "authority": "github.com",
+     "policyKey": "security"
+    },
+    "event_id": "00000000-0000-4000-8000-000000000002",
+    "policy_id": "00000000-0000-4000-8000-000000000001",
+    "scope_key": "github:github.com:acme/demo",
+    "created_at": "2026-07-22T18:00:03.123+00:00",
+    "event_type": "policy.created",
+    "version_id": null,
+    "actor_login": "alice",
+    "record_hash": "1828f3afe5ca08740a595c3b128a509958cea6a1459c74eca78d6277c89ab632",
+    "details_hash": "a65d648d8871da3bb29fcdce7c7aae1c1971fb460a5bfe638c8e98bc3ac2f012",
+    "previous_hash": "NEBULAVERSE-GOVERNANCE-GENESIS-V1",
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "seq": 2,
+    "details": {
+     "documentHash": "4ef46a8f867d55010fd35a946527bf067ba4e39b50bfe54c1a8cf67fab6ec119",
+     "versionNumber": 1,
+     "requiredApprovals": 1,
+     "disallowAuthorApproval": true
+    },
+    "event_id": "00000000-0000-4000-8000-000000000004",
+    "policy_id": "00000000-0000-4000-8000-000000000001",
+    "scope_key": "github:github.com:acme/demo",
+    "created_at": "2026-07-22T18:00:05.123+00:00",
+    "event_type": "version.created",
+    "version_id": "00000000-0000-4000-8000-000000000003",
+    "actor_login": "alice",
+    "record_hash": "2a8e3f9934940304727846e1def334401abb4c1ef14e68d9594670285e03ff5c",
+    "details_hash": "e7d0a34121c39eeaafc38a4d311dcf619cbc6a590f53c6671ba04085d6ddf2b0",
+    "previous_hash": "1828f3afe5ca08740a595c3b128a509958cea6a1459c74eca78d6277c89ab632",
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  ],
+  "nv_governance_policy_decisions": [
+   {
+    "seq": 1,
+    "repo": "Demo",
+    "risk": "high",
+    "owner": "Acme",
+    "action": "file.write",
+    "source": "no-active-policy",
+    "category": "content",
+    "decision": {
+     "risk": "high",
+     "actor": {
+      "login": "alice",
+      "identityKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "scope": {
+      "repo": "Demo",
+      "owner": "Acme",
+      "provider": "github",
+      "scopeKey": "github:github.com:acme/demo",
+      "authority": "github.com"
+     },
+     "action": "file.write",
+     "source": "no-active-policy",
+     "category": "content",
+     "blockCode": null,
+     "mutationId": "00000000-0000-4000-8000-000000009001",
+     "evaluatedAt": "2026-07-22T18:00:06.123Z",
+     "rolloutMode": "observe",
+     "warningCodes": [],
+     "engineVersion": 2,
+     "policySetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "schemaVersion": 1,
+     "controlMapping": {
+      "status": "mapped",
+      "catalog": {
+       "id": "nebulaverse-control-catalog",
+       "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+       "version": "1.7.0",
+       "frameworkRevision": "2017-revised-2022"
+      },
+      "controls": [
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC6.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       },
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC8.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       }
+      ],
+      "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+      "schemaVersion": 1,
+      "unmappedReasons": []
+     },
+     "descriptorHash": "762e986af0895382ce3b55e4c01f8c9b1acd8e37d85b30e8ed6b6a0ec05314db",
+     "effectiveEffect": "allow",
+     "exceptionSetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "activePolicyCount": 0,
+     "policyEvaluations": [],
+     "enforcementOutcome": "allow"
+    },
+    "provider": "github",
+    "authority": "github.com",
+    "scope_key": "github:github.com:acme/demo",
+    "block_code": null,
+    "created_at": "2026-07-22T18:00:06.123+00:00",
+    "actor_login": "alice",
+    "decision_id": "00000000-0000-4000-8000-000000000005",
+    "mutation_id": "00000000-0000-4000-8000-000000009001",
+    "record_hash": "cc75c271582e03e8e825c94f86faad2025c9f4d5af0d2e5ea984a39d741c6c07",
+    "rollout_mode": "observe",
+    "decision_hash": "e5e1268d7eabc74f246045d68de333ea81fd5fb57b4497be8aac82817f095afa",
+    "previous_hash": "NV-POLICY-DECISION-GENESIS-V1",
+    "warning_codes": [],
+    "control_mapping": {
+     "status": "mapped",
+     "catalog": {
+      "id": "nebulaverse-control-catalog",
+      "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+      "version": "1.7.0",
+      "frameworkRevision": "2017-revised-2022"
+     },
+     "controls": [
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC6.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      },
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC8.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      }
+     ],
+     "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+     "schemaVersion": 1,
+     "unmappedReasons": []
+    },
+    "descriptor_hash": "762e986af0895382ce3b55e4c01f8c9b1acd8e37d85b30e8ed6b6a0ec05314db",
+    "policy_set_hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "effective_effect": "allow",
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "active_policy_count": 0,
+    "enforcement_outcome": "allow"
+   },
+   {
+    "seq": 2,
+    "repo": "Demo",
+    "risk": "high",
+    "owner": "Acme",
+    "action": "file.write",
+    "source": "no-active-policy",
+    "category": "content",
+    "decision": {
+     "risk": "high",
+     "actor": {
+      "login": "alice",
+      "identityKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "scope": {
+      "repo": "Demo",
+      "owner": "Acme",
+      "provider": "github",
+      "scopeKey": "github:github.com:acme/demo",
+      "authority": "github.com"
+     },
+     "action": "file.write",
+     "source": "no-active-policy",
+     "category": "content",
+     "blockCode": null,
+     "mutationId": "00000000-0000-4000-8000-000000009002",
+     "evaluatedAt": "2026-07-22T18:00:07.123Z",
+     "rolloutMode": "observe",
+     "warningCodes": [],
+     "engineVersion": 2,
+     "policySetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "schemaVersion": 1,
+     "controlMapping": {
+      "status": "mapped",
+      "catalog": {
+       "id": "nebulaverse-control-catalog",
+       "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+       "version": "1.7.0",
+       "frameworkRevision": "2017-revised-2022"
+      },
+      "controls": [
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC6.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       },
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC8.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       }
+      ],
+      "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+      "schemaVersion": 1,
+      "unmappedReasons": []
+     },
+     "descriptorHash": "c822c285364a9011afbd0e78ca02aa62bbc18892fa96c11e1e00f0dc0a55e802",
+     "effectiveEffect": "allow",
+     "exceptionSetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "activePolicyCount": 0,
+     "policyEvaluations": [],
+     "enforcementOutcome": "allow"
+    },
+    "provider": "github",
+    "authority": "github.com",
+    "scope_key": "github:github.com:acme/demo",
+    "block_code": null,
+    "created_at": "2026-07-22T18:00:07.123+00:00",
+    "actor_login": "alice",
+    "decision_id": "00000000-0000-4000-8000-000000000006",
+    "mutation_id": "00000000-0000-4000-8000-000000009002",
+    "record_hash": "3a727d4044b2d0b83c5a38abe7d973cde6a6ea997237bfc9b3191a67cb7ce3a3",
+    "rollout_mode": "observe",
+    "decision_hash": "6a28641cfe152b679ad55542a8c2ad188098732a9e64e7fdbd3464fb3c762ecc",
+    "previous_hash": "cc75c271582e03e8e825c94f86faad2025c9f4d5af0d2e5ea984a39d741c6c07",
+    "warning_codes": [],
+    "control_mapping": {
+     "status": "mapped",
+     "catalog": {
+      "id": "nebulaverse-control-catalog",
+      "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+      "version": "1.7.0",
+      "frameworkRevision": "2017-revised-2022"
+     },
+     "controls": [
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC6.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      },
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC8.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      }
+     ],
+     "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+     "schemaVersion": 1,
+     "unmappedReasons": []
+    },
+    "descriptor_hash": "c822c285364a9011afbd0e78ca02aa62bbc18892fa96c11e1e00f0dc0a55e802",
+    "policy_set_hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "effective_effect": "allow",
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "active_policy_count": 0,
+    "enforcement_outcome": "allow"
+   },
+   {
+    "seq": 3,
+    "repo": "Demo",
+    "risk": "high",
+    "owner": "Acme",
+    "action": "file.write",
+    "source": "no-active-policy",
+    "category": "content",
+    "decision": {
+     "risk": "high",
+     "actor": {
+      "login": "alice",
+      "identityKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "scope": {
+      "repo": "Demo",
+      "owner": "Acme",
+      "provider": "github",
+      "scopeKey": "github:github.com:acme/demo",
+      "authority": "github.com"
+     },
+     "action": "file.write",
+     "source": "no-active-policy",
+     "category": "content",
+     "blockCode": null,
+     "mutationId": "00000000-0000-4000-8000-000000009003",
+     "evaluatedAt": "2026-07-22T18:00:08.123Z",
+     "rolloutMode": "observe",
+     "warningCodes": [],
+     "engineVersion": 2,
+     "policySetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "schemaVersion": 1,
+     "controlMapping": {
+      "status": "mapped",
+      "catalog": {
+       "id": "nebulaverse-control-catalog",
+       "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+       "version": "1.7.0",
+       "frameworkRevision": "2017-revised-2022"
+      },
+      "controls": [
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC6.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       },
+       {
+        "source": "action-catalog",
+        "sources": [
+         {
+          "action": "file.write",
+          "source": "action-catalog"
+         }
+        ],
+        "controlId": "CC8.1",
+        "framework": "SOC2-TSC",
+        "relationship": "supports",
+        "frameworkVersion": "2017-revised-2022"
+       }
+      ],
+      "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+      "schemaVersion": 1,
+      "unmappedReasons": []
+     },
+     "descriptorHash": "bc314bfd4c310658939a00fb38f473e21ecdf22a3bdd9969cec75313468f68d4",
+     "effectiveEffect": "allow",
+     "exceptionSetHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+     "activePolicyCount": 0,
+     "policyEvaluations": [],
+     "enforcementOutcome": "allow"
+    },
+    "provider": "github",
+    "authority": "github.com",
+    "scope_key": "github:github.com:acme/demo",
+    "block_code": null,
+    "created_at": "2026-07-22T18:00:08.123+00:00",
+    "actor_login": "alice",
+    "decision_id": "00000000-0000-4000-8000-000000000007",
+    "mutation_id": "00000000-0000-4000-8000-000000009003",
+    "record_hash": "3a97ce27574a0614cfb9dd4454e8594611e8ccf04de1dbc8ea52e3b656ce6ee9",
+    "rollout_mode": "observe",
+    "decision_hash": "bcb7ce21a63f272abcaacb46529c808af08e1189a59421c79f05386d988ffa77",
+    "previous_hash": "3a727d4044b2d0b83c5a38abe7d973cde6a6ea997237bfc9b3191a67cb7ce3a3",
+    "warning_codes": [],
+    "control_mapping": {
+     "status": "mapped",
+     "catalog": {
+      "id": "nebulaverse-control-catalog",
+      "hash": "e1ba0c590fd091ebb90439855fea5d87a07a3ba5f1318e628edc792adf591775",
+      "version": "1.7.0",
+      "frameworkRevision": "2017-revised-2022"
+     },
+     "controls": [
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC6.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      },
+      {
+       "source": "action-catalog",
+       "sources": [
+        {
+         "action": "file.write",
+         "source": "action-catalog"
+        }
+       ],
+       "controlId": "CC8.1",
+       "framework": "SOC2-TSC",
+       "relationship": "supports",
+       "frameworkVersion": "2017-revised-2022"
+      }
+     ],
+     "mappingHash": "9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b",
+     "schemaVersion": 1,
+     "unmappedReasons": []
+    },
+    "descriptor_hash": "bc314bfd4c310658939a00fb38f473e21ecdf22a3bdd9969cec75313468f68d4",
+    "policy_set_hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "effective_effect": "allow",
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "active_policy_count": 0,
+    "enforcement_outcome": "allow"
+   }
+  ],
+  "nv_governance_exports": [
+   {
+    "repo": "Demo",
+    "owner": "Acme",
+    "content": "{\"events\":[{\"actor\":{\"login\":\"alice\"},\"eventHash\":\"af5e4f21ce310b201b7d531ac054b316a2cf4e35958ec98fef8713b0f904f908\",\"eventId\":\"nvgevt_1_lifecycle_00000000-0000-4000-8000-000000000002\",\"eventSeq\":1,\"evidence\":{\"detailsHash\":\"a65d648d8871da3bb29fcdce7c7aae1c1971fb460a5bfe638c8e98bc3ac2f012\",\"lifecycleRecordHash\":\"1828f3afe5ca08740a595c3b128a509958cea6a1459c74eca78d6277c89ab632\",\"sourceId\":\"00000000-0000-4000-8000-000000000002\",\"sourceKind\":\"lifecycle\",\"sourceSeq\":1},\"occurredAt\":\"2026-07-22T18:00:03.123Z\",\"schemaVersion\":1,\"scope\":{\"authority\":\"github.com\",\"owner\":\"Acme\",\"provider\":\"github\",\"repo\":\"Demo\",\"scopeKey\":\"github:github.com:acme/demo\"},\"subject\":{\"policyId\":\"00000000-0000-4000-8000-000000000001\"},\"type\":\"policy.created\"},{\"actor\":{\"login\":\"alice\"},\"eventHash\":\"b53315b13df5a0b4dbad65014d5cf64b0f47cc5fdc77ec534cb247f3e5c34b36\",\"eventId\":\"nvgevt_1_lifecycle_00000000-0000-4000-8000-000000000004\",\"eventSeq\":2,\"evidence\":{\"detailsHash\":\"e7d0a34121c39eeaafc38a4d311dcf619cbc6a590f53c6671ba04085d6ddf2b0\",\"documentHash\":\"4ef46a8f867d55010fd35a946527bf067ba4e39b50bfe54c1a8cf67fab6ec119\",\"lifecycleRecordHash\":\"2a8e3f9934940304727846e1def334401abb4c1ef14e68d9594670285e03ff5c\",\"sourceId\":\"00000000-0000-4000-8000-000000000004\",\"sourceKind\":\"lifecycle\",\"sourceSeq\":2},\"occurredAt\":\"2026-07-22T18:00:05.123Z\",\"schemaVersion\":1,\"scope\":{\"authority\":\"github.com\",\"owner\":\"Acme\",\"provider\":\"github\",\"repo\":\"Demo\",\"scopeKey\":\"github:github.com:acme/demo\"},\"subject\":{\"policyId\":\"00000000-0000-4000-8000-000000000001\",\"versionId\":\"00000000-0000-4000-8000-000000000003\"},\"type\":\"version.created\"},{\"actor\":{\"login\":\"alice\"},\"eventHash\":\"1c2d10e8f8bfad437f93f4b6d32898184a0d1dd8a2183c210db59c58f3c38a69\",\"eventId\":\"nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009001\",\"eventSeq\":3,\"evidence\":{\"controlMappingHash\":\"9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b\",\"decisionHash\":\"e5e1268d7eabc74f246045d68de333ea81fd5fb57b4497be8aac82817f095afa\",\"descriptorHash\":\"762e986af0895382ce3b55e4c01f8c9b1acd8e37d85b30e8ed6b6a0ec05314db\",\"policySetHash\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"sourceId\":\"00000000-0000-4000-8000-000000009001\",\"sourceKind\":\"runtime-decision\",\"sourceSeq\":1},\"occurredAt\":\"2026-07-22T18:00:06.123Z\",\"schemaVersion\":1,\"scope\":{\"authority\":\"github.com\",\"owner\":\"Acme\",\"provider\":\"github\",\"repo\":\"Demo\",\"scopeKey\":\"github:github.com:acme/demo\"},\"subject\":{\"action\":\"file.write\",\"effectiveEffect\":\"allow\",\"enforcementOutcome\":\"allow\",\"mutationId\":\"00000000-0000-4000-8000-000000009001\",\"rolloutMode\":\"observe\"},\"type\":\"policy.decision.allow\"},{\"actor\":{\"login\":\"alice\"},\"eventHash\":\"872128c07cd76c5fd0fe440a70b19ee939e4e4222a945193046ee93243b275c1\",\"eventId\":\"nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009002\",\"eventSeq\":4,\"evidence\":{\"controlMappingHash\":\"9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b\",\"decisionHash\":\"6a28641cfe152b679ad55542a8c2ad188098732a9e64e7fdbd3464fb3c762ecc\",\"descriptorHash\":\"c822c285364a9011afbd0e78ca02aa62bbc18892fa96c11e1e00f0dc0a55e802\",\"policySetHash\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"sourceId\":\"00000000-0000-4000-8000-000000009002\",\"sourceKind\":\"runtime-decision\",\"sourceSeq\":2},\"occurredAt\":\"2026-07-22T18:00:07.123Z\",\"schemaVersion\":1,\"scope\":{\"authority\":\"github.com\",\"owner\":\"Acme\",\"provider\":\"github\",\"repo\":\"Demo\",\"scopeKey\":\"github:github.com:acme/demo\"},\"subject\":{\"action\":\"file.write\",\"effectiveEffect\":\"allow\",\"enforcementOutcome\":\"allow\",\"mutationId\":\"00000000-0000-4000-8000-000000009002\",\"rolloutMode\":\"observe\"},\"type\":\"policy.decision.allow\"},{\"actor\":{\"login\":\"alice\"},\"eventHash\":\"88bb334e9539e81e2a1e484f9e111d811bd52c3a5b999f8faf525eda8a578491\",\"eventId\":\"nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009003\",\"eventSeq\":5,\"evidence\":{\"controlMappingHash\":\"9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b\",\"decisionHash\":\"bcb7ce21a63f272abcaacb46529c808af08e1189a59421c79f05386d988ffa77\",\"descriptorHash\":\"bc314bfd4c310658939a00fb38f473e21ecdf22a3bdd9969cec75313468f68d4\",\"policySetHash\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"sourceId\":\"00000000-0000-4000-8000-000000009003\",\"sourceKind\":\"runtime-decision\",\"sourceSeq\":3},\"occurredAt\":\"2026-07-22T18:00:08.123Z\",\"schemaVersion\":1,\"scope\":{\"authority\":\"github.com\",\"owner\":\"Acme\",\"provider\":\"github\",\"repo\":\"Demo\",\"scopeKey\":\"github:github.com:acme/demo\"},\"subject\":{\"action\":\"file.write\",\"effectiveEffect\":\"allow\",\"enforcementOutcome\":\"allow\",\"mutationId\":\"00000000-0000-4000-8000-000000009003\",\"rolloutMode\":\"observe\"},\"type\":\"policy.decision.allow\"}],\"schemaVersion\":1}",
+    "manifest": {
+     "actor": {
+      "login": "alice"
+     },
+     "scope": {
+      "repo": "Demo",
+      "owner": "Acme",
+      "provider": "github",
+      "scopeKey": "github:github.com:acme/demo",
+      "authority": "github.com"
+     },
+     "format": "nebulaverse-governance-evidence-export",
+     "encoding": "utf-8",
+     "exportId": "00000000-0000-4000-8000-000000000008",
+     "contentHash": "cd31cc1ddfd2a792c73ca68d74b1e5dcf9dc9860f78ab5997c3190bab18b2bce",
+     "contentType": "application/vnd.nebulaverse.governance+json",
+     "generatedAt": "2026-07-22T18:00:09.123Z",
+     "recordCount": 5,
+     "recordsHash": "4098f2e2c0263212321dd2f70086178f4a66814aa9417f10cc220edc191b91f7",
+     "contentBytes": 4682,
+     "lastEventSeq": 5,
+     "manifestHash": "5b4bf4fc30f6fea1b1fb9c36f80f3003e28a2cb5e7954face76dbc0d9a7f2bac",
+     "firstEventSeq": 1,
+     "schemaVersion": 1
+    },
+    "provider": "github",
+    "authority": "github.com",
+    "export_id": "00000000-0000-4000-8000-000000000008",
+    "scope_key": "github:github.com:acme/demo",
+    "signature": {
+     "keyId": "fd84f38891f5d8669e811ce8",
+     "value": "941b5fa0c59a5c5ffaabeb4c245e621c2df08dd18d579649eff73521c405552f",
+     "algorithm": "hmac-sha256",
+     "signedObject": "manifest",
+     "schemaVersion": 1
+    },
+    "created_at": "2026-07-22T18:00:09.123+00:00",
+    "actor_login": "alice",
+    "content_hash": "cd31cc1ddfd2a792c73ca68d74b1e5dcf9dc9860f78ab5997c3190bab18b2bce",
+    "record_count": 5,
+    "request_hash": "749e2e71bda5e956b1e3bd5a1ccbacf439b18fa0f194903f776374af2a639fee",
+    "export_format": "json",
+    "after_event_seq": 0,
+    "through_event_seq": 5,
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotency_key_hash": "b4ea50ccba4dd03a88e7f3feaaeb8ef938dea7a755d9ad19febdb945602d825e"
+   },
+   {
+    "repo": "Demo",
+    "owner": "Acme",
+    "content": "event_seq,event_id,event_type,occurred_at,provider,authority,owner,repo,actor_login,policy_id,version_id,activation_id,exception_id,mutation_id,action,decision,enforcement_outcome,source_kind,source_seq,source_id,lifecycle_record_hash,details_hash,decision_hash,descriptor_hash,document_hash,simulation_hash,scenario_set_hash,result_hash,control_mapping_hash,event_hash\r\n1,nvgevt_1_lifecycle_00000000-0000-4000-8000-000000000002,policy.created,2026-07-22T18:00:03.123Z,github,github.com,Acme,Demo,alice,00000000-0000-4000-8000-000000000001,,,,,,,,lifecycle,1,00000000-0000-4000-8000-000000000002,1828f3afe5ca08740a595c3b128a509958cea6a1459c74eca78d6277c89ab632,a65d648d8871da3bb29fcdce7c7aae1c1971fb460a5bfe638c8e98bc3ac2f012,,,,,,,,af5e4f21ce310b201b7d531ac054b316a2cf4e35958ec98fef8713b0f904f908\r\n2,nvgevt_1_lifecycle_00000000-0000-4000-8000-000000000004,version.created,2026-07-22T18:00:05.123Z,github,github.com,Acme,Demo,alice,00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000003,,,,,,,lifecycle,2,00000000-0000-4000-8000-000000000004,2a8e3f9934940304727846e1def334401abb4c1ef14e68d9594670285e03ff5c,e7d0a34121c39eeaafc38a4d311dcf619cbc6a590f53c6671ba04085d6ddf2b0,,,4ef46a8f867d55010fd35a946527bf067ba4e39b50bfe54c1a8cf67fab6ec119,,,,,b53315b13df5a0b4dbad65014d5cf64b0f47cc5fdc77ec534cb247f3e5c34b36\r\n3,nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009001,policy.decision.allow,2026-07-22T18:00:06.123Z,github,github.com,Acme,Demo,alice,,,,,00000000-0000-4000-8000-000000009001,file.write,,allow,runtime-decision,1,00000000-0000-4000-8000-000000009001,,,e5e1268d7eabc74f246045d68de333ea81fd5fb57b4497be8aac82817f095afa,762e986af0895382ce3b55e4c01f8c9b1acd8e37d85b30e8ed6b6a0ec05314db,,,,,9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b,1c2d10e8f8bfad437f93f4b6d32898184a0d1dd8a2183c210db59c58f3c38a69\r\n4,nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009002,policy.decision.allow,2026-07-22T18:00:07.123Z,github,github.com,Acme,Demo,alice,,,,,00000000-0000-4000-8000-000000009002,file.write,,allow,runtime-decision,2,00000000-0000-4000-8000-000000009002,,,6a28641cfe152b679ad55542a8c2ad188098732a9e64e7fdbd3464fb3c762ecc,c822c285364a9011afbd0e78ca02aa62bbc18892fa96c11e1e00f0dc0a55e802,,,,,9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b,872128c07cd76c5fd0fe440a70b19ee939e4e4222a945193046ee93243b275c1\r\n5,nvgevt_1_runtime-decision_00000000-0000-4000-8000-000000009003,policy.decision.allow,2026-07-22T18:00:08.123Z,github,github.com,Acme,Demo,alice,,,,,00000000-0000-4000-8000-000000009003,file.write,,allow,runtime-decision,3,00000000-0000-4000-8000-000000009003,,,bcb7ce21a63f272abcaacb46529c808af08e1189a59421c79f05386d988ffa77,bc314bfd4c310658939a00fb38f473e21ecdf22a3bdd9969cec75313468f68d4,,,,,9f0717c3551b400f88bc89b884ee68feed633a94a06849a525af4b4214bb750b,88bb334e9539e81e2a1e484f9e111d811bd52c3a5b999f8faf525eda8a578491\r\n",
+    "manifest": {
+     "actor": {
+      "login": "alice"
+     },
+     "scope": {
+      "repo": "Demo",
+      "owner": "Acme",
+      "provider": "github",
+      "scopeKey": "github:github.com:acme/demo",
+      "authority": "github.com"
+     },
+     "format": "nebulaverse-governance-evidence-export",
+     "encoding": "utf-8",
+     "exportId": "00000000-0000-4000-8000-000000000009",
+     "contentHash": "9928b39de279e34e57ee449e93c9cae9c56af3f628aa8b4231e3894e3ae0f69c",
+     "contentType": "text/csv; charset=utf-8",
+     "generatedAt": "2026-07-22T18:00:10.123Z",
+     "recordCount": 5,
+     "recordsHash": "4098f2e2c0263212321dd2f70086178f4a66814aa9417f10cc220edc191b91f7",
+     "contentBytes": 2912,
+     "lastEventSeq": 5,
+     "manifestHash": "fba810dfe2f676b26afbc4553c0548b5dfab5acce7ddc725b1f494b1d981a839",
+     "firstEventSeq": 1,
+     "schemaVersion": 1
+    },
+    "provider": "github",
+    "authority": "github.com",
+    "export_id": "00000000-0000-4000-8000-000000000009",
+    "scope_key": "github:github.com:acme/demo",
+    "signature": {
+     "keyId": "fd84f38891f5d8669e811ce8",
+     "value": "25653ceaa0df33f4ebbac8e832e61d07a00d69f7aa128b3ee457e10d7437240b",
+     "algorithm": "hmac-sha256",
+     "signedObject": "manifest",
+     "schemaVersion": 1
+    },
+    "created_at": "2026-07-22T18:00:10.123+00:00",
+    "actor_login": "alice",
+    "content_hash": "9928b39de279e34e57ee449e93c9cae9c56af3f628aa8b4231e3894e3ae0f69c",
+    "record_count": 5,
+    "request_hash": "ff720ab1a49f7a8e763b2c94f74f706d758f3a060a25ddb49b4fe16e37987551",
+    "export_format": "csv",
+    "after_event_seq": 0,
+    "through_event_seq": 5,
+    "actor_identity_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotency_key_hash": "4f4fccc0ec30674769d7840e0c5cac2e25a7619579fc8e097ff8e288f2f0c5b3"
+   }
+  ],
+  "nv_recovery_snapshots": [
+   {
+    "repo": "notes",
+    "owner": "fixture",
+    "provider": "github",
+    "snapshot": {
+     "note": "é",
+     "refs": [
+      {
+       "sha": "1111111111111111111111111111111111111111",
+       "name": "refs/heads/main"
+      }
+     ],
+     "files": 1
+    },
+    "signature": "nvx-snapshot-hmac-v1:key-2:3cc65ec47ac873544c3de62f38aefa9d36b0898efe9b2e17ade6a276d95f9a1b",
+    "created_at": "2026-12-28T17:16:01.382363+00:00",
+    "snapshot_id": "00000000-0000-4000-8000-000000008001",
+    "identity_key": "k"
+   },
+   {
+    "repo": "notes",
+    "owner": "fixture",
+    "provider": "github",
+    "snapshot": {
+     "note": "é",
+     "refs": [
+      {
+       "sha": "2222222222222222222222222222222222222222",
+       "name": "refs/heads/main"
+      }
+     ],
+     "files": 2
+    },
+    "signature": "nvx-snapshot-hmac-v1:key-1:ecf0298109d225b65db8599b797e596b7dc3eb586e14b0eacd21f3fe9e5926ac",
+    "created_at": "2026-12-28T17:16:01.383349+00:00",
+    "snapshot_id": "00000000-0000-4000-8000-000000008002",
+    "identity_key": "k"
+   },
+   {
+    "repo": "notes",
+    "owner": "fixture",
+    "provider": "github",
+    "snapshot": {
+     "note": "é",
+     "refs": [
+      {
+       "sha": "3333333333333333333333333333333333333333",
+       "name": "refs/heads/main"
+      }
+     ],
+     "files": 3
+    },
+    "signature": "fb538abcc62ea0b9bcc38ee038de8667b20dba8ec18cc4c55df4f3999666c88a",
+    "created_at": "2026-12-28T17:16:01.387344+00:00",
+    "snapshot_id": "00000000-0000-4000-8000-000000008003",
+    "identity_key": "k"
+   }
+  ]
+ }
+}

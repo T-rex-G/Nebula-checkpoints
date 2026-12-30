@@ -21,24 +21,22 @@
 const assert = require('assert');
 const crypto = require('crypto');
 
-const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
-const { adapterForCandidate } = require('../apps/api/src/modules/quasar/index.ts').credentialVerifier;
-const { detectInText } = require('../apps/api/src/modules/quasar/index.ts');
+const { detectInText } = require('../apps/api/src/modules/quasar/domain.ts');
 const {
   FINGERPRINT_KEY_VERSION,
   buildFindings,
   fingerprintFor,
   reconcileFindings,
   revealForVerification
-} = require('../apps/api/src/modules/quasar/index.ts');
+} = require('../apps/api/src/modules/quasar/domain.ts');
 
 const TOKEN_A = `gh${'p'}_${'A'.repeat(36)}`;
 const TOKEN_B = `gh${'p'}_${'A'.repeat(35)}B`;
 const SLACK = `xo${'xb'}-${'C'.repeat(24)}`;
 
-const MASTER = 'q'.repeat(64);
-const fingerprintKey = deriveKey(MASTER, KEY_PURPOSES.EXPOSURE_FINDING_FINGERPRINT);
-const otherKey = deriveKey('r'.repeat(64), KEY_PURPOSES.EXPOSURE_FINDING_FINGERPRINT);
+/* Two keys of the length the scan worker reads from its file (scan-secret-ids.ts). */
+const fingerprintKey = Buffer.alloc(32, 'q');
+const otherKey = Buffer.alloc(32, 'r');
 
 const scope = Object.freeze({
   provider: 'github', authority: 'github.com', owner: 'Acme', repo: 'Demo'
@@ -314,10 +312,6 @@ function findingsFor(text, overrides = {}) {
   assert.strictEqual(candidate.fingerprint, findings[0].fingerprint);
   assert.deepStrictEqual(candidate.scope, scope);
   assert.strictEqual(candidate.commit, COMMIT);
-  assert.strictEqual(
-    (adapterForCandidate(candidate) || {}).id, 'github-user-token',
-    'the verifier accepts it without a translation layer in between'
-  );
 
   /* And the revealed candidate is not the probe: nothing that was handed out
      can be mutated into the stored finding. */
@@ -355,7 +349,7 @@ function findingsFor(text, overrides = {}) {
   assert.strictEqual(findings.length, 1);
   assert.strictEqual(findings[0].rule, 'private-key');
   assert.strictEqual(probes.length, 1);
-  assert.strictEqual(adapterForCandidate(revealForVerification(probes[0])), null);
+  assert.strictEqual(revealForVerification(probes[0]).rule, 'private-key');
 }
 
 /* ---- Reconciliation ---------------------------------------------------- */

@@ -24,8 +24,8 @@
  *   - A session that opens nothing -- replaced, signed out, expired, waiting
  *     for confirmation, its principal suspended, or a value never issued --
  *     is counted as the address it came from.
- *   - Where accounts sign in, a GitHub session cookie opens nothing, and is
- *     counted as the address it came from.
+ *   - A cookie of the earlier GitHub sign-in opens nothing, and is counted as
+ *     the address it came from.
  *   - The addresses of one IPv6 /64 are one network, and an IPv4 address is
  *     one network however its socket spelled it.
  *   - A webhook sender's counter keys are not its address, and the senders of
@@ -34,9 +34,11 @@
  *     from an address an anonymous flood has spent.
  *   - Accounts sharing one network share its aggregate: many of them at their
  *     whole allowance are bounded together.
- *   - Where GitHub signs people in, a sealed session keeps its own allowance;
- *     a webhook sender keeps its own per hook; a refusal says when to retry;
- *     and the limit answers again once its counter does.
+ *   - A webhook sender keeps its own allowance per hook; a refusal says when to
+ *     retry; and the limit answers again once its counter does.
+ *
+ * The deliveries are GitHub's for the native control plane's connections, the
+ * only ones the server takes; a stand-in plane accepts each one it is handed.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -50,8 +52,6 @@ const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createIdentityDirectory } = require('../apps/api/src/modules/identity-access/index.ts');
-const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
-const { createSessionSeal } = require('../apps/api/src/platform/authorization/session-cookie.ts');
 const { RateLimitStore } = require('../apps/api/src/platform/rate-limit/rate-limit-store.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 
@@ -72,7 +72,6 @@ const decided = { actor: 'fixture-operator', reason: 'decided in the rate admiss
 const signing = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const KEYS = JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), kid: 'ins_fixture', alg: 'RS256', use: 'sig' }] });
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-const { seal } = createSessionSeal(deriveKey(SHARED_SECRET, KEY_PURPOSES.SESSION_CONTENT));
 const children = [];
 let logs = '';
 
@@ -83,7 +82,8 @@ async function startServer(port, env, preload = []) {
     cwd: root,
     env: {
       ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: SHARED_SECRET, NV_DB_INSECURE: '1', NV_TRUSTED_PROXIES: '127.0.0.1,::1',
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn', ...env
+      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_IDENTITY_PROVIDER: 'clerk',
+      NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: `http://127.0.0.1:${port}`, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, ...env
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -91,8 +91,8 @@ async function startServer(port, env, preload = []) {
   child.stdout.on('data', chunk => { logs += chunk; });
   child.stderr.on('data', chunk => { logs += chunk; });
   /* `from` is the client address the trusted proxy in front of the server reports. */
-  const ask = async (route, { cookie, method = 'GET', body, from, raw } = {}) => {
-    const headers = { 'x-nv': '1', 'content-type': 'application/json' };
+  const ask = async (route, { cookie, method = 'GET', body, from, raw, headers: extra = {} } = {}) => {
+    const headers = { 'x-nv': '1', 'content-type': 'application/json', ...extra };
     if (cookie) headers.cookie = cookie;
     if (from) headers['x-forwarded-for'] = from;
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
@@ -129,6 +129,10 @@ async function burst(n, send, concurrency = 8) {
   return tally;
 }
 
+/* GitHub's hook ids are numbers; each delivery names the hook that sent it. */
+const newHook = () => String(crypto.randomInt(1, 2 ** 47));
+const deliver = (ask, hook, from) => ask('/integrations/github/webhook', { method: 'POST', raw: '{}', from, headers: { 'x-github-hook-id': hook, 'x-github-event': 'ping' } });
+
 const outcomes = [];
 async function check(name, work) {
   try {
@@ -163,6 +167,9 @@ async function main() {
 
   const [ownerPassword, runtimePassword] = [secretOf(), secretOf()];
   let owner;
+  const plane = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(202); res.end(); }); });
+  await new Promise(resolve => plane.listen(0, '127.0.0.1', resolve));
+  const NV_NATIVE_ASSETS_URL = `http://127.0.0.1:${plane.address().port}`;
   const control = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nv-rate-')), 'counter-mode');
   fs.writeFileSync(control, '');
   await onAdmin(async admin => {
@@ -181,10 +188,10 @@ async function main() {
     const DATABASE_URL = urlAs(RUNTIME, runtimePassword);
 
     /* 1. A counter that cannot be read admits nothing. */
-    const faulty = await startServer(await freePort(), { DATABASE_URL, NV_FIXTURE_RATE_COUNTER_FILE: control }, ['./test/fixtures/rate-counter-answers.js']);
+    const faulty = await startServer(freePort(), { DATABASE_URL, NV_NATIVE_ASSETS_URL, NV_FIXTURE_RATE_COUNTER_FILE: control }, ['./test/fixtures/rate-counter-answers.js']);
     await check('with a readable counter, the API and webhooks answer as usual', async () => {
       assert.equal((await faulty('/api/version', { from: '192.0.2.10' })).status, 200);
-      assert.equal((await faulty(`/hooks/github/${'c'.repeat(32)}`, { method: 'POST', raw: '{}', from: '192.0.2.10' })).status, 404);
+      assert.equal((await deliver(faulty, '7', '192.0.2.10')).status, 202);
     });
     for (const mode of ['no-row', 'null-count', 'not-a-number', 'zero', 'fraction']) {
       fs.writeFileSync(control, mode);
@@ -193,41 +200,32 @@ async function main() {
         assert.deepEqual([answer.status, answer.body && answer.body.code], [503, 'RATE_LIMIT_UNAVAILABLE']);
       });
       await check(`a counter answering ${mode} admits no webhook delivery`, async () => {
-        assert.equal((await faulty(`/hooks/github/${'c'.repeat(32)}`, { method: 'POST', raw: '{}', from: '192.0.2.11' })).status, 429);
+        assert.equal((await deliver(faulty, '7', '192.0.2.11')).status, 429);
       });
     }
     fs.writeFileSync(control, '');
     await check('once its counter answers again, the limit admits again', async () => {
       assert.equal((await faulty('/api/version', { from: '192.0.2.11' })).status, 200);
     });
-    await check('where GitHub signs people in, a sealed session keeps its own allowance beside its address', async () => {
-      const from = '192.0.2.12';
-      const flood = await burst(LIMIT + 5, () => faulty('/api/version', { from }));
-      assert.equal(flood[200], LIMIT, JSON.stringify(flood));
-      const sealed = `nv_session=${seal({ security: { sessionNonce: crypto.randomBytes(24).toString('hex') }, accounts: [] })}`;
-      assert.equal((await faulty('/api/version', { cookie: sealed, from })).status, 200);
-    });
     await check('a webhook sender keeps its allowance per hook, and a refusal says when to retry', async () => {
-      const hook = crypto.randomBytes(16).toString('hex');
-      const spent = await burst(121, () => faulty(`/hooks/github/${hook}`, { method: 'POST', raw: '{}', from: '192.0.2.13' }));
-      assert.deepEqual([spent[404], spent[429]], [120, 1], JSON.stringify(spent));
-      assert.equal((await faulty(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, { method: 'POST', raw: '{}', from: '192.0.2.13' })).status, 404, 'another hook is another allowance');
+      const hook = newHook();
+      const spent = await burst(121, () => deliver(faulty, hook, '192.0.2.13'));
+      assert.deepEqual([spent[202], spent[429]], [120, 1], JSON.stringify(spent));
+      assert.equal((await deliver(faulty, newHook(), '192.0.2.13')).status, 202, 'another hook is another allowance');
+      const flood = await burst(LIMIT + 5, () => faulty('/api/version', { from: '192.0.2.12' }));
+      assert.equal(flood[200], LIMIT, JSON.stringify(flood));
       const refused = await faulty('/api/version', { from: '192.0.2.12' });
       const wait = Number(refused.headers.get('retry-after'));
       assert.equal(refused.status, 429);
       assert(Number.isInteger(wait) && wait >= 1 && wait <= 60, `Retry-After: ${refused.headers.get('retry-after')}`);
     });
 
-    /* 2. Two instances where accounts sign in with the identity provider, sharing the database. */
-    const portA = await freePort();
-    const portB = await freePort();
+    /* 2. Two instances sharing the database. */
+    const portA = freePort();
+    const portB = freePort();
     const originOf = port => `http://127.0.0.1:${port}`;
-    const accountsEnv = port => ({
-      DATABASE_URL, NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: originOf(port),
-      NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
-    });
-    const one = await startServer(portA, accountsEnv(portA));
-    const two = await startServer(portB, accountsEnv(portB));
+    const one = await startServer(portA, { DATABASE_URL, NV_NATIVE_ASSETS_URL });
+    const two = await startServer(portB, { DATABASE_URL });
     const now = () => Math.floor(Date.now() / 1000);
     const token = (sub, sid, port) => {
       const head = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'ins_fixture' })}.${encode({ iss: ISSUER, azp: originOf(port), sub, sid, iat: now() - 1, nbf: now() - 10, exp: now() + 59, v: 2, jti: crypto.randomBytes(8).toString('hex') })}`;
@@ -372,13 +370,13 @@ async function main() {
       assert.equal((await one('/api/version', { cookie: cookies[0], from: '198.51.100.28' })).status, 200, 'an account of the spent network is admitted from another');
     });
 
-    await check('where accounts sign in, a GitHub session cookie is counted as the address it came from', async () => {
+    await check('a cookie of the earlier GitHub sign-in is counted as the address it came from', async () => {
       const from = '198.51.100.23';
       const flood = await anonymous(one, from);
       assert(flood[429] > 0, JSON.stringify(flood));
       for (let i = 0; i < 3; i += 1) {
-        const legacy = `nv_session=${seal({ sid: crypto.randomBytes(24).toString('hex') })}`;
-        assert.equal((await one('/api/version', { cookie: legacy, from })).status, 429, `GitHub session ${i + 1} opened an allowance of its own`);
+        const legacy = `nv_session=${crypto.randomBytes(96).toString('base64url')}`;
+        assert.equal((await one('/api/version', { cookie: legacy, from })).status, 429, `cookie ${i + 1} opened an allowance of its own`);
       }
     });
 
@@ -393,8 +391,8 @@ async function main() {
       assert.equal((await one('/api/version', { from: '203.0.113.9' })).status, 429, 'the plain spelling opened an allowance of its own');
     });
 
-    /* Where accounts sign in, hook deliveries are retired (NX-2): refused 410 before anything is counted or written. */
-    await check('where accounts sign in, a hook delivery is retired before anything is counted', async () => {
+    /* The earlier product's own deliveries are gone: refused 410 before anything is counted or written. */
+    await check('a delivery to a hook of the earlier product is refused before anything is counted', async () => {
       const counted = async () => (await owner.query(`SELECT count(*)::int AS n FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook'`)).rows[0].n;
       const before = await counted();
       const spent = await burst(50, () => one(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, { method: 'POST', raw: '{}', from: '192.0.2.51' }));
@@ -402,26 +400,31 @@ async function main() {
       assert.equal(await counted(), before, 'no webhook counter is written');
     });
 
-    /* The webhook limiter itself, where the GitHub profile still takes deliveries. */
-    const github = await startServer(await freePort(), { DATABASE_URL });
     await check('a webhook sender\'s counter key is not its address', async () => {
-      const hook = crypto.randomBytes(16).toString('hex');
-      assert.equal((await github(`/hooks/github/${hook}`, { method: 'POST', raw: '{}', from: '192.0.2.50' })).status, 404);
-      const unkeyed = crypto.createHash('sha256').update(`nv/rate-limit/webhook\u001f192.0.2.50|${hook}`, 'utf8').digest('hex');
-      const found = await owner.query(`SELECT 1 FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook' AND bucket_key = $1`, [unkeyed]);
-      assert.equal(found.rowCount, 0, 'the webhook counter is keyed by a digest anyone can compute from the sender\'s address');
+      const hook = newHook();
+      const kept = async () => (await owner.query(`SELECT bucket_key FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook'`)).rows.map(row => row.bucket_key);
+      const before = await kept();
+      assert.equal((await deliver(one, hook, '192.0.2.50')).status, 202);
+      const added = (await kept()).filter(key => !before.includes(key));
+      assert.equal(added.length, 2, `the sender's counter and its network's: ${added}`);
+      for (const parts of ['192.0.2.50', `192.0.2.50|${hook}`, `192.0.2.50|native-assets:${hook}`]) {
+        for (const digest of ['hex', 'base64url']) {
+          const unkeyed = crypto.createHash('sha256').update(`nv/rate-limit/webhook\u001f${parts}`, 'utf8').digest(digest).slice(0, 32);
+          assert(!added.some(key => key.includes(parts) || key.includes(unkeyed)), 'the webhook counter is keyed by something anyone can compute from the sender\'s address');
+        }
+      }
     });
 
     await check('the webhook senders of one IPv6 /64 cannot make unbounded counters between them', async () => {
-      const spent = await burst(1300, i => github(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, {
-        method: 'POST', raw: '{}', from: `2001:db8:a1:10:${(i >> 8).toString(16)}:${(i & 255).toString(16)}::1`
-      }), 16);
+      const spent = await burst(1300, i => deliver(one, newHook(), `2001:db8:a1:10:${(i >> 8).toString(16)}:${(i & 255).toString(16)}::1`), 16);
       assert(spent[429] > 0, `1300 senders of one /64 were never refused: ${JSON.stringify(spent)}`);
       const counters = await owner.query(`SELECT count(*)::int AS n FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook'`);
       assert(counters.rows[0].n <= 1300, JSON.stringify(counters.rows[0]));
     });
   } finally {
     for (const child of children) if (child.exitCode === null) child.kill('SIGTERM');
+    plane.closeAllConnections();
+    plane.close();
     if (owner) await owner.end().catch(() => {});
     await new Promise(resolve => setTimeout(resolve, 300));
     await onAdmin(async admin => {

@@ -216,7 +216,7 @@ export function createActivityStream(deps: ActivityStreamDeps) {
     const key = `activity:${account.principalId}`;
     if (!deps.hub.admits(key)) throw refusal(TOO_MANY, 'ACTIVITY_STREAMS_FULL', 'Activity is followed in as many places as it may be.');
     if (res.destroyed) return;
-    deps.hub.add(key, res, null);
+    deps.hub.add(key, res);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');

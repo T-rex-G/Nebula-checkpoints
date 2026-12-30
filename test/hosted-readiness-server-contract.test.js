@@ -14,9 +14,9 @@ const rejected = spawnSync(process.execPath, [serverEntry()], {
   env: {
     ...process.env,
     NODE_ENV: 'production',
+    NV_IDENTITY_PROVIDER: 'clerk',
     NV_DEPLOYMENT_PROFILE: 'hosted-alpha',
     NV_DATABASE_MIGRATION_MODE: 'apply',
-    NV_ALPHA_ACCESS_MODE: 'off',
     SESSION_SECRET: sessionSecret,
     DATABASE_URL: '',
     PORT: '28992'

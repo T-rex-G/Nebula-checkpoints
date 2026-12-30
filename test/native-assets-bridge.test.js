@@ -90,6 +90,7 @@ async function bridgeTo(target, deps = {}) {
 const ROUTES = [
   ['GET', '/api/assets/v1/overview'],
   ['GET', '/api/assets/v1/activity'],
+  ['GET', '/api/assets/v1/activity/days?zone=Europe%2FParis&q=ab'],
   ['POST', '/api/assets/v1/connections/github/start'],
   ['GET', '/api/assets/v1/connections/github/callback?state=abc_-1&code=xyz'],
   ['POST', `/api/assets/v1/connections/${ID}/verify`],
@@ -100,7 +101,9 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/scans/${ID}`],
   ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
   ['GET', `/api/code-security/v1/posture?days=7&assetId=${ID}`],
+  ['GET', `/api/code-security/v1/trends?from=2026-12-01&to=2026-12-20&zone=Europe%2FParis&assetId=${ID}`],
   ['GET', `/api/code-security/v1/investigation?advisory=CVE-2026-0000001&assetId=${ID}`],
+  ['GET', `/api/code-security/v1/investigation?assetId=${ID}&claimId=${ID}`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
@@ -135,12 +138,15 @@ const BROWSER = {
     'http://0.0.0.0:7410', 'not a url']) {
     assert.throws(() => loadNativeAssetsUrl({ NV_NATIVE_ASSETS_URL: refused }), /NV_NATIVE_ASSETS_URL must be the native control plane's loopback origin/, refused);
   }
-  assert.throws(() => loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }),
-    /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
-  assert.equal(loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssets.origin,
-    'http://127.0.0.1:7410');
+  const accounts = {
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: 'https://fixture-instance-12.clerk.accounts.dev',
+    NV_CLERK_AUTHORIZED_PARTIES: 'http://localhost:3000', NV_CLERK_JWKS: '{"keys":[]}'
+  };
+  const settingsOf = env => loadServerSettings({ ...accounts, ...env }, { hostingProfile: 'local' });
+  assert.throws(() => settingsOf({ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }), /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
+  assert.equal(settingsOf({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }).nativeAssets.origin, 'http://127.0.0.1:7410');
   /* Which halves are served is the server's to know too: both unless named, and any other word stops it at start. */
-  const halvesOf = env => loadServerSettings(env, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssetHalves;
+  const halvesOf = env => settingsOf(env).nativeAssetHalves;
   const connected = { NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' };
   assert.deepEqual([halvesOf({}), halvesOf(connected), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'sites' }), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'repositories' })],
     [{ repositories: false, sites: false }, { repositories: true, sites: true }, { repositories: false, sites: true }, { repositories: true, sites: false }]);
@@ -228,13 +234,13 @@ const BROWSER = {
     const before = native.seen.length;
     const crowded = await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ assetId: 'a'.repeat(4096) }) });
     assert.deepEqual([crowded.status, crowded.body.code], [413, 'ASSETS_BODY_TOO_LARGE'], 'a scan request over 4 KiB is refused');
-    /* A qualification record may be longer, up to 32 KiB as it goes on, and a policy taken back may not. */
+    /* A qualification record may be longer, in the envelope that its builder signed up to 64 KiB as it goes on, and a policy taken back may not. */
     const posted = (path, length) => bridge.ask(path, {
       method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ record: 'a'.repeat(length - '{"record":""}'.length) })
     });
     const records = `/api/code-security/v1/assets/${ID}/assurance/records`;
     const revoke = '/api/code-security/v1/assurance/policies/revoke';
-    for (const [path, length, status] of [[records, 32_768, 200], [records, 32_769, 413], [revoke, 4096, 200], [revoke, 4097, 413]]) {
+    for (const [path, length, status] of [[records, 65_536, 200], [records, 65_537, 413], [revoke, 4096, 200], [revoke, 4097, 413]]) {
       assert.equal((await posted(path, length)).status, status, `${length} bytes to ${path}`);
     }
     assert.equal(native.seen.length, before + 2, 'what is refused is refused before it reaches the plane');

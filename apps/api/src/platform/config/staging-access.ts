@@ -20,9 +20,9 @@
  * is 256 bits from the operating system's generator, issued by
  * scripts/staging-access.js on the operator's machine and kept there.
  *
- * Required -- the process refuses to start without it -- wherever accounts
- * are enabled on a hosted deployment, since the account mode supports only a
- * development instance. Anywhere else an empty value leaves the boundary off.
+ * Required -- the process refuses to start without it -- on a hosted
+ * deployment, since accounts sign in with a development instance only.
+ * Anywhere else an empty value leaves the boundary off.
  * A value that is present is always read strictly: a malformed entry, a
  * repeated key id or digest, more than four entries, or a credential that
  * would outlive its scope's ceiling refuses startup rather than admitting
@@ -62,14 +62,8 @@ export type StagingAccessConfig =
   | { readonly mode: 'closed' }
   | { readonly mode: 'on'; readonly credentials: readonly StagingCredential[] };
 
-export interface StagingRequirementInput {
-  readonly hostingProfile: 'local' | 'hosted-alpha';
-  readonly accountsEnabled: boolean;
-}
-
 /* Hosted is any of the three a deployment can say it is; the platform sets RENDER itself, so forgetting the profile does not open it. */
-export function stagingAccessRequired(env: Environment, { hostingProfile, accountsEnabled }: StagingRequirementInput): boolean {
-  if (!accountsEnabled) return false;
+export function stagingAccessRequired(env: Environment, hostingProfile: 'local' | 'hosted-alpha'): boolean {
   return hostingProfile === 'hosted-alpha' || env.NODE_ENV === 'production' || /^true$/i.test(String(env.RENDER || '').trim());
 }
 
@@ -85,7 +79,7 @@ export function loadStagingAccessConfig(env: Environment, { required, now = Date
   const raw = String(env.NV_STAGING_ACCESS ?? '').trim();
   if (!raw) {
     if (required) {
-      throw new Error(`${STAGING_ACCESS_VARIABLE} is required where accounts are enabled on a hosted deployment: ` +
+      throw new Error(`${STAGING_ACCESS_VARIABLE} is required on a hosted deployment: ` +
         'set it to the issued credential entries, or to closed');
     }
     return Object.freeze({ mode: 'off' as const });

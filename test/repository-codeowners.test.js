@@ -27,9 +27,8 @@ const BOUNDARIES = Object.freeze([
   'apps/api/src/modules/identity-access/index.ts', 'db/migrations/036_account_workspaces.sql',
   'native/crates/nv-authority/src/session.rs', 'ci/native-dependency-policy.js', 'Cargo.lock', 'deny.toml',
   'scripts/package-release.js', 'apps/api/src/platform/release/release-fingerprint.ts',
-  'apps/api/src/http/pipeline/account-route-policy.ts', 'apps/api/src/composition/withdrawn-capabilities.ts',
-  'packages/contracts/src/capability.ts', 'config/public-alpha-capabilities.json', 'src/capability-registry.js',
-  'apps/api/src/modules/corona/http/recovery-routes.ts'
+  'apps/api/src/http/pipeline/account-route-policy.ts', 'apps/api/src/composition/account-route-table.ts',
+  'apps/api/src/http/routes/native-assets.ts'
 ]);
 
 /* From git in a checkout, from the release files in an extracted candidate (test/helpers/tracked-paths.js). */

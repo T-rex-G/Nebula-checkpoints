@@ -193,6 +193,8 @@ function costly(format) {
  * What the engine of a tree needs for one file, in a process of its own: the time of reading it and of the whole analysis
  * of it, the middle and the slowest of five; or the most memory the process had, where the file is read twice, as a scan
  * reads it: by the worker's watch and by the engine. The candidate is held to its worst, against the middle of the release.
+ * That stands in `release`, a tree of the candidate's own commit where this one is of another: what else a tree loads beside
+ * its engine is no cost of the engine.
  */
 const RUNS = `
 const [root, at, name, what] = process.argv.slice(1);
@@ -209,7 +211,7 @@ if (what === 'memory') {
   const times = Array.from({ length: 5 }, () => { const from = performance.now(); run(text); return performance.now() - from; }).sort((a, b) => a - b);
   console.log(JSON.stringify([...[times[2], times[4]].map(Math.ceil), what === 'reading' ? run(text).inventory.length : 0]));
 }`;
-function costOf(root) {
+function costOf(root, release = ROOT) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-locks-'));
   const file = path.join(directory, 'lock');
   const run = (engine, format, what) => JSON.parse(execFileSync(process.execPath, ['-e', RUNS, engine, file, format, what], { encoding: 'utf8' }));
@@ -218,8 +220,8 @@ function costOf(root) {
     return FORMATS.flatMap(format => Object.entries(costly(format)).map(([what, text]) => {
       fs.writeFileSync(file, text);
       const [, ms, listed] = run(root, format, 'reading');
-      const [[analysisWasMs], [, analysisMs]] = [ROOT, root].map(engine => run(engine, format, 'analysis'));
-      const [[was], [, most]] = [ROOT, root].map(engine => memoryOf(engine, format));
+      const [[analysisWasMs], [, analysisMs]] = [release, root].map(engine => run(engine, format, 'analysis'));
+      const [[was], [, most]] = [release, root].map(engine => memoryOf(engine, format));
       const moreMib = Math.round((most - was) / KIB_IN_MIB);
       /* The largest is only measured where it is read: a refused one costs nothing. */
       const ok = (what === LARGE ? ms <= LARGE_MS && listed >= LARGE_LISTS : ms <= HOSTILE_MS) && moreMib <= MORE_MIB && analysisMs <= analysisWasMs + MORE_ANALYSIS_MS;

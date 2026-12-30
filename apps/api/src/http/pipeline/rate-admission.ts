@@ -4,8 +4,7 @@
  *
  * A caller is who the request can be shown to be, never who it says it is:
  * a principal whose account session the database found live and confirmed, a
- * provider subject whose token verified, a GitHub session the server sealed
- * (where GitHub still signs people in), or else the network the request came
+ * provider subject whose token verified, or else the network the request came
  * from (platform/rate-limit/rate-limit-network.ts). The step is told who that
  * is by the composition, which knows the sessions (`classify`); it decides
  * here, in two stages, and the order of the stages is the design.
@@ -38,11 +37,9 @@
  * never let through is refused, so no request reaches the route's work
  * uncounted as the caller the route names.
  *
- * Nothing the counter cannot answer is ever read as permission, and where the
- * deployment has a shared counter nothing is ever counted only here instead:
- * a counter that fails, or answers in a shape it cannot have, refuses with
- * RATE_LIMIT_UNAVAILABLE. Without a database this process is the only
- * counter there is, and its own buckets are the limit.
+ * Nothing the counter cannot answer is ever read as permission, and nothing
+ * is ever counted only here instead: a counter that fails, or answers in a
+ * shape it cannot have, refuses with RATE_LIMIT_UNAVAILABLE.
  */
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AdmissionCountRequest, AdmissionVerdict } from '../../platform/rate-limit/rate-limit-store.ts';
@@ -68,7 +65,7 @@ const STALE_MS = 2 * API_RATE_WINDOW_MS;
 
 const REFUSED = 'Rate limit: slow down a little';
 
-/* The shared counter: `RateLimitStore.countAdmission` in a deployment with a database. */
+/* The shared counter: `RateLimitStore.countAdmission`. */
 export interface RateCounter {
   countAdmission(request: AdmissionCountRequest): Promise<AdmissionVerdict>;
 }
@@ -93,10 +90,7 @@ export interface AdmissionClaim {
 
 export interface RateAdmissionOptions {
   readonly classify: (req: Request) => AdmissionClaim;
-  /* The shared counter, or null where this process is the only counter there is. */
-  readonly counter: () => RateCounter | null;
-  /* Whether the deployment counts in a shared counter: then a missing one refuses, and nothing is counted only here. */
-  readonly distributed: boolean;
+  readonly counter: () => RateCounter;
   readonly now?: () => number;
 }
 
@@ -131,7 +125,7 @@ function unavailable(res: Response): false {
   return false;
 }
 
-export function apiRateAdmission({ classify, counter, distributed, now: clock = Date.now }: RateAdmissionOptions): RequestHandler {
+export function apiRateAdmission({ classify, counter, now: clock = Date.now }: RateAdmissionOptions): RequestHandler {
   const buckets = new Map<string, Bucket>();
   const refusals = new Map<string, number>();
 
@@ -173,19 +167,9 @@ export function apiRateAdmission({ classify, counter, distributed, now: clock = 
     const at = clock();
     const held = refusedFor([identity, claim.network], at);
     if (held > 0) return refuse(res, held);
-    const store = counter();
-    if (!store) {
-      if (distributed) return unavailable(res);
-      /* Without a database this process is the only counter there is, and its own buckets are the limit. */
-      const own = bump(`${identity}#limit`, at);
-      if (own.n > API_RATE_LIMIT) { remember([identity, ...(claim.remember ?? [])], own.t + API_RATE_WINDOW_MS); return refuse(res, own.t + API_RATE_WINDOW_MS - at); }
-      const shared = bump(`${claim.network}#limit`, at);
-      if (shared.n > NETWORK_RATE_LIMIT) { remember([claim.network], shared.t + API_RATE_WINDOW_MS); return refuse(res, shared.t + API_RATE_WINDOW_MS - at); }
-      return true;
-    }
     let verdict: AdmissionVerdict;
     try {
-      verdict = await store.countAdmission({
+      verdict = await counter().countAdmission({
         namespace: 'api', key: identity, aggregateKey: claim.network, windowMs: API_RATE_WINDOW_MS,
         limit: API_RATE_LIMIT, aggregateLimit: NETWORK_RATE_LIMIT,
         /* The window this limiter has always kept: it reopens once MORE than sixty seconds have passed. */

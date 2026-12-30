@@ -16,14 +16,21 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     '/healthz': { ok: true, maintenance: false },
     '/readyz': { ok: true, database: 'connected', migration },
     '/api/version': { product: 'Nebulavisory', releaseTreeSha256: fingerprint, servedAssetsSha256: assets, serverRuntime: 'native-ts' },
-    '/api/alpha/status': { mode: 'invite' },
-    '/api/config': { profile: 'hosted-alpha' }
+    '/api/account': { error: 'You are signed out.', code: 'ACCOUNT_SIGNED_OUT' }
   };
-  /* The status each route answers with, where it is not 200. */
-  const statuses = {};
+  /* The status each route answers with, where it is not 200: nobody is signed in here. */
+  const SIGNED_OUT = Object.freeze({ '/api/account': 401 });
+  const statuses = { ...SIGNED_OUT };
   let stalled = false;
   let redirect = false;
+  /* What the staging access boundary admits, where there is one: as http/pipeline/staging-access.ts answers, and liveness for anybody. */
+  let admits = null;
   const server = http.createServer((req, res) => {
+    if (admits && req.url !== '/healthz' && req.headers['x-nv-staging-token'] !== admits) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'This deployment is restricted.', code: 'STAGING_ACCESS_REQUIRED' }));
+      return;
+    }
     if (req.url === '/api/version' && stalled) { res.writeHead(200); res.write('{'); return; }
     if (req.url === '/api/version' && redirect) { res.writeHead(302, { Location: '/healthz' }); res.end(); return; }
     res.writeHead(statuses[req.url] || 200, { 'Content-Type': 'application/json' });
@@ -35,12 +42,26 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
   const options = { baseUrl: `http://127.0.0.1:${server.address().port}`, expected, timeoutMs: 2000 };
   try {
     assert.equal((await checkDeployment(options)).ok, true);
-    states['/api/alpha/status'].mode = 'off';
-    assert.equal((await checkDeployment(options)).ok, false, 'gate-off deployment cannot admit the cohort');
-    const operator = await checkDeployment({ ...options, purpose: 'operator-verification' });
-    assert.equal(operator.ok, true);
-    assert.equal(operator.cohortAdmissionChecked, false);
-    states['/api/alpha/status'].mode = 'invite';
+    assert.equal((await checkDeployment({ ...options, purpose: 'open' })).ok, true, 'open is what is meant when nothing is said');
+    /* Behind the staging access boundary it passes with the operator's credential alone, for both purposes, and says what is wrong without one. */
+    admits = `nvst.gate.${'s'.repeat(43)}`;
+    assert.equal((await checkDeployment({ ...options, stagingCredential: admits })).ok, true, 'the credential is presented');
+    for (const [stagingCredential, reason] of [[undefined, 'the staging access boundary is closed, and no credential was given'], [`nvst.gate.${'x'.repeat(43)}`, 'the staging access boundary refuses this credential']]) {
+      const kept = await checkDeployment({ ...options, stagingCredential });
+      assert.deepStrictEqual(kept.checks.map(check => [check.route, check.ok, check.reason]),
+        [['/healthz', true, 'matched'], ...['/readyz', '/api/version', '/api/account'].map(route => [route, false, reason])]);
+      assert(!JSON.stringify(kept).includes('nvst.'), 'no credential is told');
+    }
+    admits = null;
+    /* A deployment of the earlier product answers its account route otherwise, or not at all: it does not pass. */
+    for (const [status, body] of [[401, { code: 'AUTH_REQUIRED' }], [404, { error: 'Not found' }], [200, { code: 'ACCOUNT_SIGNED_OUT' }], [503, { code: 'DATABASE_NOT_READY' }]]) {
+      statuses['/api/account'] = status;
+      states['/api/account'] = body;
+      const other = await checkDeployment(options);
+      assert.deepStrictEqual([other.ok, other.checks.filter(check => !check.ok).map(check => check.route)], [false, ['/api/account']], `${status} ${JSON.stringify(body)}`);
+    }
+    states['/api/account'] = { error: 'You are signed out.', code: 'ACCOUNT_SIGNED_OUT' };
+    statuses['/api/account'] = 401;
     assert.equal((await checkDeployment({ ...options, expected: { ...expected, releaseTreeSha256: 'b'.repeat(64) } })).ok, false);
     /*
      * The candidate's source, serving bytes its build does not make: a build
@@ -66,7 +87,7 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     states['/readyz'].migration = '015_alpha_privacy';
     assert.equal((await checkDeployment(options)).ok, false);
     states['/readyz'].migration = migration;
-    states['/readyz'].database = 'optional-not-configured';
+    states['/readyz'].database = 'waking';
     assert.equal((await checkDeployment(options)).ok, false);
     states['/readyz'].database = 'connected';
     states['/healthz'].maintenance = true;
@@ -83,15 +104,14 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     const closed = { error: 'SERVICE_IN_MAINTENANCE' };
     const close = () => {
       Object.assign(states, { '/healthz': { ok: true, service: 'maintenance', maintenance: true },
-        '/readyz': { ok: false, service: 'maintenance', maintenance: true }, '/api/alpha/status': closed, '/api/config': closed });
-      Object.assign(statuses, { '/readyz': 503, '/api/alpha/status': 503, '/api/config': 503 });
+        '/readyz': { ok: false, service: 'maintenance', maintenance: true }, '/api/account': closed });
+      Object.assign(statuses, { '/readyz': 503, '/api/account': 503 });
     };
     close();
     const held = await checkDeployment(maintenance);
-    assert.deepStrictEqual([held.ok, held.purpose, held.cohortAdmissionChecked, held.migrationChecked], [true, 'maintenance', false, false]);
-    assert.deepStrictEqual(held.checks.map(check => check.route), ['/healthz', '/readyz', '/api/version', '/api/alpha/status', '/api/config']);
-    assert.equal((await checkDeployment(options)).ok, false, 'a deployment in maintenance admits no cohort');
-    assert.equal((await checkDeployment({ ...options, purpose: 'operator-verification' })).ok, false, 'nor passes for an open one');
+    assert.deepStrictEqual([held.ok, held.purpose, held.migrationChecked], [true, 'maintenance', false]);
+    assert.deepStrictEqual(held.checks.map(check => check.route), ['/healthz', '/readyz', '/api/version', '/api/account']);
+    assert.equal((await checkDeployment(options)).ok, false, 'a deployment in maintenance does not pass for an open one');
     /* Another build behind the switch is refused by each of its identities. */
     for (const field of ['releaseTreeSha256', 'servedAssetsSha256']) {
       const other = await checkDeployment({ ...maintenance, expected: { ...expected, [field]: 'e'.repeat(64) } });
@@ -112,13 +132,12 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     await refusedAt('/readyz', () => { states['/readyz'] = { ok: false, database: 'unavailable' }; });
     await refusedAt('/readyz', () => { states['/readyz'].ok = true; });
     await refusedAt('/api/version', () => { statuses['/api/version'] = 503; });
-    await refusedAt('/api/alpha/status', () => { statuses['/api/alpha/status'] = 200; });
-    await refusedAt('/api/alpha/status', () => { states['/api/alpha/status'] = { mode: 'invite' }; });
-    await refusedAt('/api/config', () => { statuses['/api/config'] = 200; });
-    await refusedAt('/api/config', () => { states['/api/config'] = { error: 'ALPHA_ACCESS_REQUIRED' }; });
+    await refusedAt('/api/account', () => { statuses['/api/account'] = 401; });
+    await refusedAt('/api/account', () => { states['/api/account'] = { code: 'RATE_LIMIT_UNAVAILABLE' }; });
     assert.equal((await checkDeployment(maintenance)).ok, true);
     Object.assign(states, open);
     for (const route of Object.keys(statuses)) delete statuses[route];
+    Object.assign(statuses, SIGNED_OUT);
     assert.equal((await checkDeployment(options)).ok, true);
     stalled = true;
     const start = Date.now();
@@ -127,21 +146,10 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     stalled = false;
     redirect = true;
     assert.equal((await checkDeployment(options)).ok, false);
-    /*
-     * A qualification deployment serves capabilities ahead of their proof
-     * (src/qualification-capabilities.js). It may be inspected, never admit a
-     * cohort -- which is what keeps the switch out of production.
-     */
     redirect = false;
     assert.equal((await checkDeployment(options)).ok, true);
-    states['/api/config'] = { profile: 'hosted-alpha', qualification: { capabilities: ['live-events'] } };
-    const qualifying = await checkDeployment(options);
-    assert.equal(qualifying.ok, false, 'a qualification deployment cannot admit the cohort');
-    assert.deepStrictEqual(qualifying.checks.find(check => check.route === '/api/config'), { route: '/api/config', ok: false, reason: 'deployment does not match the required state' });
-    assert.equal((await checkDeployment({ ...options, purpose: 'operator-verification' })).ok, true, 'it can still be inspected');
-    states['/api/config'] = { profile: 'hosted-alpha' };
-    assert.equal((await checkDeployment(options)).ok, true);
-    await assert.rejects(checkDeployment({ ...options, purpose: 'public' }), /purpose/);
+    for (const purpose of ['public', 'cohort', 'operator-verification']) await assert.rejects(checkDeployment({ ...options, purpose }), /purpose/);
+    for (const baseUrl of ['http://nebula.example', 'https://user:pw@nebula.example', 'https://nebula.example/path', 'nebula.example', '']) await assert.rejects(checkDeployment({ ...options, baseUrl }), /NV_ALPHA_BASE_URL/, baseUrl);
     await assert.rejects(checkDeployment({ ...options, expected: { ...expected, releaseTreeSha256: '' } }), /fingerprint/);
     await assert.rejects(checkDeployment({ ...options, expected: { ...expected, servedAssetsSha256: undefined } }), /served-assets digest/);
     await assert.rejects(checkDeployment({ ...options, expected: { releaseTreeSha256: fingerprint, servedAssetsSha256: assets } }), /served-assets digest/,

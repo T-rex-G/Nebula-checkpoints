@@ -28,7 +28,9 @@
  * listed changes with it, with no scan made (ADR-125). A record of this
  * repository's own build is added, an advisory recalls the results that rest
  * on its runtime and no other, and the patched build brings them back, with
- * the plane killed in between (ADR-127). The workspace's first page is left
+ * the plane killed in between (ADR-127). A builder signs such a record by a key
+ * made here, which the operator names in a file, and takes back while all of it
+ * runs. The workspace's first page is left
  * open through all of it (ADR-128): it follows the push, an advisory and the
  * end of the access by itself, and its figures are those of the other pages.
  * Both accounts follow
@@ -58,10 +60,10 @@ const { runMigrations } = require('../../apps/api/src/platform/persistence/migra
 const { accountPagePolicy } = require('../../apps/api/src/modules/identity-access/http/account-page-route.ts');
 const { CORRELATION_HEADER } = require('../../packages/contracts/src/api-envelope.ts');
 const grantsTool = require('../../scripts/db-role-grants.js');
+const { imageTree } = require('../../scripts/image-tree.js');
 const { freePort } = require('../../test/helpers/free-port');
-const { imageTree } = require('../../test/helpers/image-tree');
 const { followAdvisories, measureAdvisories, PACKAGES } = require('./advisory-change.cjs');
-const { followAssurance } = require('./assurance.cjs');
+const { followAssurance, followSignatures } = require('./assurance.cjs');
 const { measure, measuredRepositories, spread } = require('./continuous-measure.cjs');
 const { follow } = require('./follower.cjs');
 const { followInvestigation } = require('./investigation.cjs');
@@ -232,10 +234,12 @@ async function unevenFacts(page) {
 async function clippedPlaceholders(page) {
   return page.evaluate(() => {
     const pen = document.createElement('canvas').getContext('2d');
-    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null).filter(field => {
+    /* A field that is only its sign until it is used draws no hint, so none of it is cut off. */
+    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null && getComputedStyle(field, '::placeholder').opacity !== '0').filter(field => {
       const style = getComputedStyle(field);
       pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      return pen.measureText(field.placeholder).width > field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      /* From its outer width: the inner one of a text field leaves the padding out already, in this browser. */
+      return pen.measureText(field.placeholder).width > field.offsetWidth - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, side) => sum + parseFloat(style[side]), 0);
     }).map(field => field.placeholder);
   });
 }
@@ -271,8 +275,13 @@ async function shoot(page, name) {
     /* A phone, then the narrowest screen the design holds: nothing wider than either. */
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      /* A chart is drawn to the width that it has, and is told of a new one in the frame after: what counts is what stands then. */
+      const [overflow, widest] = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const beyond = [...document.querySelectorAll('body *')].filter(one => one.getBoundingClientRect().right > window.innerWidth + 1);
+        return [document.documentElement.scrollWidth - window.innerWidth, beyond.slice(0, 5).map(one => `${one.tagName} ${one.getAttribute('class')}`)];
+      });
+      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen: ${widest.join(', ')}`);
       await laidOut(width);
       if (SHOTS && wide?.width !== width) await whole(`slice-${name}-${width === 390 ? 'narrow' : width}.png`);
     }
@@ -297,6 +306,8 @@ async function main() {
   publish({});
   /* The operator's own feed of advisories: named from the start, and not there until step 7. */
   const advisories = path.join(lab, 'advisories.json');
+  /* And their own file of the builders that are trusted: not there until step 8. */
+  const builders = path.join(lab, 'builders.json');
   /* The product runs from what the image holds and nothing beside it, so a file left out of the image stops this run. */
   const image = imageTree();
   let browser = null;
@@ -328,10 +339,10 @@ async function main() {
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
       NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN,
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
+      NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
       NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published,
-      NV_ADVISORY_FEED_FILE: advisories
+      NV_ADVISORY_FEED_FILE: advisories, NV_PROVENANCE_TRUST_FILE: builders
     };
     const launch = async () => {
       const started = start('host', process.execPath, ['scripts/genesis-host.js'], settings, image);
@@ -397,6 +408,8 @@ async function main() {
     }
 
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    /* A browser that the kernel ends for want of memory otherwise reads as a page that went elsewhere. */
+    browser.on('disconnected', () => { logs += '[browser] gone\n'; });
     const open = async who => {
       const context = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' });
       context.on('request', request => { if (request.url().startsWith(`${ORIGIN}/api/`)) requests.push(Date.now()); });
@@ -407,6 +420,7 @@ async function main() {
       pages.push(page);
       page.on('console', message => { logs += `[page] ${message.type()}: ${message.text()}\n`; });
       page.on('pageerror', error => { logs += `[page] error: ${error.message}\n`; });
+      page.on('crash', () => { logs += '[page] its process ended\n'; });
       await openShell(page, shell, who.state);
       const arrivals = [];
       page.on('request', request => {
@@ -527,31 +541,33 @@ async function main() {
     assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
     const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
     assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
-    /* The Findings page: where things stand, each count out of what it counts; a finding opened shows how it was found. */
+    /* The Findings page: its summary, each count out of what it counts; a finding opened shows how it was found. */
     await first.page.goto('/workspace/findings');
-    await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Findings summary' }).waitFor();
     const listed = await first.page.locator('#wsMain').innerText();
-    assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    assert(/in 1 repository/.test(listed), `the open count says what it is out of:\n${listed}`);
     /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
     const posture = await first.page.evaluate(() => ({
-      tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
-      open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
-      parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
-      hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
-      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
-      fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
-      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Past due')) || null,
+      tiles: document.querySelectorAll('.ws-kpis .ws-kpi').length,
+      open: Number(document.querySelector('.ws-kpis .ws-kpi-figure').textContent),
+      /* The bar that has the severities' legend: how much of the repositories was read is another bar on this page. */
+      parts: [...document.querySelectorAll('.ws-split-block:has(.ws-split-legend) .ws-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split-block:has(.ws-split-legend) .ws-parts').getAttribute('aria-hidden'),
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => ({ count: Number(/\d+/.exec(item.textContent)[0]), name: item.querySelector('button')?.getAttribute('aria-label') ?? null })),
+      fresh: document.querySelectorAll('.ws-kpis .ws-kpi')[1].textContent,
+      due: [...document.querySelectorAll('.ws-kpis .ws-kpi')].map(tile => tile.textContent).find(text => text.startsWith('Overdue')) || null,
       /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
-      rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
+      rows: [...document.querySelectorAll('.ws-kpis .ws-kpi')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('.ws-kpi-main').getBoundingClientRect().top])
     }));
     assert.equal(posture.tiles, 6, `the posture is six tiles: ${JSON.stringify(posture)}`);
-    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Not known". */
-    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Not known'), `what is past due is counted on known days: ${JSON.stringify(posture.due)}`);
+    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Unknown". */
+    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Unknown'), `what is overdue is counted on known days: ${JSON.stringify(posture.due)}`);
     assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
-    assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
+    assert(posture.legend.length === 3 && posture.legend.reduce((sum, one) => sum + one.count, 0) === posture.open
+      && posture.legend.every(one => (one.count ? one.name.endsWith(`of ${posture.open} open: see them`) : one.name === null)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
     /* A first scan is compared with nothing, so the tile for what is new gives no figure rather than a 0 that claims a comparison. */
-    assert(posture.fresh.includes('No scan before could have seen them') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
+    assert(posture.fresh.includes('Unknown') && posture.fresh.includes('No earlier scan to compare') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
     const uneven = posture.rows.filter(([top, figure]) => posture.rows.some(([other, theirs]) => other === top && theirs !== figure));
     assert.deepEqual(uneven, [], `the figures of tiles in one row stand level: ${JSON.stringify(posture.rows)}`);
     assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
@@ -591,8 +607,8 @@ async function main() {
     await accessible(first.page, 'Reports');
     await shoot(first.page, 'reports');
     await first.page.goto('/workspace');
-    await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
-    await first.page.getByText('in 1 repository with a result', { exact: false }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Finding lifecycle' }).waitFor();
+    await first.page.getByRole('list', { name: 'Key figures' }).waitFor();
     /* The page's heading took focus from the page, so a screen reader says it, and draws no ring; the next control, reached by a key, does. */
     const heading = await first.page.evaluate(() => ({ heading: document.activeElement.matches('h1.ws-title:focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
     assert.deepEqual(heading, { heading: true, ring: 'none' }, 'the page\'s heading has focus and draws no ring');
@@ -677,15 +693,15 @@ async function main() {
     const reopened = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0002' },
       body: { disposition: 'open', reason: 'Synthetic fixture: reopened in the slice.' } });
     assert.equal(reopened.status, 201, JSON.stringify(reopened.body));
-    await first.page.getByRole('button', { name: 'Read again' }).click();
-    await first.page.getByText('1 new since the last read.').waitFor();
+    await first.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await first.page.getByText('1 new since the last refresh.').waitFor();
     const found = await first.page.evaluate(() => ({
       rows: document.querySelectorAll('.ws-activity-item').length,
       marked: [...document.querySelectorAll('.ws-activity-item[data-new]')].map(one => one.innerText),
       moving: document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations }))
     }));
     assert.equal(found.rows, rowsBefore + 1, 'the read again adds the one record made since');
-    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last read'),
+    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last refresh'),
       `only the record made since is marked new: ${JSON.stringify(found.marked)}`);
     assert(found.moving.every(one => Number.isFinite(one.iterations)), `nothing repeats: ${JSON.stringify(found.moving)}`);
     await accessible(first.page, 'Activity, read again');
@@ -699,22 +715,22 @@ async function main() {
     const related = await ask(graphPath, { cookie: owner.cookie });
     assert.equal(related.status, 200, JSON.stringify(related.body));
     assert.equal((await ask(graphPath, { cookie: other.cookie })).status, 404, 'another workspace reads none of its relations');
-    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map`);
-    await first.page.locator(`.ws-neural-node[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
-    const drawn = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => one.getAttribute('data-node')));
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map&fold=none`);
+    await first.page.locator(`.ws-map-card[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
+    const drawn = await first.page.locator('.ws-map-card[data-node]').evaluateAll(cards => cards.map(one => one.getAttribute('data-node')));
     const hub = (await ask('/api/assets/v1/overview', { cookie: owner.cookie })).body;
     const kept = new Set([...related.body.nodes.map(one => one.id), ...hub.connections.map(one => `connection:${one.connectionId}`), ...hub.repositories.map(one => `repository:${one.assetId}`)]);
     assert(drawn.length > 5 && drawn.every(id => kept.has(id)), `the map draws only records the service returned: ${JSON.stringify(drawn.filter(id => !kept.has(id)))}`);
     await accessible(first.page, 'Neural, map');
     await shoot(first.page, 'neural-map');
-    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&node=finding:${alpha[1]}/${target.findingId}`);
-    const inNeural = first.page.getByRole('complementary');
-    await inNeural.getByRole('listitem').filter({ hasText: 'Found by:' }).filter({ hasText: 'Held by the scan\'s findings' }).waitFor();
-    await inNeural.getByRole('listitem').filter({ hasText: 'Decided as:' }).first().waitFor();
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&fold=none&node=finding:${alpha[1]}/${target.findingId}`);
+    const relations = first.page.getByRole('complementary', { name: 'Details', exact: true }).locator('.ws-neural-relations > li');
+    await relations.filter({ hasText: 'Found by' }).filter({ hasText: 'held by the scan\'s findings' }).waitFor();
+    await relations.filter({ hasText: 'Decided as' }).first().waitFor();
     await accessible(first.page, 'Neural, a finding');
     await shoot(first.page, 'neural-finding');
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=timeline`);
-    await first.page.getByRole('region', { name: /^Today, \d+ records?$/ }).waitFor();
+    await first.page.getByRole('region', { name: 'Today', exact: true }).locator('.ws-neural-row').first().waitFor();
     await shoot(first.page, 'neural-timeline');
 
     /*
@@ -757,12 +773,12 @@ async function main() {
     const kin = (await ask('/api/assets/v1/sites', { cookie: owner.cookie })).body.sites;
     assert.deepEqual(kin.map(one => [one.target, one.state, one.policy.classes.length, one.observations.length]), [[SITE, 'verified', 3, 2]], JSON.stringify(kin));
     assert.deepEqual((await ask('/api/assets/v1/sites', { cookie: other.cookie })).body.sites, [], 'another workspace sees none of its sites');
-    await first.page.goto('/workspace/neural?experience=assessments&view=map');
-    await first.page.locator('.ws-neural-node[data-node^="proof:"]').waitFor();
-    const assessed = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => [one.getAttribute('data-node').split(':')[0], one.querySelector('title').textContent]));
+    await first.page.goto('/workspace/neural?experience=assessments&view=map&fold=none');
+    await first.page.locator('.ws-map-card[data-node^="proof:"]').waitFor();
+    const assessed = await first.page.locator('.ws-map-card[data-node]').evaluateAll(cards => cards.map(one => [one.getAttribute('data-node').split(':')[0], one.getAttribute('aria-label')]));
     assert.deepEqual(['site', 'proof', 'policy', 'check'].map(kind => assessed.filter(([one]) => one === kind).length), [1, 1, 1, 3], JSON.stringify(assessed));
     assert.equal(assessed.filter(([one]) => one === 'finding').length, kin[0].findings.length, 'each finding once');
-    const unread = assessed.find(([, said]) => said.startsWith('Security headers'))[1];
+    const unread = assessed.find(([kind, said]) => kind === 'check' && said.includes('Security headers'))[1];
     assert(unread.includes('not read successfully') && !unread.includes('nothing found'), `a check that could not be read is not clean: ${unread}`);
     await accessible(first.page, 'Neural, assessments');
     await shoot(first.page, 'neural-assessments');
@@ -846,21 +862,29 @@ async function main() {
     const followedBy = who => follow({ origin: ORIGIN, cookie: who.cookie, workspace: who.state.body.workspace.id });
     const following = { owner: followedBy(owner), other: followedBy(other) };
     followers.push(following.owner, following.other);
-    const live = await first.context.newPage();
-    pages.push(live);
-    await openShell(live, shell, owner.state);
+    /*
+     * One more page of the owner's, opened while a third of the minute's requests is left: to follow the activity is a
+     * request as well, and a page that is refused it asks for it a minute later (use-live-activity.ts), and shows until
+     * then what it had. On a fast machine this run and its open pages had used all 300 when the next one was opened.
+     */
+    const another = async () => {
+      while (lately() > 200) await new Promise(resolve => setTimeout(resolve, 500));
+      const page = await first.context.newPage();
+      pages.push(page);
+      await openShell(page, shell, owner.state);
+      return page;
+    };
+    const live = await another();
     await live.goto('/workspace/activity?show=all');
     await live.getByText('New records appear here as they are written', { exact: false }).waitFor();
     await eventually('both streams', async () => following.owner.opened && following.other.opened);
     const recordedFrom = Date.now();
     /* The first page, in a page of its own, left open to the end as well (ADR-128). */
-    const front = await first.context.newPage();
-    pages.push(front);
-    await openShell(front, shell, owner.state);
+    const front = await another();
     const overviewPage = await watchOverview({ ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: front, eventually, accessible, shoot });
 
     await first.page.goto(`/workspace/security/code?asset=${alpha[1]}`);
-    const own = first.page.getByRole('region', { name: 'Automatic scans' });
+    const own = first.page.getByRole('region', { name: 'Continuous monitoring' });
     await own.getByText('Off. This repository is scanned only when you ask.').waitFor();
     await own.getByRole('button', { name: 'Turn on for 90 days' }).click();
     await own.getByText('Scanned when main moves, until', { exact: false }).waitFor();
@@ -921,9 +945,7 @@ async function main() {
 
     /* 7. What is known of the packages changes, and the code does not (ADR-125). */
     const rowsOf = (text, values) => asAdmin(async admin => (await admin.query(text, values)).rows);
-    const packages = await first.context.newPage();
-    pages.push(packages);
-    await openShell(packages, shell, owner.state);
+    const packages = await another();
     /* The plane's own program as an operator runs it: beside the one that serves, with the address of its database and nothing else. */
     const program = args => execFileSync(planeBinary, args, { env: { PATH: process.env.PATH, NV_NATIVE_ASSETS_DATABASE_URL: settings.NV_NATIVE_ASSETS_DATABASE_URL }, encoding: 'utf8' });
     const lags = await followAdvisories({ file: advisories, program, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], page: packages, eventually, query: rowsOf, accessible, shoot });
@@ -934,14 +956,15 @@ async function main() {
       file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', page: packages, eventually, query: rowsOf, restart, accessible, shoot
     });
     console.log(`slice earlier results: ${JSON.stringify(recall)}`);
+    /* And a record that its builder signed, told as that for as long as the operator trusts the key. */
+    const vouched = await followSignatures({ file: builders, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', page: packages, eventually, query: rowsOf, accessible, shoot });
+    console.log(`slice signed records: ${JSON.stringify(vouched)}`);
     await packages.close();
     /* 9. The first page follows an advisory as well, and counts nothing of a repository once its access has ended (ADR-128). */
     const advised = await overviewPage.advised({ file: advisories, scans: async () => (await rowsOf('SELECT count(*)::int AS scans, sum(files_served)::int AS files FROM nv_code_scans'))[0] });
     console.log(`slice overview: ${JSON.stringify({ advisoryInPlaceToSeenMs: advised.seenMs })}`);
     /* 10. One advisory, and one finding, followed through the records they touch (ADR-129), on a page left open to the end. */
-    const neural = await first.context.newPage();
-    pages.push(neural);
-    await openShell(neural, shell, owner.state);
+    const neural = await another();
     const investigation = await followInvestigation({
       file: advisories, ask, cookie: owner.cookie, stranger: other.cookie, asset: alpha[1], fullName: 'octo-owner/alpha', finding: target.findingId, page: neural, eventually, query: rowsOf, restart, accessible, shoot
     });
@@ -977,7 +1000,7 @@ async function main() {
     /* The page left open holds them too, with no reload, and says what a result changed. */
     const records = live.getByRole('region', { name: 'Recorded activity' });
     await records.getByText('Scan requested: made on its own, on its schedule', { exact: false }).first().waitFor();
-    await records.getByText(/New since [0-9a-f]{7}: \d+\. No longer found since [0-9a-f]{7}: \d+\./).first().waitFor();
+    await records.getByText(/New since [0-9a-f]{7}: \d+\. Verified resolved since [0-9a-f]{7}: \d+\./).first().waitFor();
     await records.getByText('New records appear here as they are written', { exact: false }).waitFor();
     await accessible(live, 'Activity, followed');
     await shoot(live, 'activity-followed');
@@ -1046,14 +1069,14 @@ async function main() {
     await investigation.over();
     /* Its records are kept, and Neural says they are history: what it holds today is not known. */
     await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
-    await first.page.locator('.ws-neural-part summary').click();
+    await first.page.getByRole('button', { name: /^Not known \d+$/ }).click();
     await first.page.getByText('No verified access covers this repository now', { exact: false }).waitFor();
     await accessible(first.page, 'Neural, disconnected');
     await shoot(first.page, 'neural-disconnected');
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, an advisory and a finding followed, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, automatic scans (pushes repeated and out of order, a push missed, the plane killed, a schedule), advisories changed and the code not, earlier results recalled and restored, a signed record told and its key taken back, an advisory and a finding followed, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');

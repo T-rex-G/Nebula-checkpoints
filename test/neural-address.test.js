@@ -11,19 +11,23 @@ const { NODE_KINDS, NO_GRAPH_FILTERS } = require('../apps/web/src/features/neura
 const { NO_ASSESSMENT_FILTERS } = require('../apps/web/src/features/neural/assessment-graph.ts');
 
 const ASSET = '5a1b2c3d-0000-4000-8000-000000000001';
-const plain = { view: null, query: '', filters: NO_GRAPH_FILTERS, opened: [], node: null, toward: null };
+const plain = { ...address.PLAIN, filters: NO_GRAPH_FILTERS, opened: [], timeOf: null };
 
 /* ---- The plain page, and a view of each experience there and back ---- */
 assert.equal(address.codeSearch(plain), '');
 assert.deepEqual(address.neuralAddress(''), { ...plain, experience: 'code', sites: NO_ASSESSMENT_FILTERS });
+const folds = { from: 'none', turned: [`asset:${ASSET}`, `files@asset:${ASSET}`] };
 const view = {
-  view: 'timeline', query: 'lodash 4.17', opened: [ASSET, 'b'], node: `file:${ASSET}/${'1'.repeat(40)}/src/a b&c=d.js`, toward: `package:${ASSET}/0`,
+  ...address.PLAIN, timeOf: null, group: 'commit', folds, isWide: true, near: '1', byRule: true, view: 'timeline', query: 'lodash 4.17', opened: [ASSET, 'b'], node: `file:${ASSET}/${'1'.repeat(40)}/src/a b&c=d.js`, toward: `package:${ASSET}/0`,
   filters: { kinds: new Set(NODE_KINDS.filter(kind => kind !== 'file' && kind !== 'event')), severity: 'critical', assetId: ASSET, state: 'finding:open', category: 'supply-chain', inferred: false }
 };
 assert.deepEqual(address.neuralAddress(address.codeSearch(view)), { ...view, experience: 'code', sites: NO_ASSESSMENT_FILTERS });
-const sites = { view: 'list', query: 'spf', node: `check:${ASSET}/dns_email_policy`, sites: { severity: 'high', check: 'dns_email_policy', reading: 'old' } };
-const back = address.neuralAddress(address.assessmentsSearch(sites));
-assert.deepEqual([back.experience, back.view, back.query, back.node, back.sites], ['assessments', sites.view, sites.query, sites.node, sites.sites]);
+const sites = { ...plain, view: 'list', query: 'spf', node: `check:${ASSET}/dns_email_policy`, sites: { severity: 'high', check: 'dns_email_policy', reading: 'old' }, timeOf: ASSET, at: '2026-12-20T06:05:09Z', against: '2026-12-18T16:20:31Z' };
+assert.deepEqual(address.neuralAddress(address.assessmentsSearch(sites)), { ...sites, experience: 'assessments', filters: { ...NO_GRAPH_FILTERS, severity: 'all' } });
+const { timeOf, at, against } = address.neuralAddress('?at=2026-12-20T06:05:09Z&with=2026-12-18T16:20:31Z&time=5a1b');
+assert.deepEqual([timeOf, at, against], [null, null, null], 'the hub keeps no past, so no moment of it is taken from an address');
+assert.deepEqual(address.neuralAddress(`?fold=${['all', 'a|b', '', 'nothing', 'asset:', ...Array.from({ length: 40 }, (_, nth) => `asset:a${nth}`)].join('%7C')}`).folds,
+  { from: 'all', turned: Array.from({ length: 24 }, (_, nth) => `asset:a${nth}`) }, 'of what is folded only groups are taken, and so many');
 
 /* ---- Anything else is dropped ---- */
 const crafted = [

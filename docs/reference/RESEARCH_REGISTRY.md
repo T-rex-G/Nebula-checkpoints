@@ -14,6 +14,8 @@ what was decided.
   there is none, and it is no leave to copy.
 - To keep it: add a line when a source is looked at, and change its day and words when it is looked at again. A line is
   not taken out. It says what became of the source.
+- Which edition of a standard is current, and which one the code has, is in
+  [standards.json](../../config/standards.json). A test holds that file to the code.
 
 ## How the engine is measured
 
@@ -110,10 +112,10 @@ what was decided.
 | [Tom's Hardware on a compact index](https://www.tomshardware.com/software/applications/new-open-source-tool-revives-searching-the-shuttered-annas-archive-swarmholler-packs-11-86-million-records-into-1-71-gib-draws-ai-coding-scrutiny) | How many records fit into a small index | named | not checked | A search over evidence, later | The design only. No data is taken from it, and it is no reason to leave PostgreSQL |
 | [A post of which nothing is known here](https://x.com/onnowpurbo/status/2136088085154947448) | Not known | named; it could not be opened before | not checked | None | Nothing is concluded from it |
 | [NIST SSDF](https://csrc.nist.gov/projects/ssdf) | SP 800-218, version 1.1, and 800-218A for AI models: practices to hold ours against | read 27 Dec 2026 | not stated | How this is built | Compare. No conformity is claimed |
-| [OWASP ASVS](https://asvs.owasp.org/) | Version 5.0.0 of 30 May 2025. A requirement is named with its version, such as `v5.0.0-1.2.5` | read 27 Dec 2026 | a badge says CC BY-SA 4.0 | [Security principles](../current/SECURITY_PRINCIPLES.md) and reviews | Name the number. The text is not copied |
+| [OWASP ASVS](https://asvs.owasp.org/) | Version 5.0.0 of 30 May 2025. A requirement is named with its version, such as `v5.0.0-1.2.5` | read 27 Dec 2026 | a badge says CC BY-SA 4.0 | [Security principles](../current/SECURITY_PRINCIPLES.md) and reviews | Name the number. The text is not copied. How we stand against each number, by our own reading, is in [asvs-5.0.0.json](../../config/asvs-5.0.0.json) |
 | [OWASP WSTG](https://owasp.org/www-project-web-security-testing-guide/) | What a test of a site asks. 4.2 is the stable version, 5.0 is being written | read 27 Dec 2026 | "Creative Commons Attribution Share Alike 4.0 International" | Reviews of our own pages | Against our own processes on this machine only |
 | [SLSA](https://slsa.dev/) | Words for where a build came from, version 1.2 | read 27 Dec 2026 | "Community Specification License 1.0" | Records of a build (ADR-127) | Take the words. No level is claimed |
-| [CycloneDX](https://cyclonedx.org/) | The form of our inventory file, which is version 1.5 | read 27 Dec 2026; it names no latest version | not stated on this page | ADR-114 (6) | Against `test/fixtures/sbom/` |
+| [CycloneDX](https://cyclonedx.org/) | The form of our inventory files, which is version 1.7. The page still reads 1.5 from a plane of before | read 28 Dec 2026: 1.7 is current, of 21 Oct 2025. 2.0 is announced and not out | "Apache License 2.0" in two of its four schema files; the other two state none | ADR-114 (6) | `test/standards-documents.test.js` holds what we write to the publisher's own schema |
 | [OSV](https://osv.dev/) | Advisories of many databases in one form, asked for by package and version | read 27 Dec 2026 | not stated for the data | Lookups and the feed (ADR-114, ADR-125) | The licence of each database behind it comes first |
 | [Google, engineering practices](https://google.github.io/eng-practices/) | Small changes, and what a review looks at | read 27 Dec 2026 | "CC-By 3.0 License" | The size of a pull request | Read only |
 | [DORA](https://dora.dev/) | What goes with good delivery. The first page does not name small batches | read 27 Dec 2026 | "CC BY 4.0, unless otherwise specified" | The same | Read only |

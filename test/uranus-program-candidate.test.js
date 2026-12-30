@@ -1,8 +1,8 @@
 'use strict';
 
 /*
- * The 3.2.0 candidate (scripts/uranus-program-candidate.js) stays a candidate: its patch applies to this commit, makes
- * exactly the engine its record names, and changes nothing here. Its own tests pass in its own tree, it answers for the
+ * The 3.2.0 candidate (scripts/uranus-program-candidate.js) stays a candidate: its patch applies to the commit that it was
+ * made for, makes exactly the engine its record names, and changes nothing here. Its own tests pass in its own tree, it answers for the
  * held-out programs and lockfiles as it is recorded to, and the judge says so where an engine is worse than the release.
  * What it costs is measured by `compare` alone: a busy machine is no fault of an engine.
  */

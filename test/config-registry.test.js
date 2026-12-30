@@ -3,7 +3,7 @@
 /*
  * The configuration registry has to agree with the code, in both directions.
  *
- * A hand-written list of 111 environment variables is worth very little on its
+ * A hand-written list of environment variables is worth very little on its
  * own: the moment one is added, renamed or dropped, the list becomes a
  * confident description of a system that no longer exists, and the reader has
  * no way to tell. That is the failure mode of every configuration document
@@ -14,12 +14,14 @@
  * reads. Both halves matter: the first keeps the registry complete, the second
  * keeps it from accumulating ghosts.
  *
- * The scan deliberately understands two shapes. Most reads are process.env.X,
- * but the config modules take `env` as a parameter and read env.X so they can
- * be tested against a fixture -- and a scan that only knew the first shape
- * reported 35 variables when there were 111. That undercount is the reason
- * this file asserts rather than trusts. Both are read from the syntax tree, so
- * a comment or a string that only names a setting is not a read of it.
+ * The scan deliberately understands three shapes. Most reads are
+ * process.env.X; the config modules take `env` as a parameter and read env.X
+ * so they can be tested against a fixture; and the backup tool asks
+ * requireEnvironment(env, 'X'), which refuses to go on without it. A scan
+ * that only knew the first shape reported 35 variables when there were 111.
+ * That undercount is the reason this file asserts rather than trusts. All are
+ * read from the syntax tree, so a comment or a string that only names a
+ * setting is not a read of it.
  */
 
 const assert = require('assert');
@@ -34,8 +36,8 @@ const SCANNED_ROOTS = ['src', 'apps/api/src', 'scripts', 'ci', 'db'];
 /*
  * A read of configuration, as the syntax tree has it: a name of capitals,
  * taken from \`env\` or from anything's \`.env\` -- process.env, a settings
- * object's -- by property or by a quoted key. A comment or a string that only
- * names a setting reads nothing.
+ * object's -- by property, by a quoted key or by requireEnvironment. A comment
+ * or a string that only names a setting reads nothing.
  */
 const CONFIGURATION_NAME = /^[A-Z][A-Z0-9_]{2,}$/;
 const isEnvironment = node => (ts.isIdentifier(node) && node.text === 'env') || (ts.isPropertyAccessExpression(node) && node.name.text === 'env');
@@ -46,6 +48,8 @@ function configurationReads(file) {
     if (ts.isPropertyAccessExpression(node) && isEnvironment(node.expression) && CONFIGURATION_NAME.test(node.name.text)) found.push(node.name.text);
     if (ts.isElementAccessExpression(node) && isEnvironment(node.expression) && ts.isStringLiteralLike(node.argumentExpression)
       && CONFIGURATION_NAME.test(node.argumentExpression.text)) found.push(node.argumentExpression.text);
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'requireEnvironment'
+      && ts.isStringLiteralLike(node.arguments[1])) found.push(node.arguments[1].text);
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, kind));
@@ -84,7 +88,7 @@ const reads = readsInSource();
 const registered = new Map(ENTRIES.map(entry => [entry.name, entry]));
 
 /* Every entry is well formed, so the doctor can rely on the shape. */
-const REQUIREMENTS = new Set(['always', 'production', 'hosted-alpha', 'group', 'optional']);
+const REQUIREMENTS = new Set(['always', 'production', 'hosted-alpha', 'optional']);
 for (const entry of ENTRIES) {
   assert(entry.name && /^[A-Z][A-Z0-9_]*$/.test(entry.name), `bad name: ${entry.name}`);
   assert(Object.hasOwn(GROUPS, entry.group), `${entry.name}: unknown group ${entry.group}`);
@@ -106,29 +110,5 @@ assert.deepStrictEqual(undocumented, [],
 const ghosts = ENTRIES.map(entry => entry.name).filter(name => !reads.has(name)).sort();
 assert.deepStrictEqual(ghosts, [],
   `these entries no longer match any read in the source: ${ghosts.join(', ')}`);
-
-/*
- * The deployment blueprint counts as a reader too.
- *
- * render.yaml set NV_MAINTENANCE_MODE=0 from the day it was written, and a
- * contract test asserted it was present -- while no application code read it.
- * A blueprint that configures something the code ignores is worse than one
- * that omits it: it tells an operator a control exists. Scanning only source
- * could not see that, so the blueprint is checked against the registry too.
- */
-const blueprintPath = path.join(root, 'render.yaml');
-if (fs.existsSync(blueprintPath)) {
-  const blueprint = fs.readFileSync(blueprintPath, 'utf8');
-  const declared = [...blueprint.matchAll(/^\s*-\s*key:\s*([A-Z][A-Z0-9_]*)\s*$/gm)].map(match => match[1]);
-  assert(declared.length > 5, 'the blueprint should declare environment variables');
-
-  const unregistered = declared.filter(name => !registered.has(name)).sort();
-  assert.deepStrictEqual(unregistered, [],
-    `render.yaml sets variables that are not in the registry: ${unregistered.join(', ')}`);
-
-  const inert = declared.filter(name => !reads.has(name)).sort();
-  assert.deepStrictEqual(inert, [],
-    `render.yaml sets variables no code reads, so they do nothing: ${inert.join(', ')}`);
-}
 
 console.log(`configuration registry tests passed (${ENTRIES.length} variables across ${Object.keys(GROUPS).length} groups)`);

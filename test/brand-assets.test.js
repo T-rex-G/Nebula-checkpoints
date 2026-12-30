@@ -18,13 +18,12 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const assets = path.join(root, 'apps', 'web', 'public', 'assets');
 const icon = fs.readFileSync(path.join(assets, 'icon.svg'), 'utf8');
-const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
-const manifest = JSON.parse(fs.readFileSync(path.join(root, 'apps', 'web', 'public', 'manifest.webmanifest'), 'utf8'));
+const html = fs.readFileSync(path.join(root, 'apps', 'web', 'account.html'), 'utf8');
 
 /*
- * The four planes the dimensional mark extrudes, as they appear in the sprite
- * the sidebar and the sign-in hero draw from. The icon has to be the same
- * geometry, not a resemblance of it.
+ * The four planes of the mark, as they appear in the sprite the rail and the
+ * sign-in page draw from. The icon has to be the same geometry, not a
+ * resemblance of it.
  */
 const PLANES = [
   'M79 25 L40 217 L106 116 Z',
@@ -68,28 +67,22 @@ for (const colour of [...colours(icon), ...colours(sprite)]) assert.ok(grey(colo
   }
 }
 
-/* Every icon the manifest promises exists, and none is a leftover stub. */
-for (const entry of manifest.icons) {
-  const file = path.join(root, 'apps', 'web', 'public', entry.src.replace(/^\//, ''));
-  assert.ok(fs.existsSync(file), `${entry.src} is declared in the manifest and missing on disk`);
-  const size = fs.statSync(file).size;
-  assert.ok(size > 400, `${entry.src} is ${size} bytes, which is too small to be the drawn mark`);
+/* The icon the page links, and the one a phone asks for by itself: neither is a leftover stub. */
+assert.ok(html.includes('<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">'), 'the page does not link its icon');
+for (const name of ['icon.svg', 'apple-touch-icon.png']) {
+  const { size } = fs.statSync(path.join(assets, name));
+  assert.ok(size > 400, `${name} is ${size} bytes, which is too small to be the drawn mark`);
 }
-assert.ok(fs.existsSync(path.join(assets, 'apple-touch-icon.png')), 'the touch icon is missing');
 
 /*
- * The chrome a phone paints around the app matches the page it frames. These
+ * The chrome a phone paints around the page matches the page it frames. These
  * drifted from the palette and left a strip of the previous background above
- * and below the app on a phone.
+ * and below the page on a phone.
  */
 const PAGE_DARK = '#0A0A0A';
 const PAGE_LIGHT = '#F3F3F3';
-assert.equal(manifest.background_color.toUpperCase(), PAGE_DARK);
-assert.equal(manifest.theme_color.toUpperCase(), PAGE_DARK);
-assert.ok(html.includes(`content="${PAGE_DARK}"`), 'the dark theme colour is not the page colour');
-assert.ok(html.includes(`content="${PAGE_LIGHT}"`), 'the light theme colour is not the page colour');
-assert.deepStrictEqual([...html.matchAll(/<meta name="theme-color"[^>]*content="(#[0-9A-Fa-f]{6})"/g)].map(match => match[1].toUpperCase()).sort(), [PAGE_DARK, PAGE_DARK, PAGE_LIGHT].sort(),
-  'the page declares its ground for a device that asks for dark, for one that asks for light, and for one that does not say');
+assert.deepStrictEqual([...html.matchAll(/<meta name="theme-color" media="\(prefers-color-scheme: (dark|light)\)" content="(#[0-9A-Fa-f]{6})"/g)].map(match => [match[1], match[2].toUpperCase()]),
+  [['dark', PAGE_DARK], ['light', PAGE_LIGHT]], 'the page declares its ground for a device that asks for dark and for one that asks for light');
 
 /*
  * The same two colours are the page's ground in the design tokens, are

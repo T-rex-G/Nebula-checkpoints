@@ -1,10 +1,8 @@
 'use strict';
 
-/* Accuracy regressions use the real scanner/watch/store with synthetic provider responses. */
+/* Accuracy regressions use the real scanner with a reader of synthetic files. */
 const assert = require('node:assert/strict');
 const audit = require('../apps/api/src/modules/uranus/index.ts');
-const { auditWatch: { watchComponents, LIMITS: WATCH_LIMITS }, auditHistory: { CodeAuditHistory } } = require('../apps/api/src/modules/uranus/index.ts');
-const { KEV_URL, createIntelCache } = audit;
 
 const base = [{ path: 'README.md', text: '# fixture' }];
 function readerFor(files) {
@@ -70,38 +68,6 @@ async function main() {
   const secretB = inspect([auth('const resetToken = Math.random() + "secret-canary-B";')]);
   assert.deepEqual(changes(secretA), changes(secretB), 'literal values are excluded from identity material');
   assert(!JSON.stringify(secretA).includes('secret-canary'), 'no literal or source is returned');
-
-  const components = [{ ecosystem: 'npm', name: 'jquery', version: '3.4.1', direct: true, dev: false, advisoryIds: [], cves: ['CVE-2020-11023'], exploitedCves: [] }];
-  const advisories = async input => ({ statusCode: 200, body: JSON.stringify({ results: JSON.parse(input.body).queries.map(() => ({})) }) });
-  const down = async () => { throw new Error('synthetic outage'); };
-  const kev = async input => input.url === KEV_URL
-    ? { statusCode: 200, body: JSON.stringify({ catalogVersion: '2026.09.30', vulnerabilities: [{ cveID: 'CVE-2020-11023', dateAdded: '2026-09-01', dueDate: '2026-10-01' }] }) }
-    : { statusCode: 200, body: JSON.stringify({ status: 'OK', data: [] }) };
-  const unavailable = await watchComponents({ components, advisoryTransport: advisories, intelTransport: down, intelCache: createIntelCache() });
-  assert.equal(unavailable.state, 'partial', 'a KEV outage cannot yield a complete watch');
-  assert.deepEqual(unavailable.sources, { advisories: 'ok', exploited: 'unavailable' });
-  const bothDown = await watchComponents({ components, advisoryTransport: down, intelTransport: down, intelCache: createIntelCache() });
-  assert.equal(bothDown.state, 'unavailable');
-  const advisoryDown = await watchComponents({ components, advisoryTransport: down, intelTransport: kev, intelCache: createIntelCache() });
-  assert.equal(advisoryDown.state, 'partial', 'KEV may answer while advisories are unavailable');
-  const truncated = await watchComponents({ components, advisoryTransport: advisories, intelTransport: kev, intelCache: createIntelCache(), limits: { ...WATCH_LIMITS, maxAlerts: 0 } });
-  assert.equal(truncated.state, 'partial', 'truncation is incomplete');
-  assert.equal(truncated.truncated, 1);
-
-  const calls = [];
-  const client = { query: async (query, params) => { calls.push({ query, params }); return { rowCount: 1, rows: [] }; }, release() {} };
-  const history = new CodeAuditHistory({ pool: { query: client.query, connect: async () => client } });
-  const save = outcome => history.saveWatch({ scope: { provider: 'github', authority: 'github.com', owner: 'fixture', repo: 'fixture' }, identityKey: 'b'.repeat(64), auditId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', outcome });
-  await save(unavailable);
-  const removal = calls.find(call => /DELETE FROM nv_code_audit_alerts/.test(call.query));
-  assert(removal && removal.query.includes('kind = ANY'), 'source-specific deletion is constrained by alert kind');
-  assert.deepEqual(removal.params[3], ['advisory'], 'a KEV outage preserves existing exploitation alerts');
-  calls.length = 0;
-  await save({ ...truncated, state: 'ok' });
-  assert(!calls.some(call => /DELETE FROM nv_code_audit_alerts/.test(call.query)), 'store independently refuses pruning truncated outcomes');
-  calls.length = 0;
-  await save({ state: 'ok', checked: 1, total: 1, kev: 'unavailable', alerts: [] });
-  assert(!calls.some(call => /DELETE FROM nv_code_audit_alerts/.test(call.query)), 'legacy falsely-ok unavailable results cannot erase alerts');
   console.log('code audit accuracy regression tests passed');
 }
 

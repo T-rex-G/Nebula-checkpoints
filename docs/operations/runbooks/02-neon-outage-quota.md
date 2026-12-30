@@ -6,7 +6,7 @@ Use this runbook when `/readyz` reports `waking`, `unavailable`, `migration-mism
 
 ## Containment
 
-Stop new invitations and repository mutations. Enable the operator maintenance state in Render and keep PostgreSQL-backed sessions, governance, and alpha operations fail-closed. Never downgrade to cookie-only persistence.
+Set `NV_MAINTENANCE_MODE=1` in Render when it will last, so that a page tells people so. Without the database the API refuses every request already: nothing is served from a copy, and nobody is signed in by a cookie alone.
 
 ```bash
 set -euo pipefail
@@ -17,7 +17,6 @@ curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{
 NV_READY_STATUS="$(curl --proto '=https' --silent --show-error --max-time 10 --write-out '%{http_code}' --output "$NV_READY_RESPONSE" "$NV_ALPHA_BASE_URL/readyz")" || NV_READY_TRANSPORT_EXIT=$?
 printf 'ready_status=%s ready_transport_exit=%s\n' "$NV_READY_STATUS" "$NV_READY_TRANSPORT_EXIT"
 cat "$NV_READY_RESPONSE"
-node scripts/alpha-privacy.js cleanup-status
 ```
 
 Readiness is recorded, not asserted, because `waking`, `unavailable` and
@@ -34,16 +33,18 @@ Confirm Neon service state and quota in its console, then verify that health rem
 
 ```bash
 set -euo pipefail
-node scripts/alpha-smoke.js
+curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/healthz" | grep -qx '200'
 ```
+
+For readiness run the first block again: it prints what `/readyz` answered.
 
 ## Recovery
 
-Wait for Neon to recover or reduce load within the approved limits. Disable maintenance containment only after readiness reports `connected` or an accepted `quota-warning`, smoke passes, and pending cleanup remains bounded.
+Wait for Neon to recover or reduce load within the approved limits. End maintenance only after readiness reports `connected`.
 
 ## Evidence
 
-Record UTC timestamps, safe readiness JSON, Neon incident/quota category, pending cleanup counts, recovery action, and source commit. Do not capture database URLs or console secrets.
+Record UTC timestamps, safe readiness JSON, Neon incident/quota category, recovery action, and source commit. Do not capture database URLs or console secrets.
 
 ```bash
 set -euo pipefail

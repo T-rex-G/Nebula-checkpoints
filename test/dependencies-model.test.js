@@ -167,7 +167,8 @@ assert.equal(isGranted(read.consent), true);
 assert.equal(dependenciesPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies`);
 assert.equal(sbomPath(ASSET), `/api/code-security/v1/assets/${ASSET}/dependencies/sbom`);
 assert.equal(consentPath('a/b'), '/api/code-security/v1/assets/a%2Fb/dependencies/consent');
-assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: '1.5' }), true);
+for (const edition of ['1.7', '1.5']) assert.equal(isCycloneDx(require(`./fixtures/sbom/cyclonedx-${edition}.json`)), true, `what a plane of ${edition} writes is read`);
+for (const other of ['1.4', '1.6', '2.0', 1.7, null]) assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: other }), false, `${other} is written by no plane of ours`);
 assert.equal(isCycloneDx({ code: 'SBOM_UNAVAILABLE' }), false);
 assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'nothing a repository or a person named');
 
@@ -209,12 +210,60 @@ assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'no
   const [now, before] = [true, false].map(ofLatest => ({ known: { judged: { ...judged, ofLatest } } }));
   assert.deepEqual([judgedOf(now), judgedOf(before), judgedOf({ known: null }), judgedOf({ known: { judged: null } })], [now.known.judged, null, null, null]);
   assert.deepEqual(namings(all.map(one => ({ ...one, advisory: null })), judgedOf(before)).map(one => one.count), [2, 0, 3]);
+  /* Nor is it known of them that they were not, since a version that both scans list was; where nothing was judged at all, it is. */
+  assert.deepEqual([namings(all, judged), namings(all, judgedOf(before), true), namings(all, { ...judged, uncovered: null }), namings(all, null)].map(shares => shares[2].label), ['Not compared', 'Not known to be compared', 'Not known to be compared', 'Not compared']);
   /* What an advisory names comes first of what is shown, after the one that was asked for; otherwise the order stays. */
   const rows = [['a', null], ['b', { affected: 0, possible: 1 }], ['c', { affected: 2, possible: 0 }], ['d', { affected: 0, possible: 0 }], ['e', { affected: 1, possible: 0 }]].map(([assetId, known]) => ({ assetId, known }));
   assert.deepEqual([packagesFirst(rows, null), packagesFirst(rows, 'd'), packagesFirst(rows, 'z')].map(list => list.map(one => one.assetId).join('')), ['cebad', 'dceba', 'cebad']);
   assert.equal(consentWord(null), 'none');
   assert.equal(consentWord({ sources: [], registry: false, decidedAt: '2026-12-21T04:00:00Z', byYou: true }), 'none', 'a withdrawal');
   assert.match(consentWord({ sources: ['osv'], registry: true, decidedAt: '2026-12-21T04:00:00Z', byYou: true }), /^OSV.*, its packages' registries$/);
+}
+
+/* ---- The figures of the page, over the repositories that were read ---- */
+{
+  const { dependencyFigures, conditionWords } = model;
+  const feed = { name: 'Synthetic feed', source: 'osv', asOf: '2026-12-20T04:00:00Z', takenAt: '2026-12-20T04:05:00Z', checkedAt: '2026-12-20T09:00:00Z', problem: null, old: false, lookedAt: true };
+  const judged = { asOf: feed.asOf, judgedAt: '2026-12-20T05:00:00Z', current: true, ofLatest: true, whole: true, components: 4, found: 1, kept: 1, uncovered: [], sources: [] };
+  const found = { advisoryId: 'GHSA-a', aliases: [], severity: 'high', summary: 'x', uncertain: null, idOnly: false };
+  const of = (assetId, known, scan = {}) => ({ ...read, assetId, scan: scan && { ...read.scan, ...scan }, known });
+  const whole = of('one', { feed, judged, found: [found], ended: [] });
+  const all = dependencyFigures([whole, of('two', { feed: { ...feed, asOf: '2026-12-19T04:00:00Z' }, judged: { ...judged, found: 2, kept: 2 }, found: [found, { ...found, advisoryId: 'GHSA-b', uncertain: 'declared' }], ended: [] })], 2);
+  assert.deepEqual([all.affected, all.possible, all.affectedIn, all.packages, all.compared, all.isAtLeast, all.limits], [1, 1, 2, 8, 8, false, []], 'an advisory is counted once, however many repositories it names');
+  assert.equal(all.asOf, '2026-12-19T04:00:00Z', 'as old as the oldest of what was compared');
+  /* Nobody compared anything: there is no figure, and no nought either. */
+  const unfed = dependencyFigures([of('one', null)], 1);
+  assert.deepEqual([unfed.affected, unfed.possible, unfed.affectedIn, unfed.compared, unfed.feed, unfed.packages], [null, null, null, null, null, 4]);
+  /* Nor where one was judged by a feed that covers none of its packages, does not say what it covers, or was asked about an earlier inventory; what is named all the same is counted. */
+  const silent = [{ uncovered: [0, 1, 2, 3] }, { uncovered: null }, { ofLatest: false }].map(over => [[], [found]].map(matches => dependencyFigures([of('one', { feed, judged: { ...judged, found: matches.length, kept: matches.length, ...over }, found: matches, ended: [] })], 1)));
+  assert.deepEqual(silent.map(both => both.map(one => [one.affected, one.possible, one.affectedIn])), Array(3).fill([[null, null, null], [1, 0, 1]]));
+  assert.deepEqual(silent.map(([none]) => none.compared), [0, null, null]);
+  /* That it was not compared is said of what the feed is known not to cover, and of the rest that it is not known. */
+  assert.deepEqual(silent.map(([none]) => [none.unsaid, none.limits]), [[0, ['4 of 4 packages not compared with the feed']], [4, ['4 of 4 packages not known to have been compared']], [4, ['4 of 4 packages not known to have been compared']]]);
+  /* A whole list without a package has none that an advisory could name, which is known; one that is not whole, or that nobody judged, is not. */
+  const none = { ...judged, components: 0, found: 0, kept: 0 };
+  const emptied = known => dependencyFigures([of('one', known, { listed: 0, kept: 0 })], 1);
+  assert.deepEqual([{ feed, judged: none, found: [], ended: [] }, { feed, judged: { ...none, whole: false }, found: [], ended: [] }, { feed, judged: null, found: [], ended: [] }].map(emptied).map(one => [one.affected, one.possible, one.affectedIn]),
+    [[0, 0, 0], [null, null, null], [null, null, null]]);
+  /* That one repository lists no package says nothing of another: not of one judged by an earlier scan's list, not of one without an inventory, and not of one that was not read. */
+  const empty = of('empty', { feed, judged: none, found: [], ended: [] }, { listed: 0, kept: 0 });
+  const earlier = of('two', { feed, judged: { ...judged, ofLatest: false, found: 0, kept: 0 }, found: [], ended: [] });
+  const beside = [[earlier], [of('two', null, { inventory: false, listed: 0, kept: 0 })], [], [empty], [{ ...never, known: null }]].map((others, at) => dependencyFigures([empty, ...others], at === 2 ? 2 : 1 + others.length));
+  assert.deepEqual(beside.map(one => one.affected), [null, null, null, 0, 0]);
+  /* Of none that was compared and some of which nobody knows it there is no figure, and each part is told where there are both. */
+  assert.deepEqual([beside[0].compared, beside[0].unsaid, beside[0].limits], [null, 4, ['4 of 4 packages not known to have been compared']]);
+  const mixed = dependencyFigures([earlier, of('one', { feed, judged: { ...judged, uncovered: [1], found: 0, kept: 0 }, found: [], ended: [] })], 2);
+  assert.deepEqual([mixed.compared, mixed.unsaid, mixed.limits], [3, 4, ['1 of 8 packages not compared with the feed', '4 of 8 packages not known to have been compared']]);
+  const unscanned = dependencyFigures([{ ...never, known: null }], 1);
+  assert.deepEqual([unscanned.packages, unscanned.inventories, unscanned.affected], [null, 0, null]);
+  /* What is not read, not covered, not listed or due is told, and the figure is then the least that there is. */
+  const short = dependencyFigures([of('one', { feed: { ...feed, old: true }, judged: { ...judged, uncovered: [1, 2], current: false, whole: false, found: 3 }, found: [found], ended: [] })], 3);
+  assert.deepEqual([short.affected, short.compared, short.isAtLeast], [1, 2, true]);
+  assert.deepEqual(short.limits, ['2 repositories not read here', '2 of 4 packages not compared with the feed', '1 repository pending reassessment', '1 repository with a partial inventory', '1 repository with more matches than are listed', 'feed data over a week old']);
+  assert.equal(dependencyFigures([of('one', { feed, judged: { ...judged, uncovered: null }, found: [found], ended: [] })], 1).compared, null, 'a feed that does not say what it covers');
+  assert.equal(dependencyFigures([of('one', { feed, judged: { ...judged, ofLatest: false }, found: [found], ended: [] })], 1).compared, null, 'nor is a comparison of an earlier inventory one of the packages that are listed');
+  assert.deepEqual([conditionWords(whole), conditionWords({ ...never, known: null }), conditionWords(of('one', { feed, judged: null, found: [], ended: [] })), conditionWords(of('one', null, { kept: 3 }))],
+    [[], ['No package inventory'], ['Not compared yet'], ['Partial inventory']]);
 }
 
 console.log(`dependencies model tests passed (${malformed.length} malformed answers refused)`);

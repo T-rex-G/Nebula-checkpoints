@@ -44,7 +44,7 @@ export function isCandidateIdentity(value: unknown): value is CandidateIdentity 
  */
 export function candidateIdentity(root: string, options: { readonly requireClean?: boolean } = {}): CandidateIdentity {
   const web = path.join(root, 'dist', 'web');
-  if (!existsSync(path.join(web, 'index.html'))) {
+  if (!existsSync(path.join(web, 'account.html'))) {
     throw new Error('The candidate\'s page is not built in its checkout; run npm run build:web there first');
   }
   const server = path.join(root, COMPILED_DIRECTORY);

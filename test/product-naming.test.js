@@ -5,9 +5,8 @@
  * one (ADR-098, cased by ADR-109).
  *
  *  - The name is written once, in packages/contracts/src/product.ts. The
- *    server's release identity and the page read it from there; the web
- *    manifest, the package and the records that state the project's name are
- *    held to it here.
+ *    server's release identity and the page read it from there; the package
+ *    and the records that state the project's name are held to it here.
  *  - Every mention of the earlier name in the release tree is accounted for by
  *    config/legacy-names.json: a record of what was done under it, one of the
  *    naming decision's own files, or an identifier that outlived the name,
@@ -15,8 +14,6 @@
  *    recorded as quoting it. A new mention fails until it is classified, a
  *    kept identifier fails in a file not recorded for it, and one the
  *    inventory keeps fails if it moves.
- *  - The site check obeys a robots.txt group written for either its new or
- *    its earlier product token.
  */
 
 const assert = require('node:assert/strict');
@@ -27,7 +24,7 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const product = require('../packages/contracts/src/product.ts');
 const release = require('../apps/api/src/platform/release/version.ts');
-const page = require('../apps/web/src/app/product.ts');
+const { pageFiles, parse, walk, where } = require('./helpers/page-syntax');
 const { discoverReleaseFiles } = require('../apps/api/src/platform/release/release-fingerprint.ts');
 const inventory = JSON.parse(read('config/legacy-names.json'));
 
@@ -37,10 +34,14 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
   assert.equal(product.PRODUCT_SLUG, product.PRODUCT_NAME.toLowerCase());
   assert.equal(inventory.product, product.PRODUCT_NAME);
   assert.equal(release.PRODUCT_NAME, product.PRODUCT_NAME, 'the release identity names the product from the contract');
-  assert.equal(page.PRODUCT_NAME, product.PRODUCT_NAME, 'the page names the product from the contract');
-  const manifest = JSON.parse(read('apps/web/public/manifest.webmanifest'));
-  assert.equal(manifest.name, product.PRODUCT_NAME);
-  assert.equal(manifest.short_name, product.PRODUCT_NAME);
+  /* A string, a template or the text of a component that writes the name out would not change with it. */
+  const written = pageFiles().flatMap(file => {
+    const source = parse(file);
+    const found = [];
+    walk(source, node => { if (typeof node.text === 'string' && node !== source && node.text.includes(product.PRODUCT_NAME)) found.push(where(source, node)); });
+    return found;
+  });
+  assert.deepEqual(written, [], 'the page names the product from the contract');
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.name, product.PRODUCT_SLUG);
   assert(pkg.description.startsWith(`${product.PRODUCT_NAME} — `), 'the package describes the product by its name');
@@ -49,7 +50,7 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
   assert.equal(lock.packages[''].name, pkg.name);
   assert.equal(JSON.parse(read('WORK_CONTINUITY.json')).project, product.PRODUCT_NAME);
   assert.equal(JSON.parse(read('docs/DOCUMENTATION_MANIFEST.json')).project, product.PRODUCT_NAME);
-  const html = read('apps/web/index.html');
+  const html = read('apps/web/account.html');
   assert(html.includes('__NV_PRODUCT_NAME__'));
   assert(!html.includes(product.PRODUCT_NAME), 'the markup names the product through __NV_PRODUCT_NAME__, which the build fills from the contract');
   console.log(`  ok  ${product.PRODUCT_NAME}: one name, read by the server, the page, the build and the records`);
@@ -137,28 +138,16 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
   console.log(`  ok  ${inventory.identifiers.length} kept identifiers, each where it is kept, with its consumer and reason`);
 }
 
-/* ---- The site check answers to both product tokens --------------------------------------------- */
-{
-  const { robotsDisallowed, SITE_CHECK_TOKENS } = require('../apps/api/src/modules/parallax/domain/site-markup.ts');
-  assert.deepEqual([...SITE_CHECK_TOKENS], [`${product.PRODUCT_SLUG}-sitecheck`, 'nebulaverse-x-sitecheck']);
-  const robots = agent => `User-agent: ${agent}\nDisallow: /own\n\nUser-agent: *\nDisallow: /everyone\n`;
-  assert.deepEqual(robotsDisallowed(robots('Nebulavisory-SiteCheck')), ['/own'], 'a group for the new token is obeyed');
-  assert.deepEqual(robotsDisallowed(robots('NebulaVisory-SiteCheck')), ['/own'], 'and one written in the former casing (ADR-109)');
-  assert.deepEqual(robotsDisallowed(robots('Nebulaverse-X-SiteCheck')), ['/own'], 'a group for the earlier token is still obeyed');
-  assert.deepEqual(robotsDisallowed(robots('otherbot')), ['/everyone'], 'another crawler\'s group is not');
-  console.log('  ok  robots.txt groups for the site check\'s new and earlier tokens are both obeyed');
-}
-
 /* ---- The build writes the name into the page ------------------------------------------------- */
 process.exitCode = 1;
 (async () => {
   const { default: config } = await import('../apps/web/vite.config.js');
   const plugin = config.plugins.flat().find(entry => entry && entry.name === 'nebulavisory-page');
   assert(plugin, 'the build has the plugin that fills in the page');
-  const built = await plugin.transformIndexHtml.handler(read('apps/web/index.html'));
+  const built = await plugin.transformIndexHtml.handler(read('apps/web/account.html'));
   assert(!built.includes('__NV_PRODUCT_NAME__'), 'no placeholder reaches the built page');
-  assert.match(built, new RegExp(`<title>${product.PRODUCT_NAME} — `), 'the built page is titled with the product');
-  assert.equal(built.split(product.PRODUCT_NAME).length - 1, read('apps/web/index.html').split('__NV_PRODUCT_NAME__').length - 1,
+  assert.match(built, new RegExp(`<title>Sign in — ${product.PRODUCT_NAME}</title>`), 'the built page is titled with the product');
+  assert.equal(built.split(product.PRODUCT_NAME).length - 1, read('apps/web/account.html').split('__NV_PRODUCT_NAME__').length - 1,
     'every placeholder becomes the name, and the name appears nowhere else');
   console.log('  ok  the build writes the name into every place the markup holds for it');
   console.log('product naming tests passed');

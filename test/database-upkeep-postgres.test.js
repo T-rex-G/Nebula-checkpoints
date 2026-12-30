@@ -19,7 +19,7 @@ const { Client, Pool } = require('pg');
 const { runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
 const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
-const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
+const { RETENTION_RULES, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
 const { RateLimitStore } = require('../apps/api/src/platform/rate-limit/rate-limit-store.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const roleSettingsTool = require('../scripts/db-role-settings.js');
@@ -52,65 +52,52 @@ async function scratchDatabase() {
 
 const count = async (db, table, where = 'true') => (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`)).rows[0].n;
 
-/* Events, sessions and idempotency keys of the ages given, and single-use guards ending at the offsets given, written in one statement each. */
-async function seed(db, { events = [], sessions = [], keys = [], guards = [] }) {
+/* The key a seeded guard has. */
+const guardKey = (label, n) => hex(label, n);
+
+/* Single-use guards ending at the offsets given, and counters whose window opened that long ago, written in one statement each. */
+async function seed(db, { guards = [], counters = [] }) {
   for (const [label, rows, end] of guards) {
     await db.query(`INSERT INTO nv_single_use_guards (guard_kind, guard_key, expires_at, consumed_at)
       SELECT 'account-token', encode(sha256(($1 || '-' || n)::bytea), 'hex'), now() + $2::interval, now() - interval '10 minutes' FROM generate_series(1, $3::int) AS n`, [label, end, rows]);
   }
-  for (const [label, rows, age] of events) {
-    await db.query(`INSERT INTO nv_intelligence_events (event_id, provider, owner, repo, identity_key, event_type, created_at)
-      SELECT $1 || '-' || n, 'github', 'acme', 'api', $2, 'push', now() - $3::interval FROM generate_series(1, $4::int) AS n`, [label, hex('identity', 1), age, rows]);
-  }
-  for (const [label, rows, age] of sessions) {
-    await db.query(`INSERT INTO nv_sessions (sid, data, updated)
-      SELECT $1 || '-' || n, 'sealed', CASE WHEN $2::text IS NULL THEN NULL ELSE now() - $2::interval END FROM generate_series(1, $3::int) AS n`, [label, age, rows]);
-  }
-  for (const [label, rows, age] of keys) {
-    await db.query(`INSERT INTO nv_governance_idempotency (scope_key, actor_identity_key, operation, idempotency_key_hash, request_hash, created_at)
-      SELECT 'scope', $1, 'policy.save', encode(sha256(($2 || '-' || n)::bytea), 'hex'), $1, now() - $3::interval FROM generate_series(1, $4::int) AS n`, [hex('actor', 1), label, age, rows]);
+  for (const [label, rows, age] of counters) {
+    await db.query(`INSERT INTO nv_rate_limit_buckets (bucket_namespace, bucket_key, window_started_at)
+      SELECT 'api', encode(sha256(($1 || '-' || n)::bytea), 'hex'), now() - $2::interval FROM generate_series(1, $3::int) AS n`, [label, age, rows]);
   }
 }
 
 /*
  * What a sweep removes, and what it leaves.
  *
- * Every row past its keeping goes; every row inside it stays, to the hour.
- * A session with no time of its own is not past anything and stays, as it
- * always has. A row another transaction holds is passed over without a wait
- * and goes on the next sweep.
+ * Every row past its keeping goes; every row inside it stays, to the minute.
+ * A row another transaction holds is passed over without a wait and goes on
+ * the next sweep.
  */
 async function removesWhatIsPastItsKeepingAndNothingElse() {
   const scratch = await scratchDatabase();
   const pool = new Pool({ connectionString: scratch.url, max: 2, lock_timeout: 3000 });
   try {
-    await seed(pool, {
-      events: [['old', 2500, '120 days'], ['edge-out', 7, '90 days 1 hour'], ['edge-in', 40, '89 days 23 hours'], ['new', 10, '1 minute']],
-      sessions: [['old', 300, '40 days'], ['edge-out', 3, '35 days 1 hour'], ['edge-in', 5, '34 days 23 hours'], ['undated', 2, null]],
-      keys: [['old', 120, '25 hours'], ['edge-in', 3, '23 hours']],
-      guards: [['ended', 40, '-1 second'], ['live', 6, '5 minutes']]
-    });
-    const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
+    await seed(pool, { guards: [['old', 2500, '-120 days'], ['edge-out', 7, '-1 second'], ['edge-in', 40, '5 minutes'], ['new', 10, '1 hour']] });
+    const rules = RETENTION_RULES;
 
-    /* One old session is held by a request in flight. */
+    /* One guard past its end is held by a request in flight. */
     const holder = new Client({ connectionString: scratch.url });
     await holder.connect();
     await holder.query('BEGIN');
-    await holder.query(`SELECT sid FROM nv_sessions WHERE sid = 'old-17' FOR UPDATE`);
+    await holder.query('SELECT guard_key FROM nv_single_use_guards WHERE guard_key = $1 FOR UPDATE', [guardKey('old', 17)]);
 
     const started = Date.now();
     const outcomes = [];
     for (const rule of rules) outcomes.push(await sweep(pool, rule, 1000));
     assert(Date.now() - started < 5000, 'the sweep waited on the row a request held');
     assert.deepStrictEqual(outcomes, [
-      { table: 'nv_intelligence_events', removed: 2507, statements: 3 },
-      { table: 'nv_sessions', removed: 302, statements: 1 },
-      { table: 'nv_governance_idempotency', removed: 120, statements: 1 },
       { table: 'nv_account_sessions', removed: 0, statements: 1 },
-      { table: 'nv_single_use_guards', removed: 40, statements: 1 },
+      { table: 'nv_single_use_guards', removed: 2506, statements: 3 },
       { table: 'nv_rate_limit_buckets', removed: 0, statements: 1 }
     ]);
-    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 6, 'a guard still guarding was removed, or one past its end kept');
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 51, 'a guard still guarding was removed, or one past its end kept');
+    assert.strictEqual(await count(pool, 'nv_single_use_guards', 'expires_at > now()'), 50, 'the one past its end is the one held');
 
     /*
      * The limiter's counters. A webhook's sender is counted before its
@@ -131,19 +118,14 @@ async function removesWhatIsPastItsKeepingAndNothingElse() {
     assert.deepStrictEqual(await sweep(pool, counters, 25), { table: 'nv_rate_limit_buckets', removed: 60, statements: 3 }, 'every closed window goes');
     assert.strictEqual(await count(pool, 'nv_rate_limit_buckets'), 3, 'the two that count and their network stay');
     assert.strictEqual((await deliver(901)).count, 2, 'and go on counting from where they were');
-    assert.strictEqual(await count(pool, 'nv_intelligence_events'), 50, 'an event inside its retention was removed, or one past it kept');
-    assert.strictEqual(await count(pool, 'nv_intelligence_events', `event_id LIKE 'edge-in-%' OR event_id LIKE 'new-%'`), 50);
-    assert.strictEqual(await count(pool, 'nv_sessions'), 8, 'the sessions kept are the five inside, the two undated and the one held');
-    assert.strictEqual(await count(pool, 'nv_sessions', `sid LIKE 'edge-in-%' OR sid LIKE 'undated-%' OR sid = 'old-17'`), 8);
-    assert.strictEqual(await count(pool, 'nv_governance_idempotency'), 3);
 
     /* The request ends; the next sweep takes the row it held, and a sweep with nothing to do sends one statement and removes nothing. */
     await holder.query('COMMIT');
     await holder.end();
-    assert.deepStrictEqual(await sweep(pool, rules[1], 1000), { table: 'nv_sessions', removed: 1, statements: 1 });
-    assert.deepStrictEqual(await sweep(pool, rules[0], 1000), { table: 'nv_intelligence_events', removed: 0, statements: 1 });
-    assert.strictEqual(await count(pool, 'nv_sessions'), 7);
-    assert.strictEqual(await count(pool, 'nv_intelligence_events'), 50);
+    const guards = rules.find(rule => rule.table === 'nv_single_use_guards');
+    assert.deepStrictEqual(await sweep(pool, guards, 1000), { table: 'nv_single_use_guards', removed: 1, statements: 1 });
+    assert.deepStrictEqual(await sweep(pool, guards, 1000), { table: 'nv_single_use_guards', removed: 0, statements: 1 });
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 50);
   } finally {
     await pool.end();
     await scratch.drop();
@@ -164,34 +146,34 @@ async function clearsABacklogOneStatementCannot() {
   const LIMIT_MS = 1000;
   const pool = new Pool({ connectionString: scratch.url, max: 1, statement_timeout: LIMIT_MS });
   try {
-    await seed(pool, { events: [['old', 2000, '120 days'], ['new', 25, '1 hour']] });
+    await seed(pool, { guards: [['old', 2000, '-120 days'], ['new', 25, '1 hour']] });
     await withClient(scratch.url, async client => {
       await client.query(`CREATE FUNCTION nvx_slow_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.0015); RETURN OLD; END $$`);
-      await client.query('CREATE TRIGGER nvx_slow_removal BEFORE DELETE ON nv_intelligence_events FOR EACH ROW EXECUTE FUNCTION nvx_slow_removal()');
+      await client.query('CREATE TRIGGER nvx_slow_removal BEFORE DELETE ON nv_single_use_guards FOR EACH ROW EXECUTE FUNCTION nvx_slow_removal()');
     });
 
     await assert.rejects(
-      () => pool.query(`DELETE FROM nv_intelligence_events WHERE created_at < now() - ($1::int * interval '1 day')`, [90]),
+      () => pool.query('DELETE FROM nv_single_use_guards WHERE expires_at < now()'),
       error => error.code === '57014',
       'one statement cleared the backlog inside the limit, so this proves nothing'
     );
-    assert.strictEqual(await count(pool, 'nv_intelligence_events'), 2025, 'the cancelled statement removed nothing');
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 2025, 'the cancelled statement removed nothing');
 
-    const [events] = retentionRules({ eventDays: 90, sessionDays: 35 });
+    const guards = RETENTION_RULES.find(rule => rule.table === 'nv_single_use_guards');
     const slowest = { ms: 0 };
     const timed = { query: async (text, values) => { const at = Date.now(); try { return await pool.query(text, values); } finally { slowest.ms = Math.max(slowest.ms, Date.now() - at); } } };
-    const outcome = await sweep(timed, events, 100);
-    assert.deepStrictEqual(outcome, { table: 'nv_intelligence_events', removed: 2000, statements: 21 });
+    const outcome = await sweep(timed, guards, 100);
+    assert.deepStrictEqual(outcome, { table: 'nv_single_use_guards', removed: 2000, statements: 21 });
     assert(slowest.ms < LIMIT_MS, `a batch took ${slowest.ms} ms against a limit of ${LIMIT_MS}`);
-    assert.strictEqual(await count(pool, 'nv_intelligence_events'), 25, 'what is inside its retention is untouched');
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 25, 'what is inside its keeping is untouched');
 
     /* A sweep that fails part way keeps what it had removed: each statement is its own transaction. */
-    await seed(pool, { events: [['again', 450, '100 days']] });
+    await seed(pool, { guards: [['again', 450, '-100 days']] });
     let sent = 0;
     const failing = { query: (text, values) => { sent += 1; return sent === 3 ? Promise.reject(new Error('connection lost')) : pool.query(text, values); } };
-    await assert.rejects(() => sweep(failing, events, 100), /connection lost/);
-    assert.strictEqual(await count(pool, 'nv_intelligence_events', `event_id LIKE 'again-%'`), 250, 'the two batches before the failure stay removed');
-    assert.deepStrictEqual(await sweep(pool, events, 100), { table: 'nv_intelligence_events', removed: 250, statements: 3 }, 'and the next sweep continues from there');
+    await assert.rejects(() => sweep(failing, guards, 100), /connection lost/);
+    assert.strictEqual(await count(pool, 'nv_single_use_guards', 'expires_at < now()'), 250, 'the two batches before the failure stay removed');
+    assert.deepStrictEqual(await sweep(pool, guards, 100), { table: 'nv_single_use_guards', removed: 250, statements: 3 }, 'and the next sweep continues from there');
   } finally {
     await pool.end();
     await scratch.drop();
@@ -208,18 +190,17 @@ async function twoInstancesSweepWithoutMeeting() {
   const first = new Pool({ connectionString: scratch.url, max: 1, lock_timeout: 2000 });
   const second = new Pool({ connectionString: scratch.url, max: 1, lock_timeout: 2000 });
   try {
-    await seed(first, { sessions: [['old', 6000, '60 days'], ['kept', 11, '1 day']], events: [['old', 6000, '200 days'], ['kept', 9, '1 day']] });
-    const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
+    await seed(first, { counters: [['old', 6000, '60 days'], ['kept', 11, '1 minute']], guards: [['old', 6000, '-200 days'], ['kept', 9, '1 day']] });
     const each = await Promise.all([first, second].map(async pool => {
       const outcomes = [];
-      for (const rule of rules) outcomes.push(await sweep(pool, rule, 250));
+      for (const rule of RETENTION_RULES) outcomes.push(await sweep(pool, rule, 250));
       return outcomes;
     }));
     const removed = table => each.reduce((sum, outcomes) => sum + outcomes.find(outcome => outcome.table === table).removed, 0);
-    assert.strictEqual(removed('nv_sessions'), 6000, 'a session was removed twice, or left');
-    assert.strictEqual(removed('nv_intelligence_events'), 6000);
-    assert.strictEqual(await count(first, 'nv_sessions'), 11);
-    assert.strictEqual(await count(first, 'nv_intelligence_events'), 9);
+    assert.strictEqual(removed('nv_rate_limit_buckets'), 6000, 'a counter was removed twice, or left');
+    assert.strictEqual(removed('nv_single_use_guards'), 6000);
+    assert.strictEqual(await count(first, 'nv_rate_limit_buckets'), 11);
+    assert.strictEqual(await count(first, 'nv_single_use_guards'), 9);
   } finally {
     await first.end();
     await second.end();
@@ -240,28 +221,25 @@ async function theLifecycleSweepsItsBacklog() {
   console.error = (...args) => logs.push(['error', args.join(' ')]);
   const lifecycle = createDatabaseLifecycle({
     databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'Nebulavisory',
-    eventRetentionDays: 90, sessionRetentionDays: 35, openPool: createDatabasePool,
+    openPool: createDatabasePool,
     migrations: { load: require('../apps/api/src/platform/persistence/migrations.ts').loadMigrations, run: runMigrations, verify: verifyMigrations },
     sessionDifferences: async client => settingDifferences(await readSessionSettings(client))
   });
   try {
     await withClient(scratch.url, client => seed(client, {
-      events: [['old', RETENTION_BATCH * 2 + 500, '400 days'], ['kept', 30, '2 days']], sessions: [['old', 40, '50 days'], ['kept', 4, '2 days']], keys: [['old', 12, '2 days'], ['kept', 2, '1 hour']],
-      guards: [['ended', 9, '-1 minute'], ['kept', 3, '1 hour']]
+      guards: [['old', RETENTION_BATCH * 2 + 500, '-400 days'], ['kept', 30, '2 days']], counters: [['old', 40, '50 days'], ['kept', 4, '1 second']]
     }));
     assert.strictEqual(await lifecycle.ready(), true);
     const pool = lifecycle.pool();
     for (const until = Date.now() + 30000; Date.now() < until;) {
-      if (await count(pool, 'nv_governance_idempotency') === 2 && await count(pool, 'nv_single_use_guards') === 3) break;
+      if (await count(pool, 'nv_rate_limit_buckets') === 4) break;
       await sleep(100);
     }
-    assert.strictEqual(await count(pool, 'nv_intelligence_events'), 30);
-    assert.strictEqual(await count(pool, 'nv_sessions'), 4);
-    assert.strictEqual(await count(pool, 'nv_governance_idempotency'), 2);
-    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 3);
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 30);
+    assert.strictEqual(await count(pool, 'nv_rate_limit_buckets'), 4);
     assert.deepStrictEqual(logs.filter(entry => entry[0] === 'error'), []);
     const backlog = logs.filter(entry => entry[0] === 'log').map(entry => JSON.parse(entry[1])).filter(entry => entry.event === 'database-retention-backlog');
-    assert.deepStrictEqual(backlog.map(entry => [entry.table, entry.removed, entry.statements]), [['nv_intelligence_events', RETENTION_BATCH * 2 + 500, 3]]);
+    assert.deepStrictEqual(backlog.map(entry => [entry.table, entry.removed, entry.statements]), [['nv_single_use_guards', RETENTION_BATCH * 2 + 500, 3]]);
     assert.strictEqual(DATABASE_BUDGETS.statement_timeout, 10000);
     /*
      * What the server's own session was given, read back as it became ready:
@@ -352,7 +330,7 @@ async function slowBackgroundWorkLeavesRequestsTheirConnections() {
   console.error = (...args) => errors.push(args.join(' '));
   const lifecycle = createDatabaseLifecycle({
     databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'Nebulavisory',
-    eventRetentionDays: 90, sessionRetentionDays: 35, openPool: createDatabasePool,
+    openPool: createDatabasePool,
     migrations: { load: require('../apps/api/src/platform/persistence/migrations.ts').loadMigrations, run: runMigrations, verify: verifyMigrations }
   });
   const admin = new Client({ connectionString: ADMIN_URL });
@@ -375,7 +353,7 @@ async function slowBackgroundWorkLeavesRequestsTheirConnections() {
   const slowReads = (pool, count, seconds = SLOW) => Array.from({ length: count }, () => pool.query('SELECT pg_sleep($1)', [seconds]));
   const ordinary = async pool => {
     const started = process.hrtime.bigint();
-    await pool.query('SELECT count(*) FROM nv_sessions');
+    await pool.query('SELECT count(*) FROM nv_account_sessions');
     return Number(process.hrtime.bigint() - started) / 1e6;
   };
   try {

@@ -32,6 +32,13 @@
       "immutableHistory": false
     },
     {
+      "path": "db/candidates/README.md",
+      "lifecycle": "operational",
+      "authority": "authored-operator-guidance",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/README.md",
       "lifecycle": "entrypoint",
       "authority": "authored-navigation",
@@ -144,6 +151,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/LOAD_PROFILE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/architecture/mission/NX7_HANDOFF.md",
       "lifecycle": "architecture",
       "authority": "architecture-mission-record",
@@ -179,6 +193,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/URANUS_3.3.0_CANDIDATE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/current/CONTINUATION_PROMPT.md",
       "lifecycle": "current",
       "authority": "generated-from-work-continuity",
@@ -196,13 +217,6 @@
       "path": "docs/current/PROJECT_STATE.md",
       "lifecycle": "current",
       "authority": "generated-from-work-continuity",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
-      "path": "docs/current/PROVIDER_CAPABILITIES.md",
-      "lifecycle": "current",
-      "authority": "authored-current-contract",
       "releaseIncluded": true,
       "immutableHistory": false
     },
@@ -466,20 +480,6 @@
       "immutableHistory": true
     },
     {
-      "path": "docs/operations/ALPHA17_LIVE_DISPATCH.md",
-      "lifecycle": "operational",
-      "authority": "authored-operator-guidance",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
-      "path": "docs/operations/AUDIT_PLATFORM.md",
-      "lifecycle": "operational",
-      "authority": "Audit behavior, operating limits and optional isolated Chromium configuration.",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
       "path": "docs/operations/DEPLOY_RENDER_NEON.md",
       "lifecycle": "operational",
       "authority": "authored-operator-guidance",
@@ -536,13 +536,6 @@
       "immutableHistory": false
     },
     {
-      "path": "docs/operations/runbooks/05-orphan-cleanup.md",
-      "lifecycle": "operational",
-      "authority": "authored-operator-guidance",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
       "path": "docs/operations/runbooks/06-failed-deploy-rollback.md",
       "lifecycle": "operational",
       "authority": "authored-operator-guidance",
@@ -557,7 +550,7 @@
       "immutableHistory": false
     },
     {
-      "path": "docs/operations/runbooks/08-tester-revocation-deletion.md",
+      "path": "docs/operations/runbooks/08-account-suspension.md",
       "lifecycle": "operational",
       "authority": "authored-operator-guidance",
       "releaseIncluded": true,
@@ -648,13 +641,6 @@
       "immutableHistory": false
     },
     {
-      "path": "docs/reference/EARLIER_PROFILE.md",
-      "lifecycle": "current",
-      "authority": "authored-feature-reference",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
       "path": "docs/reference/METRIC_CONTRACTS.md",
       "lifecycle": "current",
       "authority": "authored-feature-reference",
@@ -669,13 +655,6 @@
       "immutableHistory": false
     },
     {
-      "path": "docs/reference/NEURAL_COMMAND_CENTER.md",
-      "lifecycle": "current",
-      "authority": "authored-feature-reference",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
       "path": "docs/reference/RESEARCH_REGISTRY.md",
       "lifecycle": "current",
       "authority": "authored-feature-reference",
@@ -684,13 +663,6 @@
     },
     {
       "path": "docs/reference/exposure-findings.md",
-      "lifecycle": "current",
-      "authority": "authored-feature-reference",
-      "releaseIncluded": true,
-      "immutableHistory": false
-    },
-    {
-      "path": "docs/reference/governance-lifecycle.md",
       "lifecycle": "current",
       "authority": "authored-feature-reference",
       "releaseIncluded": true,

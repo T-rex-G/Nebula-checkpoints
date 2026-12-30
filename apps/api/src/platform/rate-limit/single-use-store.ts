@@ -2,11 +2,9 @@ import { createHash } from 'node:crypto';
 import { errorCode, type Queryable, type QueryOutcome } from '../persistence/queryable.ts';
 
 /*
- * The durable half of the single-use guard contract that
- * src/security-foundation.js defines. It answers `consumeOnce` the same way
- * the in-memory adapter does -- true if this caller claimed the grant, false
- * if it was already spent -- and differs only in where the answer is kept, so
- * a second process gets the same answer as the first.
+ * What may be used once, and by whom first. `consumeOnce` answers true if this
+ * caller claimed the grant and false if it was already spent, and the answer
+ * is kept in the database, so a second process gets the same one as the first.
  *
  * One statement decides. Not a SELECT and then an INSERT: those can be
  * interleaved by anything that has to cross a connection, and two requests
@@ -21,7 +19,8 @@ import { errorCode, type Queryable, type QueryOutcome } from '../persistence/que
  * clock they share is the one attached to the table.
  */
 
-export const GUARD_KINDS: readonly string[] = Object.freeze(['step-up', 'github-app-state', 'restore-authorization', 'account-token']);
+/* A sign-in token, exchanged for a session. The table admits the earlier product's three kinds too, until a migration drops them. */
+export const GUARD_KINDS: readonly string[] = Object.freeze(['account-token']);
 export const DEFAULT_SWEEP_BATCH = 500;
 export const MAX_SWEEP_BATCH = 5000;
 
@@ -67,41 +66,6 @@ function requireExpiry(expiresAt: unknown): number {
   return value;
 }
 
-/*
- * The in-process adapter, for the profile allowed to run without a database
- * and as the default the security foundation falls back to. Its decision is
- * synchronous, which is what makes it atomic: nothing can run between the read
- * and the write.
- *
- * It keeps a capacity ceiling because a process-local guard cannot grow
- * without bound. Expired entries may be discarded, but a live grant must
- * never be forgotten: at capacity a new claim is refused until space expires.
- */
-/* One claim: the guard's key, when it lapses and the caller's now, both in epoch milliseconds. */
-export interface MemoryClaim {
-  readonly key: unknown;
-  readonly expiresAt: number;
-  readonly now: number;
-}
-
-export function memorySingleUseStore(map: Map<unknown, unknown>, { maxEntries = 5000 }: { readonly maxEntries?: unknown } = {}): { consumeOnce(claim: MemoryClaim): boolean } {
-  if (!(map instanceof Map)) throw new TypeError('An in-process single-use guard requires a Map');
-  const ceiling = Math.max(100, Number(maxEntries) || 5000);
-  return {
-    consumeOnce({ key, expiresAt, now: currentTime }: MemoryClaim): boolean {
-      const consumedUntil = Number(map.get(key) || 0);
-      if (consumedUntil >= currentTime) return false;
-      for (const [id, until] of map) {
-        if (Number(until) < currentTime) map.delete(id);
-      }
-      if (map.size >= ceiling) return false;
-      map.delete(key);
-      map.set(key, expiresAt);
-      return true;
-    }
-  };
-}
-
 export interface SingleUseStoreOptions {
   readonly pool?: Queryable;
   readonly sweepBatch?: unknown;
@@ -128,14 +92,11 @@ export class SingleUseStore {
    *
    * A row that is still live blocks the claim: the conflict clause's WHERE
    * fails, nothing is written and nothing is returned. A row whose expiry has
-   * already passed does not block it -- the key is free again and the claim
-   * takes it over -- which matches the in-memory adapter, where an expired
-   * record is replaced rather than treated as a guard.
+   * already passed does not block it: the key is free again and the claim takes
+   * it over.
    *
    * `expires_at >= now()` is what blocks, so a record expiring exactly now
-   * still refuses. The in-memory adapter refuses at equality too; a guard and
-   * its replacement disagreeing by one millisecond at the boundary is the kind
-   * of difference that only shows up as an unreproducible replay.
+   * still refuses.
    */
   async consumeOnce({ kind, key, expiresAt }: { readonly kind?: string; readonly key?: string | null; readonly expiresAt?: number } = {}): Promise<boolean> {
     const guardKind = requireKind(kind);

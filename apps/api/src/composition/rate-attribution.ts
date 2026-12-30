@@ -5,22 +5,19 @@
  * can show. Everything it hands over is a keyed digest under the rate limit's
  * own key: no address, cookie, session, token or principal id leaves here.
  *
- *   - Where accounts sign in with the identity provider, a session value the
- *     server issued (its tag says so, with no read) is credentialed traffic,
- *     bounded apart from the network's anonymous traffic, and is counted as its
- *     principal once the database finds the session live and confirmed -- one
- *     read, which the route's guard reuses. A value that opens nothing --
- *     replaced, signed out, expired, waiting for confirmation, its principal
- *     suspended -- is counted as its network, and is remembered for a window as
- *     opening nothing, since no such value ever opens anything again. A value
- *     the server did not issue is not looked up at all. GitHub's session cookie
- *     opens nothing there, and counts for nothing.
+ *   - A session value the server issued (its tag says so, with no read) is
+ *     credentialed traffic, bounded apart from the network's anonymous
+ *     traffic, and is counted as its principal once the database finds the
+ *     session live and confirmed -- one read, which the route's guard reuses. A
+ *     value that opens nothing -- replaced, signed out, expired, waiting for
+ *     confirmation, its principal suspended -- is counted as its network, and
+ *     is remembered for a window as opening nothing, since no such value ever
+ *     opens anything again. A value the server did not issue is not looked up
+ *     at all.
  *   - A sign-in is counted as the provider subject its token names, by its
  *     route once the token verified; until then only this process's bounds
  *     apply. A sign-out is counted as the logical session it ends, named by
  *     the lineage of the issued value it presents.
- *   - Where GitHub signs people in, a session the server sealed is counted as
- *     itself, as it always was.
  *   - Anything else is counted as its network.
  */
 import type { Request } from 'express';
@@ -48,10 +45,7 @@ export interface RequestAttributionDeps {
   /* The rate limit's own derived key. */
   readonly hmacKey: Buffer;
   readonly readCookie: (req: Request, name: string) => string | null;
-  /* GitHub's sealed session, read where GitHub signs people in. */
-  readonly unseal: (value: string) => unknown;
-  /* Where accounts sign in with the identity provider; null where they do not. */
-  readonly accounts: null | {
+  readonly accounts: {
     readonly cookieName: () => string;
     /* Whether the server issued the value, by its tag alone. */
     readonly issued: (value: string) => boolean;
@@ -101,15 +95,7 @@ export function createRequestAttribution(deps: RequestAttributionDeps): RequestA
       network: aggregate, bounds: [{ key: `${aggregate}#anonymous`, ceiling: LOCAL_ADMISSION_CEILING }], identity: () => anonymous
     };
 
-    const accounts = deps.accounts;
-    if (!accounts) {
-      const sealed = deps.unseal(deps.readCookie(req, 'nv_session') || '');
-      if (!sealed) return asItsNetwork;
-      const own = rateLimitIdentity({ session: sealed, address: req.ip, hmacKey: deps.hmacKey, namespace: 'api' });
-      if (own.kind !== IDENTITY_KINDS.SESSION && own.kind !== IDENTITY_KINDS.ACCOUNT) return asItsNetwork;
-      return { network: aggregate, bounds: [credentialed, { key: own.key, ceiling: LOCAL_ADMISSION_CEILING }], identity: () => own.key };
-    }
-
+    const { accounts } = deps;
     const value = deps.readCookie(req, accounts.cookieName()) || '';
     const issued = value !== '' && accounts.issued(value);
     const atSignIn = SIGN_IN_PATH.test(`${req.baseUrl}${req.path}`);

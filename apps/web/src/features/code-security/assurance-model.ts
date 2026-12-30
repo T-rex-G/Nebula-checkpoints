@@ -5,7 +5,9 @@
  * checked again; it is never shown as a pass. What nobody observed is said to be not observed, and what an advisory
  * names is said to be named, not to be reachable. Nor is anything called complete that the service cut short, or said to
  * hold that it has not asked about since something changed. And what a record states is its author's word: it is worded
- * as stated, and never marked or counted as a check this service made.
+ * as stated, and never marked or counted as a check this service made. Where the author signed it, by a key that whoever
+ * runs this deployment trusts, it is worded as signed and by whom, with a mark of its own (NX-9): that says who the author
+ * is, and nothing more. Checked here, signed and stated are three things on every page.
  */
 import { ASSETS_PAGE, INTEGRATIONS_PAGE } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
@@ -16,8 +18,9 @@ export const ASSURANCE_PATH = '/api/code-security/v1/assurance';
 export const assetAssurancePath = (assetId: string): string => `/api/code-security/v1/assets/${encodeURIComponent(assetId)}/assurance`;
 export const recordsPath = (assetId: string): string => `${assetAssurancePath(assetId)}/records`;
 export const REVOKE_PATH = `${ASSURANCE_PATH}/policies/revoke`;
-/* The longest record the service takes (assurance_record.rs). */
+/* The longest record the service takes (assurance_record.rs), and the longest envelope around one (the plane's assurance.rs). */
 export const RECORD_LIMIT = 32_768;
+export const ENVELOPE_LIMIT = 65_536;
 
 export const LAYERS = Object.freeze(['declared', 'resolved', 'installed', 'deployed'] as const);
 export type Layer = (typeof LAYERS)[number];
@@ -26,10 +29,13 @@ export type Outcome = (typeof OUTCOMES)[number];
 export const STATES = Object.freeze(['current', 'stale', 'requalifying', 'unknown', 'replaced'] as const);
 export type State = (typeof STATES)[number];
 const WHYS = Object.freeze([
-  'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'advisory_gone', 'aged',
+  'access_ended', 'advisory_affects', 'component_changed', 'revision_moved', 'engine_changed', 'policy_revoked', 'signature_uncounted', 'advisory_gone', 'aged',
   'push_told', 'branch_changed', 'advisory_may_affect', 'not_observed', 'rules_unsaid', 'source_missing', 'source_unread', 'source_old', 'not_covered'
 ] as const);
 type Why = (typeof WHYS)[number];
+/* Why a signature does not count: its key was taken back; it is not named, or not for this repository and that time; or nobody has read for minutes which are. */
+const UNCOUNTED = Object.freeze(['revoked', 'unlisted', 'unsaid'] as const);
+const TRUSTED = 'trusted';
 
 /* Why a result does not stand as it is, and what that is about. */
 export interface Reason {
@@ -46,12 +52,21 @@ export interface Reason {
 export interface Part {
   readonly layer: Layer; readonly kind: string; readonly name: string; readonly part: string; readonly version: string | null; readonly foundIn: string;
   readonly watched: boolean; readonly observedAt: string;
+  /* Whether the record that says so has a signature that counts. */
+  readonly signed: boolean;
+}
+/* By whose signature a record was taken, when it was received, and whether that counts now and since when; where its key was taken back, as of when and why. */
+export interface RecordSignature {
+  readonly signer: string; readonly keyId: string; readonly receivedAt: string; readonly standing: typeof TRUSTED | (typeof UNCOUNTED)[number]; readonly since: string;
+  readonly revokedSince: string | null; readonly revokedWhy: string | null;
 }
 export interface QualificationRecord {
   readonly recordId: string; readonly name: string; readonly digest: string; readonly artifact: string | null;
   readonly policyId: string; readonly policyVersion: number; readonly submittedAt: string; readonly byYou: boolean;
   /* Whether a scan of this service was of the commit that it names, in this repository: all that is known here of a record beside its author's word. */
   readonly revisionScanned: boolean;
+  /* Null where nobody signed it. */
+  readonly signature: RecordSignature | null;
 }
 export interface ClaimChange { readonly seq: number; readonly at: string; readonly state: State; readonly because: readonly Reason[]; readonly replacedBy: string | null }
 export interface Claim {
@@ -104,14 +119,25 @@ function readReason(one: unknown): Reason | undefined {
   if (!(covered === null || isCount(covered)) || !(of === null || isCount(of))) return undefined;
   /* What is not covered is a part of a build, or so many of an inventory's packages. */
   if (why === 'not_covered' && (name === null) === (of === null)) return undefined;
+  /* Whose signature it is, and why it does not count. */
+  if (why === 'signature_uncounted' && (then === null || !oneOf(UNCOUNTED, now))) return undefined;
   return { why, layer, kind, name, then, now, advisory, fixed, foundIn, ranged, covered, of };
 }
 
 function readPart(one: unknown): Part | undefined {
   if (!isRecord(one)) return undefined;
-  const { layer, kind, name, part, version, foundIn, watched, observedAt } = one;
+  const { layer, kind, name, part, version, foundIn, watched, observedAt, signed } = one;
   if (!oneOf(LAYERS, layer) || !isText(kind) || !isText(name) || !isText(part) || !textOrNull(version) || !isText(foundIn) || !isBool(watched) || !isText(observedAt)) return undefined;
-  return { layer, kind, name, part, version, foundIn, watched, observedAt };
+  return isBool(signed) ? { layer, kind, name, part, version, foundIn, watched, observedAt, signed } : undefined;
+}
+
+function readSignature(one: unknown): RecordSignature | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { signer, keyId, receivedAt, standing, since, revokedSince, revokedWhy } = one;
+  if (!isText(signer) || !isText(keyId) || !isText(receivedAt) || !isText(since) || !textOrNull(revokedSince) || !textOrNull(revokedWhy)) return undefined;
+  if (!(standing === TRUSTED || oneOf(UNCOUNTED, standing)) || (standing === 'revoked') !== (revokedSince !== null)) return undefined;
+  return { signer, keyId, receivedAt, standing, since, revokedSince, revokedWhy };
 }
 
 function readRecord(one: unknown): QualificationRecord | null | undefined {
@@ -119,8 +145,9 @@ function readRecord(one: unknown): QualificationRecord | null | undefined {
   if (!isRecord(one)) return undefined;
   const { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou, revisionScanned } = one;
   if (!isText(recordId) || !isText(name) || !isText(digest) || !textOrNull(artifact) || !isText(policyId) || !isCount(policyVersion) || !isText(submittedAt)) return undefined;
-  if (!isBool(byYou) || !isBool(revisionScanned)) return undefined;
-  return { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou, revisionScanned };
+  const signature = readSignature(one.signature);
+  if (!isBool(byYou) || !isBool(revisionScanned) || signature === undefined) return undefined;
+  return { recordId, name, digest, artifact, policyId, policyVersion, submittedAt, byYou, revisionScanned, signature };
 }
 
 function readChange(one: unknown): ClaimChange | undefined {
@@ -143,8 +170,9 @@ function readClaim(one: unknown): Claim | undefined {
   if (!textOrNull(engineVersion) || !textOrNull(engineDigest) || !isText(observedAt) || !isText(freshUntil) || !textOrNull(since) || !textOrNull(replacedBy)) return undefined;
   if (!(state === null || oneOf(STATES, state)) || !textOrNull(scanId) || record === undefined || (scanId === null) === (record === null)) return undefined;
   if (!because || !restsOn || !changes) return undefined;
-  /* What does not stand has a reason, or the answer is not whole. */
+  /* What does not stand has a reason, or the answer is not whole. And no pass stands by a signature that does not count. */
   if (state !== null && state !== 'current' && state !== 'replaced' && because.length === 0) return undefined;
+  if (holds({ state, outcome }) && record?.signature && record.signature.standing !== TRUSTED) return undefined;
   return {
     claimId, key, title, scope, outcome, revision, engine, engineVersion, engineDigest, observedAt, freshUntil, scanId, record, restsOn, state, since, because, replacedBy, changes
   };
@@ -179,8 +207,27 @@ export function readAssurance(body: unknown): Assurance | null {
   return { feed, assets, advisories: new Map(advisories.map(one => [one.id, one])), truncated: body.truncated };
 }
 
-/* What became of a record handed in: whether it had been before. */
-export const readTaken = (body: unknown): { readonly again: boolean } | null => (isRecord(body) && isText(body.recordId) && isBool(body.again) ? { again: body.again } : null);
+/* What a signature beside one that counts is worth nothing for, by the plane's code of it (envelope.rs). */
+const WORTHLESS: Readonly<Record<string, string>> = Object.freeze({
+  PROVENANCE_SIGNER_UNKNOWN: 'its key is not trusted for this repository', PROVENANCE_SIGNATURE_WRONG: 'the key that it names did not make it',
+  PROVENANCE_SIGNER_REVOKED: 'its key was taken back', PROVENANCE_SIGNER_OUT_OF_TIME: 'its key is not trusted at this time', PROVENANCE_SIGNED_TWICE: 'the same key signed it already',
+  PROVENANCE_RECORD_OUT_OF_TIME: 'its key was not trusted at the time that the record is of'
+});
+/* What became of a record handed in: whether it had been before, and by whose signatures it was taken. */
+export interface Taken { readonly again: boolean; readonly signers: readonly string[]; readonly others: readonly string[] }
+export function readTaken(body: unknown): Taken | null {
+  if (!isRecord(body) || !isText(body.recordId) || !isBool(body.again)) return null;
+  if (body.signed === undefined) return { again: body.again, signers: [], others: [] };
+  const signers = isRecord(body.signed) ? every(body.signed.by, one => (isRecord(one) && isText(one.signer) ? one.signer : undefined)) : undefined;
+  const others = isRecord(body.signed) ? every(body.signed.others, one => (isText(one) ? one : undefined)) : undefined;
+  return signers?.length && others ? { again: body.again, signers, others } : null;
+}
+/* The same in a sentence or two. */
+export function takenText({ again, signers, others }: Taken): string {
+  const left = others.map(code => ` A signature on it counts for nothing: ${WORTHLESS[code] ?? 'why is not known here'}.`).join('');
+  if (again) return `this record had been added before, and changes nothing.${left}`;
+  return `the record was added${signers.length ? `, signed by ${signers.join(' and by ')}` : ''}. What it says is asked about now.${left}`;
+}
 
 /* ---- What may be said of a claim now ------------------------------------------- */
 
@@ -189,30 +236,48 @@ const look = (tone: Look['tone'], glyph: Look['glyph']): Look => Object.freeze({
 /* What is not known is in ink: it is no warning, and the tone of one would say how grave it is. */
 const NOT_KNOWN = look('neutral', 'dash');
 const STANDS: Readonly<Record<Outcome, Verdict>> = Object.freeze({
-  pass: { label: 'Holds', look: look('good', 'check') },
+  pass: { label: 'Current', look: look('good', 'check') },
   fail: { label: 'Failed', look: look('critical', 'cross') },
   unknown: { label: 'Could not say', look: NOT_KNOWN }
 });
 /* The same where a record says so: nothing it rests on is known to have changed, and nobody here checked it. */
 const STATED: Readonly<Record<Outcome, Verdict>> = Object.freeze({
-  pass: { label: 'Holds as stated', look: look('neutral', 'dot') },
-  fail: { label: 'Failed as stated', look: look('critical', 'cross') },
+  pass: { label: 'Current, author-stated', look: look('neutral', 'dot') },
+  fail: { label: 'Failed, author-stated', look: look('critical', 'cross') },
   unknown: STANDS.unknown
 });
+/* And where somebody signed that whose signature counts. The mark is no severity's, and not the one of what was checked here. */
+export const SIGNED: Look = look('info', 'key');
+const signed = (outcome: Outcome, signer: string): Verdict => {
+  if (outcome === 'unknown') return STANDS.unknown;
+  return outcome === 'pass' ? { label: `Current, signed by ${signer}`, look: SIGNED } : { label: `Failed, signed by ${signer}`, look: STATED.fail.look };
+};
 const OTHERWISE: Readonly<Record<Exclude<State, 'current'>, Verdict>> = Object.freeze({
-  stale: { label: 'To check again', look: look('serious', 'alert') },
-  requalifying: { label: 'Being checked again', look: look('pending', 'ring') },
-  unknown: { label: 'Not known', look: NOT_KNOWN },
-  replaced: { label: 'Replaced by a newer check', look: look('neutral', 'dash') }
+  stale: { label: 'Requalification required', look: look('serious', 'alert') },
+  requalifying: { label: 'Requalification under way', look: look('pending', 'ring') },
+  unknown: { label: 'Unknown', look: NOT_KNOWN },
+  replaced: { label: 'Another check took its place', look: look('neutral', 'dash') }
 });
-export const UNASKED: Verdict = Object.freeze({ label: 'Being asked about', look: look('pending', 'ring') });
+export const UNASKED: Verdict = Object.freeze({ label: 'Pending reassessment', look: look('pending', 'ring') });
 
-export function verdictAs(state: State | null, outcome: Outcome, isStated: boolean): Verdict {
+/* What a record says of whose word it is; null of a check that this service made. */
+export type Word = { readonly signature: Pick<RecordSignature, 'signer' | 'standing'> | null } | null;
+/*
+ * Who signed what a record says, where that is told as signed. A pass stands by a signature that counts and by no other, so
+ * one that stands, or stood, was signed. What failed does not rest on one: where its signature counts no more, it is stated.
+ */
+const signerOf = (outcome: Outcome, word: Word): string | null => (word?.signature && (outcome === 'pass' || word.signature.standing === TRUSTED) ? word.signature.signer : null);
+
+export function verdictAs(state: State | null, outcome: Outcome, word: Word): Verdict {
   if (state === null) return UNASKED;
   if (state !== 'current') return OTHERWISE[state];
-  return (isStated ? STATED : STANDS)[outcome];
+  if (!word) return STANDS[outcome];
+  const signer = signerOf(outcome, word);
+  return signer === null ? STATED[outcome] : signed(outcome, signer);
 }
-export const verdictOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict => verdictAs(state, outcome, record !== null);
+export const verdictOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Verdict => verdictAs(state, outcome, record);
+/* A label within a sentence: its first letter alone is another, since a signer's name may stand in it. */
+export const withinText = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1);
 export const holds = ({ state, outcome }: Pick<Claim, 'state' | 'outcome'>): boolean => state === 'current' && outcome === 'pass';
 
 const CAME: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'passed', fail: 'failed', unknown: 'could not say' });
@@ -236,6 +301,24 @@ export function cameText(claim: Claim, when: (at: string) => string): string {
 export const commitText = ({ revisionScanned }: Pick<QualificationRecord, 'revisionScanned'>): string => (revisionScanned
   ? 'This service has scanned the commit that the record names: it is one of this repository.'
   : 'This service has not scanned the commit that the record names, so whether it is one of this repository is not known here.');
+
+/* Whose word a record is: its author's, whom a signature that counts names; and where one does not count any more, why. */
+export function whoseText({ signature }: Pick<QualificationRecord, 'signature'>, when: (at: string) => string): string {
+  if (!signature) return 'It is its author\'s word: nobody signed it, and this service did not check it.';
+  const { signer, keyId, receivedAt, standing, since, revokedSince, revokedWhy } = signature;
+  const received = `and it was received on ${when(receivedAt)}`;
+  if (standing === TRUSTED) return `${signer} signed it with the key ${shortSha(keyId)}, ${received}. This service did not check what it says.`;
+  const why = {
+    revoked: `that key was taken back as of ${when(revokedSince ?? '')} (${revokedWhy ?? 'nobody said why'})`,
+    unlisted: 'that key is not named here for this repository, or not for the time that the record is of',
+    unsaid: `nobody has read which builders are trusted since ${when(since)}`
+  }[standing];
+  return `It was signed with the key ${shortSha(keyId)} of ${signer}, ${received}. That signature does not count now: ${why}.`;
+}
+/* Whether an investigation follows a result: it goes by nobody's word that a key signed which is taken back, so none is offered there. */
+export const isFollowed = ({ record }: Pick<Claim, 'record'>): boolean => record?.signature?.standing !== 'revoked';
+/* What a signature is worth, said once where there is one. */
+export const WHAT_SIGNED_SAYS = 'A signature says who wrote a record, and that nobody changed it since. It does not say that it is so, nor how the build was made, nor what is deployed.';
 
 /* The first characters of a commit or a digest, enough to tell one from another by eye. */
 const SHORT = 7;
@@ -263,6 +346,13 @@ function uncoveredText({ name, covered, of }: Reason): string {
   return `The feed of advisories covers ${covered || 'none'} of its ${all}, so nobody would say if an advisory named ${covered ? 'one of the others' : 'one of them'}.`;
 }
 
+/* Why a pass does not stand by the signature that it was taken by. It is told by the key and whose that was, since somebody else may have had it. */
+const UNCOUNTED_WORDS: Readonly<Record<string, (signer: string) => string>> = Object.freeze({
+  revoked: signer => `It was signed with a key of ${signer} that was taken back as of before it was received here, so whose word it is is not known.`,
+  unlisted: signer => `It was signed with a key of ${signer} that whoever runs this deployment does not name for this repository, or not for the time that it is of.`,
+  unsaid: signer => `For minutes nobody could read which builders are trusted, so whether the signature of ${signer} counts is not known.`
+});
+
 /* Each reason in a sentence. */
 type When = (at: string) => string;
 const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: When) => string>> = Object.freeze({
@@ -274,7 +364,8 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   component_changed: reason => `${partOf(reason)}, was ${reason.then} when this was checked, and a record that is no older has it at ${reason.now}.`,
   revision_moved: ({ then, now }) => `The branch has moved on, from ${shortSha(then ?? '')} to ${shortSha(now ?? '')}.`,
   engine_changed: ({ then, now }) => `It was checked by other rules${then ? ` (${rulesName(then)})` : ''} than those in force now${now ? ` (${rulesName(now)})` : ''}.`,
-  policy_revoked: ({ then }) => `The policy it was made under was taken back: ${then}.`,
+  policy_revoked: ({ then }) => `The policy it was made under was revoked: ${then}.`,
+  signature_uncounted: ({ then, now }) => UNCOUNTED_WORDS[now ?? '']?.(then ?? '') ?? '',
   advisory_gone: () => 'No advisory names these versions any more, which is what it failed for or could not say.',
   aged: (_, claim, when) => `It was to be relied on until ${when(claim.freshUntil)}.`,
   push_told: ({ then, now }) => `A push says that the branch went to ${shortSha(now ?? '')}, and nobody has looked there since. This is of ${shortSha(then ?? '')}.`,
@@ -284,48 +375,76 @@ const REASON_WORDS: Readonly<Record<Why, (reason: Reason, claim: Claim, when: Wh
   rules_unsaid: () => 'For minutes nobody has said by which rules this service checks, so whether these are still those is not known.',
   source_missing: () => `This deployment has no feed of advisories, ${NOBODY_SAYS}.`,
   source_unread: () => `Nobody has compared it with the feed of advisories for minutes, ${NOBODY_SAYS}.`,
-  source_old: () => 'The feed of advisories is more than a week old: what became known since is not in it.',
+  source_old: () => 'What the feed of advisories has of what it rests on is more than a week old: what became known since is not in it.',
   not_covered: uncoveredText
 });
 export const reasonText = (reason: Reason, claim: Claim, when: When): string => REASON_WORDS[reason.why](reason, claim, when);
 
-export interface NextStep { readonly text: string; readonly link: { readonly to: string; readonly text: string } | null }
+/* The first of its reasons in a few words, and how many more there are, for a row; the sentences stand under it. */
+const atVersion = ({ name, then, ranged }: Reason): string => `${name}${ranged ? ' from' : ''} ${then}`;
+const SHORT_WORDS: Readonly<Record<Why, (reason: Reason) => string>> = Object.freeze({
+  access_ended: () => 'Repository access ended or not proven', advisory_affects: reason => `${reason.advisory} names ${atVersion(reason)}`,
+  advisory_may_affect: reason => `${reason.advisory} may name ${atVersion(reason)}`, component_changed: ({ name, now }) => `${name} is at ${now} now`,
+  revision_moved: ({ now }) => `Branch moved on to ${shortSha(now ?? '')}`, engine_changed: () => 'Other rules are in force now', policy_revoked: ({ then }) => `Policy ${then} was revoked`,
+  signature_uncounted: ({ now }) => (now === 'unsaid' ? 'Trusted builders could not be read' : 'Its signature does not count now'), advisory_gone: () => 'No advisory names its versions any more',
+  aged: () => 'Older than it may be relied on', push_told: ({ now }) => `Push to ${shortSha(now ?? '')} not looked at yet`, branch_changed: ({ now }) => `Default branch is ${now} now`,
+  not_observed: reason => `Not observed: ${partOf(reason)}`, rules_unsaid: () => 'Rules in force are not known', source_missing: () => 'No feed of advisories', source_unread: () => 'Not compared with the feed for minutes',
+  source_old: () => 'Feed data over a week old',
+  not_covered: ({ name, covered, of }) => {
+    if (name !== null) return `Feed does not say that it covers ${name}`;
+    return covered === null ? 'Feed does not say what it covers' : `Feed covers ${covered || 'none'} of ${of} packages`;
+  }
+});
+const PLAIN: Readonly<Record<Outcome, string>> = Object.freeze({ pass: 'Nothing under it is known to have changed', fail: 'The check failed at this commit', unknown: 'The check could not say' });
+export function whyText({ state, outcome, because }: Pick<Claim, 'state' | 'outcome' | 'because'>): string {
+  const [first, ...rest] = because;
+  if (first) return `${SHORT_WORDS[first.why](first)}${rest.length ? `, and ${rest.length} more` : ''}`;
+  return state === null ? 'Not asked about since something changed' : PLAIN[outcome];
+}
+
+/* `short` is the same step in a few words, for a row. */
+export interface NextStep { readonly text: string; readonly short: string; readonly link: { readonly to: string; readonly text: string } | null }
+const BY_OPERATOR = 'For the operator';
 const FEED_STEP = 'Whoever runs this deployment gives it a current feed of advisories.';
 /* The feed itself may be there and be current: what is late is the reading of it, or the comparing. */
 const FEED_LATE_STEP = 'Whoever runs this deployment finds out why the feed is not read, or not compared.';
 const FEED_WIDER_STEP = 'Whoever runs this deployment has the feed cover these packages too. Nothing has to be scanned or checked again for that.';
-/* The runtime goes by the name of a package of npm, and the import from the public source never covers that (ADR-125, addendum). */
-const RUNTIME_STEP = 'Whoever runs this deployment has the feed hold the advisories that Node.js publishes itself. An import from OSV.dev has only some of them, so it never covers the runtime.';
+/* The runtime goes by the name of a package of npm, and no source that this service can be given has all that is known of it (ADR-125, second addendum). */
+const RUNTIME_STEP = 'No source that this service can be given has every advisory of Node.js, so no feed covers the runtime. Whoever runs it compares its version with the security releases that the Node.js project announces.';
 const isOfRuntime = ({ why, kind, name }: Reason): boolean => why === 'not_covered' && kind === 'npm' && name === 'node';
 const RULES_STEP = 'Whoever runs this deployment finds out why the service does not say by which rules it checks.';
+const TRUST_STEP = 'Whoever runs this deployment finds out why the file of trusted builders is not read.';
 const scans = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/scans?repo=${encodeURIComponent(assetId)}`, text: 'Open its scans' });
 const packages = (assetId: string): NextStep['link'] => ({ to: `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`, text: 'Open its dependencies' });
 
 /* What the owner does next, by the gravest reason; nothing where nothing is asked of them. */
 export function nextStep(claim: Claim, assetId: string): NextStep | null {
   const [first] = claim.because;
-  if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', link: scans(assetId) };
+  if (claim.state === 'requalifying') return { text: 'A scan is under way. Nothing is asked of you until it ends.', short: 'Scan under way', link: scans(assetId) };
   if (!first || claim.state === 'current' || claim.state === 'replaced') return null;
-  if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
-  if (first.why === 'rules_unsaid') return { text: RULES_STEP, link: null };
-  if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, link: null };
-  if (first.why === 'not_covered') return { text: claim.because.some(isOfRuntime) ? RUNTIME_STEP : FEED_WIDER_STEP, link: claim.scanId ? packages(assetId) : null };
+  if (first.why === 'access_ended') return { text: 'Verify the connection again, and select the repository if it is not.', short: 'Verify the connection', link: { to: INTEGRATIONS_PAGE, text: 'Open Integrations' } };
+  if (first.why === 'rules_unsaid') return { text: RULES_STEP, short: BY_OPERATOR, link: null };
+  if (first.why === 'signature_uncounted' && first.now === 'unsaid') return { text: TRUST_STEP, short: BY_OPERATOR, link: null };
+  if (first.why.startsWith('source_')) return { text: first.why === 'source_unread' ? FEED_LATE_STEP : FEED_STEP, short: BY_OPERATOR, link: null };
+  if (first.why === 'not_covered') return { text: claim.because.some(isOfRuntime) ? RUNTIME_STEP : FEED_WIDER_STEP, short: claim.scanId ? 'See its packages' : BY_OPERATOR, link: claim.scanId ? packages(assetId) : null };
   return claim.scanId ? scanStep(first, claim.because, assetId) : recordStep(first);
 }
 
 /* For what the service scans by itself, where the owner has it follow the branch: the branch or the rules are others (ADR-123). */
 const SCANNED_ANEW: ReadonlySet<Why> = new Set<Why>(['revision_moved', 'engine_changed', 'push_told', 'branch_changed']);
 function scanStep(reason: Reason, because: readonly Reason[], assetId: string): NextStep {
-  if (reason.why === 'advisory_affects') return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, link: packages(assetId) };
+  if (reason.why === 'advisory_affects') {
+    return { text: `Move to ${reason.fixed ? `${reason.name} ${reason.fixed}` : `a version of ${reason.name} that is not named`}, then scan again.`, short: reason.fixed ? `Move to ${reason.fixed}` : 'Change the version', link: packages(assetId) };
+  }
   /* A lockfile says more only of a range. Of a version that was read, what is not known is whether the advisory means it. */
   if (reason.why === 'advisory_may_affect') {
     const text = reason.ranged ? 'Commit its lockfile, which says what that is resolved to, then scan again.'
       : `Find out whether ${reason.name} ${reason.then} is affected. If it is, or you cannot tell, move to another version, then scan again.`;
-    return { text, link: packages(assetId) };
+    return { text, short: reason.ranged ? 'Commit its lockfile' : 'Check the version', link: packages(assetId) };
   }
   /* What one more scan lists would wait for the same comparison. */
-  if (because.some(({ why }) => why === 'source_unread')) return { text: FEED_LATE_STEP, link: null };
-  return { text: `Scan the repository again.${SCANNED_ANEW.has(reason.why) ? ' With automatic scans on, the service does so itself.' : ''}`, link: scans(assetId) };
+  if (because.some(({ why }) => why === 'source_unread')) return { text: FEED_LATE_STEP, short: BY_OPERATOR, link: null };
+  return { text: `Scan the repository again.${SCANNED_ANEW.has(reason.why) ? ' With automatic scans on, the service does so itself.' : ''}`, short: 'Scan again', link: scans(assetId) };
 }
 
 const AGAIN = 'check again, and add the new record here.';
@@ -334,9 +453,10 @@ const RECORD_STEPS: Readonly<Partial<Record<Why, (reason: Reason) => string>>> =
   advisory_may_affect: ({ name, then }) => `Find out whether ${name} ${then} is affected. If it is, or you cannot tell, build with another, ${AGAIN}`,
   component_changed: () => `Look at which of the two it should be, ${AGAIN}`,
   policy_revoked: () => 'Make the check again under the policy that is in force, and add the new record here.',
+  signature_uncounted: () => 'Make the check again, have it signed by a key that is trusted for this repository, and add that here.',
   not_observed: reason => `Look at ${partOf(reason)}, ${AGAIN}`
 });
-const recordStep = (reason: Reason): NextStep => ({ text: RECORD_STEPS[reason.why]?.(reason) ?? 'Make the check again, and add the new record here.', link: null });
+const recordStep = (reason: Reason): NextStep => ({ text: RECORD_STEPS[reason.why]?.(reason) ?? 'Make the check again, and add the new record here.', short: 'Add a new record', link: null });
 
 /* What is known of an advisory that a reason names. */
 export function advisoryText(reason: Reason, advisories: Assurance['advisories']): string | null {
@@ -349,17 +469,24 @@ export const NAMED_NOT_REACHED = 'An advisory names a version. Whether the fault
 
 /* ---- A repository at a glance ----------------------------------------------------- */
 
-/* `stated` of those that hold do so by a record's word alone, and so do `failedStated` of those that failed. */
-export interface Tally { readonly holds: number; readonly stated: number; readonly failed: number; readonly failedStated: number; readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number }
+/* `stated` of those that hold do so by a record's word alone, and `signed` by one that somebody signed whose signature counts; and so do `failedStated` and `failedSigned` of those that failed. */
+export interface Tally {
+  readonly holds: number; readonly stated: number; readonly signed: number; readonly failed: number; readonly failedStated: number; readonly failedSigned: number;
+  readonly again: number; readonly unasked: number; readonly unknown: number; readonly all: number;
+}
 export function tally(claims: readonly Claim[]): Tally {
   const newest = claims.filter(one => one.state !== 'replaced');
   const count = (is: (one: Claim) => boolean): number => newest.filter(is).length;
   const fails = (one: Claim): boolean => one.state === 'current' && one.outcome === 'fail';
+  const isSigned = ({ outcome, record }: Claim): boolean => signerOf(outcome, record) !== null;
+  const isStated = (one: Claim): boolean => one.record !== null && !isSigned(one);
   const counted = {
     holds: count(holds),
-    stated: count(one => holds(one) && one.record !== null),
+    stated: count(one => holds(one) && isStated(one)),
+    signed: count(one => holds(one) && isSigned(one)),
     failed: count(fails),
-    failedStated: count(one => fails(one) && one.record !== null),
+    failedStated: count(one => fails(one) && isStated(one)),
+    failedSigned: count(one => fails(one) && isSigned(one)),
     again: count(one => one.state === 'stale' || one.state === 'requalifying'),
     unasked: count(one => one.state === null)
   };
@@ -375,24 +502,26 @@ export const UNCOMPARED = 'The packages of its latest scan have not been compare
 /* Whether what became of a result is told from its beginning. Whatever is said of one has a first change; where none is told, all were left out. */
 export const isHistoryCut = ({ state, changes }: Pick<Claim, 'state' | 'changes'>): boolean => (changes.length ? changes.at(-1)?.seq !== 1 : state !== null);
 
-/* How many of so many are so by a record's word: a check that nobody here made is never counted as one that this service did. */
-const whoseWord = (stated: number, all: number): string => {
-  if (!stated) return '';
-  return stated === all ? ' as stated' : `, ${stated} as stated`;
-};
+/* How many of so many are so by a record's word, signed or only stated: a check that nobody here made is never counted as one that this service did. */
+function whoseWord(signedBy: number, stated: number, all: number): string {
+  const words: readonly (readonly [number, string])[] = [[signedBy, 'signed'], [stated, 'author-stated']];
+  return words.filter(([count]) => count > 0).map(([count, word]) => (count === all ? `, ${word}` : `, ${count} ${word}`)).join('');
+}
 
 /* The gravest of it first, and that all is well only where all of it is here, was asked about, was compared with the feed, and was checked by this service. */
 export function tallyVerdict({ claims, asked, uncompared, truncated }: Pick<AssuredRepository, 'claims' | 'asked' | 'uncompared' | 'truncated'>): Verdict {
-  const { holds: held, stated, failed, failedStated, again, unasked, unknown, all } = tally(claims);
-  if (again) return { label: `${again} to check again`, look: look('serious', 'alert') };
-  if (failed) return { label: `${failed} failed${whoseWord(failedStated, failed)}`, look: look('critical', 'cross') };
+  const { holds: held, stated, signed: signedBy, failed, failedStated, failedSigned, again, unasked, unknown, all } = tally(claims);
+  if (again) return { label: `${again} ${again === 1 ? 'requires' : 'require'} requalification`, look: look('serious', 'alert') };
+  if (failed) return { label: `${failed} failed${whoseWord(failedSigned, failedStated, failed)}`, look: look('critical', 'cross') };
   if (unasked || !asked) return UNASKED;
   if (!all) return { label: 'Nothing checked', look: look('neutral', 'dash') };
-  if (unknown) return { label: `${unknown} not known`, look: NOT_KNOWN };
-  const whose = whoseWord(stated, held);
+  if (unknown) return { label: `${unknown} unknown`, look: NOT_KNOWN };
+  const whose = whoseWord(signedBy, stated, held);
   const cut = isCut({ claims, truncated });
-  if (cut || uncompared) return { label: `${held} ${held === 1 ? 'holds' : 'hold'}${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: NOT_KNOWN };
-  return { label: `${held === 1 ? 'It holds' : `All ${held} hold`}${whose}`, look: stated ? look('neutral', 'dot') : look('good', 'check') };
+  if (cut || uncompared) return { label: `${held} current${whose}, ${cut ? 'not all are listed' : 'packages not compared yet'}`, look: NOT_KNOWN };
+  /* As sure as the least sure of them. */
+  const marks: readonly (readonly [number, Look])[] = [[stated, STATED.pass.look], [signedBy, SIGNED]];
+  return { label: `${held === 1 ? 'Current' : `All ${held} current`}${whose}`, look: marks.find(([count]) => count > 0)?.[1] ?? STANDS.pass.look };
 }
 
 /*
@@ -420,33 +549,36 @@ const rankOf = (claim: Claim): number => {
 export const inOrder = (claims: readonly Claim[]): readonly Claim[] =>
   claims.filter(one => one.state !== 'replaced').sort((a, b) => rankOf(a) - rankOf(b) || a.title.localeCompare(b.title));
 
-/* What may be said of a result now, as the page is narrowed by it; one that a newer check took the place of is of none of them. */
-export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'holds'] as const);
+/* What may be said of a result now, as the page is narrowed by it; one that another check took the place of is of none of them. */
+export const STANDINGS = Object.freeze(['again', 'failed', 'unknown', 'stated', 'signed', 'holds'] as const);
 export type Standing = (typeof STANDINGS)[number];
-export function standingAs(state: State | null, outcome: Outcome, isStated: boolean): Standing | null {
+export function standingAs(state: State | null, outcome: Outcome, word: Word): Standing | null {
   if (state === 'replaced') return null;
   if (state === 'stale' || state === 'requalifying') return 'again';
   if (state === 'current' && outcome === 'fail') return 'failed';
   if (!holds({ state, outcome })) return 'unknown';
-  return isStated ? 'stated' : 'holds';
+  if (!word) return 'holds';
+  return signerOf(outcome, word) === null ? 'stated' : 'signed';
 }
-export const standingOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null => standingAs(state, outcome, record !== null);
-/* What a record alone says to hold is apart from what this service checked, and never with its mark. */
+export const standingOf = ({ state, outcome, record }: Pick<Claim, 'state' | 'outcome' | 'record'>): Standing | null => standingAs(state, outcome, record);
+/* What a record says to hold, signed or only stated, is apart from what this service checked, and never with its mark. */
 const STANDING_VIEW: Readonly<Record<Standing, Verdict>> = Object.freeze({
-  again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Hold as stated', look: STATED.pass.look }, holds: { label: 'Hold', look: STANDS.pass.look }
+  again: OTHERWISE.stale, failed: STANDS.fail, unknown: OTHERWISE.unknown, stated: { label: 'Author-stated', look: STATED.pass.look }, signed: { label: 'Signed', look: SIGNED }, holds: { label: 'Current', look: STANDS.pass.look }
 });
 const claimsOf = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly Claim[] => repositories.flatMap(one => one.claims);
 export const standings = (repositories: readonly Pick<AssuredRepository, 'claims'>[]): readonly (Verdict & { readonly key: Standing; readonly count: number; readonly isUnsure: boolean })[] =>
   STANDINGS.map(key => ({ key, ...STANDING_VIEW[key], isUnsure: key === 'unknown', count: claimsOf(repositories).filter(one => standingOf(one) === key).length }));
 
-/* All of them in a sentence, with whose word it is where that is a record's alone. One that is being asked about is not said to stand, nor that it does not. */
+/* All of them in a sentence, with whose word it is where that is a record's. One that is being asked about is not said to stand, nor that it does not. */
 export function standingText(repositories: readonly Pick<AssuredRepository, 'claims'>[]): string {
-  const { holds: held, stated, unasked, all } = tally(claimsOf(repositories));
-  if (!all) return 'No check has a result yet, so nothing can be relied on or not.';
-  if (unasked === all) return `${all === 1 ? 'The only earlier result is' : `All ${all} earlier results are`} being asked about, and until that is done none is said to stand.`;
-  const whose = stated ? `, ${stated === held ? 'by a record\'s word alone' : `${stated} of them by a record's word alone`}` : '';
-  if (all === 1) return `The only earlier result ${held ? 'still stands' : 'does not stand now'}${whose}.`;
-  return `${held || 'None'} of ${all} earlier results still ${held > 1 ? 'stand' : 'stands'}${whose}${unasked ? `; ${unasked} ${unasked === 1 ? 'is' : 'are'} being asked about` : ''}.`;
+  const { holds: held, stated, signed: signedBy, unasked, all } = tally(claimsOf(repositories));
+  if (!all) return 'No check has a result yet.';
+  if (unasked === all) return `${all === 1 ? 'The only result is' : `All ${all} results are`} pending reassessment.`;
+  const words: readonly (readonly [number, string])[] = [[signedBy, 'signed by a trusted builder'], [stated, 'author-stated']];
+  const said = words.filter(([count]) => count > 0).map(([count, word]) => (count === held ? word : `${count} of them ${word}`));
+  const whose = said.length ? `, ${said.join(' and ')}` : '';
+  if (all === 1) return `The only result is ${held ? 'current' : 'not current'}${whose}.`;
+  return `${held || 'None'} of ${all} results ${held > 1 ? 'are' : 'is'} current${whose}${unasked ? `; ${unasked} pending reassessment` : ''}.`;
 }
 /*
  * The same over a page that also tells of repositories that are in no figure: how many those are, and that what is said is
@@ -494,12 +626,16 @@ export function policiesOf(claims: readonly Claim[]): readonly { readonly id: st
   return [...new Map(made.map(one => [`${one.id} ${one.version}`, one])).values()];
 }
 
+/* Whether it is meant as an envelope around a record, by the fields of one; the plane asks the same of it. */
+const isEnvelope = (document: Fields): boolean => ['payloadType', 'payload', 'signatures'].some(name => Object.hasOwn(document, name));
 /* A file handed in: the document it holds, or why it is not sent. */
 export function readFile(text: string): { readonly document: unknown } | { readonly problem: string } {
-  if (new TextEncoder().encode(text).byteLength > RECORD_LIMIT) return { problem: 'The file is longer than 32 KiB, the most a record may be.' };
+  const length = new TextEncoder().encode(text).byteLength;
+  if (length > ENVELOPE_LIMIT) return { problem: 'The file is longer than 64 KiB, the most that a record in the envelope of its signature may be.' };
   try {
     const document: unknown = JSON.parse(text);
-    return isRecord(document) ? { document } : { problem: 'The file holds no qualification record.' };
+    if (!isRecord(document)) return { problem: 'The file holds no qualification record.' };
+    return length > RECORD_LIMIT && !isEnvelope(document) ? { problem: 'The file is longer than 32 KiB, the most a record may be.' } : { document };
   } catch {
     return { problem: 'The file is not JSON.' };
   }

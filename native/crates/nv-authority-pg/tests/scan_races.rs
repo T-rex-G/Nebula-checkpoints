@@ -4035,7 +4035,7 @@ async fn scanned(
         "INSERT INTO nv_code_scans
          SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
                    'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
-                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb)
+                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb, 'change', '{}'::jsonb, 'waived', 'listed')
                                || CASE WHEN $7::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('secrets', jsonb_build_object('scheme', $7::text)) END,
                    'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
            FROM nv_code_scans s WHERE scan_id = $1::uuid",
@@ -4450,6 +4450,43 @@ async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_see
         (0, 0, true, true)
     );
     assert_eq!(none.assets, last.assets, "every asset stays");
+    // Scans of before NX-9 left out what the repository waives, without a word and under the same digest. So of what such a
+    // one lacks nothing is said: not that it is gone, nor, where the next has it, that it is new or came back.
+    succeed(7, true, RULESET, &["a", "r", "x"]).await?;
+    succeed(8, true, RULESET, &["a"]).await?;
+    succeed(9, true, RULESET, &["a", "r", "w"]).await?;
+    for (silent, [back, fresh], went) in [
+        ("none", ["returned", "new"], "x no_longer_found 07-07 08"),
+        ("07", ["returned", "new"], "x no_longer_found 07-07 08"),
+        (
+            "0[78]",
+            ["first_reported", "first_reported"],
+            "x no_longer_found 07-07 09",
+        ),
+        (
+            "0[789]",
+            ["first_reported", "first_reported"],
+            "x not_seen 07-07 never",
+        ),
+    ] {
+        sqlx::query(
+            "UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE scan_id::text ~ ($1 || '$')",
+        )
+        .bind(silent)
+        .execute(&mut owner)
+        .await?;
+        let standing = read().await?;
+        assert_eq!(
+            trends(&standing),
+            said(&[("a", "persisting"), ("r", back), ("w", fresh)]),
+            "{silent}"
+        );
+        assert!(
+            gone(&standing).contains(&went.to_owned()),
+            "{silent}: {:?}",
+            gone(&standing)
+        );
+    }
     owner.close().await?;
     scratch.drop().await
 }
@@ -4894,6 +4931,10 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_advisories(advisory_id, revision, modified, summary, aliases, record, taken_seq)
          VALUES ('GHSA-35jh-r3h4-6jhm', repeat('d', 64), now(), '', ARRAY[]::text[], '{{}}', 1);
+         INSERT INTO nv_workspace_advisories(workspace_id, advisory_id, revision, modified, told_seq, known_since, since)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', repeat('d', 64), now(), 1, now(), now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_workspace_advisory_texts(workspace_id, advisory_id, until, revision, modified, summary, aliases)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', now(), repeat('e', 64), now(), '', '{{}}' FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_advisory_judgements(asset_id, workspace_id, scan_id, seq, as_of, whole, components, found, kept)
          SELECT asset_id, workspace_id, scan_id, 1, now(), true, 1, 1, 1 FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_asset_advisories(judgement_id, workspace_id, asset_id, advisory_id, revision, ecosystem, name, version, source,
@@ -4911,6 +4952,12 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_needs(claim_id, workspace_id, record_id, layer, kind, name)
          SELECT '{claimed}', workspace_id, '{claimed}', 'installed', 'npm', 'node' FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_signatures(record_id, key_id, workspace_id, asset_id, signer, sig, received_at)
+         SELECT '{claimed}', repeat('a', 64), workspace_id, asset_id, 'Synthetic', 'c2ln', now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_signature_standings(record_id, key_id, workspace_id, standing, since)
+         SELECT '{claimed}', repeat('a', 64), workspace_id, 'trusted', now() FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_assurance_doubts(workspace_id, advisory_id, claim_id, asset_id)
+         SELECT workspace_id, 'GHSA-35jh-r3h4-6jhm', '{claimed}', asset_id FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
          SELECT '{claimed}', workspace_id, asset_id, 'current', '[]', 1, now() FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_assurance_changes(claim_id, seq, workspace_id, asset_id, state, because)
@@ -4929,15 +4976,17 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .execute(&mut owner)
     .await?;
     let tables: Vec<String> = sqlx::query_scalar(
-        // What the feed covers is of no workspace, and no owner reads it at all: assurance.rs has a test of its own for it.
+        // The feed's own tables, and whom the operator trusts, are of no workspace, and no owner reads them at all: assurance.rs and
+        // provenance.rs have tests of their own for them.
         "SELECT relname::text FROM pg_class
-          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname <> 'nv_advisory_coverage' ORDER BY relname",
+          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname NOT LIKE 'nv\\_advisor%'
+            AND relname NOT LIKE 'nv\\_provenance%' ORDER BY relname",
     )
     .fetch_all(&mut owner)
     .await?;
     owner.close().await?;
     assert!(
-        tables.len() >= 36,
+        tables.len() >= 38,
         "every table with row security: {tables:?}"
     );
 
@@ -5077,6 +5126,18 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
              VALUES ('{claimed}', '{hers}', '{claimed}', 'installed', 'npm', 'node')"
         ),
         format!(
+            "INSERT INTO nv_assurance_signatures(record_id, key_id, workspace_id, asset_id, signer, sig, received_at)
+             VALUES ('{claimed}', repeat('f', 64), '{hers}', '{asset}', 'Forged', 'c2ln', now())"
+        ),
+        format!(
+            "INSERT INTO nv_assurance_signature_standings(record_id, key_id, workspace_id, standing, since)
+             VALUES ('{claimed}', repeat('f', 64), '{hers}', 'trusted', now())"
+        ),
+        // Whom the operator trusts is no owner's to say, whatever the workspace.
+        "INSERT INTO nv_provenance_signers(key_id, name, key, repositories, valid_from, valid_until)
+         SELECT encode(sha256(k), 'hex'), 'Forged', k, ARRAY[1], now(), now() + interval '1 day' FROM decode(repeat('00', 44), 'hex') AS k"
+            .to_owned(),
+        format!(
             "INSERT INTO nv_assurance_standings(claim_id, workspace_id, asset_id, state, because, seq, since)
              VALUES ('{claimed}', '{hers}', '{asset}', 'current', '[]', 9, now())"
         ),
@@ -5113,6 +5174,10 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         format!(
             "UPDATE nv_asset_watches SET ended_at = now(), ended_reason = 'owner' WHERE workspace_id = '{hers}'"
         ),
+        format!(
+            "UPDATE nv_assurance_signature_standings SET since = now() WHERE workspace_id = '{hers}'"
+        ),
+        "DELETE FROM nv_provenance_signers".to_owned(),
         format!("UPDATE nv_assurance_standings SET state = 'stale' WHERE workspace_id = '{hers}'"),
         format!("UPDATE nv_assurance_reviews SET facts = 'x' WHERE workspace_id = '{hers}'"),
         format!("DELETE FROM nv_asset_events WHERE workspace_id = '{hers}'"),

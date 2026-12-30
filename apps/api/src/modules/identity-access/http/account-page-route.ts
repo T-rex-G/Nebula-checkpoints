@@ -91,5 +91,5 @@ export function registerAccountPageRoute(app: Application, deps: AccountPageRout
   };
   app.get('/account', only(ACCOUNT_ADDRESS));
   app.get('/workspace', only(WORKSPACE_ADDRESS));
-  app.get('/workspace/*', only(WORKSPACE_ADDRESS));
+  app.get('/workspace/{*page}', only(WORKSPACE_ADDRESS));
 }

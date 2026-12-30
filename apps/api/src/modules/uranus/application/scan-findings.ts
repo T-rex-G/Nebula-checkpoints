@@ -44,6 +44,8 @@ export interface FindingEvidence {
   readonly subject?: Readonly<Record<string, string | boolean>>;
   /* A credential the keyed pass found (scan-exposure.ts): the detector, how often and on which lines. */
   readonly secret?: SecretMark;
+  /* The scanned repository waives it: by a note beside the code ("source") or in its own policy file ("policy"). Never in whose words. */
+  readonly waived?: string;
 }
 /* Where a credential is and what matched it: never the value, a part of it, its length or a digest of it. */
 export interface SecretMark {
@@ -213,11 +215,12 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   const check = words(finding.check, REASON_BYTES);
   const subject = subjectOf(finding.detail);
   const secret = secretOf(finding.secret);
+  const waived = isObject(finding.suppression) ? { waived: finding.suppression.policy ? 'policy' : 'source' } : {};
   return fitted({
     v: EVIDENCE_VERSION, kind, trace,
     ...(truncated ? { traceTruncated: true } : {}),
     ...(reach ? { reach } : {}), ...(origin ? { origin } : {}), ...(blocker ? { blocker } : {}), ...(check ? { check } : {}),
-    ...(standards ? { standards } : {}), ...(subject ? { subject } : {}), ...(secret ? { secret } : {})
+    ...(standards ? { standards } : {}), ...(subject ? { subject } : {}), ...(secret ? { secret } : {}), ...waived
   });
 }
 
@@ -266,6 +269,15 @@ const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SECRET_FIX = 'Revoke or replace the credential with its provider first, then load it from an environment variable or a secret store when the application runs. '
   + 'Deleting it here leaves it in earlier commits, which this scan does not read.';
 const fixOf = (finding: Record<string, unknown>): unknown => (finding.rule === SECRET_RULE ? SECRET_FIX : finding.fix);
+
+/*
+ * What an audit found, with what the scanned repository waives: who has a repository scanned decides about its findings
+ * here, and no note in its code does (ADR-130). A waived credential is counted and said to be set aside (ADR-120).
+ */
+export function foundBy({ findings, suppressed }: { readonly findings?: unknown; readonly suppressed?: unknown }): unknown[] {
+  const [found, waived]: unknown[][] = [findings, suppressed].map(list => (Array.isArray(list) ? list : []));
+  return [...(found ?? []), ...(waived ?? []).filter(one => !(isObject(one) && one.rule === SECRET_RULE))];
+}
 
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
   const secrets = secretIds(findings.filter(isObject));

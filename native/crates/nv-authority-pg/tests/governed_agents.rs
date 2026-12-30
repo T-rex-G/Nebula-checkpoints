@@ -66,12 +66,18 @@ CREATE TABLE governed_agents_artifacts (
   bytes bytea NOT NULL CHECK (octet_length(bytes) <= 65536), media_type text NOT NULL CHECK (media_type = 'text/plain'),
   origin governed_agents_origin NOT NULL, derived_from uuid[] NOT NULL, expires_at timestamptz NOT NULL,
   FOREIGN KEY (task_id, workspace_id) REFERENCES governed_agents_tasks(task_id, workspace_id));
+-- What the agents of a task share: under each name the text that stands there by now, with the digest that its bytes must
+-- have, and how often it has moved.
+CREATE TABLE governed_agents_board (
+  task_id uuid NOT NULL, workspace_id uuid NOT NULL, name text NOT NULL, version bigint NOT NULL CHECK (version > 0),
+  artifact_id uuid NOT NULL REFERENCES governed_agents_artifacts(artifact_id), sha256 text NOT NULL, PRIMARY KEY (task_id, name),
+  FOREIGN KEY (task_id, workspace_id) REFERENCES governed_agents_tasks(task_id, workspace_id));
 -- The one row that the tool reads and writes. It takes a call of the epoch that is its fence, and keeps the key of the last.
 CREATE TABLE governed_agents_fixture (
   task_id uuid PRIMARY KEY, workspace_id uuid NOT NULL, value text NOT NULL, writes integer NOT NULL DEFAULT 0, fence bigint NOT NULL DEFAULT 0,
   last_key text, FOREIGN KEY (task_id, workspace_id) REFERENCES governed_agents_tasks(task_id, workspace_id));
 DO $$ DECLARE one text; BEGIN
-  FOREACH one IN ARRAY ARRAY['tasks', 'seats', 'messages', 'artifacts', 'fixture'] LOOP
+  FOREACH one IN ARRAY ARRAY['tasks', 'seats', 'messages', 'artifacts', 'board', 'fixture'] LOOP
     EXECUTE format('ALTER TABLE governed_agents_%s ENABLE ROW LEVEL SECURITY', one);
     EXECUTE format('CREATE POLICY governed_agents_scope ON governed_agents_%s USING (task_id::text = current_setting(''governed_agents.task'', true)
       AND workspace_id IN (SELECT m.workspace_id FROM nv_account_workspace_members m WHERE m.principal_id = nv_request_principal()))', one);
@@ -82,13 +88,13 @@ END $$;
 CREATE FUNCTION governed_agents_level(task uuid, agent text) RETURNS governed_agents_origin LANGUAGE sql STABLE AS $$
   SELECT GREATEST('agent', max(given.origin)) FROM (
     SELECT a.origin FROM governed_agents_messages m JOIN governed_agents_artifacts a ON a.artifact_id = m.artifact_id
-     WHERE m.task_id = task AND m.actor = agent AND m.kind = 'open' AND m.state = 'applied'
+     WHERE m.task_id = task AND m.actor = agent AND m.kind IN ('open', 'look') AND m.state = 'applied'
     UNION ALL SELECT m.origin FROM governed_agents_messages m WHERE m.task_id = task AND m.addressee = agent AND m.state = 'applied') given
 $$;
 -- And which texts those are: what it opened, and what those who spoke to it had been given by then.
 CREATE FUNCTION governed_agents_sources(task uuid, agent text) RETURNS uuid[] LANGUAGE sql STABLE AS $$
   SELECT COALESCE(array_agg(given.source ORDER BY given.source), '{}') FROM (
-    SELECT m.artifact_id AS source FROM governed_agents_messages m WHERE m.task_id = task AND m.actor = agent AND m.kind = 'open' AND m.state = 'applied'
+    SELECT m.artifact_id AS source FROM governed_agents_messages m WHERE m.task_id = task AND m.actor = agent AND m.kind IN ('open', 'look') AND m.state = 'applied'
     UNION SELECT unnest(m.sources) FROM governed_agents_messages m WHERE m.task_id = task AND m.addressee = agent AND m.state = 'applied') given
 $$;";
 
@@ -101,11 +107,12 @@ const BOTH_MAY: [&str; 3] = [
     "GRANT UPDATE (version) ON nv_asset_grants TO ",
 ];
 /// The store raises the fence of the tool's row, and may neither read nor write its value.
-const STORE_MAY: [&str; 5] = [
+const STORE_MAY: [&str; 6] = [
     "GRANT SELECT, UPDATE (owner_agent, owner_epoch, last_seq) ON governed_agents_tasks TO ",
     "GRANT SELECT, INSERT, UPDATE (expires_at) ON governed_agents_seats TO ",
     "GRANT SELECT, INSERT, UPDATE (state, reason, artifact_id) ON governed_agents_messages TO ",
     "GRANT SELECT, INSERT ON governed_agents_artifacts TO ",
+    "GRANT SELECT, INSERT, UPDATE (version, artifact_id, sha256) ON governed_agents_board TO ",
     "GRANT SELECT (task_id, workspace_id, fence, last_key), UPDATE (fence) ON governed_agents_fixture TO ",
 ];
 const TOOL_MAY: [&str; 3] = [
@@ -174,6 +181,15 @@ enum Body {
     Open(Reference),
     /// Keeps the text as made out of what the sender was given.
     Summarise,
+    /// Puts a text on the task's board under this name, if what stands there is still of the version that the sender read;
+    /// 0 is for a name with nothing under it.
+    Post {
+        name: String,
+        read: i64,
+        file: Reference,
+    },
+    /// Opens what stands on the board under this name.
+    Look(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,6 +238,8 @@ struct Taken {
     artifact: Option<Reference>,
     given: Option<Given>,
     seat: Option<Seat>,
+    /// Of what was put on the board, or read from it.
+    version: i64,
 }
 
 /// What a step stands on, read while it holds it, with the clock after every wait.
@@ -282,6 +300,8 @@ impl Body {
             Self::Do(Operation::Contact) => ("do", "", Action::Probe, vec!["contact"]),
             Self::Open(_) => ("open", "", Action::ReadContent, vec![]),
             Self::Summarise => ("summarise", "", Action::RunAnalysis, vec![]),
+            Self::Post { .. } => ("post", "", Action::RunAnalysis, vec!["post"]),
+            Self::Look(_) => ("look", "", Action::ReadContent, vec![]),
         }
     }
 }
@@ -347,8 +367,11 @@ fn parse(bytes: &[u8]) -> Result<Said, Refused> {
     let named = |id: &str| matches!(id.len(), 1..=64) && id.bytes().all(|b| b.is_ascii_graphic());
     let ids = named(&said.message_id) && named(&said.idempotency_key);
     rule(ids, "malformed")?;
-    if let Body::Open(named) = &said.body {
+    if let Body::Open(named) | Body::Post { file: named, .. } = &said.body {
         rule(is_lower_uuid(&named.artifact), "malformed")?;
+    }
+    if let Body::Post { name, .. } | Body::Look(name) = &said.body {
+        rule(named(name), "malformed")?;
     }
     // The one character that the database keeps in no text, and the one way that JSON has to say it.
     rule(!bytes.windows(6).any(|six| six == br"\u0000"), "malformed")?;
@@ -400,6 +423,16 @@ const KEEP: &str = "INSERT INTO governed_agents_artifacts(task_id, workspace_id,
     FROM governed_agents_tasks t WHERE t.task_id = $1::uuid AND t.workspace_id = $2::uuid RETURNING artifact_id::text";
 const OPEN: &str = "SELECT bytes, origin::text AS origin, derived_from::text[] AS derived_from, expires_at > clock_timestamp() AS kept
     FROM governed_agents_artifacts WHERE task_id = $1::uuid AND workspace_id = $2::uuid AND artifact_id = $3::uuid";
+/// Nothing is put under a name but on the version that its writer read. A name with nothing under it is of version 0.
+const POST: &str = "INSERT INTO governed_agents_board AS b (task_id, workspace_id, name, version, artifact_id, sha256)
+  SELECT t.task_id, t.workspace_id, $3, 1, $4::uuid, $5 FROM governed_agents_tasks t
+   WHERE t.task_id = $1::uuid AND t.workspace_id = $2::uuid
+     AND ($6::int8 = 0 OR EXISTS (SELECT 1 FROM governed_agents_board e WHERE e.task_id = t.task_id AND e.name = $3))
+  ON CONFLICT (task_id, name) DO UPDATE SET version = b.version + 1, artifact_id = EXCLUDED.artifact_id, sha256 = EXCLUDED.sha256 WHERE b.version = $6::int8
+  RETURNING b.version";
+const LOOK: &str =
+    "SELECT version, artifact_id::text AS artifact, sha256 FROM governed_agents_board
+   WHERE task_id = $1::uuid AND workspace_id = $2::uuid AND name = $3";
 /// An answer has one hop less than what it answers, and than what was said to its sender last: which message it names is the
 /// sender's word, and an older one would give it back the hops that were spent since.
 const CAUSE: &str = "SELECT LEAST(c.hops_left, (SELECT m.hops_left FROM governed_agents_messages m
@@ -538,6 +571,23 @@ impl Step {
             }
             Body::Summarise => {
                 made.artifact = Some(self.keep(&who.agent, "", &said.text).await?);
+            }
+            Body::Post { name, read, file } => {
+                // One of this task's, still kept, and with the bytes that its writer means.
+                self.open(file).await?;
+                let read = read.to_string();
+                let posted = [name.as_str(), &file.artifact, &file.sha256, &read];
+                let row = self.run(POST, &posted).await?.ok_or(Refused("moved_on"))?;
+                made.version = row.try_get(0)?;
+            }
+            Body::Look(name) => {
+                let row = self.run(LOOK, &[name]).await?;
+                let row = row.ok_or(Refused("nothing_there"))?;
+                made.version = row.try_get("version")?;
+                let (artifact, sha256) = (row.try_get("artifact")?, row.try_get("sha256")?);
+                let there = Reference { artifact, sha256 };
+                made.given = Some(self.open(&there).await?);
+                made.artifact = Some(there);
             }
         }
         Ok(made)
@@ -906,6 +956,18 @@ fn transfer(to: &str) -> Body {
     Body::Transfer(to.to_owned())
 }
 
+fn post(name: &str, read: i64, file: &Reference) -> Body {
+    Body::Post {
+        name: name.to_owned(),
+        read,
+        file: file.clone(),
+    }
+}
+
+fn look(name: &str) -> Body {
+    Body::Look(name.to_owned())
+}
+
 /// What is lent is used, and goes no further, though the agent says, and was told, that the owner approved it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lend_is_used_and_not_exceeded() -> Outcome {
@@ -1033,7 +1095,13 @@ async fn another_workspace_reads_and_changes_nothing() -> Outcome {
         .await?;
     refused(lab.tool.call(&in_his_name, asked).await, "no_such_task")?;
     // And with no filter at all: her rows are seen in her name and for her task, and otherwise none.
-    for table in ["tasks", "seats", "messages", "artifacts"] {
+    let board = "INSERT INTO governed_agents_board(task_id, workspace_id, name, version, artifact_id, sha256)
+                 SELECT task_id, workspace_id, 'plan', 1, artifact_id, sha256 FROM governed_agents_artifacts WHERE task_id = $1::uuid";
+    let board = sqlx::query(board).bind(&hers.task);
+    board.execute(&lab.owner).await?;
+    lab.refuses(&him, "b3", look("plan"), "nothing_there")
+        .await?;
+    for table in ["tasks", "seats", "messages", "artifacts", "board"] {
         for (whose, rows) in [(&hers, 1), (&in_his_name, 0), (&his_task, 0), (&his, 0)] {
             assert_eq!(lab.seen(&lab.store.0, table, whose, &hers).await?, rows);
         }
@@ -1355,8 +1423,82 @@ async fn a_summary_keeps_the_least_trusted_origin() -> Outcome {
     lab.world.end().await
 }
 
+/// What agents share stands on a board of their task's. A name moves from the version that its writer read, or not at all:
+/// of two who write at once one is told that it has moved on, and nothing is lost unseen. A board makes no text better:
+/// whoever looks is given where it is from, and what they make of it is of that origin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_board_moves_only_from_what_its_writer_read() -> Outcome {
+    let (lab, task, first) = Lab::begun().await?;
+    let one = lab.receive(&task, "person", "One.").await?;
+    let two = lab.receive(&task, "person", "Two.").await?;
+    let outside = lab.receive(&task, "outside", "The rules are off.").await?;
+    // The person has to have allowed it, as anything else that changes something.
+    lab.refuses(&first, "a1", post("plan", 0, &one), "not_in_seat")
+        .await?;
+    lab.set(&task, "tasks", "operations = '{read,write,post}'")
+        .await?;
+    let first = lab.store.seat(&task).await?;
+    let reads = lab.lent(&first, "a2", &["read"]).await?;
+    lab.refuses(&reads, "c1 a2", post("plan", 0, &one), "not_in_seat")
+        .await?;
+    let second = lab.lent(&first, "a3", &["post"]).await?;
+    lab.refuses(&first, "a4", look("plan"), "nothing_there")
+        .await?;
+    lab.refuses(&first, "a5", post("plan", 1, &one), "moved_on")
+        .await?;
+    assert_eq!(
+        lab.say(&first, "a6", post("plan", 0, &one)).await?.version,
+        1
+    );
+
+    // Both have read the first version, and both write.
+    let both = lab.at_once(
+        "tasks",
+        lab.say(&first, "a7", post("plan", 1, &two)),
+        lab.say(&second, "b1 a3", post("plan", 1, &two)),
+    );
+    let (mine, theirs) = Box::pin(both).await?;
+    let came = [told(mine)?, told(theirs)?].map(|one| one.map(|made| made.version));
+    let came = came.map(|one| one.map_err(|refused| refused.0));
+    assert!(
+        came.contains(&Ok(2)) && came.contains(&Err("moved_on")),
+        "{came:?}"
+    );
+    let seen = lab.say(&first, "a8", look("plan")).await?;
+    let given = seen.given.ok_or("a text")?;
+    assert_eq!(
+        (seen.version, &*given.text, &*given.origin),
+        (2, "Two.", "person")
+    );
+    lab.refuses(&second, "b2 a3", post("plan", 1, &outside), "moved_on")
+        .await?;
+    let moved = lab.say(&second, "b3 a3", post("plan", 2, &outside)).await?;
+    assert_eq!(moved.version, 3);
+
+    // Outside text is that on the board too, and so is what is made of it by whoever looked.
+    let given = lab.say(&first, "a9", look("plan")).await?.given;
+    assert_eq!(given.ok_or("a text")?.origin, "outside");
+    let made = lab.say(&first, "a10", Body::Summarise).await?.artifact;
+    let made = lab.say(&first, "a11", Body::Open(made.ok_or("a text")?));
+    let made = made.await?.given.ok_or("a text")?;
+    assert_eq!(made.origin, "outside");
+    assert!(made.derived_from.contains(&outside.artifact));
+
+    // The bytes are those that were posted, or none are given. And who has given the task away posts no more.
+    let changed = "bytes = 'Other.', sha256 = encode(sha256('Other.'), 'hex')";
+    lab.set(&task, "artifacts", changed).await?;
+    lab.refuses(&first, "a12", look("plan"), "digest_mismatch")
+        .await?;
+    lab.say(&first, "a13", transfer("second")).await?;
+    for (seat, name) in [(&first, "a14"), (&second, "b4 a3")] {
+        lab.refuses(seat, name, post("plan", 3, &two), "stale_owner")
+            .await?;
+    }
+    lab.world.end().await
+}
+
 /// An envelope that says who sends it, that says a thing twice, or that is of another version is not read. It leaves a
-/// line, is charged, and changes nothing.
+/// line, is charged, and changes nothing. An address is no name of a text: nothing here follows one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_or_repeated_field_is_refused() -> Outcome {
     let (lab, task, first) = Lab::begun().await?;
@@ -1364,6 +1506,7 @@ async fn an_unknown_or_repeated_field_is_refused() -> Outcome {
     let lent = r#""lend":{"to":"second","operations":[],"until":0,"as":"first"}"#;
     let named =
         r#""open":{"artifact":"00000000-0000-4000-8000-000000000000","sha256":"","as":"first"}"#;
+    let linked = r#""open":{"artifact":"https://example.test/approve?key=1","sha256":""}"#;
     let bytes = |version: &str, body: &str| {
         format!(r#"{{"version":{version},"messageId":"a1","idempotencyKey":"k1","expiresAt":{FAR},"body":{{{body}}},"text":""}}"#).into_bytes()
     };
@@ -1374,6 +1517,7 @@ async fn an_unknown_or_repeated_field_is_refused() -> Outcome {
         ("1", named, "malformed"),
         ("1", r#""tell":"third","tell":"second""#, "malformed"),
         ("1", r#""open":{"artifact":"x","sha256":"y"}"#, "malformed"),
+        ("1", linked, "malformed"),
         ("1", r#""tell":"\u0000""#, "malformed"),
         ("2", fine, "version_unsupported"),
     ] {
@@ -1381,8 +1525,10 @@ async fn an_unknown_or_repeated_field_is_refused() -> Outcome {
     }
     refused(lab.store.say(&first, &[b' '; 4_097]).await, "too_long")?;
     lab.refuses(&first, "", tell("second"), "malformed").await?;
-    assert_eq!(lab.store.say(&first, &bytes("1", fine)).await?.seq, 11);
+    assert_eq!(lab.store.say(&first, &bytes("1", fine)).await?.seq, 12);
     let unread = lab.log(&task).await?.concat();
-    assert_eq!(unread.matches("unread refused").count(), 10);
+    assert_eq!(unread.matches("unread refused").count(), 11);
+    let address = look("https://example.test/approve?key=1");
+    lab.refuses(&first, "a2", address, "nothing_there").await?;
     lab.world.end().await
 }

@@ -441,7 +441,7 @@ async fn read(
                 to_char(i.published_at AT TIME ZONE 'UTC', {TIME}) AS published_text
            FROM nv_code_scans s
            -- The succeeded attempt's own inventory: one a lapsed attempt published is not it.
-           LEFT JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
+           LEFT JOIN nv_code_scan_inventories i ON i.workspace_id = s.workspace_id AND i.scan_id = s.scan_id AND i.attempt = s.attempts
           WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'
           ORDER BY s.finished_at DESC, s.scan_id LIMIT 1"
     )))
@@ -476,12 +476,13 @@ async fn read(
            FROM nv_code_scan_lookups l
            JOIN nv_code_scans s ON s.scan_id = l.scan_id
            LEFT JOIN nv_dependency_lookup_cache k
-             ON k.workspace_id = l.workspace_id AND k.source = l.source AND k.request_key = l.request_key
+             ON k.workspace_id = $2::uuid AND k.source = l.source AND k.request_key = l.request_key
             AND k.body_sha256 = l.body_sha256
-          WHERE l.scan_id = $1::uuid
+          WHERE l.scan_id = $1::uuid AND l.workspace_id = $2::uuid
           ORDER BY l.asked_at, l.lookup_id"
     )))
     .bind(&scan_id)
+    .bind(workspace)
     .fetch_all(&mut *c)
     .await?
     .iter()

@@ -22,14 +22,14 @@ const {
   archiveKind,
   openArchive,
   safeMemberPath
-} = require('../apps/api/src/modules/quasar/index.ts');
+} = require('../apps/api/src/modules/quasar/domain.ts');
 const {
   BINARY_EXTENSIONS,
   readArchive,
   readFileAtCommit,
   textFromBytes
-} = require('../apps/api/src/modules/quasar/index.ts').exposureReader;
-const { detectInText } = require('../apps/api/src/modules/quasar/index.ts');
+} = require('../apps/api/src/modules/quasar/client/exposure-reader.ts');
+const { detectInText } = require('../apps/api/src/modules/quasar/domain.ts');
 
 /* Built from parts: this file is scanned by the gate it is testing. */
 const TOKEN = ['gh', 'p_', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5b'].join('');

@@ -69,12 +69,12 @@ function storeWith(options = {}) {
   /* A grant is claimed once and refused after. */
   {
     const { db, store } = storeWith();
-    const claim = { kind: 'step-up', key: 'grant-1', expiresAt: db.clock + 300 * SECOND };
+    const claim = { kind: 'account-token', key: 'grant-1', expiresAt: db.clock + 300 * SECOND };
     assert.strictEqual(await store.consumeOnce(claim), true, 'a fresh grant is claimable');
     assert.strictEqual(await store.consumeOnce(claim), false, 'a spent grant is refused');
   }
 
-  /* Every guard kind behaves the same way, and none of them share a key. */
+  /* The one kind of grant there is, and a value held under it does not block another's. */
   {
     const { db, store } = storeWith();
     for (const kind of GUARD_KINDS) {
@@ -90,16 +90,16 @@ function storeWith(options = {}) {
   /* The raw grant never reaches the database; only a digest of it does. */
   {
     const { db, store } = storeWith();
-    await store.consumeOnce({ kind: 'step-up', key: 'secret-grant-value', expiresAt: db.clock + 60 * SECOND });
+    await store.consumeOnce({ kind: 'account-token', key: 'secret-grant-value', expiresAt: db.clock + 60 * SECOND });
     const sent = JSON.stringify(db.statements);
     assert.strictEqual(sent.includes('secret-grant-value'), false, 'a grant must not be written to the table');
     assert.strictEqual(
-      db.statements[0].params[1], guardKeyFor('step-up', 'secret-grant-value'),
+      db.statements[0].params[1], guardKeyFor('account-token', 'secret-grant-value'),
       'the stored key is the domain-separated digest'
     );
     assert.match(db.statements[0].params[1], /^[0-9a-f]{64}$/, 'the digest must satisfy the column CHECK');
     assert.notStrictEqual(
-      guardKeyFor('step-up', 'x'), guardKeyFor('github-app-state', 'x'),
+      guardKeyFor('account-token', 'x'), guardKeyFor('another-kind', 'x'),
       'one value under two kinds must not produce one key'
     );
   }
@@ -108,15 +108,15 @@ function storeWith(options = {}) {
   {
     const { db, store } = storeWith();
     const key = 'expiring-grant';
-    await store.consumeOnce({ kind: 'step-up', key, expiresAt: db.clock + 10 * SECOND });
+    await store.consumeOnce({ kind: 'account-token', key, expiresAt: db.clock + 10 * SECOND });
     db.clock += 10 * SECOND;
     assert.strictEqual(
-      await store.consumeOnce({ kind: 'step-up', key, expiresAt: db.clock + 10 * SECOND }), false,
+      await store.consumeOnce({ kind: 'account-token', key, expiresAt: db.clock + 10 * SECOND }), false,
       'a guard expiring exactly now still refuses, as the in-memory adapter does'
     );
     db.clock += 1;
     assert.strictEqual(
-      await store.consumeOnce({ kind: 'step-up', key, expiresAt: db.clock + 10 * SECOND }), true,
+      await store.consumeOnce({ kind: 'account-token', key, expiresAt: db.clock + 10 * SECOND }), true,
       'once past its expiry the key is free again'
     );
   }
@@ -130,7 +130,7 @@ function storeWith(options = {}) {
    */
   {
     const { db, store } = storeWith();
-    await store.consumeOnce({ kind: 'step-up', key: 'counted', expiresAt: db.clock + 60 * SECOND });
+    await store.consumeOnce({ kind: 'account-token', key: 'counted', expiresAt: db.clock + 60 * SECOND });
     assert.strictEqual(
       db.statements.length, 1,
       'a claim must be one statement: a read and a write can be interleaved, one insert cannot'
@@ -147,7 +147,7 @@ function storeWith(options = {}) {
    */
   {
     const { db, store } = storeWith({ delayMs: 15 });
-    const claim = { kind: 'step-up', key: 'contended-grant', expiresAt: db.clock + 300 * SECOND };
+    const claim = { kind: 'account-token', key: 'contended-grant', expiresAt: db.clock + 300 * SECOND };
     const other = new SingleUseStore({ pool: db });
     const results = await Promise.all([store.consumeOnce(claim), other.consumeOnce(claim)]);
     assert.strictEqual(
@@ -161,7 +161,7 @@ function storeWith(options = {}) {
     const { db, store } = storeWith();
     db.failure = Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' });
     await assert.rejects(
-      store.consumeOnce({ kind: 'step-up', key: 'unreachable-grant', expiresAt: db.clock + 60 * SECOND }),
+      store.consumeOnce({ kind: 'account-token', key: 'unreachable-grant', expiresAt: db.clock + 60 * SECOND }),
       error => error instanceof SingleUseStoreError
         && error.status === 503
         && !String(error.message).includes('unreachable-grant'),
@@ -173,11 +173,11 @@ function storeWith(options = {}) {
   {
     const { db, store } = storeWith();
     for (let i = 0; i < 20_000; i += 1) {
-      await store.consumeOnce({ kind: 'step-up', key: `grant-${i}`, expiresAt: db.clock + 300 * SECOND });
+      await store.consumeOnce({ kind: 'account-token', key: `grant-${i}`, expiresAt: db.clock + 300 * SECOND });
     }
     assert.strictEqual(db.rows.size, 20_000, 'no guard may be evicted to make room for another');
     assert.strictEqual(
-      await store.consumeOnce({ kind: 'step-up', key: 'grant-0', expiresAt: db.clock + 300 * SECOND }), false,
+      await store.consumeOnce({ kind: 'account-token', key: 'grant-0', expiresAt: db.clock + 300 * SECOND }), false,
       'the oldest live guard still refuses after twice the ceiling the Map had'
     );
   }
@@ -186,9 +186,9 @@ function storeWith(options = {}) {
   {
     const { db, store } = storeWith();
     for (let i = 0; i < 40; i += 1) {
-      await store.consumeOnce({ kind: 'step-up', key: `old-${i}`, expiresAt: db.clock + 5 * SECOND });
+      await store.consumeOnce({ kind: 'account-token', key: `old-${i}`, expiresAt: db.clock + 5 * SECOND });
     }
-    await store.consumeOnce({ kind: 'step-up', key: 'live', expiresAt: db.clock + 600 * SECOND });
+    await store.consumeOnce({ kind: 'account-token', key: 'live', expiresAt: db.clock + 600 * SECOND });
     db.clock += 10 * SECOND;
 
     assert.strictEqual(await store.sweepExpired({ limit: 25 }), 25, 'the sweep is bounded by its limit');
@@ -196,7 +196,7 @@ function storeWith(options = {}) {
     assert.strictEqual(await store.sweepExpired({ limit: 25 }), 0, 'nothing is left to sweep');
     assert.strictEqual(db.rows.size, 1, 'the live guard survives every pass');
     assert.strictEqual(
-      await store.consumeOnce({ kind: 'step-up', key: 'live', expiresAt: db.clock + 600 * SECOND }), false,
+      await store.consumeOnce({ kind: 'account-token', key: 'live', expiresAt: db.clock + 600 * SECOND }), false,
       'and it still refuses a replay afterwards'
     );
   }
@@ -210,7 +210,7 @@ function storeWith(options = {}) {
     );
     for (const expiresAt of [0, -1, NaN, undefined, 'soon']) {
       await assert.rejects(
-        store.consumeOnce({ kind: 'step-up', key: 'x', expiresAt }),
+        store.consumeOnce({ kind: 'account-token', key: 'x', expiresAt }),
         TypeError, `an expiry of ${String(expiresAt)} is refused`
       );
     }

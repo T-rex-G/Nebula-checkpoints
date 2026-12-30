@@ -35,8 +35,8 @@ export interface NativeAssetRouteDeps {
 
 /* 4 KiB: a scan request names one asset, a site request one name or policy, and nothing the page sends comes near this. */
 const JSON_BODY_LIMIT = 4096;
-/* 32 KiB: the longest qualification record the plane takes, and all that the account's own parser reads. */
-const RECORD_BODY_LIMIT = 32_768;
+/* 64 KiB, as the plane has it: a qualification record of 32 KiB at most, in the envelope that its builder signed, all of it in base64. */
+const RECORD_BODY_LIMIT = 65_536;
 /* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
 const WEBHOOK_LIMIT = 1_048_576;
 /* 4 MiB: the most of the plane's answer the bridge holds in memory to relay. */
@@ -181,6 +181,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
 
   if (deps.serves.repositories || deps.serves.sites) {
     app.get('/api/assets/v1/activity', relay);
+    app.get('/api/assets/v1/activity/days', relay);
     app.get('/api/assets/v1/activity/stream', deps.follow);
   }
   if (deps.serves.sites) {
@@ -210,6 +211,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHal
     app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
     app.get('/api/code-security/v1/findings', relay);
     app.get('/api/code-security/v1/posture', relay);
+    app.get('/api/code-security/v1/trends', relay);
     app.get('/api/code-security/v1/investigation', relay);
     app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
     app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);

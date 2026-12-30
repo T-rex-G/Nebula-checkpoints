@@ -49,9 +49,7 @@ repository needs 560–594 MiB for the whole host, and 1 CPU with 1 GiB analysed
 The app gets four times that memory, for heavier repositories and the server's own
 load. The PostgreSQL figures are a plan, not a measurement. Together the services take
 3.6 of 4 vCPU and about 8.3 of 16 GB, which leaves the host its page cache, SSH and backups.
-The app's `/tmp` is a 256 MiB `tmpfs`, and its pages count against the app's 4 GiB. The
-server stages each upload there, so `NV_UPLOAD_MAX_MB` is 200: the upload and the 32 MB
-the server keeps spare fit. Raise both together, or neither.
+The app's `/tmp` is a 256 MiB `tmpfs`, and its pages count against the app's 4 GiB.
 
 **One failure domain.** One machine, one database and one app instance. There is no high
 availability and no failover. A host reboot, a Docker upgrade, an app deploy or a
@@ -111,7 +109,6 @@ cd /srv/nebulavisory/deploy/vps
 umask 077
 mkdir -p secrets/env secrets/github secrets/scan
 openssl rand -hex 32 > secrets/env/SESSION_SECRET
-openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
 # The scans' credential fingerprints are made under it (ADR-120). Make it once. It lies
 # unused until the owner approves the pass: then app.env gets the line
 # NV_SCAN_SECRET_KEY_FILE=/run/secrets/scan/secret-key, once a copy of the key is offline.
@@ -414,31 +411,67 @@ every database, or the terms of the host that serves the export.
    ```
 
    It asks the database which packages are named, fetches the whole archive of each
-   ecosystem, and keeps what names one of them. So the other side learns nothing of what is
-   used here. The archive lies in the volume while it is read. It ends with 0, or with 1 and
-   the old feed as it was.
+   ecosystem and the list of its records that the source publishes beside it
+   (`modified_id.csv`), and keeps what names one of the packages. So the other side learns
+   nothing of what is used here. The archive lies in the volume while it is read. It ends
+   with 0, or with 1 and the old feed as it was.
 
-   **A 0 does not say that everything is covered. Read what the program prints.** It names
-   what it left out and why: a record that it cannot read, an ecosystem that you did not ask
-   for, or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages
-   are taken in turns, one of each workspace at a time, and the last ones are left out.
+   Each ecosystem that you name is fetched whole in every run, also one that nobody here uses
+   by now: a record may be about packages of two of them, and read for some alone it would
+   tell one workspace what another uses. An archive that is not right ends the run for all.
+   So name those that the repositories use, and no more.
+
+   **A 0 does not say that everything is covered. Read what the program prints.** It says of
+   each archive whether that has all that its list has. One that lacks records of long ago is
+   refused. One without a list, or with records that its list does not have, covers nothing:
+   what it has is told, and its packages are told as not compared. The program names what else
+   it left out and why: a record that it cannot read, an ecosystem that you did not ask for,
+   or no room. One that does not say which packages it is about leaves its whole ecosystem not
+   compared. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages are
+   taken in turns, one of each workspace at a time, and the last ones are left out. A package
+   that three workspaces use counts three times, with its advisories: so a feed is full sooner
+   than its size says.
+
+   The list has when a record was changed last, and not whether it is new. So the program
+   also says how many records are listed and not in an archive as they are listed, and names the
+   first. They may be new, or lost. Whoever was told of a later text of one than is there now is
+   told of it still, and that what it names is not compared. To everybody else the archive is
+   all that there is. A feed names 20,000 of them at the most, and of more it makes none.
+   Where a folder is given and the latest change in its list is more than a
+   week older than `--as-of`, the program says so too: then look whether the copy stood still.
+
+   Each workspace is told of its own packages alone, as they were when the feed was made. What
+   it names later waits for the next feed. Where a feed had no room for all, an owner can tell
+   from where it ends how much is named here in all, and not what or by whom.
+
    Node.js itself is never covered, since this source has some of its advisories and not all.
-   So by this feed alone no result holds that rests on the runtime.
+   So by this feed no result holds that rests on the runtime. To have it told which security
+   releases a runtime lacks, hand in a copy of <https://nodejs.org/dist/index.json> that you
+   made, with `--node <file> --as-of <when you made it>`. That covers the runtime no more than
+   before: the list does not mark every release that mended something, and 26.15.1 of
+   17 December 2026 is one that it does not.
 3. **Do it again** every few days, and when a repository with other packages is connected,
    without `--first`. Nothing passes by a feed that is more than a week old, and a package
    that the feed does not cover is told as not compared. The timer is yours to make. Alert
    when it does not end with 0.
 
    - Leave the last feed where it is. Each archive is compared with the one that it was made
-     from, and one with fewer than half its records is refused: what is missing would read as
-     taken back. Where you know that so few are right, say `--fewer npm` in that run.
-   - A feed is as old as the oldest of its archives. One that is not made any more makes the
-     whole feed old. A new ecosystem is taken once its archive is later than the feed that is
-     there, so where the program says that it is not, wait for the next one.
+     from. One that is older is refused, and so is one with fewer records by more than one in a
+     hundred: what an archive and its list lost alike would read as taken back. Where you know
+     that so few are right, say `--fewer npm` in that run. The copy of Node's list is held to
+     the same. None of them may be dated ahead of the clock.
+   - A feed is as old as the oldest of its archives that is whole, and none that is older than
+     the last one is taken. Each owner is told the date of what their own repositories were
+     compared with, and only results that rest on an old archive are held back by it. A new ecosystem is taken once its archive is later than the
+     feed that is there, so where the program says that it is not, wait for the next one.
+   - A feed that was made before migration 060 is of an earlier form, and is not read any more:
+     nothing is covered until you make a new one, with `--first`.
 
 **From a host that may not reach out,** run the same with `advisories packages` in the place
-of `advisories import` and its options, and keep what it prints in `packages.txt`. Take the
-feed that is there with you, for the comparison above:
+of `advisories import` and its options, and keep all that it prints in `packages.txt`. Its
+first line names the list, and the deployment knows whose each package in it is. It keeps its
+last 20 lists, each for 30 days, and takes no feed for another. Take the feed that is there
+with you, for the comparison above:
 
 ```bash
 docker compose exec -T app cat /var/lib/nv-advisories/feed.json > feed.json
@@ -460,9 +493,130 @@ Both files say what all workspaces use. Keep them as you keep a backup, and remo
 afterwards from both hosts.
 
 `--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`, or with
-`--loose` the records as files of their own, `<Ecosystem>/<id>.json`. A file's own date proves
-nothing, so `--as-of` then says when they were made. The digests that the program prints are
-of what arrived. They do not prove who made it: the export is not signed.
+`--loose` the records as files of their own, `<Ecosystem>/<id>.json`; and in either case with
+the list `<Ecosystem>/modified_id.csv` beside them, without which nothing is covered. A file's
+own date proves nothing, so `--as-of` then says when they were made. The digests that the
+program prints are of what arrived. They do not prove who made it: the export is not signed.
+
+### Name the builders whose signature counts
+
+This matters only where owners add records of their builds. Without it every record is told as
+its author's word, and one in the envelope of a signature is refused. No committed file turns
+it on. It was shown on local processes with keys made for a test, and never on a deployment
+(ADR-127, second addendum).
+
+Whoever may write this file decides whose word is told as a trusted builder's, for every
+workspace. So root alone writes it. The owner who adds a record does not.
+
+1. **Get the builder's public key.** The private one is made and stays where the build runs,
+   or in whatever keeps keys there. Making one for production is the owner's decision. Nothing
+   in this repository makes one or asks for it. Three kinds are read: Ed25519, and ECDSA on
+   P-256 and on P-384. The public half and the id by which the service tells it:
+
+   ```bash
+   openssl pkey -in <private key> -pubout -out builder.pub.pem
+   openssl pkey -pubin -in builder.pub.pem -outform DER | sha256sum
+   ```
+
+   Compare the id with whoever has the key, by another way than the one the file came by.
+2. **Write the file.** Keep it on the host, outside of the checkout:
+
+   ```json
+   {
+     "schema": "nebulavisory.provenance-trust/1",
+     "signers": [
+       {
+         "name": "Release builder",
+         "key": "-----BEGIN PUBLIC KEY-----\n<base64>\n-----END PUBLIC KEY-----\n",
+         "repositories": [123456789],
+         "from": "2027-01-01T00:00:00Z",
+         "until": "2028-01-01T00:00:00Z"
+       }
+     ]
+   }
+   ```
+
+   `name` is what people read beside a result, 80 characters at the most. `repositories` are
+   GitHub's numbers, `id` in its answer to `GET /repos/<owner>/<name>`: a name can be another
+   repository's tomorrow. Name only those that the key is for. Whoever has the key can speak
+   for all of them.
+
+   ```bash
+   install -d -o root -g 10001 -m 0750 /etc/nebulavisory/provenance
+   install -o root -g 10001 -m 0640 trust.json /etc/nebulavisory/provenance/trust.new
+   mv /etc/nebulavisory/provenance/trust.new /etc/nebulavisory/provenance/trust.json
+   ```
+
+   The plane (10001) reads it. A file that its group or everybody may write is not taken. Two
+   things are not looked at, and nobody will tell you of them: who owns the file, and who may
+   write to the folders above it. The owner can write it, and whoever may write to one of those
+   folders can put another file in its place. So see to it that all of them belong to root and
+   that nobody else may write there:
+
+   ```bash
+   namei -l /etc/nebulavisory/provenance/trust.json
+   ```
+3. **Give it to the plane.** Write `compose.provenance.yaml` beside `compose.yaml`, keep it out
+   of Git, add it to `COMPOSE_FILE` in `.env`, and run `docker compose up -d app`. Mount the
+   folder and never the file alone, for the reason that a feed has:
+
+   ```yaml
+   services:
+     app:
+       environment:
+         NV_PROVENANCE_TRUST_FILE: /etc/nv-provenance/trust.json
+       volumes:
+         - /etc/nebulavisory/provenance:/etc/nv-provenance:ro
+   ```
+4. **Read the plane's log.** It says that the file of trusted builders was taken, or was not,
+   and then why: `trust_missing`, `trust_writable`, `trust_private_key`, `trust_unreadable` (with
+   the line, or the signer's place in the list) or `trust_too_large`. It is read whole or not at
+   all. Until a right one is there, the signers of the last one stay for five minutes, and then no
+   signature counts: every pass by one is told as not known. Alert on that line.
+
+   Alert as well on "another file of trusted builders was in force". Once, after a database was
+   restored or put back, it is what you expect. At every look it means that another plane on
+   this database has another file: give both the same one.
+
+**To take a key back,** give its signer when that is so from and why, and put the file in place
+as in step 2:
+
+```json
+"revoked": { "since": "2027-03-04T09:00:00Z", "why": "The machine that held it was taken over." }
+```
+
+`since` is the moment from which you do not trust it: when the key was lost, and not when you
+heard of it. Owners read `why`. The file is read again within fifteen seconds, and a few seconds
+later whatever was received since that moment is told as not known, with the reason. What was
+received before stays. Leave the signer in the file: one that is only removed has all of its
+signatures count no more, also those from before.
+
+A key that was taken back stays taken back. A later file that does not say so, or names a later
+moment, is taken but for that, and the log says "a key that was taken back stays so" with the
+key's id. An earlier moment is taken. **If you took a key back by mistake,** have the builder make
+a new one and add it as below. What the old key signed since that moment is signed again by the
+new one.
+
+**To give a builder another key,** add a second signer and let the old one's `until` pass. What
+was received in its time goes on counting.
+
+**To stop using signatures,** do not only take the setting away: the checks that were signed
+could then neither be signed nor stated again as passed. First put a file in place that names
+nobody:
+
+```json
+{ "schema": "nebulavisory.provenance-trust/1", "signers": [] }
+```
+
+Wait until the plane's log says that the file of trusted builders was taken. Then take the
+setting and the mount out, and run `docker compose up -d app`. What was signed is told as not
+known, and an owner may state those checks again.
+
+A build is signed with `node scripts/qualification-record.js --archive <zip> --out <record>
+--repository <GitHub's number>:<owner>/<name> --sign <private key>`, which writes the envelope
+beside the record. An owner adds that on the Assurance page. A signature says who wrote it, and
+that nobody changed it since. It does not say that it is so, how the archive was built, or what
+is deployed.
 
 ## 7. Upgrades and their limits
 
@@ -562,7 +716,9 @@ been moved to another ("Going back").
 
    It applies the migrations and verifies them, and prints what it applied and the latest
    migration. If it is cut off, run it again: it goes on from the last one it finished.
-5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
+5. **Re-run the grants**, after the migration and never before it: they are of the new
+   schema. A new table gives the runtime role nothing until they run, and what this
+   release no longer needs is taken back by them.
    `node scripts/db-role-grants.js sql <runtime> <owner> <database> > grants.sql`. Read
    the file: it holds statements and no secret. Its last statements set the runtime role's
    own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
@@ -579,6 +735,41 @@ been moved to another ("Going back").
    site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
+
+**The upgrade that passes migration 062.** The 57 tables of the earlier product stay in the
+database with every row. From here on no role that runs holds a right on them. The steps are
+the ones above, in that order: migrate, grant, check, start. What you see when one is out of
+place:
+
+- **The grants before the migration.** The release that is running still reads those tables
+  when somebody signs in for the first time. Whoever has an account goes on, and everybody
+  new gets a 500. `/readyz` stays at 200 and the check of step 6 passes, so neither tells
+  you. Go on with step 4, or run the grants of the release that is running.
+- **No grants after it.** The new server starts, `/healthz` answers 200, and `/readyz`
+  answers 503 with `role-excess`. Every API request is refused. The log's
+  `database-role-privileges` line names each right that is one too many, such as
+  `SELECT on nv_sessions`. Run step 5: the same process is ready in about 15 seconds.
+- **The release before, still running.** Within a minute its `/readyz` says
+  `migration-mismatch`. Do not run its grants again either: they give the rights back, and
+  within a minute the new server says `role-excess`.
+
+The server no longer deletes old events and sessions of the earlier product by their age: it
+may not touch them. Take `NV_EVENT_RETENTION_DAYS` and `NV_SESSION_RETENTION_DAYS` out of
+`app.env` if they are there. Nothing reads those rows. `nv_sessions` can hold sealed tokens
+of a provider. On the owner's word, and with the backup of step 3 at hand, they go with
+`DELETE FROM nv_sessions;`, run as the owner. What becomes of the other tables is the
+owner's decision, and no migration makes it: [what there is to decide, and how to export
+them first](../../db/candidates/README.md).
+
+**What a scan said before this upgrade** left out what the repository itself waives, without a
+word. So Assurance relies on no result from before it, and says that the rules changed. The
+other pages and every export call such a result not current, and say why. What changed between
+two of them is told as not comparable, in the figures of the days before the upgrade too. That
+such a result lacks a finding says nothing: the finding is not told as gone, and what the next
+scan lists besides is told as reported for the first time, never as new or as back again.
+A repository whose owner has pushes followed is scanned again by itself, within the bounds of a
+watch. One that is followed on a schedule is scanned at its next time. Every other one waits
+until somebody asks for a scan, and so does a commit whose last scan somebody cancelled.
 
 **Going back.** When the release fails after its migration, follow
 [runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the
@@ -604,7 +795,9 @@ order, and what is lost. Its steps that are this machine's own:
      `secrets/env/`.
 
    `docker image inspect nebulavisory-genesis:<previous commit>` must find its image. If
-   it does not, `docker compose build app` makes it, from that checkout and no other.
+   it does not, `docker compose build app` makes it, from that checkout and no other. Where
+   the deployment has a feed of advisories, keep its `feed.json` from before the upgrade and
+   put it back here: the release before may not read the one that this release made.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
 5. Save the failed release's log (§7), which says why it failed. Then
@@ -632,13 +825,21 @@ no recorded migration, is refused, and the first names of what it holds are said
 
 ## 9. Moving from Neon and Render
 
-1. **Prepare.** Bootstrap the VPS (§1 to §3) with accounts only. Lower the domain's DNS
-   TTL to 300 seconds a day ahead. Choose the window.
+1. **Prepare.** Bootstrap the VPS (§1 to §3) with accounts only, and of §1's step 7 only the
+   start of the database (`docker compose up -d postgres`): do not migrate, do not start the
+   app. The copy of step 4 brings the tables, and stops at the first one that is there already.
+   Lower the domain's DNS TTL to 300 seconds a day ahead. Choose the window.
 2. **Role parity.** On the VPS, create the same four roles as on Neon (read them with
-   `\du` there), with the same attributes and new passwords. No Neon password moves.
+   `\du` there), with the attributes and in the way of §8, "First install", and new passwords.
+   Then `CREATE DATABASE nebulavisory OWNER <owner>`: a database is made for an owner that is
+   there. Under `secrets/env/` write `DATABASE_URL` and `NV_NATIVE_AUTHORITY_DATABASE_URL`, and
+   leave `NV_NATIVE_ASSETS_DATABASE_URL` empty until connected assets are turned on, after
+   step 6: with it the plane asks for the GitHub App's settings as well, and does not start
+   without them (§1, "What is served"). Then run the block that sets owners and modes at the
+   end of §1 again. No Neon password moves.
    Ownership is checked by role, not by name (`pg_has_role(current_user, relowner, …)`
    in the migrations), and the grant statements take the names, so keeping the names keeps
-   the procedure the same. Then run the grants as in §8 step 5.
+   the procedure the same. The grants wait for the tables (step 5).
 3. **Freeze.** Suspend the service on Render, so that nothing more is written to Neon.
    `NV_MAINTENANCE_MODE=1` is not enough: it refuses requests, and the retention sweep and
    the plane still write.
@@ -649,8 +850,11 @@ no recorded migration, is refused, and the first names of what it holds are said
    `pg_dump --format=custom --no-owner --no-privileges "$NEON_OWNER_URL" | pg_restore --no-owner --no-privileges --role=<owner> --exit-on-error -d "$VPS_OWNER_URL"`,
    with the VPS reached through the tunnel of §8.
 5. **Verify.** On both sides, `nv_schema_migrations` must hold the same rows and
-   checksums, and the row counts of every `nv_` table must match. Run the grants (§8
-   step 5) and the runtime role's check (§8 step 6).
+   checksums, and the row counts of every `nv_` table must match. Where this release has a
+   migration that the copy lacks, apply it now, with a backup of the copy (§8 steps 3 and 4).
+   Of step 3 that is the `alpha-db.js` backup through the tunnel, which opens the migration
+   here. Then run the grants (§8 step 5). Run `docker compose up -d app-net`, whose network the
+   next step needs, and then the runtime role's check (§8 step 6).
 6. **Cut over.** Start the app on the VPS. Check `/healthz` and `/readyz`, and sign in
    with a test user. Then move DNS. If the origin changes, update the Clerk authorized
    parties and `NV_PUBLIC_ORIGIN`, and, once connected assets are on, the GitHub App's

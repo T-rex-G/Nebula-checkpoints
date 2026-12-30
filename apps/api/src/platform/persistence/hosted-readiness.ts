@@ -7,30 +7,18 @@
  * rather than when the value was set, so five consecutive deploys of unrelated
  * commits died on a setting nobody had touched that day.
  *
- * The maximum is now the same absolute bound the self-hosted path already
- * clamps to, because that is where the real constraint lives: 95 MB for a Git
- * Data blob against GitHub's 100 MB object ceiling, 2,048 MB for a streamed
- * upload, and so on. The hosted default stays conservative. An operator can
- * raise a limit to the bound the code can actually honour, and is refused
- * above it -- rather than being refused above a default they never chose.
+ * The maximum is now the same absolute bound a local server clamps to. The
+ * hosted default stays conservative. An operator can raise a limit to the
+ * bound the code can actually honour, and is refused above it -- rather than
+ * being refused above a default they never chose.
  *
- * The minimum stays 1 for every entry. Raising it to the self-hosted minimum
- * would refuse settings that are legal today, which is a different change and
- * not one anybody asked for.
+ * The minimum stays 1 for every entry. Raising it to the local minimum would
+ * refuse settings that are legal today, which is a different change and not
+ * one anybody asked for.
  */
 const HOSTED_ALPHA_LIMITS = Object.freeze([
-  ['eventRetentionDays', 'NV_EVENT_RETENTION_DAYS', 30, 730],
-  ['sessionRetentionDays', 'NV_SESSION_RETENTION_DAYS', 7, 365],
   ['liveClientsPerRepo', 'NV_LIVE_CLIENTS_PER_REPO', 2, 20],
-  ['liveClientsTotal', 'NV_LIVE_CLIENTS_TOTAL', 10, 500],
-  ['snapshotRetentionCount', 'NV_SNAPSHOT_RETENTION_COUNT', 10, 200],
-  ['snapshotManifestMax', 'NV_SNAPSHOT_MANIFEST_MAX', 5000, 50000],
-  ['gitDataMaxMb', 'NV_GIT_DATA_MAX_MB', 16, 95],
-  ['nativePushMaxMb', 'NV_NATIVE_PUSH_MAX_MB', 16, 95],
-  ['uploadMaxMb', 'NV_UPLOAD_MAX_MB', 25, 2048],
-  ['uploadConcurrency', 'NV_UPLOAD_CONCURRENCY', 1, 4],
-  ['uploadTimeoutMinutes', 'NV_UPLOAD_TIMEOUT_MINUTES', 10, 60],
-  ['staleUploadHours', 'NV_STALE_UPLOAD_HOURS', 2, 72]
+  ['liveClientsTotal', 'NV_LIVE_CLIENTS_TOTAL', 10, 500]
 ] as const);
 
 export type HostedAlphaLimitProperty = (typeof HOSTED_ALPHA_LIMITS)[number][0];
@@ -77,7 +65,6 @@ export function hostedAlphaLimitBounds(): readonly HostedAlphaLimitBound[] {
 export type DatabaseState = 'connected' | 'waking' | 'quota-warning' | 'unavailable' | 'migration-mismatch' | 'role-excess';
 
 export interface DatabaseReadinessInput {
-  readonly required?: boolean;
   readonly connected?: boolean;
   readonly waking?: boolean;
   readonly migrationMatch?: boolean;
@@ -88,15 +75,15 @@ export interface DatabaseReadinessInput {
 
 export function databaseReadiness(input: DatabaseReadinessInput = {}): Readonly<{ state: DatabaseState; ok: boolean; retryable: boolean; message: string }> {
   let state: DatabaseState = 'connected';
-  if (input.required && input.connected && input.migrationMatch === false) {
+  if (input.connected && input.migrationMatch === false) {
     state = 'migration-mismatch';
-  } else if (input.required && input.connected && input.roleExcess) {
+  } else if (input.connected && input.roleExcess) {
     state = 'role-excess';
-  } else if (input.required && !input.connected && input.waking) {
+  } else if (!input.connected && input.waking) {
     state = 'waking';
-  } else if (input.required && !input.connected) {
+  } else if (!input.connected) {
     state = 'unavailable';
-  } else if (input.connected && input.quotaWarning) {
+  } else if (input.quotaWarning) {
     state = 'quota-warning';
   }
 
@@ -114,22 +101,3 @@ export function databaseReadiness(input: DatabaseReadinessInput = {}): Readonly<
   };
   return Object.freeze({ state, ...states[state] });
 }
-
-export interface HostedConfigInput {
-  readonly profile?: unknown;
-  readonly alphaMode?: unknown;
-  readonly termsVersion?: unknown;
-  readonly limits?: unknown;
-  readonly database?: { readonly state?: unknown } | null;
-}
-
-export function hostedConfigProjection(input: HostedConfigInput = {}) {
-  return Object.freeze({
-    profile: String(input.profile || ''),
-    alphaMode: String(input.alphaMode || ''),
-    termsVersion: String(input.termsVersion || ''),
-    limits: input.limits,
-    database: Object.freeze({ state: String(input.database?.state || 'unavailable') })
-  });
-}
-

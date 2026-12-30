@@ -18,7 +18,7 @@ const PINNED = pinnedNode();
 const [MAJOR, MINOR, PATCH] = PINNED.split('.').map(Number);
 const LATER = `${MAJOR}.${MINOR}.${PATCH + 1}`;
 const day = ago => new Date(Date.now() - ago * 86_400_000).toISOString();
-const NOT_COVERED = ['Rust toolchain', 'Packages inside the base images', 'Caddy', 'PostgreSQL', 'GitHub Actions', 'What is deployed'];
+const NOT_COVERED = ['Rust toolchain', 'Packages inside the base images', 'Caddy', 'PostgreSQL', 'GitHub Actions', 'Editions of standards', 'What is deployed'];
 const REQUIRED = ['Node runtime', 'npm packages, production', 'npm packages, development', 'Rust crates'];
 
 const npm = (counts = {}, vulnerabilities = {}) => JSON.stringify({
@@ -57,7 +57,7 @@ grep -q '"errors":0' "$NV_FAKE/$answer" || exit 1
 };
 fs.mkdirSync(path.join(workspace, '.cargo', 'advisory-dbs', 'advisory-db-0a'), { recursive: true });
 const READS = ['package.json', '.nvmrc', 'package-lock.json', 'Cargo.lock', 'rust-toolchain.toml', 'deploy/genesis/Dockerfile', 'deploy/vps/app-net.Dockerfile', 'deploy/vps/compose.yaml',
-  '.github/workflows/ci.yml', 'scripts/self-audit.js', 'scripts/audit-production.js'];
+  '.github/workflows/ci.yml', 'config/standards.json', 'scripts/self-audit.js', 'scripts/audit-production.js'];
 
 let made = 0;
 function audit(answers = {}, { pins = {}, missing = [] } = {}) {
@@ -91,6 +91,17 @@ try {
   assert.deepEqual([usable.status, usable.answer.affected, usable.answer.unanswered], [0, [], []], JSON.stringify(usable.answer.components, null, 1));
   assert.equal(usable.of('npm packages, development').detail, '12 moderate');
   assert(REQUIRED.every(name => usable.of(name).status === STATUS.none) && NOT_COVERED.every(name => usable.of(name).status === STATUS.unknown));
+
+  /* How long ago the page of a standard was read is told, by name, and is no reason to fail. */
+  const readOn = (ago, only = () => true) => ({ pins: { 'config/standards.json': text => {
+    const held = JSON.parse(text);
+    return JSON.stringify({ ...held, standards: held.standards.map(one => ({ ...one, checkedOn: (only(one) ? day(ago) : day(0)).slice(0, 10) })) });
+  } } });
+  for (const [options, says] of [[readOn(1), /^none is due/], [readOn(1000, ({ id }) => id === 'sarif'), /^1 due to be read again: sarif$/], [readOn(1000), /^\d+ due to be read again: cyclonedx, /]]) {
+    const read = audit({}, options);
+    assert.deepEqual([read.status, read.of('Editions of standards').status], [0, STATUS.unknown]);
+    assert.match(read.of('Editions of standards').detail, says);
+  }
 
   /* A clean set of packages hides no failed runtime, nor the other way round. CVE-2026-143945 as the registry gives it, with a title that tries to be a table. */
   const advisory = { node: { name: 'node', severity: 'critical', via: [{ title: 'V8\'s JSON parser | has a <b>use-after-free</b>\n| none |', url: 'https://github.com/advisories/GHSA-x786-6gw9-p85p', severity: 'critical', range: '>=26.0.0 <26.15.1' }] } };

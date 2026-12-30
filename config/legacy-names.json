@@ -13,7 +13,7 @@
     ]
   },
   "historicalPaths": {
-    "reason": "Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger and recorded inventories, the decision log's earlier decisions, and the evidence and qualification records of earlier candidates.",
+    "reason": "Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger, report and recorded inventories, the decision log's earlier decisions, the evidence and qualification records of earlier candidates, the patches of engine candidates that quote code deleted since, and made-up records that the earlier product's last release signed, which show that its signatures still verify.",
     "paths": [
       "docs/history/",
       "docs/superpowers/",
@@ -22,15 +22,19 @@
       "docs/architecture/ARCHITECTURE_DECISIONS.md",
       "docs/architecture/mission/LEDGER.md",
       "docs/architecture/mission/BASELINE.md",
+      "docs/architecture/mission/REPORT.md",
       "docs/architecture/mission/FRONTEND_SURFACE.json",
       "docs/architecture/mission/NX0_LEDGER.json",
+      "docs/architecture/mission/uranus-3.0.1.patch",
+      "docs/architecture/mission/uranus-3.2.0.patch",
       "docs/qualification/URANUS_2_5.md",
       "docs/qualification/URANUS_3_0.md",
       "docs/qualification/URANUS_INTEGRATION_HANDOFF.md",
       "docs/qualification/uranus-3.0-results.json",
       "docs/release/EVIDENCE_INDEX.md",
       "PUBLIC_ALPHA_PROVENANCE.json",
-      "test/public-alpha-provenance.test.js"
+      "test/public-alpha-provenance.test.js",
+      "test/fixtures/earlier-chains.json"
     ]
   },
   "namingRecords": {
@@ -43,55 +47,27 @@
   },
   "identifiers": [
     {
-      "value": "NEBULAVERSE-EVIDENCE-GENESIS-V2",
-      "class": "compatibility-required",
-      "consumer": "Corona's evidence hash chain: the previous-hash of every chain's first record",
-      "reason": "Every kept chain is verified from it; another value fails each one.",
-      "files": [
-        "apps/api/src/modules/corona/application/evidence-chain.ts"
-      ],
-      "tests": [
-        "test/corona-evidence-chain.test.js"
-      ],
-      "alsoIn": [
-        "test/alpha-repository-boundary.test.js",
-        "test/intelligence.test.js"
-      ]
-    },
-    {
       "value": "NEBULAVERSE-GOVERNANCE-GENESIS-V1",
-      "class": "compatibility-required",
-      "consumer": "Kepler's governance audit chain, in the server and in migration 015",
-      "reason": "Kept governance history is verified from it, and the applied migration names it.",
+      "class": "historical",
+      "consumer": "Governance history that earlier releases wrote, and the applied migration 015",
+      "reason": "Kept history starts from it and the applied migration names it. Nothing here reads that history: the file is an input of the engine's digest and stays byte for byte.",
       "files": [
         "apps/api/src/modules/kepler/domain/governance-model.ts"
       ],
       "tests": [
-        "test/alpha-privacy-store.test.js"
+        "test/uranus-ruleset.test.js"
       ]
     },
     {
       "value": "nebulaverse-x/",
       "class": "compatibility-required",
-      "consumer": "Key derivation for stored secrets and sessions: the HKDF salt and info prefix",
-      "reason": "Every derived key is bound to these labels; others derive other keys, so stored provider tokens become unreadable and every session ends.",
+      "consumer": "Key derivation from SESSION_SECRET: the HKDF salt and info prefix",
+      "reason": "Every derived key is bound to these labels. With others, the rate limit would take the session values already given out for strangers', and every staging cookie would end.",
       "files": [
         "apps/api/src/platform/crypto/key-derivation.ts"
       ],
       "tests": [
         "test/key-derivation.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-x.provider-write.operation-id.v1",
-      "class": "compatibility-required",
-      "consumer": "The mutation gateway's provider-write operation ids (ADR record of the field set)",
-      "reason": "Recorded operation ids are recomputed from this domain to match retries and evidence.",
-      "files": [
-        "apps/api/src/platform/mutation-gateway/mutation-gateway.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
       ]
     },
     {
@@ -108,284 +84,26 @@
     },
     {
       "value": "nebulaverse-control-catalog",
-      "class": "compatibility-required",
-      "consumer": "Kepler's control catalogue id, carried in recorded control mappings",
-      "reason": "Recorded mappings name the catalogue they were mapped against.",
+      "class": "historical",
+      "consumer": "Control mappings that earlier releases recorded",
+      "reason": "Recorded mappings name the catalogue they were mapped against. Nothing here maps controls: the file is an input of the engine's digest and stays byte for byte.",
       "files": [
         "apps/api/src/modules/kepler/domain/control-catalog.ts"
       ],
       "tests": [
-        "test/control-mapping.test.js"
-      ],
-      "alsoIn": [
-        "test/fixtures/governance-policy-decision-v1.json"
+        "test/uranus-ruleset.test.js"
       ]
     },
     {
       "value": "nebulaverse-policy-template-catalog",
-      "class": "compatibility-required",
-      "consumer": "Kepler's policy template catalogue id",
+      "class": "historical",
+      "consumer": "Policies that earlier releases recorded",
       "reason": "As the control catalogue: recorded policies name the catalogue they came from.",
       "files": [
         "apps/api/src/modules/kepler/domain/governance-templates.ts"
       ],
       "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-snapshot",
-      "class": "compatibility-required",
-      "consumer": "Corona's snapshot file, which a reader downloads and uploads back to restore",
-      "reason": "A snapshot kept from any earlier version must still restore.",
-      "files": [
-        "apps/api/src/modules/corona/application/recovery.ts",
-        "apps/web/src/features/safeguards/snapshot-recovery.ts"
-      ],
-      "tests": [
-        "test/corona-recovery.test.js"
-      ],
-      "alsoIn": [
-        "test/e2e/neural-actions.spec.js",
-        "test/e2e/recovery.spec.js",
-        "test/intelligence.test.js",
-        "test/overlay-motion.test.js",
-        "test/page-recovery.test.js",
-        "test/snapshot-signatures.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-emergency-manifest",
-      "class": "compatibility-required",
-      "consumer": "Corona's emergency manifest, restorable as a snapshot",
-      "reason": "As the snapshot.",
-      "files": [
-        "apps/api/src/modules/corona/application/recovery.ts",
-        "apps/web/src/features/safeguards/snapshot-recovery.ts"
-      ],
-      "tests": [
-        "test/corona-recovery.test.js"
-      ],
-      "alsoIn": [
-        "apps/api/src/modules/corona/http/recovery-routes.ts",
-        "test/corona-emergency.test.js",
-        "test/page-recovery.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-restore-authorization",
-      "class": "compatibility-required",
-      "consumer": "Corona's signed restore authorization",
-      "reason": "A signed payload's kind is part of what is signed and checked.",
-      "files": [
-        "apps/api/src/modules/corona/application/recovery.ts"
-      ],
-      "tests": [
-        "test/corona-recovery.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-snapshot-comparison",
-      "class": "compatibility-required",
-      "consumer": "Corona's snapshot comparison export",
-      "reason": "An exported format's kind is what a reader's tooling recognises it by.",
-      "files": [
-        "apps/api/src/modules/corona/http/recovery-routes.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-restore-preview",
-      "class": "compatibility-required",
-      "consumer": "Corona's restore preview export",
-      "reason": "As the comparison.",
-      "files": [
-        "apps/api/src/modules/corona/http/recovery-routes.ts"
-      ],
-      "tests": [
-        "test/corona-recovery.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-evidence",
-      "class": "compatibility-required",
-      "consumer": "Corona's evidence export",
-      "reason": "As the comparison.",
-      "files": [
-        "apps/api/src/modules/corona/http/evidence-routes.ts"
-      ],
-      "tests": [
-        "test/corona-routes.test.js"
-      ],
-      "alsoIn": [
-        "test/corona-recovery.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-activity",
-      "class": "compatibility-required",
-      "consumer": "Pulsar's activity export",
-      "reason": "As the comparison.",
-      "files": [
-        "apps/api/src/modules/pulsar/http/activity-routes.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ],
-      "alsoIn": [
-        "test/e2e/public-alpha-fixtures.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-audit",
-      "class": "compatibility-required",
-      "consumer": "The dependency audit export, and the prefix of Uranus's SARIF automation categories",
-      "reason": "As the comparison; for SARIF, GitHub code scanning keys a run's alerts by its category.",
-      "files": [
-        "apps/api/src/modules/workbench/http/dependency-audit-route.ts",
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-governance-evidence-export",
-      "class": "compatibility-required",
-      "consumer": "Kepler's governance evidence export (ADR-052)",
-      "reason": "Signed evidence is the stable boundary: its format is part of what verifiers check.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-delivery.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-governance-evidence-envelope",
-      "class": "compatibility-required",
-      "consumer": "Kepler's signed governance evidence envelope (ADR-052)",
-      "reason": "As the export; kept envelopes are verified by their format.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-delivery.ts",
-        "apps/api/src/modules/kepler/persistence/governance-records.ts"
-      ],
-      "tests": [
-        "test/governance-delivery-api.test.js"
-      ],
-      "alsoIn": [
-        "test/kepler-governance-routes.test.js"
-      ]
-    },
-    {
-      "value": "application/vnd.nebulaverse.governance",
-      "class": "compatibility-required",
-      "consumer": "The media types of governance exports, events and envelopes",
-      "reason": "Receivers negotiate and route on media types.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-delivery.ts",
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts",
-        "apps/api/src/modules/kepler/http/governance-routes.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ],
-      "alsoIn": [
-        "test/kepler-governance-routes.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-emergency-containment-report",
-      "class": "compatibility-required",
-      "consumer": "The Neural map's emergency containment report",
-      "reason": "A downloaded report's kind is what tooling recognises it by.",
-      "files": [
-        "apps/web/src/features/neural/neural-actions.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "X-Nebulaverse-Delivery",
-      "class": "compatibility-required",
-      "consumer": "Governance webhook receivers",
-      "reason": "Receivers read the delivery, event, hash, timestamp and signature by these header names and verify the signature over them.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts"
-      ],
-      "tests": [
-        "test/governance-webhook-worker.test.js"
-      ],
-      "ownerDecision": "A webhook contract v2 under new header names, sent beside these for a stated period, is the owner's to schedule.",
-      "alsoIn": [
-        "docs/operations/SECURITY_DEPLOYMENT.md"
-      ]
-    },
-    {
-      "value": "X-Nebulaverse-Event",
-      "class": "compatibility-required",
-      "consumer": "Governance webhook receivers",
-      "reason": "As X-Nebulaverse-Delivery.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts"
-      ],
-      "tests": [
-        "test/governance-webhook-worker.test.js"
-      ]
-    },
-    {
-      "value": "X-Nebulaverse-Timestamp",
-      "class": "compatibility-required",
-      "consumer": "Governance webhook receivers",
-      "reason": "As X-Nebulaverse-Delivery.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts"
-      ],
-      "tests": [
-        "test/governance-webhook-worker.test.js"
-      ]
-    },
-    {
-      "value": "X-Nebulaverse-Signature",
-      "class": "compatibility-required",
-      "consumer": "Governance webhook receivers",
-      "reason": "As X-Nebulaverse-Delivery.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts"
-      ],
-      "tests": [
-        "test/governance-webhook-worker.test.js"
-      ]
-    },
-    {
-      "value": "Nebulaverse-X-Governance-Webhook/1.0",
-      "class": "compatibility-required",
-      "consumer": "Governance webhook receivers that filter by user agent",
-      "reason": "Part of the same delivery contract as the headers.",
-      "files": [
-        "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "X-Nebulaverse-Policy-",
-      "class": "compatibility-required",
-      "consumer": "API clients reading the mutation gateway's outcome, mode, decision and warnings",
-      "reason": "Clients read these response headers by name.",
-      "files": [
-        "apps/api/src/platform/mutation-gateway/mutation-context.ts"
-      ],
-      "tests": [
-        "test/mutation-context.test.js"
-      ],
-      "alsoIn": [
-        "docs/operations/SECURITY_DEPLOYMENT.md",
-        "test/governance-enforcement-server-contract.test.js"
+        "test/uranus-ruleset.test.js"
       ]
     },
     {
@@ -397,12 +115,10 @@
         "packages/contracts/src/api-envelope.ts"
       ],
       "tests": [
-        "test/transport.test.js"
+        "test/public-errors-server-contract.test.js"
       ],
       "alsoIn": [
-        "native/crates/nv-contracts/src/envelope.rs",
-        "test/oracles/route-policy.js",
-        "test/public-errors-server-contract.test.js"
+        "native/crates/nv-contracts/src/envelope.rs"
       ]
     },
     {
@@ -416,14 +132,7 @@
       "tests": [
         "test/code-audit-policy.test.js"
       ],
-      "ownerDecision": "Accepting .nebulavisory/ beside .nebulaverse/, with which wins and refusal of a disagreeing pair, is the owner's to schedule.",
-      "alsoIn": [
-        "apps/web/src/features/uranus/audit-history.ts",
-        "docs/architecture/mission/REPORT.md",
-        "docs/current/PROVIDER_CAPABILITIES.md",
-        "test/code-audit-history.test.js",
-        "test/e2e/code-audit-triage.spec.js"
-      ]
+      "ownerDecision": "Accepting .nebulavisory/ beside .nebulaverse/, with which wins and refusal of a disagreeing pair, is the owner's to schedule."
     },
     {
       "value": ".nebulaverse/licences.json",
@@ -435,11 +144,6 @@
       ],
       "tests": [
         "test/licences.test.js"
-      ],
-      "alsoIn": [
-        "apps/web/src/features/uranus/audit-cards.ts",
-        "docs/current/PROVIDER_CAPABILITIES.md",
-        "test/e2e/code-audit-licences.spec.js"
       ]
     },
     {
@@ -455,166 +159,18 @@
       ]
     },
     {
-      "value": "Nebulaverse-X Uranus",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the SARIF tool name",
-      "reason": "Code scanning tracks alerts by tool name; another name opens every alert again as another tool's and leaves the old ones open.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ],
-      "ownerDecision": "Moving code scanning to a new tool name, with guidance for closing the old tool's alerts, is the owner's to schedule."
-    },
-    {
-      "value": "Nebulaverse-X Exposure",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the exposure scan's SARIF tool name",
-      "reason": "As Nebulaverse-X Uranus.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverseFinding/v1",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the partial fingerprint that keeps an alert's identity across runs",
-      "reason": "Another key makes every alert a new one.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ],
-      "alsoIn": [
-        "docs/architecture/mission/uranus-3.0.1.patch",
-        "docs/architecture/mission/uranus-3.2.0.patch"
-      ]
-    },
-    {
-      "value": "nebulaverseExposure/v1",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the exposure scan's partial fingerprint",
-      "reason": "As nebulaverseFinding/v1.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-site/",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the site check's SARIF automation category",
-      "reason": "Code scanning replaces a run's alerts by category.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-exposure/",
-      "class": "compatibility-required",
-      "consumer": "GitHub code scanning: the exposure scan's SARIF automation category",
-      "reason": "As nebulaverse-site/.",
-      "files": [
-        "apps/web/src/features/uranus/audit-reports.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse:",
-      "class": "compatibility-required",
-      "consumer": "The SBOM's property names (CycloneDX)",
-      "reason": "Consumers query and set policy on properties by name.",
-      "files": [
-        "apps/web/src/features/uranus/audit-sbom.ts"
-      ],
-      "tests": [
-        "test/code-audit-ui.test.js"
-      ]
-    },
-    {
       "value": "'nebulaverse'",
       "class": "compatibility-required",
-      "consumer": "The browser's offline commit queue (IndexedDB)",
-      "reason": "It holds a reader's unsent commits. Another name strands them, and moving them across databases cannot be done in one transaction, nor undone by a rollback. The account page counts it by that name, without opening a database the browser does not list.",
+      "consumer": "The offline commit queue (IndexedDB) that the earlier application left in a browser",
+      "reason": "It may hold commits that somebody never sent. The account page counts it by that name, without opening a database the browser does not list, and removes it when asked.",
       "files": [
-        "apps/web/src/features/workbench/commit-queue-store.ts",
         "apps/web/src/account/legacy-browser-data.ts"
       ],
       "tests": [
-        "test/page-offline-queue.test.js",
         "test/legacy-browser-data.test.js"
       ],
       "alsoIn": [
         "test/e2e/stale-client-upgrade.spec.js"
-      ]
-    },
-    {
-      "value": "\"id\": \"nebulaverse\"",
-      "class": "compatibility-required",
-      "consumer": "The installed web app's identity (web manifest id)",
-      "reason": "A browser treats a manifest with another id as another app: installed copies would stop updating. Its name and short name change.",
-      "files": [
-        "apps/web/public/manifest.webmanifest"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-x-public-alpha",
-      "class": "compatibility-required",
-      "consumer": "The Render service, by name, in the Blueprint and the deployment guides",
-      "reason": "Renaming a service is a provider change, outside this authorization.",
-      "files": [
-        "render.yaml"
-      ],
-      "tests": [
-        "test/render-public-alpha-contract.test.js"
-      ],
-      "ownerDecision": "Renaming the Render service is the owner's provider change.",
-      "alsoIn": [
-        "docs/reference/EARLIER_PROFILE.md",
-        "docs/operations/DEPLOY_RENDER_NEON.md",
-        "test/package-contract.test.js"
-      ]
-    },
-    {
-      "value": "nebulaverse-x-sitecheck",
-      "class": "compatibility-required",
-      "consumer": "Sites' robots.txt groups written for the site check's earlier product token",
-      "reason": "A group a site wrote for the earlier token is still obeyed; the check also answers to its new token.",
-      "files": [
-        "apps/api/src/modules/parallax/domain/site-markup.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ]
-    },
-    {
-      "value": "Nebulaverse-X-SiteCheck",
-      "class": "compatibility-required",
-      "consumer": "The comment that explains the earlier robots token",
-      "reason": "Names the earlier token it keeps honouring.",
-      "files": [
-        "apps/api/src/modules/parallax/domain/site-markup.ts"
-      ],
-      "tests": [
-        "test/product-naming.test.js"
-      ],
-      "alsoIn": [
-        "docs/architecture/mission/REPORT.md"
       ]
     },
     {
@@ -659,8 +215,7 @@
       ],
       "tests": [],
       "alsoIn": [
-        "test/continuity-contract.test.js",
-        "test/staging-validation.test.js"
+        "test/continuity-contract.test.js"
       ]
     },
     {

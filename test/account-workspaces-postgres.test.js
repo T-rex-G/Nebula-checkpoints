@@ -299,9 +299,11 @@ async function main() {
     assert.equal(await store.session(current.sessionValue), null, 'restoring the principal brings no session back');
     const restored = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha5'), token: token() });
     assert.equal(restored.account.workspace.workspaceId, A.workspace.workspaceId, 'and the account signs in again to its own workspace');
-    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gamma.principalId])).rows[0].n, 8);
+    /* An operator finds an account by its id at the identity provider, and sees how many sessions it has. */
+    const found = async () => (await operator.findPrincipals({ subject: 'user_fixtureGamma' })).map(principal => [principal.principalId, principal.sessions]);
+    assert.deepEqual(await found(), [[gamma.principalId, 8]]);
     await operator.revokeSessions({ principalId: gamma.principalId, ...decided });
-    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gamma.principalId])).rows[0].n, 0, 'an operator\'s sign-out ends every session');
+    assert.deepEqual(await found(), [[gamma.principalId, 0]], 'an operator\'s sign-out ends every session');
     /* A session issued in an epoch that has since moved on is not read, even if a row were left behind. */
     await owner.query(`ALTER TABLE nv_identity_principals DISABLE TRIGGER nv_account_sessions_end`);
     await operator.revokeSessions({ principalId: B.principalId, ...decided });

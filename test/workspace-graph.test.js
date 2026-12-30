@@ -119,53 +119,6 @@ const node = id => graph.nodes.find(one => one.id === id);
   assert(recorded.nodes.length === graph.nodes.length && recorded.edges.length < graph.edges.length && recorded.edges.every(one => one.basis !== 'inferred'), 'recorded only hides no record');
   assert.equal(graphModel.filtersSet(graphModel.NO_GRAPH_FILTERS), 0);
   assert.equal(graphModel.filtersSet({ ...graphModel.NO_GRAPH_FILTERS, category, inferred: false, kinds: new Set(['scan']) }), 3);
-
-  const layout = graphModel.layoutColumns(graph.nodes);
-  const placed = layout.placed.map(one => one.node.id);
-  assert.equal(new Set(placed).size, placed.length, 'each node is placed once');
-}
-
-/* ---- A column that is full, and all of it framed ---------------------------------------------------------------- */
-{
-  const many = Array.from({ length: graphModel.MAP_ROWS + 5 }, (_, at) => ({ id: `finding:a/${at}`, kind: 'finding', label: `f${String(at).padStart(2, '0')}`, assetId: 'a', at: null, severity: 'warning' }));
-  const last = many.at(-1).id;
-  assert(!graphModel.layoutColumns(many).placed.some(one => one.node.id === last), 'the last is past the rows a column draws');
-  const { placed, hidden, box } = graphModel.layoutColumns(many, undefined, new Set([last]));
-  assert.equal(placed[0].node.id, last, 'what a search matched is drawn first');
-  assert.equal(hidden.finding, 5);
-  const size = { width: 340, height: 420 };
-  const { zoom, panX, panY } = graphModel.frameMap(size, box, true);
-  const [left, right] = [box.minX, box.maxX].map(x => x * zoom + panX + size.width / 2);
-  const [top, bottom] = [box.minY, box.maxY].map(y => y * zoom + panY + size.height / 2);
-  assert(left >= 0 && right <= size.width && top >= 0 && bottom <= size.height, `all of a full column is inside a phone's stage: ${[left, right, top, bottom]}`);
-  assert(graphModel.frameMap(size, box, false).zoom > zoom, 'and unasked it is never drawn too small to read');
-}
-
-/* ---- A line is drawn beside every node it does not join ---------------------------------------------------------- */
-{
-  const { COLUMN_W, ROW_H, NODE_W, NODE_H, edgeLine } = graphModel;
-  const at = (column, row) => ({ x: column * COLUMN_W, y: row * ROW_H });
-  /* The points of a line, each bend walked in steps: M x y, then C with three points or L with one. */
-  const walk = line => {
-    const numbers = [...line.matchAll(/([MCL])([^MCL]*)/g)].map(([, verb, rest]) => [verb, rest.trim().split(/\s+/).map(Number)]);
-    let last = null;
-    return numbers.flatMap(([verb, n]) => {
-      const from = last;
-      last = n.slice(-2);
-      if (verb === 'M') return [last];
-      const [c1, c2] = verb === 'C' ? [n.slice(0, 2), n.slice(2, 4)] : [from, last];
-      return Array.from({ length: 40 }, (_, i) => (i + 1) / 40).map(t => [0, 1].map(axis =>
-        (1 - t) ** 3 * from[axis] + 3 * (1 - t) ** 2 * t * c1[axis] + 3 * (1 - t) * t ** 2 * c2[axis] + t ** 3 * last[axis]));
-    });
-  };
-  const every = [0, 1, 2, 3, 4].flatMap(column => [0, 1, 2, 3].map(row => at(column, row)));
-  for (const source of every) for (const target of every) {
-    if (source === target) continue;
-    const points = walk(edgeLine(source, target));
-    assert.deepEqual([points[0][1], points.at(-1)[1]], [source.y + NODE_H / 2, target.y + NODE_H / 2], 'from the middle of one side to the middle of another');
-    const crossed = every.filter(one => one !== source && one !== target && points.some(([x, y]) => x > one.x && x < one.x + NODE_W && y > one.y && y < one.y + NODE_H));
-    assert.deepEqual(crossed, [], `${JSON.stringify(source)} to ${JSON.stringify(target)}: ${edgeLine(source, target)}`);
-  }
 }
 
 /* ---- When each came to be ---------------------------------------------------------------------------------------- */

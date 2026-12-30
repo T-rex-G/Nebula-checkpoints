@@ -1,23 +1,25 @@
 /*
- * The workspace's rail (NX-6): the legacy rail of index.html, drawn in React for the workspace shell.
+ * The workspace's rail (NX-6).
  *
- * Each entry is its mark, its name and the one line under it; the page in view is an ink pill. Groups past the
- * first fold like a menu, and folded say how many pages they hold. What is not open here is one fold at the end,
- * each page with what it needs. The brand and its subtitle are at the head, the workspace and its state at the foot.
+ * Each entry is its mark and its name on one line; the page in view stands on graphite with an edge of ink. Groups past
+ * the first fold like a menu, and folded say how many pages they hold. What is not open here is one fold at the end,
+ * each page with why. The brand is at the head, the workspace, its state and whose account it is at the foot.
  *
- * Wide, the rail stands beside the page and may be narrowed to its marks (72px); the choice is kept in this browser
- * under the legacy rail's own key. Narrowed, every name is still the entry's name for a screen reader, and its title
- * for a pointer. Narrow, it is a modal drawer: the shell makes the page behind it inert, and the drawer closes with
- * its close control, Escape, the scrim, or a swipe to the left (features/shell/rail.ts decides a drag).
+ * Wide, the rail stands beside the page and may be narrowed to its marks (56px); the choice is kept in this browser
+ * under the key that the earlier product's rail had. Narrowed, every name is still the entry's name for a screen
+ * reader, and its title for a pointer. Narrow, it is a modal drawer: the shell makes the page behind it inert, and the
+ * drawer closes with its close control, Escape, the scrim, or a swipe to the left (features/shell/rail.ts decides a drag).
  */
 import { useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement, RefObject } from 'react';
 
 import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 import type { NavGroup, NavigationView, PageIcon, WorkspacePage } from '../../account/workspace-routes.ts';
+import { ToneIcon } from '../assets/AssetPages.tsx';
+import type { Look } from '../assets/assets-model.ts';
 import { dragAxis, dragCloses, dragOffset, entryTitle } from './rail.ts';
 
-/* Each mark on a 24-unit square, stroked; first-party, most of them the legacy rail's own (apps/web/index.html). */
+/* Each mark on a 24-unit square, stroked; all of them this product's own. */
 const ICONS: Readonly<Record<PageIcon, string>> = Object.freeze({
   overview: 'M4.6 3h4.8A1.6 1.6 0 0 1 11 4.6v4.8A1.6 1.6 0 0 1 9.4 11H4.6A1.6 1.6 0 0 1 3 9.4V4.6A1.6 1.6 0 0 1 4.6 3zM14.6 3h4.8A1.6 1.6 0 0 1 21 4.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8A1.6 1.6 0 0 1 13 9.4V4.6A1.6 1.6 0 0 1 14.6 3zM4.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8A1.6 1.6 0 0 1 9.4 21H4.6A1.6 1.6 0 0 1 3 19.4v-4.8A1.6 1.6 0 0 1 4.6 13zM14.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8a1.6 1.6 0 0 1-1.6-1.6v-4.8a1.6 1.6 0 0 1 1.6-1.6z',
   assets: 'M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM3.7 16.4c-1.2-2.4 2.3-6.5 7.7-9.2s10.6-3.1 11.8-.7-2.3 6.5-7.7 9.2-10.6 3.1-11.8.7z',
@@ -54,9 +56,9 @@ function Chevron(): ReactElement {
   return <svg className="ws-rail-chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" /></svg>;
 }
 
-/* An entry: a link that the shell follows itself on a plain click, and the browser on a modified one. */
-function Entry({ target, label, descriptor, current, collapsed, index, onGo }: {
-  readonly target: WorkspacePage; readonly label: string; readonly descriptor: string; readonly current: boolean; readonly collapsed: boolean;
+/* An entry: a link that the shell follows itself on a plain click, and the browser on a modified one. `said` is why one is not open here. */
+function Entry({ target, label = target.label, said, current, collapsed, index, onGo }: {
+  readonly target: WorkspacePage; readonly label?: string; readonly said?: string; readonly current: boolean; readonly collapsed: boolean;
   readonly index: number; readonly onGo: (to: string) => void;
 }): ReactElement {
   const follow = (event: ReactMouseEvent<HTMLAnchorElement>): void => {
@@ -66,10 +68,10 @@ function Entry({ target, label, descriptor, current, collapsed, index, onGo }: {
   };
   return (
     <li className="ws-rail-li" style={order(index)}>
-      <a href={target.path} className="ws-rail-item" aria-current={current ? 'page' : undefined} title={entryTitle(label, descriptor, collapsed) ?? undefined} onClick={follow}>
+      <a href={target.path} className="ws-rail-item" aria-current={current ? 'page' : undefined} title={entryTitle(label, target.descriptor, collapsed) ?? undefined} onClick={follow}>
         <PageMark icon={target.icon} />
         <span className="ws-rail-t">{label}</span>
-        <span className="ws-rail-d">{descriptor}</span>
+        {said ? <span className="ws-rail-d">{said}</span> : null}
       </a>
     </li>
   );
@@ -84,11 +86,15 @@ const FIRST_GROUP_AT = 1;
 export interface RailFoot {
   readonly workspace: string;
   readonly role: string;
+  readonly email: string;
   /* Where the contract stands: read and current, being read, or not read. */
   readonly state: 'ready' | 'reading' | 'failed';
 }
 const FOOT_WORDS: Readonly<Record<RailFoot['state'], string>> = Object.freeze({
-  ready: 'Workspace open', reading: 'Reading the workspace…', failed: 'Workspace not read'
+  ready: 'Workspace open', reading: 'Loading the workspace…', failed: 'Workspace unavailable'
+});
+const FOOT_LOOKS: Readonly<Record<RailFoot['state'], Look>> = Object.freeze({
+  ready: { tone: 'good', glyph: 'check' }, reading: { tone: 'pending', glyph: 'ring' }, failed: { tone: 'serious', glyph: 'alert' }
 });
 
 export interface RailProps {
@@ -150,7 +156,7 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
     const entries = section.entries.map(({ page }) => {
       const mine = index;
       index += 1;
-      return <Entry key={page.path} target={page} label={page.label} descriptor={page.descriptor} current={page.path === current} collapsed={collapsed} index={mine} onGo={onGo} />;
+      return <Entry key={page.path} target={page} current={page.path === current} collapsed={collapsed} index={mine} onGo={onGo} />;
     });
     const listId = `wsRailGroup-${section.group}`;
     return (
@@ -179,10 +185,7 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
       <div className="ws-rail-top" style={order(0)}>
         <a className="ws-rail-brand" href="/workspace" onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey) { event.preventDefault(); onGo('/workspace'); } }}>
           <svg className="ws-mark" aria-hidden="true" focusable="false"><use href="#nvMark" /></svg>
-          <span className="ws-rail-brand-text">
-            <span className="ws-rail-word">{PRODUCT_NAME}</span>
-            <span className="ws-rail-sub">Security workspace</span>
-          </span>
+          <span className="ws-rail-word">{PRODUCT_NAME}</span>
         </a>
         <button type="button" className="ws-rail-collapse" onClick={onCollapse} aria-pressed={collapsed} aria-label={NARROW_LABEL}
           title={NARROW_LABEL}>
@@ -205,7 +208,7 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
             <div className="ws-rail-fold" id={closedId} data-open={closedOpen ? 'true' : 'false'} inert={!closedOpen && !collapsed ? true : undefined}>
               <ul className="ws-rail-list" aria-label="Not in this workspace">
                 {view.closed.map(({ page, label, said }) => (
-                  <Entry key={page.path} target={page} label={label} descriptor={said} current={page.path === current} collapsed={collapsed} index={index} onGo={onGo} />
+                  <Entry key={page.path} target={page} label={label} said={said} current={page.path === current} collapsed={collapsed} index={index} onGo={onGo} />
                 ))}
               </ul>
             </div>
@@ -213,11 +216,12 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
         ) : null}
       </div>
       <div className="ws-rail-foot" style={order(footAt)}>
-        <p className="ws-rail-state" data-state={foot.state}>
-          <span className="ws-rail-dot" aria-hidden="true" />
+        <p className="ws-rail-state" data-tone={FOOT_LOOKS[foot.state].tone}>
+          <ToneIcon glyph={FOOT_LOOKS[foot.state].glyph} />
           <span className="ws-rail-foot-text">
             <span className="ws-rail-t">{foot.workspace}</span>
-            <span className="ws-rail-d">{foot.role} · {FOOT_WORDS[foot.state]}</span>
+            {/* The state is in words where there is something to say, and read out where all is as it should be. */}
+            <span className="ws-rail-d">{foot.state === 'ready' ? <><span className="ws-sr">{FOOT_WORDS.ready}. </span>{foot.role} · {foot.email}</> : FOOT_WORDS[foot.state]}</span>
           </span>
         </p>
       </div>

@@ -459,7 +459,7 @@ impl World {
         let mut owner = self.scratch.owner().await?;
         let ended = sqlx::query(
             "UPDATE nv_code_scans SET state = $2, reason = $3, stage = 'finished', finished_at = clock_timestamp(),
-                    coverage = CASE WHEN $2 = 'succeeded' THEN '{}'::jsonb END, finding_count = CASE WHEN $2 = 'succeeded' THEN 0 END,
+                    coverage = CASE WHEN $2 = 'succeeded' THEN '{\"waived\": \"listed\"}'::jsonb END, finding_count = CASE WHEN $2 = 'succeeded' THEN 0 END,
                     requested_at = requested_at - interval '10 minutes'
               WHERE asset_id = $1::uuid AND state IN ('queued', 'running')",
         )
@@ -845,6 +845,29 @@ async fn other_rules_have_a_commit_read_again() -> Outcome {
     };
     let settled = world.settle_on(look, 'a', offer).await?;
     assert_eq!(settled, Ok(Settled::Nothing("no_new_commit")));
+    // By the same digest, and from before a scan listed what the repository waives: it is read once more, however often it was.
+    let unlisted = "WITH one AS (UPDATE nv_code_scans SET coverage = coverage - 'waived' WHERE asset_id = $1::uuid AND state = 'succeeded' RETURNING *)
+         INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object('scan_id', gen_random_uuid(), 'idempotency_key', 'as-before-' || gen_random_uuid()))).*
+           FROM (SELECT * FROM one ORDER BY requested_at DESC LIMIT 1) s, generate_series(1, 4)";
+    world.sql(unlisted, asset).await?;
+    let look = world.look(asset, 5).await?;
+    let offer = Offer {
+        ruleset_digest: Some(NOW.to_owned()),
+        ..world.offer(asset).await?
+    };
+    let settled = world.settle_on(look, 'a', offer).await?.map_err(fail)?;
+    assert!(matches!(settled, Settled::Scan(_)), "{settled:?}");
+    // But not every hour, where a worker of before is left running and says nothing of it either.
+    world.scan_ends(asset, "succeeded", "published").await?;
+    world.sql(unlisted, asset).await?;
+    let look = world.look(asset, 6).await?;
+    let offer = Offer {
+        ruleset_digest: Some(NOW.to_owned()),
+        ..world.offer(asset).await?
+    };
+    let settled = world.settle_on(look, 'a', offer).await?;
+    assert_eq!(settled, Ok(Settled::Nothing("tried_too_often")));
     world.scratch.drop().await
 }
 

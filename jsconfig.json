@@ -1,8 +1,8 @@
 {
   // Type checking without a build step. Nothing is emitted and nothing is
   // compiled: tsc reads the JavaScript that already runs and reports what it
-  // can prove about it. `npm start` keeps its meaning, index.html keeps its
-  // unbundled script tags, and no file in this repository changes language.
+  // can prove about it. `npm start` keeps its meaning, and no file in this
+  // repository changes language.
   //
   // checkJs over plain CommonJS finds a narrower class of defect than a typed
   // codebase would -- a misspelled property, a value used as a number that
@@ -53,11 +53,8 @@
     "strict": false
   },
   "files": [
-    "src/capability-registry.js",
     "src/config-registry.js",
     "src/public-assets.js",
-    "src/qualification-capabilities.js",
-    "src/staging-validation.js",
     "src/work-continuity.js"
   ],
   "exclude": ["node_modules"]

@@ -1,15 +1,14 @@
 /*
- * The browser build. One entry, content-hashed output, nothing inlined, no
- * source maps: the page must satisfy the same Content-Security-Policy as the
- * scripts it replaces (script-src 'self', font-src 'self'), and what the
- * server attests as served must be exactly these files.
+ * The browser build. One page, the account page (ADR-102) with the workspace
+ * it opens; content-hashed output, nothing inlined, no source maps: the page
+ * must satisfy its Content-Security-Policy (script-src 'self', font-src
+ * 'self'), and what the server attests as served must be exactly these files.
  */
 import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADAPTED_CODE, PACKAGE_NOTES, legalNotice } from './licence-notices.mjs';
 
 const require = createRequire(import.meta.url);
 const { PRODUCT_NAME } = require('../api/src/platform/release/version.ts');
@@ -25,8 +24,8 @@ export default defineConfig({
     emptyOutDir: true,
     /* Hashed output in /build/, apart from /assets/, whose icons keep stable names. */
     assetsDir: 'build',
-    /* The application is one chunk until it is split by feature; the warning says nothing new. */
-    chunkSizeWarningLimit: 1600,
+    /* The workspace is one chunk, loaded once somebody is signed in. The limit stands a little above it, so that the warning says something new. */
+    chunkSizeWarningLimit: 900,
     assetsInlineLimit: 0,
     sourcemap: false,
     modulePreload: { polyfill: false },
@@ -36,20 +35,14 @@ export default defineConfig({
      * rewrites the cascade it is given: it read `backdrop-filter:none;
      * -webkit-backdrop-filter:none` as one property declared twice and kept
      * only the prefixed copy, so the unprefixed blur of an earlier rule won
-     * again on every phone. It also respells custom-property values, which
-     * scripts read as text. The cascade the stylesheet's own comments reason
+     * again on every phone. The cascade the stylesheet's own comments reason
      * about is the cascade the browser receives.
      */
     cssMinify: false,
     reportCompressedSize: false,
-    /* A bundled library's licence travels with its code; source commentary does not. */
-    /*
-     * Two pages: the application, and the account page (ADR-102), which the
-     * server serves at /account with a policy of its own and only where the
-     * deployment signs accounts in. The application's entry keeps its name.
-     */
     rolldownOptions: {
-      input: { index: path.join(import.meta.dirname, 'index.html'), account: path.join(import.meta.dirname, 'account.html') },
+      input: path.join(import.meta.dirname, 'account.html'),
+      /* A bundled library's licence travels with its code; source commentary does not. */
       output: { comments: { legal: true, annotation: false, jsdoc: false } }
     }
   },
@@ -76,13 +69,8 @@ export default defineConfig({
       }
       const rule = `\n\n${'-'.repeat(72)}\n\n`;
       const body = [...packages].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, entry]) =>
-        `${name} ${entry.version} (${entry.licence})\n\n${entry.text}${PACKAGE_NOTES[name] ? `\n\nNote: ${PACKAGE_NOTES[name]}` : ''}`).join(rule);
-      /* Code of our own that adapts someone else's, with the author's notice its source keeps. */
-      const adapted = ADAPTED_CODE.map(entry => `${entry.what}\n\n${legalNotice(fs.readFileSync(path.join(import.meta.dirname, entry.file), 'utf8'))}`).join(rule);
-      this.emitFile({
-        type: 'asset', fileName: 'licenses.txt',
-        source: `${PRODUCT_NAME} bundles the following packages.\n\n${body}\n\n${'='.repeat(72)}\n\nIt also bundles code adapted from other authors.\n\n${adapted}\n`
-      });
+        `${name} ${entry.version} (${entry.licence})\n\n${entry.text}`).join(rule);
+      this.emitFile({ type: 'asset', fileName: 'licenses.txt', source: `${PRODUCT_NAME} bundles the following packages.\n\n${body}\n` });
     }
   }, {
     name: 'nebulavisory-stylesheet',

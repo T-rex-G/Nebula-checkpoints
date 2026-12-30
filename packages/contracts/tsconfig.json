@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared by the server, the page and the service worker: no platform's types.",
+  "$comment": "Shared by the server and the page: no platform's types.",
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023"],

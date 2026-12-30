@@ -19,6 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { loadTrustedProxies } = require('../apps/api/src/platform/config/config.ts');
 const { USERS } = require('../scripts/genesis-host.js');
+const { ENTRIES } = require('../src/config-registry');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'deploy', 'vps');
@@ -172,9 +173,13 @@ assert.equal(services.app.depends_on['app-net'].condition, 'service_healthy', 't
 const environment = services.app.environment;
 assert(read('Caddyfile').includes(`reverse_proxy app:${environment.PORT}\n`));
 assert(services['app-net'].networks.edge.aliases.includes('app'));
-/* The server stages an upload in /tmp and wants 32 MB spare beyond it (upload-intake.ts): the largest upload fits the tmpfs. */
-const tmpfsMb = Number(/^\/tmp:.*size=(\d+)m$/.exec(services.app.tmpfs[0])[1]);
-assert(Number(environment.NV_UPLOAD_MAX_MB) + 32 <= tmpfsMb, `uploads of ${environment.NV_UPLOAD_MAX_MB} MB, staged in a ${tmpfsMb} MB /tmp`);
+/* The host hands the worker its secret in a file under /tmp, which is memory: nothing of it reaches the disk. */
+assert.match(services.app.tmpfs[0], /^\/tmp:.*size=\d+m$/);
+/* Each file mounted as a setting is one this release reads (src/config-registry.js), or the plane's own. */
+for (const { target } of services.app.secrets.filter(secret => secret.target.startsWith('/run/secrets/env/'))) {
+  const name = path.posix.basename(target);
+  assert(name.startsWith('NV_NATIVE_') || ENTRIES.some(entry => entry.name === name), `the app is given ${name}, which nothing reads`);
+}
 
 /* No secret is a value in a committed file: every secret is a file under the git-ignored secrets directory. */
 const SECRET = /SECRET|PASSWORD|TOKEN|PEPPER|PRIVATE_KEY|DATABASE_URL|_KEY_BASE64/;
@@ -275,8 +280,8 @@ assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh
 
 /* The worker's rules hold the host's uid and port, and end by refusing whatever the one accept did not let through; and the host starts no worker without them. */
 assert.equal(environment.NV_HOST_REQUIRE_WORKER_EGRESS, '1');
-/* What waits for the owner's approval is on in no committed file: the keyed credential pass (ADR-120), the advisory lookups (ADR-114), an advisory feed (ADR-125). Its key may lie ready. */
-for (const name of ['NV_SCAN_SECRET_KEY_FILE', 'NV_DEPENDENCY_LOOKUPS', 'NV_ADVISORY_FEED_FILE']) {
+/* What waits for the owner's approval is on in no committed file: the keyed credential pass (ADR-120), the advisory lookups (ADR-114), an advisory feed (ADR-125), the builders that are trusted (ADR-127). Its key may lie ready. */
+for (const name of ['NV_SCAN_SECRET_KEY_FILE', 'NV_DEPENDENCY_LOOKUPS', 'NV_ADVISORY_FEED_FILE', 'NV_PROVENANCE_TRUST_FILE']) {
   assert.equal(environment[name], undefined, `${name} waits for the owner's approval`);
   assert(!new RegExp(`^${name}=`, 'm').test(read('app.env.example')), `and app.env.example does not set ${name}`);
 }
@@ -295,8 +300,9 @@ assert.match(rules, /accept\n\s+meta skuid \d+ counter reject\n\s+\}/);
   const probing = /nv-site-probe|site-probe-egress|NV_SITE_PROBE=public|NV_SITE_PROBE: *["']?public/;
   const image = fs.readFileSync(path.join(DIR, '..', 'genesis', 'Dockerfile'), 'utf8');
   assert.match(image, /cargo build --locked --release -p nv-control-plane --bin nv-control-plane$/m, 'one program is built');
-  /* And one is taken: a build of the whole workspace, copied as a directory, would bring the prober without naming it. */
-  assert.deepEqual(image.match(/^COPY --from=native .*$/gm), ['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane']);
+  /* And one is taken, with the digest of its sources: a build of the whole workspace, copied as a directory, would bring the prober without naming it. */
+  assert.deepEqual(image.match(/^COPY --from=native .*$/gm), ['COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane',
+    'COPY --from=native /build/plane.sources /app/bin/nv-control-plane.sources']);
   for (const [name, text] of [['Dockerfile', image], ...['compose.yaml', 'app-entrypoint.sh', 'app.env.example'].map(file => [file, read(file)])]) {
     assert(!probing.test(text), `${name} has nothing of the prober`);
   }

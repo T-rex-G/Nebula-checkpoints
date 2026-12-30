@@ -3,7 +3,6 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { AUTHORIZATION_SCHEMA_VERSION } = require('../ci/verify-alpha17-authorization');
 const { END_SESSIONS } = require('./helpers/populated-042');
 
 const root = path.join(__dirname, '..', 'docs', 'operations', 'runbooks');
@@ -12,10 +11,9 @@ const required = [
   '02-neon-outage-quota.md',
   '03-provider-outage-rate-limit.md',
   '04-credential-exposure.md',
-  '05-orphan-cleanup.md',
   '06-failed-deploy-rollback.md',
   '07-database-backup-restore.md',
-  '08-tester-revocation-deletion.md',
+  '08-account-suspension.md',
   '09-capacity-saturation.md',
   '10-alpha-shutdown.md',
   'OPERATOR_CHECKLIST.md'
@@ -35,6 +33,26 @@ for (const file of required) {
   assert(!/TB[D]|TO[D]O|fill in|implement\s+later/i.test(text), `${file} contains an unfinished marker`);
   assert(!/postgres(?:ql)?:\/\/[^\s`]+/i.test(text), `${file} contains a literal database URL`);
   assert(!/(?:password|token|secret|key)\s*=\s*[^$\s`][^\s`]*/i.test(text), `${file} contains a literal secret-like value`);
+}
+
+/* An operator types what a guide says: every program and every npm script it names is in the tree. */
+{
+  const tree = path.join(__dirname, '..');
+  const guides = [...required.map(file => path.join(root, file)), ...['DEPLOY_RENDER_NEON.md', 'DEPLOY_VPS.md', 'SECURITY_DEPLOYMENT.md', 'SELF_AUDIT.md'].map(file => path.join(root, '..', file))];
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(tree, 'package.json'), 'utf8'));
+  let named = 0;
+  for (const guide of guides) {
+    const text = fs.readFileSync(guide, 'utf8');
+    for (const [, program] of text.matchAll(/\bnode ((?:scripts|test|ci|native)\/[\w./-]+\.c?js)/g)) {
+      named += 1;
+      assert(fs.existsSync(path.join(tree, program)), `${path.basename(guide)} runs ${program}, which is gone`);
+    }
+    for (const [, script] of text.matchAll(/\bnpm run ([\w:-]+)/g)) {
+      named += 1;
+      assert(Object.hasOwn(scripts, script), `${path.basename(guide)} runs npm run ${script}, which is gone`);
+    }
+  }
+  assert(named > 40, `the guides' commands are read: ${named}`);
 }
 
 function logicalShellLines(text) {
@@ -84,8 +102,8 @@ function namesCurl(value) {
  * because the application being reachable is a precondition for that block.
  */
 const DEGRADED_EVIDENCE_PROBES = Object.freeze({
-  '06-failed-deploy-rollback.md': /\$NV_ALPHA_BASE_URL\/(?:healthz|readyz|api\/config)/,
-  '09-capacity-saturation.md': /\$NV_ALPHA_BASE_URL\/(?:healthz|readyz|api\/config)/,
+  '06-failed-deploy-rollback.md': /\$NV_ALPHA_BASE_URL\/(?:healthz|readyz)/,
+  '09-capacity-saturation.md': /\$NV_ALPHA_BASE_URL\/readyz/,
   '02-neon-outage-quota.md': /\$NV_ALPHA_BASE_URL\/readyz/
 });
 
@@ -102,7 +120,7 @@ function assertCurlContract(file, line) {
     return;
   }
   assert(line.includes('--fail'), `${file} verification probe must fail on HTTP errors`);
-  if (/\$NV_ALPHA_BASE_URL\/(?:healthz|readyz|api\/capabilities)/.test(line)) {
+  if (/\$NV_ALPHA_BASE_URL\/(?:healthz|readyz)/.test(line)) {
     assert(line.includes("--write-out '%{http_code}\\n'"), `${file} service probe must expose its HTTP status`);
     assert(/--output (?:\/dev\/null|"\$NV_[A-Z_]+")/.test(line),
       `${file} service probe must keep its response body separate from the status check`);
@@ -185,7 +203,6 @@ for (const file of required) {
 }
 
 const credentialExposure = fs.readFileSync(path.join(root, '04-credential-exposure.md'), 'utf8');
-assert.match(credentialExposure, /SESSION_SECRET.*reconnect.*verified-live-events.*webhook delivery health/is);
 /*
  * Slice at the heading only once it is known to exist. On a miss indexOf gives
  * -1, slice(0, -1) keeps all but the last character, and the containment
@@ -198,101 +215,29 @@ assert(credentialVerificationHeading > 0,
 const credentialContainment = credentialExposure.slice(0, credentialVerificationHeading);
 assert.match(
   credentialContainment,
-  /GITHUB_APP_PRIVATE_KEY_BASE64.*delete the exposed private key in GitHub App settings/is,
+  /GitHub App's private key, delete the exposed private key in GitHub App settings before creating a replacement/,
   'an exposed GitHub App private key must be revoked at GitHub during containment'
 );
 
-/*
- * An exposed invitation nobody redeemed has no tester behind it, so tester
- * revocation cannot reach it and the code stays redeemable for its whole
- * lifetime. Containment must revoke the code itself, and must do so by
- * identifier: passing the code would put the secret into shell history and
- * process listings at the moment it is known to have leaked.
- */
-assert.match(
-  credentialContainment,
-  /alpha-invites\.js revoke-invite --invite "\$NV_INVITE_ID"/,
-  'containment must revoke an exposed invitation by identifier'
-);
-assert.doesNotMatch(
-  credentialContainment,
-  /revoke-invite[^\n]*NV_INVITE_CODE/,
-  'the invitation secret must never be placed on a command line'
-);
+/* A new SESSION_SECRET ends no session: whoever reads that it does leaves a stolen one open. */
+assert.match(credentialContainment, /`SESSION_SECRET`, put a new value on the service and redeploy\..*It ends no account's session/);
+assert.match(credentialContainment, /first statement of \[runbook 06\]\(06-failed-deploy-rollback\.md\), "Back across a migration", step 6/);
 
 /*
- * Revoking a tester revokes every session it owns, so the access boundary
- * refuses a subsequent session-end request. Under `set -euo pipefail` a
- * `--fail` probe of it therefore aborts containment at the moment containment
- * succeeded, which is the worst time to report a false failure. Verification
- * confirms the session is dead; containment must not re-prove it.
+ * Ending an account's access: found by its id at the identity provider, decided with who and why, and shown ended by the
+ * number the database gives. Nobody is asked for the cookie of the session that was ended.
  */
-const testerRevocation = fs.readFileSync(path.join(root, '08-tester-revocation-deletion.md'), 'utf8');
-const revocationVerification = testerRevocation.indexOf('## Verification');
-assert(revocationVerification > 0,
-  '08-tester-revocation-deletion.md must define a Verification section to bound containment');
-const testerRevocationContainment = testerRevocation.slice(0, revocationVerification);
-assert.doesNotMatch(
-  testerRevocationContainment,
-  /api\/alpha\/end/,
-  'containment must not probe a session its own revocation step has just revoked'
-);
-
-/*
- * Compromised access covers an invitation that leaked before anyone redeemed
- * it, which has no tester behind it. Containment must offer that branch, or the
- * runbook reads as complete while leaving the exposed code redeemable.
- */
-assert.match(
-  testerRevocationContainment,
-  /alpha-invites\.js revoke-invite --invite "\$NV_INVITE_ID"/,
-  'containment must offer the unredeemed-invitation branch'
-);
-assert.match(
-  testerRevocationContainment,
-  /alpha-invites\.js revoke --tester "\$NV_TESTER_ID"/,
-  'containment must keep the redeemed-invitation branch'
-);
-
-/*
- * Verification must not claim a check it does not perform. cleanup-status and
- * retention do not touch session access, and proving a specific session is dead
- * would need the tester's cookie -- which containment has just said never to
- * handle. The revocation transaction's own sessionsRevoked count is the
- * evidence, so the document must cite that rather than assert the check.
- */
-const testerRevocationVerification = testerRevocation.slice(revocationVerification);
-assert.doesNotMatch(
-  testerRevocationVerification,
-  /the alpha session no longer works/,
-  'verification must not claim a session check these commands do not perform'
-);
-assert.match(
-  testerRevocationVerification,
-  /sessionsRevoked/,
-  'verification must name the evidence that sessions actually ended'
-);
+const suspension = fs.readFileSync(path.join(root, '08-account-suspension.md'), 'utf8');
+const { parse: parseDecision } = require('../scripts/identity-directory.js');
+const decisions = [...suspension.matchAll(/^node scripts\/identity-directory\.js (.+)$/gm)].map(match => match[1].replace(/"\$NV_(\w+)"/g, (_, name) =>
+  name === 'PRINCIPAL_ID' ? '00000000-0000-4000-8000-000000000000' : 'synthetic').split(' '));
+assert.deepStrictEqual(decisions.map(argv => parseDecision(argv).command), ['principal', 'revoke-sessions', 'suspend'], 'the tool takes each command as the runbook writes it');
+assert.match(suspension.slice(suspension.indexOf('## Verification')), /never ask for the person's cookie/);
 
 
-/*
- * The checklist names the envelope schema minted by the workflow. A literal
- * copied into prose drifts silently the next time the verifier's schema moves,
- * and the operator only learns of it when a signed envelope is refused at
- * dispatch, so the number is read back from the verifier rather than trusted.
- */
 const operatorChecklist = fs.readFileSync(path.join(root, 'OPERATOR_CHECKLIST.md'), 'utf8');
-const schemaMentions = [...operatorChecklist.matchAll(/envelope using schema `([^`]+)`/g)].map(match => match[1]);
-assert.strictEqual(schemaMentions.length, 1, 'the checklist must name the envelope schema exactly once');
-assert.strictEqual(
-  schemaMentions[0], AUTHORIZATION_SCHEMA_VERSION,
-  'the checklist must name the schema the verifier actually accepts'
-);
-assert.match(
-  operatorChecklist, /workflow allocates a new `authorizationId` for every dispatch/,
-  'the checklist must describe automatic allocation of single-use execution identities'
-);
-assert.match(operatorChecklist, /it is not independent approval/,
-  'a run-minted signature must not be described as independent human approval');
+assert.match(operatorChecklist, /On a site that `NV_STAGING_ACCESS` closes it needs the operator's `full`\s+credential, read from its file/, 'the checklist says what the deployment check needs on a closed site');
+assert(operatorChecklist.includes('`NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL="$(cat <file>)" npm run check:deployment`'), 'and how, with the credential in no command line');
 
 for (const file of ['10-alpha-shutdown.md', 'OPERATOR_CHECKLIST.md']) {
   const text = fs.readFileSync(path.join(root, file), 'utf8');
@@ -351,7 +296,7 @@ assert.equal(restoreBlocks.filter(block => /alpha-db\.js migrate/.test(block)).l
 assert(!restoreBlocks.some(block => /alpha-db\.js migrate/.test(block) && /alpha-db\.js restore/.test(block)), 'no block both migrates and restores');
 assert(!restoreBlocks.some(block => /psql "\$DATABASE_URL"/.test(block)), 'and none writes to the source');
 const restoreOrder = ['alpha-db.js restore-target', 'alpha-db.js restore --backup', 'Compare each table', 'psql "$NV_RESTORE_DATABASE_URL" --single-transaction', 'db-role-grants.js check', ...END_SESSIONS,
-  'UPDATE nv_governance_webhooks SET enabled = false', 'alpha-smoke.js'].map(step => databaseRestore.indexOf(step));
+  'UPDATE nv_governance_webhooks SET enabled = false', 'NV_RESTORE_APP_DEPLOY_ID:?'].map(step => databaseRestore.indexOf(step));
 assert(restoreOrder.every((at, step) => at > 0 && (step === 0 || at > restoreOrder[step - 1])), `the restore is in order: ${restoreOrder}`);
 assert.match(databaseRestore, /find "\$\(node -p 'os\.tmpdir\(\)'\)\/" -maxdepth 1 -name 'nvx-alpha-db-\*'/, 'and looks for a dump left in the open where the tool puts it');
 /* The proof takes longer than the hour a migration's backup may be old: the upgrade takes one of its own, in a shell of its own, for the paths of the first are readonly. */
@@ -360,13 +305,6 @@ assert(/new shell/.test(upgrade) && /60 minutes/.test(upgrade), 'the upgrade tak
 assert.match(wayBack, /`NV_NATIVE_ASSETS_SERVES`/, 'accounts alone start only with neither of the two set');
 
 const securityDeployment = fs.readFileSync(path.join(root, '..', 'SECURITY_DEPLOYMENT.md'), 'utf8');
-const compatibilityStep = securityDeployment.indexOf('NV_SNAPSHOT_LEGACY_KEYS_JSON` compatibility keyring');
-const rotationStep = securityDeployment.indexOf('Rotate the value in Render');
-assert(compatibilityStep >= 0 && rotationStep > compatibilityStep,
-  'legacy snapshot compatibility must be staged before SESSION_SECRET rotation');
-
-const deploymentGuide = fs.readFileSync(path.join(root, '..', 'DEPLOY_RENDER_NEON.md'), 'utf8');
-assert.match(deploymentGuide, /NV_SNAPSHOT_SIGNING_KEY_ID=<new unique snapshot-signing key ID>/);
-assert.match(deploymentGuide, /NV_SNAPSHOT_SIGNING_SECRET=<independent random value of at least 32 bytes>/);
+assert.match(securityDeployment, /A release before NX-9 also sealed what it stored under this secret/, 'the old secret is kept for the way back');
 
 console.log('runbook contract tests passed');

@@ -51,7 +51,7 @@ async function start(databaseUrl) {
     cwd: root,
     env: {
       PATH: process.env.PATH, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
-      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
+      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local',
       DATABASE_URL: databaseUrl, ...ACCOUNTS
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -103,7 +103,7 @@ async function until(check, what, ms = 45000) {
 }
 
 /* What the API answers while the database is not ready, for the routes behind the boundary. */
-const REFUSED = [['GET', '/api/config'], ['GET', '/api/capabilities'], ['GET', '/api/account'], ['POST', '/api/account/session'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current']];
+const REFUSED = [['GET', '/api/account'], ['POST', '/api/account/session'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current']];
 
 process.exitCode = 1;
 (async () => {
@@ -138,7 +138,7 @@ process.exitCode = 1;
       /* 037 applied while it runs: recovered without a restart. */
       const applied = Date.now();
       await runMigrations(admin, { directory: MIGRATIONS });
-      await until(async () => (await newer.ask('/api/config')).status === 200, 'recovery after 037');
+      await until(async () => (await newer.ask('/api/account')).status === 401, 'recovery after 037');
       const recoveredIn = Date.now() - applied;
       assert.equal((await newer.ask('/readyz')).status, 200);
       const signIn = await newer.ask('/api/account/session', { method: 'POST', body: {} });
@@ -160,7 +160,7 @@ process.exitCode = 1;
       }
       assert.deepStrictEqual(await rowCounts(admin), olderBefore, 'nothing was written to any table');
       await admin.query("DELETE FROM nv_schema_migrations WHERE migration_id = '099_from_a_later_release'");
-      await until(async () => (await older.ask('/api/config')).status === 200, 'recovery after the record matched');
+      await until(async () => (await older.ask('/api/account')).status === 401, 'recovery after the record matched');
       console.log('  ok  a release older than its database is refused the same way (no sign-in served), and recovers when the record matches');
       older.child.kill('SIGTERM');
     } finally {

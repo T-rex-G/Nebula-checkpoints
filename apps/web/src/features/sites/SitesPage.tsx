@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, RefObject } from 'react';
 
-import { NO_ANSWER } from '../assets/assets-model.ts';
+import { NO_ANSWER, isNothingHere } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
 import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useRecordAddress, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
@@ -433,16 +433,17 @@ function SiteDetail({ send, link, assetId, checksOff, round, onChanged, onRemove
     setNow(Date.now());
   }, []);
 
-  /* Read when opened, after each action and with the list; what is shown stays until the next answer replaces it, and says so when none came. */
+  /* Read when opened, after each action and with the list; what is shown stays until the next answer replaces it, and says so when none came. An answer that there is no such site for the reader any more replaces it too. */
   useEffect(() => {
     let live = true;
     const asked = turn.current;
     void (async () => {
-      const read = readAnswer(await send('GET', sitePath(assetId)), readSite, UNREAD_SITE);
+      const answer = await send('GET', sitePath(assetId));
+      const read = readAnswer(answer, readSite, UNREAD_SITE);
       if (!live || turn.current !== asked) return;
       if (read.kind === 'ready') { show(read.value); return; }
       setStale(true);
-      setStanding(now => (now.kind === 'ready' ? now : read));
+      setStanding(now => (now.kind === 'ready' && !isNothingHere(answer) ? now : read));
     })();
     return () => { live = false; };
   }, [send, assetId, attempt, round, show]);
@@ -758,7 +759,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
               <p className="ws-row-meta">Each name, its state, until when its proof stands, and what was found in what was read.</p>
             </div>
             {read.kind === 'loading' ? <Reading what="Reading this workspace's sites…" /> : null}
-            {read.kind === 'failed' ? <Failed said={read.said} retry={reload} busy={list.busy} /> : null}
+            {read.kind === 'failed' ? <Failed said={read.said} retry={reload} busy={list.busy} takesFocus={read.isGone} /> : null}
             {read.kind === 'ready' ? <Freshness held={list} again={readAgain} what="this workspace's sites" /> : null}
             {read.kind === 'ready' && !sites.length ? <p className="ws-text ws-muted">This workspace has registered no site.</p> : null}
             {sites.length > SEARCHED_FROM ? (

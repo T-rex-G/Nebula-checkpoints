@@ -6,7 +6,7 @@ Use this runbook when the new Render deploy fails health/startup, repeatedly res
 
 ## Containment
 
-Stop invitations and mutations. In the Render deploy record, capture the failed deploy ID and its source commit; do not substitute the operator workstation's checkout. Preserve the failed deploy logs. Before selecting an older application image, determine whether its migration contract is compatible with the current database.
+In the Render deploy record, capture the failed deploy ID and its source commit; do not substitute the operator workstation's checkout. Preserve the failed deploy logs. Before selecting an older application image, determine whether its migration contract is compatible with the current database.
 
 ```bash
 set -euo pipefail
@@ -40,7 +40,7 @@ node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKU
 
 ## Recovery
 
-Roll back in Render only when compatibility is recorded: the release you go back to knows every migration the database holds. Otherwise follow "Back across a migration" below. Run smoke twice after recovery. A site that `NV_STAGING_ACCESS` closes answers its smoke, and the `/readyz` above, with 401: there, `/healthz` and `/readyz` read twice with the credential of step 7 below take its place.
+Roll back in Render only when compatibility is recorded: the release you go back to knows every migration the database holds. Otherwise follow "Back across a migration" below. Read `/healthz`, `/readyz` and `/api/version` twice after recovery. A site that `NV_STAGING_ACCESS` closes answers the last two, and the `/readyz` above, with 401: read them there with the credential of step 7 below.
 
 ### Back across a migration
 
@@ -60,7 +60,8 @@ Have these in hand **before** the upgrade. If one is missing, do not migrate.
    ```
 
 6. No critical advisory against that release. An older one can bring back a hole that was closed since. If it does, patch it first: a commit of its own on top of that release, on a branch the platform can build. That commit is then the release of item 1, with its own archive digest and its own engine digest, and the one the rehearsal below is run with. Otherwise do not go back to it: a suspended service is the fallback. `ca2e4f1e`, the release of 20 December 2026, runs on Node 26.15.0, which has CVE-2026-143945, and one committed line can hold its scan worker until somebody stops the service. Never start it as it is.
-7. The secrets its rows were written under, which no backup holds. For a service on Render, copy these from its environment into the operator's password manager, apart from the dump and from the dump's key: `SESSION_SECRET`, and where they are set `NV_GOVERNANCE_AUDIT_SECRET`, `NV_SNAPSHOT_SIGNING_SECRET` with its `NV_SNAPSHOT_SIGNING_KEY_ID`, `NV_EVIDENCE_RETIRED_SESSION_SECRETS_JSON`, `NV_EVIDENCE_LEGACY_SESSION_KEY`, `NV_SNAPSHOT_RETIRED_KEYS_JSON`, `NV_SNAPSHOT_LEGACY_KEYS_JSON`, `NV_ALPHA_INVITE_PEPPER`, and the file `NV_SCAN_SECRET_KEY_FILE` names. A new service made from `render.yaml` draws new ones: every evidence record then reads as tampered with, and stored webhook secrets cannot be opened. On the VPS they are the secrets directory ([DEPLOY_VPS](../DEPLOY_VPS.md) §1). The GitHub App's own secrets can be made again at GitHub, for the same App.
+7. The secrets its rows were written under, which no backup holds. For a service on Render, copy these from its environment into the operator's password manager, apart from the dump and from the dump's key: `SESSION_SECRET`, and where they are set `NV_GOVERNANCE_AUDIT_SECRET`, `NV_SNAPSHOT_SIGNING_SECRET` with its `NV_SNAPSHOT_SIGNING_KEY_ID`, `NV_EVIDENCE_RETIRED_SESSION_SECRETS_JSON`, `NV_EVIDENCE_LEGACY_SESSION_KEY`, `NV_SNAPSHOT_RETIRED_KEYS_JSON`, `NV_SNAPSHOT_LEGACY_KEYS_JSON`, `NV_ALPHA_INVITE_PEPPER`, and the file `NV_SCAN_SECRET_KEY_FILE` names. Those of the earlier product are needed as long as a release before NX-9 may be started again. A new service has new ones: every evidence record then reads as tampered with to that release, and stored webhook secrets cannot be opened. On the VPS they are the secrets directory ([DEPLOY_VPS](../DEPLOY_VPS.md) §1). The GitHub App's own secrets can be made again at GitHub, for the same App.
+8. Where the deployment has a feed of advisories, its `feed.json` from before the upgrade, to be put back before the release before starts: that release may not read the one that this release made.
 
 Then:
 
@@ -121,7 +122,7 @@ node test/integration/recovery-rehearsal.js --fallback "$NV_FALLBACK_CHECKOUT"
 
 ## Evidence
 
-Record failed and recovery deploy IDs, source commits, migration compatibility decision, backup manifest digest, rollback/restore timestamps, and smoke outputs.
+Record failed and recovery deploy IDs, source commits, migration compatibility decision, backup manifest digest, rollback/restore timestamps, and what the probes answered.
 
 ```bash
 set -euo pipefail

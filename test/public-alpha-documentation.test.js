@@ -17,7 +17,6 @@ const section = (document, heading) => {
 const canonicalFiles = [
   'docs/current/PROJECT_STATE.md',
   'docs/current/ROADMAP.md',
-  'docs/current/PROVIDER_CAPABILITIES.md',
   'docs/vision/FOUNDER_VISION.md',
   'docs/vision/PRODUCT_VISION.md',
   'docs/vision/UX_VISION.md',
@@ -85,89 +84,9 @@ assert(founderVision.includes('../current/PROJECT_STATE.md'));
 assert(founderVision.includes('../current/ROADMAP.md'));
 assert(founderVision.includes('../release/RELEASE_SECURITY_GATES.md'));
 
-const capabilities = read('docs/current/PROVIDER_CAPABILITIES.md');
-for (const term of ['Supported', 'Experimental', 'Unavailable', 'Provider-verified', 'Deterministic']) {
-  assert(capabilities.includes(term), `capability documentation missing ${term}`);
-}
-assert(capabilities.includes('GitHub is the only supported repository provider'));
-assert(!/^## (GitLab|Gitea) —/m.test(capabilities), 'retired providers must not have current support tables');
-
-const providerMappings = {
-  'GitHub — evidence-bounded alpha subset': [
-    ['Supported', 'repository reads; branch reads and controlled writes; repository create/delete; bounded file read/write/delete; file rename; folder move; single-commit batch; native push; Git LFS; provider rate-limit and tree reads; pull-request, issue, workflow and release reads; pull-request and issue writes; release write; workflow rerun; bounded and global search; star read/write; notifications; live events; exposure scanning; repository audit; site check; access-surface analysis; dependency audit; recovery; governance; upload security; workspace security posture; findings inbox'],
-    ['Experimental', 'none'],
-    ['Unavailable', 'none at the provider level; connection permissions and invitation scopes still apply']
-  ],
-
-};
-/*
- * The prose above restates the registry, and restatement drifts. Promoting a
- * capability touches the registry and this document separately, and nothing
- * compared the two: a promotion recorded in one and forgotten in the other
- * passed every gate. The counts are cheap to state, exact to check, and worth
- * reading, so the document now carries them and they have to match.
- */
-const registry = require('../config/public-alpha-capabilities.json');
-/* What every deployment serves, counted the same way: the release document with the withdrawn features withdrawn (NX-2 closure). */
-{
-  const served = require('../apps/api/src/composition/configuration.ts').loadCapabilities(path.join(__dirname, '..'), {}).capabilityDocument.providers.github['hosted-alpha'];
-  const tally = { Supported: 0, Experimental: 0, Unavailable: 0 };
-  for (const tuple of Object.values(served)) tally[tuple[0]] += 1;
-  assert(section(capabilities, 'Served now (NX-2 closure)').includes(
-    `Counted from the served document: ${tally.Supported} Supported, ${tally.Experimental} Experimental, ${tally.Unavailable} Unavailable.`),
-    'the served counts are stated as the served document has them');
-}
-const providerKeys = {
-  'GitHub — evidence-bounded alpha subset': 'github'
-};
-
-for (const [providerHeading, mappings] of Object.entries(providerMappings)) {
-  const providerSection = section(capabilities, providerHeading);
-  const deployment = registry.providers[providerKeys[providerHeading]]['hosted-alpha'];
-  const tally = { Supported: 0, Experimental: 0, Unavailable: 0 };
-  for (const tuple of Object.values(deployment)) tally[tuple[0]] += 1;
-  assert(
-    providerSection.includes(
-      `Counted from the capability registry: ${tally.Supported} Supported, ` +
-      `${tally.Experimental} Experimental, ${tally.Unavailable} Unavailable.`
-    ),
-    `${providerHeading} does not state the registry's own capability counts`
-  );
-  /*
-   * The Provider-verified count, derived, because the status counts alone did
-   * not catch the drift they were written to catch. GitLab's three promoted
-   * reads and its branch write moved in the registry; the counts line updated
-   * with them, and the prose beneath it went on calling branch write
-   * Unavailable and the reads Experimental. The row mappings agreed -- with
-   * this test's own hardcoded copy of them, which is a second source of truth
-   * that agrees with the first by luck.
-   *
-   * How many capabilities a provider has actually PROVEN is the number a
-   * reader of this document most wants, and the number a stale promotion
-   * changes first. It is stated and checked.
-   */
-  const providerVerified = Object.values(deployment)
-    .filter(tuple => tuple[1] === 'Provider-verified').length;
-  assert(
-    providerSection.includes(`Of those, ${providerVerified} carry`),
-    `${providerHeading} does not state the registry's Provider-verified count`
-  );
-  for (const [status, expectedCapabilities] of mappings) {
-    assert(
-      providerSection.includes(`| ${status} | ${expectedCapabilities} |`),
-      `${providerHeading} has an incorrect ${status} mapping`
-    );
-  }
-  assert(providerSection.includes('`Provider-verified` evidence'));
-  assert(providerSection.includes('`Deterministic` evidence'));
-}
-assert(/A `Supported` claim remains release-blocked until the exact\s+candidate has applicable live-provider and hosted evidence\./.test(capabilities));
-assert(capabilities.includes('Only `Supported` capabilities are offered. There is no opt-in for anything'));
-assert(/Unsupported provider selections are\s+rejected before credential resolution or transport\./.test(capabilities));
-assert.deepStrictEqual(Object.keys(registry.providers), ['github'], 'current documentation must describe the complete supported provider set');
-
 const alpha = read('docs/release/PUBLIC_ALPHA.md');
 assert(alpha.includes('Public alpha: **NO-GO**'));
+assert(alpha.includes('**What this describes was deleted.**'), 'the contract of the earlier product says that it is one');
 assert(alpha.includes('5–10'));
 assert(alpha.includes('sandbox'));
 assert(alpha.includes('Render Free'));
@@ -292,25 +211,20 @@ assert(evidence.includes('4d47a6a5-e9d9-4a92-8a59-3883615069e8'));
 const deploy = read('docs/operations/DEPLOY_RENDER_NEON.md');
 assert(deploy.startsWith('# Deploy Nebulavisory 5.3.0-alpha.17.0 Controlled Alpha'));
 assert(deploy.includes('{ "product": "Nebulavisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }'));
-assert(deploy.includes('`npm run check:deployment` and the hosted qualification gates\nhold a deployment to all of these.'));
+assert(/`npm run check:deployment` holds a deployment to all of these,[^.]*OPERATOR_CHECKLIST\.md/.test(deploy));
 for (const limit of [
   'NV_LIVE_CLIENTS_PER_REPO=2',
-  'NV_LIVE_CLIENTS_TOTAL=10',
-  'NV_SNAPSHOT_RETENTION_COUNT=10',
-  'NV_SNAPSHOT_MANIFEST_MAX=5000',
-  'NV_GIT_DATA_MAX_MB=16',
-  'NV_NATIVE_PUSH_MAX_MB=16',
-  'NV_UPLOAD_MAX_MB=25'
+  'NV_LIVE_CLIENTS_TOTAL=10'
 ]) assert(deploy.includes(limit), `deployment guide missing controlled-alpha limit ${limit}`);
 
 const security = read('docs/operations/SECURITY_DEPLOYMENT.md');
 assert(security.includes('Nebulavisory 5.3.0-alpha.17.0 controlled alpha'));
 assert(security.includes('verifies the expected migration set'));
-assert(!security.includes('Task 4 does not yet evaluate governance policy'));
-assert(!security.includes('GitHub-only in v5.2'));
-assert(security.includes('server recomputes the authenticated session/account/repository scope'));
-assert(security.includes('reviewed restore runner'));
-assert(security.includes('forbidden from claiming `isolated-database-restore`'));
+/* A guide that named the owner's address for the service, or a sign-in that is gone, would be followed. */
+assert(/The runtime role's address, and never the owner's\./.test(security));
+for (const [file, text] of [['the deployment guide', deploy], ['the security guide', security]]) {
+  assert(!/GITHUB_APP_CLIENT_SECRET|GITHUB_OAUTH|NV_ALPHA_INVITE_PEPPER|NV_SNAPSHOT_RETIRED_KEYS_JSON|NV_GOVERNANCE_/.test(text), `${file} asks for a setting of the earlier product`);
+}
 
 const reviewDispositions = read('docs/architecture/ALPHA17_REVIEW_DISPOSITIONS.md');
 assert(/30\s+actionable findings and 9 nitpicks/.test(reviewDispositions));

@@ -24,7 +24,9 @@
 //! ([`public_read`]), and only at a public [`address`].
 //!
 //! What a check came to is decided once, and whether it still stands is asked
-//! again whenever something it rested on may have changed ([`assurance`]).
+//! again whenever something it rested on may have changed ([`assurance`]). One
+//! of those is whose word it is: a key that signed it speaks for a time that an
+//! operator names, and may be taken back ([`provenance`]).
 //!
 //! A decision that admits carries a [`workspace::Stamp`] of the facts it
 //! rested on, and [`workspace::recheck`] holds a later step (a queued action,
@@ -40,6 +42,7 @@ pub mod asset;
 pub mod assurance;
 pub mod clock;
 pub mod connection;
+pub mod provenance;
 pub mod public_read;
 pub mod session;
 pub mod site;

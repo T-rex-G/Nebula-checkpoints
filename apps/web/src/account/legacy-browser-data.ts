@@ -11,13 +11,15 @@
  * (clearLegacyHoldings) -- the earlier application's keys and its queue's
  * database, nothing of the workspace's own, and still without reading any of it.
  */
-import { PRIVATE_STORAGE_PREFIXES } from '../features/access/account-boundary.ts';
 
-/* The earlier application's queue of commits to send (features/workbench/commit-queue-store.ts). */
+/* The earlier application's queue of commits to send. */
 export const LEGACY_QUEUE_DATABASE = 'nebulaverse';
 const LEGACY_QUEUE_STORE = 'queue';
 const DRAFT_PREFIX = 'nv_draft:';
 const OFFLINE_PREFIX = 'nv_offline_repos:';
+/* What it kept in storage for a person, by the start of each key. The code that wrote them is gone, so this is the one list of them. */
+const KEPT_PREFIXES: readonly string[] = Object.freeze(['nv_snap_', 'nv_incident_', DRAFT_PREFIX, 'nv_recent:', OFFLINE_PREFIX, 'nv_neural_layout', 'nv_audit:', 'nv_view:']);
+const isKept = (key: string): boolean => KEPT_PREFIXES.some(prefix => key.startsWith(prefix));
 
 export interface LegacyHoldings {
   /* Commits queued and never sent; null when they could not be counted without creating the database. */
@@ -35,7 +37,7 @@ interface KeyedStore {
 /* The earlier application's keys in a storage area, by kind: names only, never values. */
 export function storedHoldings(store: KeyedStore | null): Pick<LegacyHoldings, 'drafts' | 'offline' | 'other'> {
   const keys = store ? Array.from({ length: store.length }, (_, index) => store.key(index) ?? '') : [];
-  const kept = keys.filter(key => PRIVATE_STORAGE_PREFIXES.some(prefix => key.startsWith(prefix)));
+  const kept = keys.filter(isKept);
   const drafts = kept.filter(key => key.startsWith(DRAFT_PREFIX)).length;
   const offline = kept.filter(key => key.startsWith(OFFLINE_PREFIX)).length;
   return { drafts, offline, other: kept.length - drafts - offline };
@@ -159,7 +161,7 @@ export async function clearLegacyHoldings(areas: readonly (ClearableStore | null
   let keys = 0;
   for (const area of areas) {
     if (!area) continue;
-    const named = Array.from({ length: area.length }, (_, index) => area.key(index) ?? '').filter(key => PRIVATE_STORAGE_PREFIXES.some(prefix => key.startsWith(prefix)));
+    const named = Array.from({ length: area.length }, (_, index) => area.key(index) ?? '').filter(isKept);
     for (const key of named) {
       try { area.removeItem(key); keys += 1; } catch { /* a store that refuses keeps it, and it is not counted as removed */ }
     }

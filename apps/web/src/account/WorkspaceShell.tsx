@@ -25,9 +25,13 @@
  * reported rather than asked again. A contract of another version says the
  * page is out of date. Until a contract is read, no capability is shown as
  * available or not.
+ *
+ * Where the service was asked too often, all that is read here waits and is
+ * asked for again (features/assets/asked-too-often.ts), and the shell says so
+ * above the page.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode, RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { PRODUCT_NAME } from '../../../../packages/contracts/src/product.ts';
@@ -37,7 +41,9 @@ import {
   GROUP_LABELS, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, documentTitle, explanation, navigationView, pagesOf, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
-import { AssetsPage, Callout, IntegrationsPage, StatusChip, ownWayBack } from '../features/assets/AssetPages.tsx';
+import { AssetsPage, Callout, IntegrationsPage, LeavesFocus, StatusChip, formatInstant, ownWayBack } from '../features/assets/AssetPages.tsx';
+import { createGate, waitingText } from '../features/assets/asked-too-often.ts';
+import type { Gate, Waiting } from '../features/assets/asked-too-often.ts';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
@@ -57,7 +63,7 @@ import { opensPalette } from '../features/shell/palette-model.ts';
 import { AccountTabs, AppearancePage, PrivacyPage, ProfilePage, SessionsPage, WorkspaceAdminPage } from '../features/shell/AccountPages.tsx';
 import { dressing, forgetPreferences, keepAppearance, keepMotion, keepRail, readPreferences } from '../features/shell/workspace-preferences.ts';
 import type { Preferences, Store } from '../features/shell/workspace-preferences.ts';
-import { attachSpotlight } from '../components/spotlight.ts';
+import { TitleEnd } from '../components/controls.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
@@ -81,7 +87,6 @@ const SIGNED_OUT = 401;
 const WIDE = '(min-width: 1024px)';
 const LIGHT = '(prefers-color-scheme: light)';
 const REDUCED = '(prefers-reduced-motion: reduce)';
-const FINE_POINTER = '(hover: hover) and (pointer: fine)';
 
 /* A link to a page of the workspace: the browser's own for a modified click, the shell's for a plain one. */
 function PageLink({ to, current, onGo, className, name, children }: {
@@ -113,7 +118,7 @@ function usePreferences(): { readonly preferences: Preferences; readonly change:
       root.dataset.theme = dressed.theme;
       root.dataset.appearance = dressed.appearance;
       if (dressed.motion === null) delete root.dataset.motion; else root.dataset.motion = dressed.motion;
-      for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) meta.setAttribute('content', dressed.color);
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => meta.setAttribute('content', dressed.color));
     };
     apply();
     const device = window.matchMedia(LIGHT);
@@ -164,8 +169,9 @@ const SECRETS: FindingsScope = Object.freeze({
 });
 const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),
-  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines: install steps, pinning and licences, from the files themselves. Each package's advisory check is shown above, by repository.</p>,
-  none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
+  title: 'Supply chain findings',
+  lead: <p className="ws-row-meta">Found by Uranus in manifests, lockfiles and build pipelines: install steps, pinning and licences. Advisories are above.</p>,
+  none: 'No finding is listed from the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
 });
 
 interface BodyProps {
@@ -204,7 +210,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   const { contract } = standing;
   const capability = capabilityOf(contract, target.capability);
   if (!capability || explanation(target, capability)) return <ClosedPage target={target} contract={contract} onGo={onGo} />;
-  const link = (to: string, text: string, name?: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link" name={name}>{text}</PageLink>;
+  const link = (to: string, text: ReactNode, name?: string, className = 'ws-link'): ReactElement => <PageLink to={to} onGo={onGo} className={className} name={name}>{text}</PageLink>;
   const available = (id: string): boolean => capabilityOf(contract, id)?.state === 'available';
   const pages: Readonly<Record<string, () => ReactElement>> = {
     '/workspace': () => <WorkspaceOverview contract={contract} deps={deps} link={link} />,
@@ -230,22 +236,53 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   return draw ? draw() : <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
 }
 
-/* Every card lit at its edge where a fine pointer is near it, as the legacy cards were (components/spotlight.ts). */
-function useSpotlight(host: RefObject<HTMLElement | null>): void {
+/*
+ * The one gate that all reads of the workspace go through. What waited for a page is let go when it is left, and all of it
+ * when the workspace is closed; the contract is no page's.
+ */
+function useGate(given: WorkspaceShellDeps, page: string): { readonly deps: WorkspaceShellDeps; readonly gate: Gate; readonly waiting: Waiting | null } {
+  const [gate] = useState(() => createGate({ api: given.api }));
+  const deps = useMemo(() => ({ ...given, api: gate.api }), [given, gate]);
+  const waiting = useSyncExternalStore(gate.subscribe, gate.waiting);
+  useEffect(() => () => gate.leave(path => path === CONTRACT_PATH), [gate, page]);
   useEffect(() => {
-    const root = host.current;
-    if (!root || !matches(FINE_POINTER)) return undefined;
-    const light = (): void => root.querySelectorAll<HTMLElement>('.ws-card').forEach(attachSpotlight);
-    light();
-    const watch = new MutationObserver(light);
-    watch.observe(root, { childList: true, subtree: true });
-    return () => watch.disconnect();
-  }, [host]);
+    const closed = new AbortController(), { signal } = closed;
+    const seen = (): void => gate.seen(document.visibilityState === 'visible');
+    seen();
+    document.addEventListener('visibilitychange', seen, { signal });
+    /* A button, a link, or a choice in a list: known here before whatever it asks for. */
+    ['click', 'change'].forEach(name => document.addEventListener(name, gate.pressed, { signal, capture: true }));
+    return () => { closed.abort(); gate.leave(); };
+  }, [gate]);
+  return { deps, gate, waiting };
 }
 
-function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: WorkspaceShellDeps }): ReactElement {
+/* That the page waits, until when, and the way not to; or that it has stopped. Said once to a screen reader, and kept in view for as long as it is so. */
+function AskedTooOften({ waiting, onNow, onAnew, toTitle }: {
+  readonly waiting: Waiting | null; readonly onNow: () => void; readonly onAnew: () => void; readonly toTitle: () => void;
+}): ReactElement {
+  const said = waitingText(waiting, at => formatInstant(at, true)), isStopped = waiting?.kind === 'stopped';
+  return (
+    <>
+      <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
+      {said ? (
+        <LeavesFocus to={toTitle}>
+          <Callout tone="warning">
+            <p className="ws-text">{said}</p>
+            <div className="ws-actions">
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={isStopped ? onAnew : onNow}>{isStopped ? 'Read this page again' : 'Ask now'}</button>
+            </div>
+          </Callout>
+        </LeavesFocus>
+      ) : null}
+    </>
+  );
+}
+
+function Shell({ state, deps: given }: { readonly state: SignedIn; readonly deps: WorkspaceShellDeps }): ReactElement {
   const [path, setPath] = useState(() => window.location.pathname);
   const [visit, setVisit] = useState(0);
+  const { deps, gate, waiting } = useGate(given, `${path}#${visit}`);
   const [standing, setStanding] = useState<Standing>({ kind: 'loading' });
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -254,11 +291,10 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
   const heading = useRef<HTMLHeadingElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
-  const frame = useRef<HTMLDivElement>(null);
+  const [titleEnd, setTitleEnd] = useState<HTMLElement | null>(null);
   const refused = useRef(false);
   const target = resolvePage(path);
   const confirmedUntil = state.body.session.verifiedUntil;
-  useSpotlight(frame);
 
   /* Back and forward. The account entry is not a page of the workspace: while it is open, it stands for the overview. */
   useEffect(() => {
@@ -361,6 +397,11 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
     setPath(url.pathname);
     setVisit(n => n + 1);
   }, []);
+  /* The page read once more, and before it the contract where that was not read. */
+  const anew = (): void => {
+    if (standing.kind === 'failed') setAttempt(n => n + 1);
+    setVisit(n => n + 1);
+  };
   const toContent = (event: ReactMouseEvent<HTMLAnchorElement>): void => { event.preventDefault(); heading.current?.focus(); };
   const contract = standing.kind === 'ready' ? standing.contract : null;
   const view = useMemo(() => navigationView(contract), [contract]);
@@ -368,7 +409,9 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
   const personal = target?.group === 'personal';
   const collapsed = preferences.railCollapsed;
   const kind = state.body.workspace.kind === 'personal' ? 'Personal workspace' : 'Workspace';
-  const foot: RailFoot = { workspace: kind, role: state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role, state: FOOT_STATES[standing.kind] };
+  const foot: RailFoot = {
+    workspace: kind, role: state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role, email: state.email ?? 'your account', state: FOOT_STATES[standing.kind]
+  };
 
   const items = useMemo((): readonly PaletteItem[] => {
     const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
@@ -382,7 +425,7 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
   }, [view, go, change, collapsed, deps.signOut, preferences.appearance]);
 
   return (
-    <div ref={frame} className="ws" data-menu={menu ? 'open' : 'closed'} data-rail={collapsed ? 'collapsed' : 'wide'}>
+    <div className="ws" data-menu={menu ? 'open' : 'closed'} data-rail={collapsed ? 'collapsed' : 'wide'}>
       <a className="ws-skip" href="#wsMain" onClick={toContent} inert={menu ? true : undefined}>Skip to content</a>
       <header className="ws-top" inert={menu ? true : undefined}>
         <button ref={menuButton} type="button" className="ws-menu" aria-expanded={menu} aria-controls="wsNav" onClick={() => setMenu(open => !open)}>
@@ -409,15 +452,19 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
         onGo={go} foot={foot} navRef={nav} />
       <main id="wsMain" className="ws-main" inert={menu ? true : undefined}>
         <header className="ws-page-head">
-          {target ? <p className="ws-eyebrow">{GROUP_LABELS[target.group]}</p> : null}
           <h1 ref={heading} className="ws-title" tabIndex={-1}>{target ? target.label : 'Page not found'}</h1>
-          {target && !personal && standing.kind === 'ready' ? <p className="ws-lede">{target.purpose}</p> : null}
+          <div ref={setTitleEnd} className="ws-title-end" />
+          {/* The first page's figures say what it is for. */}
+          {target && !personal && target.path !== WORKSPACE_HOME && standing.kind === 'ready' ? <p className="ws-lede">{target.purpose}</p> : null}
         </header>
         {personal && target ? <AccountTabs current={target.path} onGo={go} /> : null}
-        <div className="ws-page" key={`${path}#${visit}`}>
-          <PageBody target={target} standing={standing} state={state} deps={deps} onGo={go} retry={() => setAttempt(n => n + 1)}
-            preferences={preferences} change={change} forget={forget} />
-        </div>
+        <AskedTooOften waiting={waiting} onNow={gate.askNow} onAnew={anew} toTitle={() => heading.current?.focus()} />
+        <TitleEnd value={titleEnd}>
+          <div className="ws-page" key={`${path}#${visit}`}>
+            <PageBody target={target} standing={standing} state={state} deps={deps} onGo={go} retry={() => setAttempt(n => n + 1)}
+              preferences={preferences} change={change} forget={forget} />
+          </div>
+        </TitleEnd>
       </main>
       {/* What held focus may be gone when the palette closes (Ctrl+K pressed in the drawer): the menu's button, or the page's heading, takes it. */}
       <CommandPalette open={palette} items={items} onClose={() => setPalette(false)}

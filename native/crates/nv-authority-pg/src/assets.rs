@@ -209,8 +209,34 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT_UPDATE,
             row_security: false,
         },
+        // Whose signature a record came with, which is never rewritten; whether
+        // that still counts; and whom the operator's file trusts, which is read
+        // by the service's own work alone (061, provenance.rs).
+        TableGrant {
+            table: "nv_assurance_signatures",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_signature_standings",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_provenance_trust",
+            writes: INSERT_UPDATE,
+            row_security: false,
+        },
+        TableGrant {
+            table: "nv_provenance_signers",
+            // DELETE: whom the file as it is now does not name.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
         // The operator's feed of advisories, which is nobody's in particular,
-        // and what it says of each repository (057, advisories.rs).
+        // and what it says of each repository (057, advisories.rs). It is made
+        // of what every workspace names, so all of it but its state as a whole
+        // is read by the service's own work alone (059, 060).
         TableGrant {
             table: "nv_advisory_feed",
             writes: INSERT_UPDATE,
@@ -218,21 +244,57 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_advisories",
-            // DELETE: what its source states no longer and nothing here is of, where there is no room (059).
+            // DELETE: what the feed as it is now does not state of a source (060).
             writes: &[Write::Insert, Write::Update, Write::Delete],
-            row_security: false,
+            row_security: true,
         },
         TableGrant {
             table: "nv_advisory_packages",
             // DELETE: what an advisory named before it was changed.
             writes: &[Write::Insert, Write::Delete],
-            row_security: false,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_snapshots",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_lacks",
+            // DELETE: what the archives of the feed before lacked.
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_lists",
+            // DELETE: a list that no feed was made for in its time.
+            writes: &[Write::Insert, Write::Update, Write::Delete],
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_advisory_list_names",
+            writes: INSERT,
+            row_security: true,
+        },
+        // What a workspace was told of an advisory (060, told.rs).
+        TableGrant {
+            table: "nv_workspace_advisories",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_workspace_advisory_texts",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_assurance_doubts",
+            writes: INSERT,
+            row_security: true,
         },
         TableGrant {
             table: "nv_advisory_coverage",
-            // DELETE: what the feed before covered and this one does not. Row
-            // security: it is made of every workspace's packages, and is read
-            // by the service's own work alone (059).
+            // DELETE: what the feed before covered and this one does not.
             writes: &[Write::Insert, Write::Delete],
             row_security: true,
         },
@@ -240,7 +302,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             table: "nv_advisory_feed_history",
             // DELETE: the oldest states that no judgement was made by.
             writes: &[Write::Insert, Write::Delete],
-            row_security: false,
+            row_security: true,
         },
         TableGrant {
             table: "nv_asset_advisory_judgements",
@@ -309,6 +371,26 @@ impl Mode {
     }
 }
 
+/// Has a read act for a principal, and each of its statements be planned once
+/// for a connection. `PostgreSQL` would else plan one again each time where it
+/// thinks that worth it, and it goes by how much of a table every workspace
+/// has: beside a large one, an answer to a small one took a millisecond longer
+/// (ADR-125). What it is planned by is still of the table as a whole, and no
+/// more of one question than of another. Planned so it is not known how little
+/// one workspace has, and then all of a table, or of an index, may seem as
+/// cheap to read as a part of it. So an index is used wherever there is one,
+/// and a page of it is priced as on what has no moving parts, and not as on a
+/// turning disk: an answer to one workspace then goes through the rows of
+/// others only where these are few.
+const ACT_FOR_A_READ: &str = "SELECT set_config('nv.request_principal', $1, true), set_config('plan_cache_mode', 'force_generic_plan', true),
+        set_config('enable_seqscan', 'off', true), set_config('random_page_cost', '1.1', true)";
+
+/// Has what follows in a read be planned by the values asked for, and each
+/// time: where one statement serves any choice of filters, a plan for all of
+/// them at once expects next to nothing to be found, and so goes through
+/// everything to tell the newest of it.
+pub(crate) const PLANNED_BY_VALUES: &str = "SET LOCAL plan_cache_mode = force_custom_plan";
+
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Scope<'a> {
@@ -357,14 +439,19 @@ pub enum Refused {
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
-    /// The repository keeps as many qualification records as it may
-    /// ([`crate::assurance::RECORDS_PER_ASSET`]).
+    /// The repository keeps as many qualification records of this kind, signed
+    /// or not, as it may ([`crate::assurance::RECORDS_PER_ASSET`]).
     RecordsFull,
-    /// The repository's records claim as many different checks as they may
-    /// ([`crate::assurance::CHECKS_PER_ASSET`]).
+    /// The repository's records of this kind claim as many different checks as
+    /// they may ([`crate::assurance::CHECKS_PER_ASSET`]).
     ChecksFull,
     /// A qualification record says that it was observed in the future.
     RecordAhead,
+    /// A record that nobody signed claims what a signed one claims here, and is
+    /// not later or says no worse.
+    ClaimedSigned,
+    /// Which signers are trusted changed while a signed record was judged by those before.
+    TrustChanged,
     /// A site operation the site's own rules refuse (`nv_authority::site`).
     Site(site::Refusal),
 }
@@ -391,6 +478,8 @@ impl Refused {
             Self::RecordsFull => "records_full",
             Self::ChecksFull => "checks_full",
             Self::RecordAhead => "record_ahead",
+            Self::ClaimedSigned => "claimed_signed",
+            Self::TrustChanged => "trust_changed",
             Self::Site(refusal) => refusal.reason(),
         }
     }
@@ -535,6 +624,21 @@ fn as_i64(value: u64) -> Result<i64, sqlx::Error> {
         .map_err(|_| sqlx::Error::Decode("a provider id fits PostgreSQL's bigint".into()))
 }
 
+/// Whether its owner, the workspace that this parameter names, has selected the
+/// repository `r`.
+///
+/// It names the workspace beside the repository, as every lookup in a table does
+/// whose policy runs `nv_asset_scope` for each row (038). Where such a table is
+/// small, all of it is gone through; the workspace is compared first, and the
+/// function, which takes tens of microseconds, runs for none of another's. By
+/// the parameter, since `PostgreSQL` may hash what an `EXISTS` asks about, and
+/// then compares with a column of `r` only once the whole table is read.
+pub(crate) fn selected(workspace: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.workspace_id = {workspace} AND g.asset_id = r.asset_id AND g.state = 'verified')"
+    )
+}
+
 /// The authority over one asset, with its connection, as one row.
 pub(crate) const AUTHORITY: &str = "SELECT g.authority_id::text, g.workspace_id::text, g.asset_id::text, g.canonical_target, g.proof_issuer,
        (extract(epoch FROM g.proof_verified_at) * 1000000)::int8 AS proof_micros,
@@ -557,7 +661,7 @@ pub struct AssetStore {
     pool: PgPool,
     options: PgConnectOptions,
     schema: String,
-    limits: Limits,
+    pub(crate) limits: Limits,
     /// Set once a write finds the schema is not this build's.
     moved: Arc<watch::Sender<bool>>,
     /// What the last claim of a scan found, in this process alone.
@@ -660,6 +764,19 @@ impl AssetStore {
         self.transact_as(Mode::Read, scope, work).await
     }
 
+    /// The same store for one piece of work that nobody waits for, with longer
+    /// for all of it. How long a statement may take is the work's to say.
+    pub(crate) fn unhurried(&self, whole: std::time::Duration) -> Self {
+        let limits = Limits {
+            read: whole,
+            ..self.limits
+        };
+        Self {
+            limits,
+            ..self.clone()
+        }
+    }
+
     /// When the oldest transaction still writing to this database under the
     /// store's role began, in microseconds. The store gives a transaction up
     /// after its bound, and the server may still be committing it. Asked
@@ -714,7 +831,7 @@ impl AssetStore {
                 return Err(problem);
             }
             let result = async {
-                if let Some(refused) = Self::enter(connection, scope).await? {
+                if let Some(refused) = Self::enter(connection, mode, scope).await? {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));
                 }
@@ -754,6 +871,7 @@ impl AssetStore {
     /// active owner of the workspace.
     async fn enter(
         connection: &mut sqlx::PgConnection,
+        mode: Mode,
         scope: Scope<'_>,
     ) -> Result<Option<Refused>, sqlx::Error> {
         match scope {
@@ -767,7 +885,11 @@ impl AssetStore {
                 principal,
                 workspace,
             } => {
-                sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
+                let act_for = match mode {
+                    Mode::Write(_) => "SELECT set_config('nv.request_principal', $1, true)",
+                    Mode::Read => ACT_FOR_A_READ,
+                };
+                sqlx::query(act_for)
                     .bind(principal)
                     .execute(&mut *connection)
                     .await?;
@@ -1235,7 +1357,7 @@ impl AssetStore {
                     "SELECT r.asset_id::text, r.connection_id::text, r.full_name, r.default_branch, r.private, r.presence,
                             g.authority_id::text AS authority_id
                        FROM nv_asset_repositories r
-                       LEFT JOIN nv_asset_grants g ON g.asset_id = r.asset_id AND g.state = 'verified'
+                       LEFT JOIN nv_asset_grants g ON g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified'
                       WHERE r.workspace_id = $1::uuid ORDER BY r.full_name",
                 )
                 .bind(&w)
@@ -1285,7 +1407,7 @@ impl AssetStore {
                     "SELECT r.presence, r.provider_repository_id, c.state, c.epoch, c.issuer_id, c.connection_id::text,
                             (extract(epoch FROM c.verified_at) * 1000000)::int8 AS verified_micros,
                             (extract(epoch FROM now()) * 1000000)::int8 AS now_micros,
-                            (SELECT g.authority_id::text FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified') AS live
+                            (SELECT g.authority_id::text FROM nv_asset_grants g WHERE g.workspace_id = $1::uuid AND g.asset_id = r.asset_id AND g.state = 'verified') AS live
                        FROM nv_asset_repositories r
                        JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
                       WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
@@ -1416,7 +1538,7 @@ impl AssetStore {
                 if ended == 0 {
                     return Ok(Err(Refused::Unknown));
                 }
-                let assets = revoke(c, &id, &Revoke::Every, "disconnected").await?;
+                let assets = revoke(c, [&w, &id], &Revoke::Every, "disconnected").await?;
                 end_watches(c, &assets, "access_ended", Some(&p), &k).await?;
                 audit(c, Some(&w), "disconnect", "record", "disconnected", &k, Some(&p), Some(&id), None).await?;
                 Ok(Ok(()))
@@ -1838,11 +1960,12 @@ async fn observe(
                                       ELSE GREATEST(g.expires_at, (SELECT LEAST(now() + interval '30 days', w.expires_at) FROM nv_asset_watches w
                                                                     WHERE w.asset_id = g.asset_id AND w.ended_at IS NULL AND w.paused_at IS NULL)) END
                FROM nv_asset_repositories r, nv_asset_connections c
-              WHERE g.asset_id = r.asset_id AND r.connection_id = c.connection_id AND c.connection_id = $1::uuid
+              WHERE g.workspace_id = $3::uuid AND g.asset_id = r.asset_id AND r.connection_id = c.connection_id AND c.connection_id = $1::uuid
                 AND g.state = 'verified' AND r.presence = 'listed' AND ($2 OR g.expires_at > now())",
         )
         .bind(connection)
         .bind(by_owner)
+        .bind(workspace)
         .execute(&mut *c)
         .await?;
         // Not after a look's own: two that fail in turn would keep waking each
@@ -1858,7 +1981,7 @@ async fn observe(
 /// the repositories that had one.
 async fn revoke(
     c: &mut sqlx::PgConnection,
-    connection: &str,
+    [workspace, connection]: [&str; 2],
     which: &Revoke,
     reason: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
@@ -1882,13 +2005,14 @@ async fn revoke(
     sqlx::query_scalar(
         "UPDATE nv_asset_grants g SET state = 'revoked', revoked_at = now(), revoked_reason = $3
            FROM nv_asset_repositories r
-          WHERE g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
+          WHERE g.workspace_id = $4::uuid AND g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
             AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))
       RETURNING g.asset_id::text",
     )
     .bind(connection)
     .bind(ids)
     .bind(reason)
+    .bind(workspace)
     .fetch_all(&mut *c)
     .await
 }
@@ -1905,7 +2029,7 @@ async fn revoke_for_provider(
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     const REASON: &str = "provider_removed";
-    let assets = revoke(c, connection, which, REASON).await?;
+    let assets = revoke(c, [workspace, connection], which, REASON).await?;
     end_watches(c, &assets, "access_ended", None, correlation).await?;
     for asset in assets {
         audit(

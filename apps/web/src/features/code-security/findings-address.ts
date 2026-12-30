@@ -7,8 +7,7 @@
  * search of bounded length -- and anything else is dropped, leaving that filter at its default. A value at its
  * default is not written, so the plain address is the default view.
  */
-import { SEVERITIES } from './scan-model.ts';
-import { DISPOSITIONS, DUE_STATES, NO_FILTERS, TRENDS, VERDICTS } from './standing-model.ts';
+import { DISPOSITIONS, DUE_STATES, NO_FILTERS, SEVERITY_CHOICES, TRENDS, VERDICTS } from './standing-model.ts';
 import type { Filters } from './standing-model.ts';
 
 /* The parameters, by filter. */
@@ -43,7 +42,7 @@ export function addressFilters(search: string, base: Filters = NO_FILTERS): Find
   const category = params.get(NAMES.category);
   const filters: Filters = {
     query: query === null ? base.query : query.slice(0, QUERY_MAX),
-    severity: anyOr(SEVERITIES, params.get(NAMES.severity), base.severity),
+    severity: anyOr(SEVERITY_CHOICES, params.get(NAMES.severity), base.severity),
     verdict: anyOr(VERDICTS, params.get(NAMES.verdict), base.verdict),
     status: anyOr(DISPOSITIONS, params.get(NAMES.status), base.status),
     trend: anyOr(TRENDS, params.get(NAMES.trend), base.trend),

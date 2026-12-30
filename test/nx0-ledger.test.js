@@ -53,7 +53,7 @@ for (const row of ledger.surfaces) {
 /*
  * Capability rows: each engine's capabilities against the asset-centric
  * architecture. Every engine is present, every disposition is one of five,
- * every location is a line of a file that exists, the target boundary speaks
+ * every location is a line of a file as it was at the commit the rows name, the target boundary speaks
  * asset.rs v2's own terms, nothing is active, and nothing that needs a GitHub
  * session is kept as it is.
  */
@@ -73,6 +73,18 @@ const ACTIONS = variants('Action');
 const STAGES = variants('Stage');
 assert.deepStrictEqual(STAGES, new Set(['admission', 'pre-action', 'pre-publication']));
 
+/*
+ * path:line, of the commit the rows name: the earlier product's files are not in this tree (NX-9), so a citation keeps
+ * its form, and its line is held to the file where there still is one.
+ */
+const citesLine = (id, cited) => {
+  const at = /^([^:\s]+):([1-9]\d*)$/.exec(cited);
+  assert.ok(at, `${id} cites one path:line (${cited})`);
+  const file = path.join(ROOT, at[1]);
+  if (fs.existsSync(file)) assert.ok(Number(at[2]) <= fs.readFileSync(file, 'utf8').split('\n').length, `${id} cites a line of ${at[1]}`);
+};
+for (const commit of [ledger.capabilityBasis.atCommit, ledger.parityBasis.legacyAtCommit]) assert.match(commit, /^[0-9a-f]{40}$/, 'rows that cite lines name the commit they are read at');
+
 assert.ok(Array.isArray(ledger.capabilities) && ledger.capabilities.length > 0, 'the ledger holds capability rows');
 const capabilityIds = new Set();
 const engines = new Set();
@@ -89,11 +101,7 @@ for (const row of ledger.capabilities) {
   assert.strictEqual(typeof row.depends_on_github_session, 'boolean', `${row.id} says whether it needs a GitHub session`);
   if (row.depends_on_github_session) assert.notStrictEqual(row.disposition, 'retain', `${row.id} needs a GitHub session and cannot be kept as it is`);
 
-  const at = /^([^:\s]+):(\d+)$/.exec(row.location);
-  assert.ok(at, `${row.id} cites one path:line (${row.location})`);
-  const file = path.join(ROOT, at[1]);
-  assert.ok(fs.existsSync(file), `${row.id} cites an existing file (${at[1]})`);
-  assert.ok(Number(at[2]) >= 1 && Number(at[2]) <= fs.readFileSync(file, 'utf8').split('\n').length, `${row.id} cites a line of ${at[1]}`);
+  citesLine(row.id, row.location);
 
   const target = row.target_boundary;
   assert.ok(target && typeof target.via === 'string' && target.via.length > 0, `${row.id} names where it goes next`);
@@ -131,13 +139,6 @@ const citesText = (id, cited) => {
 };
 
 /* Parity rows: interaction and presentation, each citing what exists, and honest about what is carried. */
-const citesLine = (id, cited) => {
-  const at = /^([^:\s]+):(\d+)$/.exec(cited);
-  assert.ok(at, `${id} cites one path:line (${cited})`);
-  const file = path.join(ROOT, at[1]);
-  assert.ok(fs.existsSync(file), `${id} cites an existing file (${at[1]})`);
-  assert.ok(Number(at[2]) >= 1 && Number(at[2]) <= fs.readFileSync(file, 'utf8').split('\n').length, `${id} cites a line of ${at[1]}`);
-};
 const PARITY_STATUSES = new Set(Object.keys(ledger.parityBasis.statuses));
 assert.deepStrictEqual(PARITY_STATUSES, new Set(['delivered', 'partial', 'deferred']));
 assert.ok(Array.isArray(ledger.parity) && ledger.parity.length > 0, 'the ledger holds parity rows');

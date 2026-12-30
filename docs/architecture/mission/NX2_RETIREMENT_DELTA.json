@@ -2,7 +2,12 @@
  "schemaVersion": 1,
  "title": "NX-2 retirement delta: the 81 retire rows of the NX-0 ledger, as they stand",
  "basis": "docs/architecture/mission/NX0_LEDGER.json (disposition retire), apps/api/src/composition/account-route-table.ts",
- "readme": "Where each retire row stands: where accounts sign in, and whether it is closed in every profile (everyProfile), the GitHub profile included. NX-2 closure retired the ledger's routes in every profile and withdrew their capabilities from the document every deployment serves. Nothing here was deleted: code, tables and browser data stay until an owner decides. test/retirement-delta.test.js holds every row to the ledger, every route row to the route table and every capability row to the withdrawn capabilities.",
+ "readme": "Where each retire row stands: where accounts sign in, and whether it is closed in every profile (everyProfile), the GitHub profile included. NX-2 closure retired the ledger's routes in every profile and withdrew their capabilities from the document every deployment serves. Nothing here was deleted: code, tables and browser data stay until an owner decides. test/retirement-delta.test.js holds every row to the ledger.",
+ "closed": {
+  "recordedOn": "2026-12-28",
+  "atCommit": "7635a76f2d734a0ca3b5330874eb70227f562892",
+  "note": "The rows are the record at atCommit, and so are the files they name as evidence. NX-9 then deleted the earlier profile, its server and its page: a server with other settings does not start, every route row's address answers 410 ROUTE_RETIRED, and what a row calls open in the GitHub profile closed with that profile. Still open, and outside the code: what an earlier page left in a person's own browser (the rows retained at rest), the hooks earlier releases made on people's repositories, whose deliveries are answered 410 until somebody removes them at GitHub, and the earlier tables, which stay until a migration drops them."
+ },
  "statuses": {
   "retired-410": "Answers 410 ROUTE_RETIRED (problem+json) to every caller, before the body is read: where accounts sign in, and in every profile when everyProfile says so.",
   "refused": "Refused where accounts sign in, with the answer an older page reads; not retired.",

@@ -91,7 +91,7 @@ function copyDirectory(from, relative) {
 }
 
 function build() {
-  if (!fs.existsSync(path.join(WEB, 'index.html'))) {
+  if (!fs.existsSync(path.join(WEB, 'account.html'))) {
     throw new Error('The browser application is not built (dist/web); run npm run build:web first');
   }
   fs.rmSync(OUT, { recursive: true, force: true });

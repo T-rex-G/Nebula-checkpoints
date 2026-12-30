@@ -1,0 +1,26 @@
+# Where this file is from
+
+The JSON schema of SARIF 2.1.0 with its approved Errata 01 of 28 August 2023, byte for byte as OASIS served it on 27 December
+2026, without a redirect. Tests read it. Nothing fetches it again, and no part of the product reads it. `config/standards.json`
+holds the digest, and `test/helpers/official-schemas.js` compares it before it reads the file.
+
+| File | Address | Bytes | SHA-256 | Licence, as the file states it |
+|---|---|---|---|---|
+| `sarif-schema-2.1.0.json` | `https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json` | 112,768 | `c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e` | not stated |
+
+The standard's own document names the schemas as a part of the same work, and lets it be copied under these words, which have
+to go with a copy:
+
+> Copyright © OASIS Open 2023. All Rights Reserved.
+>
+> This document and translations of it may be copied and furnished to others, and derivative works that comment on or otherwise
+> explain it or assist in its implementation may be prepared, copied, published, and distributed, in whole or in part, without
+> restriction of any kind, provided that the above copyright notice and this section are included on all such copies and
+> derivative works. However, this document itself may not be modified in any way, including by removing the copyright notice or
+> references to OASIS, except as needed for the purpose of developing any document or deliverable produced by an OASIS
+> Technical Committee (in which case the rules applicable to copyrights, as set forth in the OASIS IPR Policy, must be
+> followed) or as required to translate it into languages other than English.
+
+- It is written in draft 4 of JSON Schema. The helper leaves out its `$schema` and `id` before it compiles it, and changes no
+  byte of the file.
+- The copy at `json.schemastore.org`, which the exports name as their `$schema`, is made by others and has other bytes.

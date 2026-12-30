@@ -3,16 +3,19 @@
 /*
  * The workspace shell's pure parts (apps/web/src/features/shell):
  *
- *   - the command palette ranks by name before group, with the workbench palette's own ranking, offers only what it is
- *     given, is bounded, and opens on Ctrl+K or Command+K alone (palette-model.ts);
- *   - the preferences are kept under the keys theme-boot.js and the legacy rail read, read back only as what they may
- *     be, the motion switch written into nv_settings without touching the editor's settings there, a store that
- *     refuses reported, and forgotten on request; the document is dressed as theme-boot.js dresses it
- *     (workspace-preferences.ts).
+ *   - the command palette ranks by name before group, offers only what it is given, is bounded, and opens on Ctrl+K or
+ *     Command+K alone (palette-model.ts);
+ *   - the preferences are kept under the keys theme-boot.js reads, read back only as what they may be, the motion switch
+ *     written into nv_settings without touching what an older page kept there, a store that refuses reported, and
+ *     forgotten on request; the document is dressed as theme-boot.js dresses it (workspace-preferences.ts);
+ *   - the appearance is the system's, light or dark, and the arrow keys move a choice (appearance.ts);
+ *   - a rail narrowed to marks says what each is, and a drag closes the drawer only when it is meant to (rail.ts).
  */
 const assert = require('node:assert/strict');
 const { rankEntries, entryScore, opensPalette, PALETTE_LIMIT } = require('../apps/web/src/features/shell/palette-model.ts');
 const prefs = require('../apps/web/src/features/shell/workspace-preferences.ts');
+const { APPEARANCES, APPEARANCE_LABELS, appearanceFrom, radioStep, resolveTheme, themeColor } = require('../apps/web/src/features/shell/appearance.ts');
+const { dragAxis, dragCloses, dragOffset, entryTitle } = require('../apps/web/src/features/shell/rail.ts');
 
 /* ---- The palette ------------------------------------------------------------------- */
 const entries = [
@@ -45,7 +48,7 @@ const memory = (seed = {}) => {
   const kept = new Map(Object.entries(seed));
   return { kept, getItem: name => (kept.has(name) ? kept.get(name) : null), setItem: (name, value) => { kept.set(name, String(value)); }, removeItem: name => { kept.delete(name); } };
 };
-/* That theme-boot.js applies these keys before the first paint is held in the browser (test/e2e/account-workspace.spec.js: a choice survives a reload). */
+/* That theme-boot.js reads these keys, and dresses the document the same way, is test/theme-boot.test.js's; that a choice survives a reload, the browser's (test/e2e/account-workspace.spec.js). */
 assert.deepEqual([prefs.THEME_KEY, prefs.SETTINGS_KEY, prefs.RAIL_KEY], ['nv_theme', 'nv_settings', 'nv_rail_collapsed']);
 assert.deepEqual(prefs.readPreferences(null), { appearance: 'system', motion: null, railCollapsed: false }, 'nothing kept, the device decides');
 assert.deepEqual(prefs.readPreferences(memory({ nv_theme: 'light', nv_settings: '{"motion":false,"fontSize":14}', nv_rail_collapsed: '1' })),
@@ -60,7 +63,7 @@ const store = memory({ nv_settings: '{"fontSize":15,"wrap":true,"editorTheme":"n
 assert.ok(prefs.keepAppearance(store, 'dark') && store.kept.get('nv_theme') === 'dark');
 assert.ok(prefs.keepAppearance(store, 'system') && !store.kept.has('nv_theme'), 'the system\'s appearance is the absence of a choice, as theme-boot.js reads it');
 assert.ok(prefs.keepMotion(store, false));
-assert.deepEqual(JSON.parse(store.kept.get('nv_settings')), { fontSize: 15, wrap: true, editorTheme: 'nord', motion: false }, 'the editor\'s settings are kept beside it');
+assert.deepEqual(JSON.parse(store.kept.get('nv_settings')), { fontSize: 15, wrap: true, editorTheme: 'nord', motion: false }, 'what an older page kept there is left beside it');
 assert.ok(prefs.keepMotion(store, null));
 assert.deepEqual(JSON.parse(store.kept.get('nv_settings')), { fontSize: 15, wrap: true, editorTheme: 'nord' }, 'given back to the device, the field alone goes');
 assert.ok(prefs.keepRail(store, true) && store.kept.get('nv_rail_collapsed') === '1');
@@ -72,6 +75,25 @@ assert.equal(prefs.keepMotion(null, true), false);
 assert.deepEqual(prefs.dressing({ appearance: 'system', motion: null, railCollapsed: false }, true), { theme: 'light', appearance: 'system', motion: null, color: '#F3F3F3' });
 assert.deepEqual(prefs.dressing({ appearance: 'system', motion: true, railCollapsed: false }, false), { theme: 'dark', appearance: 'system', motion: 'on', color: '#0A0A0A' });
 assert.deepEqual(prefs.dressing({ appearance: 'dark', motion: false, railCollapsed: true }, true), { theme: 'dark', appearance: 'dark', motion: 'off', color: '#0A0A0A' });
+
+/* ---- The appearance ------------------------------------------------------------------------ */
+assert.deepEqual(APPEARANCES.map(name => [name, APPEARANCE_LABELS[name]]), [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]);
+assert.deepEqual(['light', 'dark', 'system', null, undefined, '', 'Light', 42, {}].map(appearanceFrom), ['light', 'dark', ...Array(7).fill('system')], 'what is kept is read only as what it may be');
+assert.deepEqual([resolveTheme('system', true), resolveTheme('system', false), resolveTheme('light', false), resolveTheme('dark', true)], ['light', 'dark', 'light', 'dark'],
+  'the system\'s is what the device asks for, and a chosen one holds whatever it asks for');
+assert.deepEqual(['light', 'dark', undefined].map(themeColor), ['#F3F3F3', '#0A0A0A', '#0A0A0A'], 'what is not light is dark');
+assert.deepEqual(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Enter', ' ', 'Tab', 'Home'].map(radioStep), [1, 1, -1, -1, 0, 0, 0, 0], 'the arrows move a choice, and no other key does');
+
+/* ---- The rail -------------------------------------------------------------------------------- */
+assert.equal(entryTitle('Findings', 'Code Security', true), 'Findings — Code Security');
+assert.equal(entryTitle('Overview', '', true), 'Overview');
+assert.equal(entryTitle('Findings', 'Code Security', false), null, 'a name that is shown is not said twice');
+assert.deepEqual([dragAxis(5, 3, null), dragAxis(-9, 3, null), dragAxis(3, 12, null), dragAxis(-40, 1, false)], [null, true, false, false],
+  'a drag is decided past eight pixels, and stays as it was decided');
+assert.deepEqual([dragOffset(30), dragOffset(-30)], [0, -30], 'the drawer follows the finger only to the left');
+assert.deepEqual([dragCloses(-101, 2000, 300), dragCloses(-99, 2000, 300)], [true, false], 'past a third of its width it closes');
+assert.deepEqual([dragCloses(-30, 40, 300), dragCloses(-20, 10, 300), dragCloses(-30, 0, 300)], [true, false, true], 'or with a flick, which is more than a twitch');
+
 
 /* That Privacy names the sign-in exchange's record (nv-account-last-mint) is held in the browser: test/e2e/account-workspace.spec.js. */
 console.log('workspace shell model tests passed');

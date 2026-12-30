@@ -208,7 +208,7 @@ try {
  * be quiet about a file the gate flagged.
  */
 {
-  const { detectInText } = require('../apps/api/src/modules/quasar/index.ts');
+  const { detectInText } = require('../apps/api/src/modules/quasar/domain.ts');
   const compatibilityRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nvx-scanner-compat-'));
   try {
     /* Its own fixtures: the set above is scoped to the block that built it,

@@ -15,17 +15,21 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
-import { Callout, Failed, LeavesFocus, Reading, StatusChip, StatusMark, ToneIcon, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, LeavesFocus, Reading, StatusChip, StatusMark, ToneIcon, When, afterAgain, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
+import { isNothingHere } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
+import { datesText } from '../overview/overview-view.ts';
+import { ActivityChart } from './ActivityChart.tsx';
 import {
-  ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
-  facetCounts, followingView, listedOf, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, stepsText, viewAddress, viewNamed, withKeys,
-  olderStillApplies, withNewer, withOlder
+  ACTIVITY_STAGES, NO_FACETS, SOURCES, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
+  facetCounts, followingView, listedOf, localDay, meaningOf, narrowed, queryOf, readActivity, reasonLabel, shownText, stageLabel, stageNote, stepsText, viewAddress, viewNamed, withKeys,
+  olderStillApplies, withNewer, withOlder, wordsOf
 } from './activity-model.ts';
-import type { Activity, ActivityEvent, ActivityQuery, Decision, Facets, Following, KeyedEvent, ShownRead } from './activity-model.ts';
+import type { Activity, ActivityEvent, Actor, ActivityQuery, ActivityView, Dates, Decision, Facets, Following, KeyedEvent, ShownRead } from './activity-model.ts';
 import { useLiveActivity } from './use-live-activity.ts';
 import { shortCommit } from '../code-security/scan-model.ts';
+import { investigateFinding } from '../neural/neural-address.ts';
 
 const UNREADABLE = 'The activity could not be read.';
 
@@ -61,8 +65,9 @@ const NONE: ReadonlySet<string> = new Set();
 /*
  * The activity, its newest page read once and again on request, narrowed by the plane to the filter given, and older
  * pages added below on request. A read again that fails keeps the list already shown and says so beside it, so the
- * reader's place and focus are not lost to an error page. A read again that succeeds is compared with the read before,
- * by each event's id; the first read under a filter has nothing to be compared with.
+ * reader's place and focus are not lost to an error page; one answered that there is nothing here for the reader any
+ * more takes the list away. A read again that succeeds is compared with the read before, by each event's id; the first
+ * read under a filter has nothing to be compared with.
  */
 function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery): Reads {
   const send = useSend(deps);
@@ -89,7 +94,7 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
       const again = held.current?.path === path;
       setAgainFailed(next.kind === 'failed' && again ? next.said : null);
       setOlderFailed(null);
-      setActivity(now => (next.kind === 'failed' && now.kind === 'ready' && again ? now : next));
+      setActivity(now => (again ? afterAgain(now, next, answer) : next));
       if (next.kind !== 'ready') { setFound(null); return; }
       const keys = withKeys(next.value.events).map(event => event.key);
       const before = again && attempt > 0 ? held.current?.keys ?? null : null;
@@ -114,7 +119,8 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
     setActivity(now => (now.kind === 'ready' ? { kind: 'ready', value: withNewer(now.value, news) } : now));
     setFollowed(now => new Set([...now, ...news.map(event => event.eventId)]));
   };
-  const from = activity.kind === 'ready' && !full ? activity.value.liveCursor : null;
+  /* Whether what comes next is of the days, the source or the words chosen is the plane's to say, so a list narrowed by them is not followed. */
+  const from = activity.kind === 'ready' && !full && !filter.from && !filter.source && !filter.q ? activity.value.liveCursor : null;
   /* A read again that failed is made once more when the service is heard again: what it said is no longer so. */
   const following = useLiveActivity(from && workspaceId, from, { onOpen: () => { if (againFailed) reload(); }, onEvents: came, onStale: reload });
   const fresh = useMemo(() => (found === null && !followed.size ? null : new Set([...(found ?? []), ...followed])), [found, followed]);
@@ -124,14 +130,17 @@ function useActivity(deps: PageDeps, workspaceId: string, filter: ActivityQuery)
     if (!cursor || loadingOlder || asked.path !== path) return;
     setLoadingOlder(true);
     void (async () => {
-      const older = loaded(await send('GET', activityPath({ ...filter, before: cursor })), readActivity, UNREADABLE);
+      const answer = await send('GET', activityPath({ ...filter, before: cursor }));
+      const older = loaded(answer, readActivity, UNREADABLE);
       setLoadingOlder(false);
       if (!olderStillApplies(asked, shown.current)) return;
+      /* Older records that are not there for the reader any more: whether those shown still are is asked at once. */
+      if (isNothingHere(answer)) { reload(); return; }
       if (older.kind !== 'ready') { setOlderFailed(older.kind === 'failed' ? older.said : null); return; }
       setOlderFailed(null);
       setActivity(now => (now.kind === 'ready' ? { kind: 'ready', value: withOlder(now.value, older.value) } : now));
     })();
-  }, [cursor, loadingOlder, send, filter, path]);
+  }, [cursor, loadingOlder, send, filter, path, reload]);
   return {
     activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload,
     settle: useCallback(() => setFound(null), [])
@@ -173,6 +182,9 @@ const DECISIONS: readonly Decision[] = Object.freeze(['deny', 'allow', 'record']
 /* Arrived since the read before: a fact about the read, not a verdict on the record, so in ink. */
 const NEW_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
 
+/* What the plane is asked to narrow the records to; and how long nothing is typed before words are asked for. */
+type Asked = Omit<ActivityView, 'facets' | 'everything'>;
+const TYPING_MS = 350;
 /* Every value of a facet, which is no narrowing. */
 const ALL = 'all';
 const DAY_MS = 86_400_000;
@@ -209,13 +221,15 @@ function EventRow({ event, arrived, focusedScan, onScan, link }: {
         <p className="ws-finding-line">
           <DecisionMark decision={event.decision} />
           <span className="ws-activity-what">{stageLabel(event.stage)}: {reasonLabel(event.reason)}{note ? `, ${note}` : ''}</span>
-          {arrived ? <StatusChip look={NEW_LOOK}>New since the last read</StatusChip> : null}
+          {arrived ? <StatusChip look={NEW_LOOK}>New since the last refresh</StatusChip> : null}
         </p>
         {meaning ? <p className="ws-activity-meaning">{meaning}</p> : null}
         <p className="ws-activity-meta">
           {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
           {event.commit ? <> at <span className="ws-mono">{shortCommit(event.commit)}</span></> : null}
           {to ? <> · {link(to.to, to.text, `${to.text}: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
+          {/* A record that names a finding names where an investigation can start. */}
+          {event.assetId && event.findingId ? <> · {link(investigateFinding(event.assetId, event.findingId), 'Investigate', `Investigate the finding of: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
           {event.scanId && event.scanId !== focusedScan ? (
             <> · <button type="button" className="ws-link-button" onClick={() => onScan(event.scanId as string)}>Only this scan</button></>
           ) : null}
@@ -232,13 +246,32 @@ const OLDEST_ID = 'wsActivityOldest';
 
 export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId: string }): ReactElement {
   const [opened] = useState(() => viewNamed(window.location.search));
-  /* The plane narrows to one scan, so its whole history is read; stage, decision and repository narrow what was read. */
-  const [scan, setScan] = useState<ActivityQuery>({ scanId: opened.scanId });
-  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload, settle } = useActivity(deps, workspaceId, scan);
+  const send = useSend(deps);
+  /* The plane narrows to one scan, to days, to who did it and to words, so all of that is read; stage, decision and repository narrow what was read. */
+  const [scan, setScan] = useState<Asked>(() => { const { facets: _, everything: __, ...asked } = opened; return asked; });
+  const query = useMemo(() => queryOf({ ...scan, facets: NO_FACETS, everything: true }), [scan]);
+  const isNarrowed = Boolean(scan.dates ?? scan.source ?? scan.q);
+  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, following, reload, settle } = useActivity(deps, workspaceId, query);
   const [facets, setFacets] = useState<Facets>(opened.facets);
   const [everything, setEverything] = useState(opened.everything);
-  const [decisionId, showId] = [useId(), useId()];
-  const view = useMemo(() => ({ facets, scanId: scan.scanId ?? null, everything }), [facets, scan, everything]);
+  const [decisionId, showId, searchId, sourceId] = [useId(), useId(), useId(), useId()];
+  const view = useMemo((): ActivityView => ({ ...scan, facets, everything }), [facets, scan, everything]);
+  /* What is narrowed by the plane is asked for anew: a value that is not there narrows nothing. */
+  const ask = useCallback((next: { readonly dates?: Dates | null; readonly source?: Actor | null; readonly q?: string | null }): void => {
+    setScan(now => {
+      const { scanId, dates, source, q } = { ...now, ...next };
+      return { scanId, ...(dates ? { dates } : {}), ...(source ? { source } : {}), ...(q ? { q } : {}) };
+    });
+    settle();
+  }, [settle]);
+  const [typed, setTyped] = useState(opened.q ?? '');
+  useEffect(() => {
+    const words = wordsOf(typed);
+    if (words === (scan.q ?? null)) return undefined;
+    const timer = window.setTimeout(() => ask({ q: words }), TYPING_MS);
+    return () => window.clearTimeout(timer);
+  }, [typed, scan.q, ask]);
+  const onDates = useCallback((dates: Dates): void => ask({ dates }), [ask]);
   useEffect(() => {
     const address = viewAddress(view);
     if (address !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${address}`);
@@ -257,10 +290,10 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
     handTo.current = null;
   }, [activity, scan, facets, loadingOlder]);
   if (activity.kind === 'loading') return <Reading what="Reading the workspace's activity…" />;
-  if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
+  if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} takesFocus={activity.isGone} />;
   const { value } = activity;
-  const failedAgain = againFailed ? <Callout tone="critical" alert>{againFailed} {value.events.length ? 'The records below are from the earlier read.' : 'This is what the earlier read found.'}</Callout> : null;
-  if (!value.events.length && !scan.scanId) {
+  const failedAgain = againFailed ? <Callout tone="critical" alert>Refresh failed. {againFailed} {value.events.length ? 'The records below are as last updated.' : 'This is as last updated.'}</Callout> : null;
+  if (!value.events.length && !scan.scanId && !isNarrowed) {
     return (
       <LeavesFocus to={() => { handTo.current = READ_AGAIN_ID; }}>
         <section className="ws-card ws-card-quiet" aria-labelledby="wsActivityEmpty">
@@ -272,7 +305,7 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
           <p className="ws-text">Connecting GitHub, adding a repository, running a scan and deciding about a finding each leave a record here.</p>
           <div className="ws-actions">
             {link('/workspace/management/integrations', 'Go to Integrations')}
-            <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
+            <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Refresh</button>
           </div>
         </section>
       </LeavesFocus>
@@ -283,6 +316,7 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
   const focus = (scanId: string | null): void => {
     handTo.current = scanId ? EVERY_SCAN_ID : TITLE_ID;
     setScan({ scanId });
+    setTyped('');
     setFacets(NO_FACETS);
     settle();
   };
@@ -303,30 +337,46 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
   const scanName = scan.scanId ? keyed.find(event => event.scanId === scan.scanId)?.fullName ?? null : null;
   const today = localDay(new Date().toISOString());
   const yesterday = localDay(new Date(Date.now() - DAY_MS).toISOString());
-  const anyFacet = facets.stage !== null || facets.decision !== null || facets.assetId !== null;
+  const anyFacet = facets.stage !== null || facets.decision !== null || facets.assetId !== null || isNarrowed;
+  const clear = (): void => { handTo.current = READ_AGAIN_ID; setTyped(''); setScan({ scanId: scan.scanId }); narrow(NO_FACETS); };
   return (
     <section className="ws-card ws-activity-card" aria-labelledby={TITLE_ID}>
       <div className="ws-block-head">
         <h2 className="ws-card-title" id={TITLE_ID} tabIndex={-1}>Recorded activity</h2>
         <FollowingSaid following={following}>
-          {value.truncated ? `The newest ${value.events.length} records read; older ones are kept and can be read below.` : `${value.events.length} records, newest first.`}{' '}
-          {readAt ? <>Read <When at={readAt} />.</> : null}
+          {value.truncated ? `The newest ${value.events.length} records; older ones can be loaded below.` : `${value.events.length} records, newest first.`}{' '}
+          {readAt ? <>Last updated <When at={readAt} />.</> : null}
         </FollowingSaid>
       </div>
       {failedAgain}
+      <ActivityChart send={send} view={view} told={readAt} onDates={onDates} />
       {scan.scanId ? (
         <div className="ws-activity-focus">
           <p className="ws-text">Every record of one scan{scanName ? <> of <span className="ws-mono">{scanName}</span></> : null}, as the plane keeps them.</p>
           <button type="button" id={EVERY_SCAN_ID} className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => focus(null)}>Every scan</button>
         </div>
       ) : null}
-      <div className="ws-activity-filters" role="group" aria-label="Narrow the records read">
+      <div className="ws-activity-filters" role="group" aria-label="Filter the records">
+        <div className="ws-field ws-field-grow">
+          <label className="ws-field-label" htmlFor={searchId}>Search</label>
+          <input id={searchId} type="search" className="ws-input" value={typed} placeholder="Name, commit, scan or finding" onChange={event => setTyped(event.target.value)} />
+        </div>
+        <div className="ws-field">
+          <label className="ws-field-label" htmlFor={sourceId}>Source</label>
+          <select id={sourceId} className="ws-select" value={scan.source ?? ALL} onChange={event => ask({ source: SOURCES.find(one => one === event.target.value) ?? null })}>
+            <option value={ALL}>Any</option>
+            {SOURCES.map(source => <option key={source} value={source}>{actorLabel(source)}</option>)}
+          </select>
+        </div>
+        <FacetSelect label="Stage" value={facets.stage} options={stageOptions} onChange={stage => narrow({ stage })} />
+        <FacetSelect label="Repository or site" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
+        {scan.dates ? <button type="button" className="ws-filter" data-on="" onClick={() => { handTo.current = READ_AGAIN_ID; ask({ dates: null }); }}>Dates <b>{datesText(scan.dates)}</b><span aria-hidden="true">×</span><span className="ws-sr">: show any day</span></button> : null}
         {scan.scanId ? null : (
           <div className="ws-field ws-activity-show">
             <span className="ws-field-label" id={showId}>Show</span>
             <div className="ws-toggles" role="group" aria-labelledby={showId}>
-              <button type="button" className="ws-toggle" aria-pressed={!everything} onClick={() => { setEverything(false); settle(); }}>What came of things</button>
-              <button type="button" className="ws-toggle" aria-pressed={everything} onClick={() => { setEverything(true); settle(); }}>Every record</button>
+              <button type="button" className="ws-toggle" aria-pressed={!everything} onClick={() => { setEverything(false); settle(); }}>Outcomes</button>
+              <button type="button" className="ws-toggle" aria-pressed={everything} onClick={() => { setEverything(true); settle(); }}>All events</button>
             </div>
           </div>
         )}
@@ -347,17 +397,15 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
             })}
           </div>
         </div>
-        <FacetSelect label="Stage" value={facets.stage} options={stageOptions} onChange={stage => narrow({ stage })} />
-        <FacetSelect label="Repository or site" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
         <div className="ws-actions ws-activity-tools">
-          {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={() => { handTo.current = READ_AGAIN_ID; narrow(NO_FACETS); }}>Clear filters</button> : null}
-          <button type="button" id={READ_AGAIN_ID} className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
+          {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={clear}>Clear filters</button> : null}
+          <button type="button" id={READ_AGAIN_ID} className="ws-btn ws-btn-secondary" onClick={reload}>Refresh</button>
         </div>
       </div>
       <p className={isAll && news === null ? 'ws-sr' : 'ws-text ws-muted'} role="status">
         {news ? `${news} ` : null}{shownText(events.length, value.events.length, value.truncated)}{steps ? ` ${stepsText(steps)}` : ''}
       </p>
-      {!events.length ? <p className="ws-text ws-muted">No record read matches these filters.{value.nextCursor ? ' Older records may: read them below.' : ''}</p> : null}
+      {!events.length ? <p className="ws-text ws-muted">No record matches these filters.{value.nextCursor ? ' Older ones may: load them below.' : ''}</p> : null}
       {byDay(events).map(({ day, events: held }) => (
         <section key={day} className="ws-activity-day" aria-label={`${dayHeading(day, today, yesterday)}, ${held.length} ${held.length === 1 ? 'record' : 'records'}`}>
           <h3 className="ws-activity-date">{dayHeading(day, today, yesterday)} <span className="ws-muted">{held.length}</span></h3>
@@ -373,7 +421,7 @@ export function ActivityPage({ deps, link, workspaceId }: { readonly deps: PageD
         <div className="ws-actions">
           {/* aria-disabled, not disabled, while it reads: a disabled button drops focus. */}
           <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={loadingOlder || undefined} onClick={() => { handTo.current = OLDEST_ID; loadOlder(); }}>
-            {loadingOlder ? 'Reading older records…' : 'Read older records'}
+            {loadingOlder ? 'Loading older records…' : 'Load older records'}
           </button>
         </div>
       ) : <p className="ws-text ws-muted" id={OLDEST_ID} tabIndex={-1}>{value.events.length ? 'That is the oldest record kept.' : ''}</p>}

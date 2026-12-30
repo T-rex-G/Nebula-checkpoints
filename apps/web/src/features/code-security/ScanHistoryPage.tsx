@@ -18,7 +18,7 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import type { Repository } from '../assets/assets-model.ts';
-import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend, useVisible } from '../assets/AssetPages.tsx';
+import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, afterAgain, formatInstant, loaded, succeeded, useOverview, useSend, useVisible } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import { CHANGE_KINDS, PREVIEW_NOTE, changesPath, kindLabel, kindMeaning, moreText, notableText, previewLines, readChanges, reasonText } from './changes-model.ts';
@@ -230,11 +230,7 @@ function useScans(send: Send, assetId: string, visible: boolean): { readonly sca
     void (async () => {
       const answer = await send('GET', scansPath(assetId));
       if (!live) return;
-      /* What was shown stays when a read again fails: the failure is said, the scans are not taken away. */
-      setScans(now => {
-        const read = loaded(answer, readScans, 'The scans of this repository could not be read.');
-        return read.kind === 'failed' && now.kind === 'ready' ? now : read;
-      });
+      setScans(now => afterAgain(now, loaded(answer, readScans, 'The scans of this repository could not be read.'), answer));
       setAsking(false);
     })();
     return () => { live = false; };
@@ -305,7 +301,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
       {going ? <p className="ws-card-meta">A scan is going; a new one can be asked for once it ends.</p> : null}
       {problem ? <Callout tone="critical" alert>{problem}</Callout> : null}
       {scans.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
-      {scans.kind === 'failed' ? <Failed said={scans.said} retry={again} /> : null}
+      {scans.kind === 'failed' ? <Failed said={scans.said} retry={again} takesFocus={scans.isGone} /> : null}
       {scans.kind === 'ready' && list.length === 0 ? <p className="ws-text ws-muted">Never scanned, so nothing here has been assessed.</p> : null}
       {list.length ? (
         <>

@@ -13,7 +13,7 @@
 const assert = require('assert/strict');
 const {
   retireLegacyCookies, securityHeaders, PERMISSIONS_POLICY, contentSecurityPolicy, apiNoStore,
-  apiSameOrigin, SAFE_API_METHODS, apiMaintenance, closedDuringMaintenance, maintenanceMode
+  apiSameOrigin, SAFE_API_METHODS, apiMaintenance, maintenanceMode
 } = require('../apps/api/src/http/pipeline/index.ts');
 
 /* A response that records each call made on it, and the headers it holds. */
@@ -28,7 +28,6 @@ function response() {
     setHeader(name, value) { calls.push(['setHeader', name]); headers.set(name.toLowerCase(), value); },
     removeHeader(name) { calls.push(['removeHeader', name]); headers.delete(name.toLowerCase()); },
     clearCookie(name, options) { calls.push(['clearCookie', name, options]); },
-    vary(name) { calls.push(['vary', name]); },
     status(code) { this.statusCode = code; return this; },
     json(body) { this.body = body; return this; },
     writeHead(status) { calls.push(['writeHead', status]); return this; }
@@ -45,7 +44,7 @@ function step(handler, req, res = response()) {
   return { res, passed };
 }
 
-/* Retired owner cookies are cleared where they arrive, Secure in production, and never adopted. */
+/* The earlier sign-ins' cookies are cleared where they arrive, Secure in production, and never adopted. */
 {
   const req = request({ headers: { cookie: 'theme=dark; nv_workspace_session=old; nv_workspace_oauth_intent=x' } });
   const { res, passed } = step(retireLegacyCookies({ NODE_ENV: 'production' }), req);
@@ -54,6 +53,8 @@ function step(handler, req, res = response()) {
     ['clearCookie', 'nv_workspace_session', { path: '/api/workspace', httpOnly: true, secure: true }],
     ['clearCookie', 'nv_workspace_oauth_intent', { path: '/', httpOnly: true, secure: true }]
   ]);
+  assert.deepStrictEqual(step(retireLegacyCookies({}), request({ headers: { cookie: 'nv_account=live; nv_session=a; nv_oauth=b; nv_alpha_access=c' } })).res.calls,
+    ['nv_session', 'nv_oauth', 'nv_alpha_access'].map(name => ['clearCookie', name, { path: '/', httpOnly: true, secure: false }]), 'GitHub\'s and the invitation\'s go, the account\'s stays');
   const local = step(retireLegacyCookies({}), request({ headers: { cookie: 'nv_workspace_challenge=1' } })).res;
   assert.deepStrictEqual(local.calls, [['clearCookie', 'nv_workspace_challenge', { path: '/api/workspace', httpOnly: true, secure: false }]]);
   /* A cookie whose name only begins like a retired one is someone else's. */
@@ -73,7 +74,7 @@ for (const production of [true, false]) {
   assert.strictEqual(res.header('Strict-Transport-Security'), production ? 'max-age=31536000; includeSubDomains' : undefined);
   const csp = res.header('Content-Security-Policy');
   assert.strictEqual(csp, contentSecurityPolicy(production));
-  for (const directive of ["default-src 'self'", "script-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) {
+  for (const directive of ["default-src 'self'", "script-src 'self'", "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) {
     assert(csp.split('; ').includes(directive), directive);
   }
   assert.strictEqual(csp.split('; ').includes('upgrade-insecure-requests'), production);
@@ -83,33 +84,18 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
   assert(PERMISSIONS_POLICY.split(', ').includes(`${feature}=()`), feature);
 }
 
-/* An API answer is no-store unless it is a 200 the offline binding vouches for. */
+/* No API answer is stored, whatever a route or the plane it relays says of caching. */
 {
-  const binding = { scope: 's'.repeat(32), repoKey: 'github:owner/repo' };
-  const bound = step(apiNoStore(() => binding), request()).res;
-  assert.strictEqual(bound.header('Cache-Control'), 'no-store', 'no-store until the status line is written');
-  assert.strictEqual(bound.writeHead(200), bound, 'the patched writeHead still answers the response');
-  assert.strictEqual(bound.header('Cache-Control'), 'private, max-age=0, must-revalidate');
-  assert.strictEqual(bound.header('X-NV-Offline-Scope'), binding.scope);
-  assert.strictEqual(bound.header('X-NV-Offline-Repo'), binding.repoKey);
-  assert.deepStrictEqual(bound.calls.filter(call => call[0] === 'vary').map(([, name]) => name.toLowerCase()), ['cookie', 'x-nv-offline-scope', 'x-nv-offline-repo']);
-  assert.deepStrictEqual(bound.calls.at(-1), ['writeHead', 200]);
-
-  let asked = 0;
-  const failed = step(apiNoStore(() => { asked += 1; return binding; }), request()).res;
-  failed.setHeader('X-NV-Offline-Scope', 'stale');
-  failed.writeHead(404);
-  assert.strictEqual(asked, 0, 'only a 200 is offered to the binding');
-  assert.strictEqual(failed.header('Cache-Control'), 'no-store');
-  assert.strictEqual(failed.header('X-NV-Offline-Scope'), undefined, 'a refusal never carries an offline scope');
-
-  const unbound = step(apiNoStore(() => null), request()).res;
-  unbound.statusCode = 200;
-  unbound.writeHead();
-  assert.strictEqual(unbound.header('Cache-Control'), 'no-store');
+  const { res, passed } = step(apiNoStore(), request());
+  assert(passed);
+  assert.strictEqual(res.header('Cache-Control'), 'no-store', 'said before the route runs');
+  res.setHeader('Cache-Control', 'public, max-age=600');
+  assert.strictEqual(res.writeHead(200), res, 'the patched writeHead still answers the response');
+  assert.strictEqual(res.header('Cache-Control'), 'no-store', 'and held to when the status line is written');
+  assert.deepStrictEqual(res.calls.at(-1), ['writeHead', 200]);
 
   /* An event stream is not to be held back by a proxy that would compress it. */
-  const stream = step(apiNoStore(() => null), request()).res;
+  const stream = step(apiNoStore(), request()).res;
   stream.setHeader('Content-Type', 'text/event-stream');
   stream.setHeader('Cache-Control', 'no-cache');
   stream.writeHead(200);
@@ -163,15 +149,6 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
     const refused = step(apiMaintenance(true), request(closed));
     assert.deepStrictEqual([refused.passed, refused.res.statusCode, refused.res.body.error], [false, 503, 'SERVICE_IN_MAINTENANCE'], JSON.stringify(closed));
   }
-  /* A handler outside /api that changes data on a request from outside is the refusal itself, and is itself otherwise. */
-  let reached = 0;
-  const handler = () => { reached += 1; };
-  assert.strictEqual(closedDuringMaintenance(false, handler), handler);
-  const shut = closedDuringMaintenance(true, handler);
-  const answer = response();
-  shut(request({ method: 'POST', path: '/hooks/github/0' }), answer, () => { reached += 1; });
-  assert.deepStrictEqual([reached, answer.statusCode, answer.body.error, answer.header('Retry-After'), answer.header('Cache-Control')],
-    [0, 503, 'SERVICE_IN_MAINTENANCE', '120', 'no-store']);
 }
 
 console.log('http pipeline tests passed');

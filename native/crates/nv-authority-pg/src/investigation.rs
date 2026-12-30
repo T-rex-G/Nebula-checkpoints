@@ -6,7 +6,10 @@
 //! are about them, the results that rested on them with every change of
 //! whether they stand, and what the activity recorded of it. Or it starts at a
 //! finding, and holds every result that was asked about it, where it was seen,
-//! what was decided of it, and what was claimed from those results.
+//! what was decided of it, and what was claimed from those results. Or it
+//! starts at one such claim, and holds what that was made from, every answer
+//! to whether it stands with the reasons of each, and the claim that it took
+//! the place of or that took its place.
 //!
 //! It is read in one snapshot under the owner's scope, as every other read of
 //! the store is. What it says of a claim, of a finding and of a match is what
@@ -26,9 +29,10 @@
 //! claims; the others are named, and are followed when they are asked for alone.
 //!
 //! **What others use is not told.** The feed holds advisories of packages that
-//! somebody here names, so that it has one says something of others. Where
-//! nothing of the workspace is joined to an advisory, it is unknown here,
-//! whether or not the feed has it.
+//! somebody here names, so that it has one says something of others. An
+//! advisory is looked up among those that this workspace was told of, and is
+//! told in the words that it was told in, now and before. The feed itself is
+//! not read here, and row security has it be so.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -36,13 +40,14 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::advisories::{Standing as Feed, feed_now, unsettled};
+use crate::advisories::{Untold, feed_now, unsettled};
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::assurance::ClaimView;
 use crate::assurance_view;
 use crate::findings::{HISTORY, size};
 use crate::relationships::{Basis, Bound, Evidence, VIEW, evidence};
 
+mod claim;
 mod claims;
 mod finding;
 mod joined;
@@ -50,7 +55,7 @@ mod nodes;
 mod rows;
 
 use joined::records_of;
-use rows::{AdvisoryRow, MatchRow, RepositoryRow, Word};
+use rows::{AdvisoryRow, MatchRow, RepositoryRow};
 
 /// The document's schema: its name and version.
 pub const SCHEMA: &str = "nv.investigation/1";
@@ -74,6 +79,11 @@ pub const CLAIMS: usize = 60;
 pub const RESULTS: i64 = HISTORY.saturating_add(1);
 /// The most decisions of one finding that are told, the latest first.
 pub const DECISIONS: i64 = 50;
+/// The most earlier texts of an advisory that are told, the latest first.
+pub const TEXTS: i64 = 20;
+/// The most advisories behind one claim that are told, those of its latest
+/// answers first.
+pub const CITED: usize = 12;
 
 /// How a change is joined to the activity's record of it, and a decision to its.
 pub const RECORDED_WITH: &str = "The first record of such a change in this repository's activity, within five seconds of when it was written. The record counts what changed and names none of it.";
@@ -96,6 +106,10 @@ pub enum Start<'a> {
         asset: &'a str,
         finding: &'a str,
     },
+    Claim {
+        asset: &'a str,
+        claim: &'a str,
+    },
 }
 
 /// One record.
@@ -104,8 +118,9 @@ pub enum Start<'a> {
 pub struct Node {
     /// `kind:` and the record's own key: the same for as long as the record is there.
     pub id: String,
-    /// `advisory`, `dependency`, `part`, `repository`, `revision`, `scan`,
-    /// `finding`, `place`, `decision`, `record`, `claim`, `standing` or `event`.
+    /// `advisory`, `text`, `dependency`, `part`, `repository`, `revision`,
+    /// `scan`, `finding`, `place`, `decision`, `record`, `claim`, `standing`
+    /// or `event`.
     pub kind: &'static str,
     pub label: String,
     pub state: Option<String>,
@@ -114,7 +129,8 @@ pub struct Node {
     pub at: Option<String>,
     /// When it ended, or another took its place; none while it stands.
     pub until: Option<String>,
-    /// The repository it is of; none for an advisory, which is nobody's.
+    /// The repository it is of; none for an advisory and its texts, which are
+    /// of no repository.
     pub asset_id: Option<String>,
     /// What else its record says, by name.
     pub facts: BTreeMap<&'static str, Value>,
@@ -126,10 +142,10 @@ pub struct Edge {
     pub id: String,
     pub source: String,
     pub target: String,
-    /// `names`, `may_name`, `goes_by`, `states`, `scanned_by`, `read`,
-    /// `listed`, `found`, `cites`, `about`, `decided`, `shown_by`, `then`,
-    /// `claimed`, `made_from`, `part_of`, `rests_on`, `became`, `because`,
-    /// `followed_by`, `replaced_by` or `recorded_with`.
+    /// `names`, `may_name`, `goes_by`, `said_before`, `states`, `scanned_by`,
+    /// `read`, `listed`, `found`, `cites`, `about`, `decided`, `shown_by`,
+    /// `then`, `claimed`, `made_from`, `part_of`, `rests_on`, `became`,
+    /// `because`, `followed_by`, `replaced_by` or `recorded_with`.
     pub relation: &'static str,
     pub basis: Basis,
     pub evidence: Evidence,
@@ -409,7 +425,7 @@ async fn follow(
         .flat_map(|one| &one.claims)
         .collect();
     let ids: Vec<&str> = all.iter().map(|one| one.claim_id.as_str()).collect();
-    let doubted = rows::doubted(c, advised.id, &ids).await?;
+    let doubted = rows::doubted(c, [workspace, advised.id], &ids).await?;
     // The latest result, and the scans that a match or a claim that stands is of.
     let latest = rows::latest(c, [workspace, asset]).await?;
     let mut scans: Vec<String> = all
@@ -520,22 +536,21 @@ async fn each(
     Ok(followed)
 }
 
-/// The advisory, those that go by the same id, and what is not known of them.
-/// `looked` are the repositories whose own rows say what the feed covers.
+/// The advisory with its earlier texts, those that go by the same id, and what
+/// is not known of them.
 async fn heads(
     c: &mut sqlx::PgConnection,
     g: &mut Graph,
     [workspace, id]: [&str; 2],
-    (asset, looked): (Option<&str>, &[String]),
+    asset: Option<&str>,
     (known, others): (Option<&AdvisoryRow>, &[AdvisoryRow]),
 ) -> Result<String, sqlx::Error> {
-    let mut word = known.map(|one| one.word);
-    if word == Some(Word::Unsure) && rows::said_by_this_feed(c, [workspace, id], looked).await? {
-        word = Some(Word::Now);
-    }
-    // A word is dated by the feed that is known to have said it, and by no other.
-    let feed: Option<Feed> = match word {
-        Some(Word::Now) => feed_now(c).await?,
+    // The feed as it is now is named beside its own word, and beside no other. What a file stated that did not say
+    // where it is from stays through every later one, so that is nobody's by now.
+    let feed = match known {
+        Some(one) if one.now && one.of_source => feed_now(c, workspace, None)
+            .await?
+            .and_then(|feed| feed.name),
         _ => None,
     };
     let root = nodes::advisory(g, id, known, feed.as_ref());
@@ -545,17 +560,32 @@ async fn heads(
     if !others.is_empty() {
         g.unknown("advisory", "others_go_by_it", None);
     }
-    let said = known.filter(|one| one.stated || one.withdrawn.is_some());
-    match said.and(word) {
+    match known {
+        Some(one) if one.modified.is_some() => {
+            nodes::texts(g, &root, id, &rows::texts(c, [workspace, id]).await?);
+            if one.had_others {
+                g.unknown("advisory", "texts_not_kept", None);
+            }
+            if !one.of_source {
+                g.unknown("advisory", "of_unnamed_source", None);
+            } else if !one.now {
+                // What the feed as it is now says of it is known once everything here that it may name was compared with it.
+                let awaited = unsettled(c, workspace, None, Untold::Waits).await?
+                    || assurance_view::waits(c, workspace).await?;
+                if awaited {
+                    g.unknown("advisory", "to_compare", None);
+                } else {
+                    g.unknown("advisory", "told_before", None);
+                }
+            }
+        }
+        // Only its id was kept (060). It was told here, and nobody knows in which words.
+        Some(_) => g.unknown("advisory", "id_only", None),
         None => g.unknown("advisory", "not_in_feed", None),
-        Some(Word::Unsure) => g.unknown("advisory", "maybe_earlier", None),
-        Some(Word::Another) => g.unknown("advisory", "of_another_feed", None),
-        Some(Word::Unnamed) => g.unknown("advisory", "of_unnamed_source", None),
-        Some(Word::Now) => {}
     }
     // One that stands may come to name what is still to be compared with it, whether or not it is told yet.
     let over = known.is_some_and(|one| one.withdrawn.is_some());
-    if !over && unsettled(c, workspace, asset).await? {
+    if !over && unsettled(c, workspace, asset, Untold::Any).await? {
         g.unknown("repositories", "not_compared", None);
     }
     Ok(root)
@@ -576,7 +606,7 @@ async fn from_advisory(
             return Ok(Err(Refused::Unknown));
         }
     }
-    let (mut records, answered) = records_of(c, workspace, &[asked], asset).await?;
+    let mut records = records_of(c, workspace, &[asked], asset).await?;
     let (known, others) = records.pop().unwrap_or_default();
     let id = known.as_ref().map_or(asked, |one| one.id.as_str());
     let ids: Vec<String> = known
@@ -585,11 +615,17 @@ async fn from_advisory(
         .chain([id.to_owned(), asked.to_owned()])
         .collect();
     let (matches, more) = rows::matches(c, workspace, id, asset).await?;
-    let mut told = rows::told_of(c, workspace, id, asset, &ids).await?;
-    let now = !told.is_empty() || matches.iter().any(|one| one.ended_at.is_none());
+    let mut told = rows::told_of(c, [workspace, id], asset).await?;
+    let mut citing = rows::cited(c, workspace, asset, &ids, 1).await?;
+    // Joined to it now is a version that it names, a finding of a latest result, and what a record states while the
+    // feed as it is now has it about that. Where nothing is, a finding that is gone may have named it.
+    let named = matches.iter().any(|one| one.ended_at.is_none());
+    let is_of_now = known.as_ref().is_some_and(|one| one.now) && !told.is_empty();
+    let now = named || !citing.is_empty() || is_of_now;
     if !now {
-        told = rows::told_once(c, workspace, id, asset, &ids, answered).await?;
+        citing = rows::cited(c, workspace, asset, &ids, RESULTS).await?;
     }
+    told.extend(citing);
     if matches.is_empty() && told.is_empty() {
         return Ok(Err(Refused::Unknown));
     }
@@ -599,12 +635,9 @@ async fn from_advisory(
     let order = in_order(&matches, told, &held);
     let first: Vec<&RepositoryRow> = order.iter().take(REPOSITORIES).copied().collect();
 
-    let looked = first.iter().take(FOLLOWED).map(|one| one.asset_id.clone());
-    let looked: Vec<String> = looked.collect();
-
     let mut g = Graph::default();
     let both = (known.as_ref(), others.as_slice());
-    let root = heads(c, &mut g, [workspace, id], (asset, &looked), both).await?;
+    let root = heads(c, &mut g, [workspace, id], asset, both).await?;
     let advised = Advised {
         node: &root,
         id,
@@ -624,18 +657,18 @@ async fn from_advisory(
     }
     // A record may state what runs where. Nothing of this service looks.
     g.unknown("deployed", "no_collector", None);
-    g.unknown("advisory", "kept_as_it_is_now", None);
     let as_of = rows::moment(c).await?;
     Ok(Ok(g.done(root, as_of)))
 }
 
 impl AssetStore {
-    /// What is joined to an advisory or to a finding, for the workspace's
-    /// owner, from one snapshot. A repository that this workspace does not
-    /// hold, a finding that none of its repository's latest [`RESULTS`] has,
-    /// and an advisory that nothing of the workspace is joined to, whether or
-    /// not the feed has it, are [`Refused::Unknown`]; a caller who is not an
-    /// active owner is [`Refused::NotOwner`].
+    /// What is joined to an advisory, to a finding or to a claim, for the
+    /// workspace's owner, from one snapshot. A repository that this workspace
+    /// does not hold, a finding that none of its repository's latest
+    /// [`RESULTS`] has, a claim that is not among those its repository is told
+    /// with, and an advisory that nothing of the workspace is joined to are
+    /// [`Refused::Unknown`]; a caller who is not an active owner is
+    /// [`Refused::NotOwner`].
     ///
     /// # Errors
     ///
@@ -649,14 +682,14 @@ impl AssetStore {
         // The time a read has begins before it has a connection.
         let started = Instant::now();
         let (p, w) = (principal.to_owned(), workspace.to_owned());
-        let (advisory, asset, finding) = match start {
-            Start::Advisory { id, asset } => (id.to_owned(), asset.map(str::to_owned), None),
-            Start::Finding { asset, finding } => (
-                String::new(),
-                Some(asset.to_owned()),
-                Some(finding.to_owned()),
-            ),
+        let (asset, [advisory, finding, claim]) = match start {
+            Start::Advisory { id, asset } => (asset, [Some(id), None, None]),
+            Start::Finding { asset, finding } => (Some(asset), [None, Some(finding), None]),
+            Start::Claim { asset, claim } => (Some(asset), [None, None, Some(claim)]),
         };
+        let asset = asset.map(str::to_owned);
+        let [advisory, finding, claim] =
+            [advisory, finding, claim].map(|one| one.map(str::to_owned));
         self.snapshot(
             Scope::Owner {
                 principal,
@@ -665,9 +698,15 @@ impl AssetStore {
             move |c| {
                 Box::pin(async move {
                     let who = [w.as_str(), p.as_str()];
-                    match (&finding, &asset) {
-                        (Some(finding), Some(asset)) => finding::from(c, who, asset, finding).await,
-                        _ => from_advisory(c, who, &advisory, asset.as_deref(), started).await,
+                    match (&finding, &claim, &asset) {
+                        (Some(finding), _, Some(asset)) => {
+                            finding::from(c, who, asset, finding).await
+                        }
+                        (_, Some(claim), Some(asset)) => claim::from(c, who, asset, claim).await,
+                        _ => {
+                            let advisory = advisory.as_deref().unwrap_or_default();
+                            from_advisory(c, who, advisory, asset.as_deref(), started).await
+                        }
                     }
                 })
             },

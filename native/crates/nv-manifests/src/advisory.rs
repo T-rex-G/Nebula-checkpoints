@@ -49,6 +49,8 @@ pub struct Affected {
     listed: Vec<String>,
     places: Vec<Version>,
     ranges: Vec<Range>,
+    /// Whether it does not say where its range begins ([`BEGINS_UNKNOWN`]).
+    begins_unknown: bool,
 }
 
 /// A version a repository states, read once for every advisory that may name it.
@@ -110,6 +112,8 @@ pub enum Unsure {
     Declared,
     /// The version, or the advisory's range, is written in a form whose order is not known here.
     Unread,
+    /// The source says which version mended it, and not since which there was something to mend ([`BEGINS_UNKNOWN`]).
+    Begins,
 }
 
 impl Unsure {
@@ -118,9 +122,15 @@ impl Unsure {
         match self {
             Self::Declared => "declared",
             Self::Unread => "unread",
+            Self::Begins => "begins",
         }
     }
 }
+
+/// What a source that is read here says beside a package whose range has to
+/// begin somewhere, though the source does not say where: the field of the
+/// package's own `database_specific`, and its value. The schema has no word for it.
+pub const BEGINS_UNKNOWN: (&str, &str) = ("nebulavisory_begins", "unknown");
 
 /// How versions are ordered: by Semantic Versioning, or as numbers with dots
 /// between them and nothing else, which the other ecosystems here order alike.
@@ -423,6 +433,19 @@ pub fn named(record: &Value) -> Option<Vec<(&'static str, String)>> {
     Some(named)
 }
 
+/// Whether a record that [`named`] has no package of leaves open which it is
+/// about: it has no entry at all, or one for a package of an ecosystem that is
+/// not known here. One about a repository's commits alone leaves nothing open.
+#[must_use]
+pub fn leaves_open(record: &Value) -> bool {
+    let unknown = |entry: &Value| {
+        let of = entry.pointer("/package/ecosystem").and_then(Value::as_str);
+        of.is_some_and(|of| ecosystem_of(of).is_none())
+    };
+    let affected = record.get("affected").and_then(Value::as_array);
+    affected.is_none_or(|all| all.is_empty() || all.iter().any(unknown))
+}
+
 /// An instant as the schema writes it: `2026-12-24T14:00:00Z`, with or without a fraction.
 #[must_use]
 pub fn instant(text: &str) -> Option<&str> {
@@ -457,12 +480,17 @@ pub fn instant(text: &str) -> Option<&str> {
 
 /// An advisory's or an alias's id, as the plane's store has it.
 fn id_of(value: &Value) -> Option<String> {
-    let text = value.as_str()?;
+    let text = value.as_str().filter(|text| is_id(text))?;
+    Some(text.to_owned())
+}
+
+/// Whether an advisory that is kept may have this id.
+#[must_use]
+pub fn is_id(text: &str) -> bool {
     let mut bytes = text.bytes();
-    let shaped = (3..=64).contains(&text.len())
+    (3..=64).contains(&text.len())
         && bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    shaped.then(|| text.to_owned())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -604,12 +632,16 @@ impl Affected {
         if ranges.is_empty() && listed.is_empty() {
             ranges.push(Range::Unread(None));
         }
+        let (field, unknown) = BEGINS_UNKNOWN;
+        let own = value.get("database_specific");
+        let begins = own.and_then(|own| own.get(field)?.as_str());
         Some(Self {
             ecosystem,
             name: package_key(ecosystem, package.get("name")?.as_str()?)?,
             listed,
             places,
             ranges,
+            begins_unknown: begins == Some(unknown),
         })
     }
 
@@ -634,6 +666,7 @@ impl Affected {
             self.lists_from(stated).or(without.then_some(false))
         };
         match (within || listed == Some(true), stated.exact) {
+            (true, true) if self.begins_unknown => Answer::MayBe(Unsure::Begins),
             (true, true) => Answer::Affected { fixed: None },
             (true, false) => Answer::MayBe(Unsure::Declared),
             (false, _) if unknown || listed.is_none() => Answer::MayBe(Unsure::Unread),

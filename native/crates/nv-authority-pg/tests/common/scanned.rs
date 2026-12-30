@@ -1,8 +1,10 @@
 //! Owners with selected repositories whose finished scans published an
 //! inventory, for what is judged of them afterwards. Every row is synthetic.
 
+use std::collections::BTreeMap;
+
 use nv_authority::connection::{ConnectionState, issuer_id};
-use nv_authority_pg::advisories::{EVERY, Provenance, Snapshot};
+use nv_authority_pg::advisories::{Covers, EVERY, Feed, Provenance, Snapshot, Source, Taken};
 use nv_authority_pg::assets::{AssetStore, Observation, RepositoryFacts};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -10,7 +12,7 @@ use sqlx::postgres::PgConnection;
 
 use super::{ASSET_WRITES, Account, Failure, Outcome, PATIENT, Scratch, account};
 
-const APP: u64 = 42;
+pub(crate) const APP: u64 = 42;
 pub(crate) const CORRELATION: &str = "test:advisory";
 
 pub(crate) fn fail<E: std::fmt::Debug>(error: E) -> Failure {
@@ -60,32 +62,55 @@ pub(crate) fn of_these(made_at: &str, covers: &[(&str, &str)]) -> Option<Provena
     let mut ecosystems: Vec<&str> = covers.iter().map(|(ecosystem, _)| *ecosystem).collect();
     ecosystems.sort_unstable();
     ecosystems.dedup();
+    let all = Covers {
+        complete: true,
+        shares: 0,
+    };
+    let covers = covers.iter().map(|(ecosystem, name)| {
+        let package = ((*ecosystem).to_owned(), (*name).to_owned());
+        (package, all)
+    });
+    let snapshots = ecosystems.iter().map(|ecosystem| Snapshot {
+        ecosystem: (*ecosystem).to_owned(),
+        as_of: made_at.to_owned(),
+        sha256: format!("{:0>64}", ecosystem.len()),
+        bytes: 1,
+        records: 1,
+        left_out: 0,
+        index: Some("1".repeat(64)),
+        complete: true,
+        absent: 0,
+    });
     Some(Provenance {
         made_at: made_at.to_owned(),
-        source: "synthetic".to_owned(),
-        snapshots: ecosystems
-            .iter()
-            .map(|ecosystem| Snapshot {
-                ecosystem: (*ecosystem).to_owned(),
-                sha256: format!("{:0>64}", ecosystem.len()),
-                bytes: 1,
-                records: 1,
-                left_out: 0,
-            })
-            .collect(),
-        covers: covers
-            .iter()
-            .map(|(ecosystem, name)| ((*ecosystem).to_owned(), (*name).to_owned()))
-            .collect(),
+        list: None,
+        cut: None,
+        sources: vec![Source {
+            id: "synthetic".to_owned(),
+            snapshots: snapshots.collect(),
+            covers: covers.collect(),
+            advisories: Vec::new(),
+            lacks: BTreeMap::new(),
+        }],
     })
+}
+
+/// The same, as the word of another source.
+#[allow(dead_code)] // not every program that has this world has two sources
+pub(crate) fn by(source: &str, mut from: Provenance) -> Provenance {
+    for one in &mut from.sources {
+        source.clone_into(&mut one.id);
+    }
+    from
 }
 
 /// What an inventory states: a package's name, its version, and how that is known.
 pub(crate) type States<'a> = (&'a str, &'a str, &'a str);
 
-/// The coverage of a scan that read everything, and inventoried every manifest.
+/// The coverage of a scan that read everything, inventoried every manifest, and
+/// listed what the repository waives, as every scan does since NX-9.
 pub(crate) fn whole_coverage() -> Value {
-    json!({ "complete": true, "treeTruncated": false, "inventoryComplete": true, "limits": [] })
+    json!({ "complete": true, "treeTruncated": false, "inventoryComplete": true, "limits": [], "waived": "listed" })
 }
 
 pub(crate) struct World {
@@ -115,6 +140,22 @@ impl World {
     pub(crate) async fn end(self) -> Outcome {
         self.owner.close().await?;
         self.scratch.drop().await
+    }
+
+    /// Hands in a feed as an operator does: its advisories are those of its
+    /// source, where it names one, and what covers packages by their names was
+    /// made for a list of what is named here by now.
+    pub(crate) async fn hand_in(&self, mut feed: Feed) -> Result<Taken, Failure> {
+        if let Some(from) = &mut feed.provenance {
+            let mut covers = from.sources.iter().flat_map(|one| one.covers.keys());
+            if from.list.is_none() && covers.any(|(_, name)| name != EVERY) {
+                from.list = Some(self.store.packages(50_000).await.map_err(fail)?.list);
+            }
+            if let Some(first) = from.sources.first_mut() {
+                first.advisories.append(&mut feed.advisories);
+            }
+        }
+        self.store.take_feed(feed).await.map_err(fail)
     }
 
     /// An owner of their own, and as many repositories of theirs, selected.

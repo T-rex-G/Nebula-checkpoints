@@ -9,8 +9,8 @@
  */
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { readKnown } from './known-model.ts';
-import type { Judgement, Known, KnownAdvisory } from './known-model.ts';
+import { matchesOf, readKnown } from './known-model.ts';
+import type { Feed, Judgement, Known, KnownAdvisory, Match } from './known-model.ts';
 import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
@@ -89,15 +89,84 @@ export function namingOf(one: NamedComponent, compared: Compared | null): Naming
   return compared?.(one) || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';
 }
 interface NamingCount { readonly key: Naming; readonly label: string; readonly look: Look; readonly count: number; readonly isUnsure?: boolean }
-export const namings = (components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null): readonly NamingCount[] => {
+/* `isJudged` where there is a judgement, of these packages or of an earlier scan's: one that does not say which of these were compared leaves that not known. */
+export const namings = (
+  components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null, isJudged = judged !== null
+): readonly NamingCount[] => {
   const compared = comparedWith(judged);
   const count = (naming: Naming): number => components.filter(one => namingOf(one, compared) === naming).length;
   return [
     { key: 'named', label: 'Named by an advisory', look: { tone: 'serious', glyph: 'alert' }, count: count('named') },
     { key: 'unnamed', label: judged && judged.kept < judged.found ? 'Named by none listed here' : 'Named by none known here', look: { tone: 'neutral', glyph: 'dot' }, count: count('unnamed') },
-    { key: 'uncompared', label: 'Not compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
+    { key: 'uncompared', label: compared || !isJudged ? 'Not compared' : 'Not known to be compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
   ];
 };
+/*
+ * What keeps the matches of a repository from being all there are, or from being of now: it has no list of packages, that
+ * was not compared yet, or not since it or the feed changed, it is not whole, or more was found than is listed.
+ */
+const CONDITIONS = Object.freeze({
+  absent: ['No package inventory', 'without a package inventory'], uncompared: ['Not compared yet', 'not compared yet'], due: ['Pending reassessment', 'pending reassessment'],
+  partial: ['Partial inventory', 'with a partial inventory'], cut: ['Not all matches listed', 'with more matches than are listed']
+} as const);
+type Condition = keyof typeof CONDITIONS;
+const ALL_CONDITIONS = Object.keys(CONDITIONS) as readonly Condition[];
+type Read = Pick<Dependencies, 'scan' | 'known'>;
+function conditionsOf({ scan, known }: Read): readonly Condition[] {
+  const [feed, judged] = [known?.feed, known?.judged];
+  const holds: Readonly<Record<Condition, boolean>> = {
+    absent: !scan?.inventory, uncompared: Boolean(scan?.inventory && feed?.takenAt && !judged), due: Boolean(judged && !judged.current && feed?.lookedAt),
+    partial: Boolean(scan?.inventory && (!scan.coverageComplete || scan.kept < scan.listed || judged?.whole === false)), cut: Boolean(judged && (known?.found.length ?? 0) < judged.found)
+  };
+  return ALL_CONDITIONS.filter(one => holds[one]);
+}
+export const conditionWords = (d: Read): readonly string[] => conditionsOf(d).map(one => CONDITIONS[one][0]);
+
+/*
+ * The figures at the head of the page, over the repositories that were read of `all` there are. An advisory is counted
+ * once, as on the first page. Where no package is known to have been compared, and none is named all the same, there is
+ * no figure, and never a nought.
+ */
+export interface DependencyFigures {
+  readonly affected: number | null; readonly possible: number | null; readonly affectedIn: number | null; readonly isAtLeast: boolean;
+  /* Packages listed and kept, in how many repositories, and how many of them the feed is known to have been asked about: null where that is of none, and of some not known. */
+  readonly packages: number | null; readonly listed: number; readonly inventories: number; readonly compared: number | null;
+  /* Those of a repository that was judged, of which nobody knows whether the feed was asked about them: it does not say what it covers, or that was by an earlier inventory. */
+  readonly unsaid: number;
+  /* The feed, and the oldest date of what these repositories were compared with. */
+  readonly feed: Feed | null; readonly asOf: string | null;
+  /* What the list of matches lacks, in a few words each. */
+  readonly limits: readonly string[];
+}
+const total = (numbers: readonly number[]): number => numbers.reduce((sum, one) => sum + one, 0);
+export function dependencyFigures(read: readonly Dependencies[], all: number): DependencyFigures {
+  const [certain, matches] = [(one: Match): boolean => one.isCertain, matchesOf(read)];
+  const inventories = read.flatMap(({ scan }) => (scan?.inventory ? [scan] : []));
+  const asked = read.flatMap(one => { const judged = judgedOf(one); return judged?.uncovered ? [judged.components - judged.uncovered.length] : []; });
+  const unsaid = total(read.map(one => (one.known?.judged && !judgedOf(one)?.uncovered ? one.scan?.kept ?? 0 : 0)));
+  const packages = inventories.length ? total(inventories.map(one => one.kept)) : null;
+  const compared = asked.length && (total(asked) || !unsaid) ? total(asked) : null;
+  /* Where every repository with a result is known to list no package there is nothing to compare, and that is known, as on the first page. */
+  const isEmpty = packages === 0 && read.length === all && read.every(one => !one.scan || (one.scan.inventory && judgedOf(one)?.whole));
+  const isKnown = Boolean(compared) || isEmpty || matches.length > 0;
+  const feed = read.find(one => one.known?.feed)?.known?.feed ?? null;
+  const some = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'repository' : 'repositories'}`;
+  const held = ALL_CONDITIONS.map(key => ({ key, count: read.filter(one => conditionsOf(one).includes(key)).length })).filter(one => one.count);
+  const left = (packages ?? 0) - (compared ?? 0) - unsaid;
+  const ofPackages = (count: number): string => `${count.toLocaleString('en')} of ${(packages ?? 0).toLocaleString('en')} packages`;
+  return {
+    affected: isKnown ? matches.filter(certain).length : null, possible: isKnown ? matches.filter(one => !certain(one)).length : null,
+    affectedIn: isKnown ? read.filter(one => matchesOf([one]).some(certain)).length : null,
+    isAtLeast: read.length < all || held.some(one => one.key === 'cut'),
+    packages, listed: total(inventories.map(one => one.listed)), inventories: inventories.length, compared, unsaid, feed, asOf: read.flatMap(one => one.known?.feed?.asOf ?? []).sort()[0] ?? null,
+    limits: [
+      ...(read.length < all ? [`${some(all - read.length)} not read here`] : []), ...(feed?.takenAt && left > 0 ? [`${ofPackages(left)} not compared with the feed`] : []),
+      ...(unsaid ? [`${ofPackages(unsaid)} not known to have been compared`] : []),
+      ...held.map(({ key, count }) => `${some(count)} ${CONDITIONS[key][1]}`), ...(feed?.old ? ['feed data over a week old'] : []), ...(feed && !feed.lookedAt ? ['feed no longer read by the service'] : [])
+    ]
+  };
+}
+
 /* The order in which the page shows so many repositories: the one asked for, then those that an advisory names, those that one may name, and the rest as they come. */
 export function packagesFirst<T extends { readonly assetId: string; readonly known: { readonly affected: number; readonly possible: number } | null }>(rows: readonly T[], asked: string | null): readonly T[] {
   const places: readonly ((row: T) => boolean)[] = [one => one.assetId === asked, one => Boolean(one.known?.affected), one => Boolean(one.known?.possible), () => true];
@@ -327,7 +396,7 @@ export const isGranted = (consent: Consent | null): boolean => Boolean(consent &
 export const consentWord = (consent: Consent | null): string =>
   (consent && isGranted(consent) ? [...consent.sources.map(sourceLabel), ...(consent.registry ? ['its packages\' registries'] : [])].join(', ') : 'none');
 
-/* A CycloneDX 1.5 document, as the plane serves the BOM. */
-export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && body.specVersion === '1.5';
+/* A CycloneDX document, as the plane serves the BOM: of 1.7, or of 1.5 where the plane is one of before. */
+export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && oneOf(['1.7', '1.5'], body.specVersion);
 /* A file name of fixed words and the commit: nothing a repository or a person named, as the workspace's other exports. */
 export const sbomName = (commitSha: string): string => `nebulavisory-sbom-${shortCommit(commitSha)}.cdx.json`;

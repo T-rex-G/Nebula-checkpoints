@@ -1,13 +1,13 @@
 /*
- * The service worker a stale client meets where accounts sign in (NX-2 N2.5).
+ * The service worker a stale client meets (NX-2 N2.5).
  *
- * The application's page installed a service worker at /sw.js, scope /. On a
- * browser that once ran it, that worker still answers the page's navigations
- * -- /account and /workspace among them -- and, offline, answers them with
- * the application's page it kept, whose boot reads a GitHub session and
- * sends its queued commits. Where accounts sign in the server serves this
- * script at /sw.js instead. A browser compares the script with the one it has
- * at its next navigation, installs this one in its place, and this one:
+ * The earlier application's page installed a service worker at /sw.js, scope
+ * /. On a browser that once ran it, that worker still answers the page's
+ * navigations -- /account and /workspace among them -- and, offline, answers
+ * them with the page it kept, whose boot reads a GitHub session and sends its
+ * queued commits. The server serves this script at /sw.js in its place. A
+ * browser compares the script with the one it has at its next navigation,
+ * installs this one in its place, and this one:
  *
  *   - takes over at once (it waits for no tab to close);
  *   - deletes the caches the application's worker kept -- its copy of the

@@ -87,7 +87,7 @@ const ENTRYPOINTS = new Map([
   ['.gitignore', 'git'], ['.npmrc', 'npm configuration'], ['.nvmrc', 'Node version managers'],
   ['.env.example', 'operator environment template'], ['eslint.config.js', 'ESLint flat configuration'],
   ['jsconfig.json', 'npm run typecheck'], ['playwright.config.js', 'npm run test:e2e'],
-  ['playwright.integration.config.js', 'npm run test:integration'],
+  ['playwright.webkit.config.js', 'npm run test:webkit'],
   ['.github/workflows/ci.yml', 'GitHub Actions'], ['.github/workflows/public-alpha-alpha17.yml', 'GitHub Actions'],
   ['README.md', 'repository entrypoint'], ['CHANGELOG.md', 'repository entrypoint'],
   ['config/github-main-ruleset.json', 'the branch ruleset the owner applies in GitHub settings']
@@ -318,22 +318,14 @@ function frontendSurface(files) {
 
 function routeInventory() {
   const policy = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'oracles', 'route-policy.json'), 'utf8'));
-  const owner = route => {
-    const p = route.path;
-    if (/governance|\/policies|\/exceptions|\/webhooks/.test(p)) return 'kepler';
-    if (/exposure|credential/.test(p)) return 'quasar';
-    if (/code-audit|uranus/.test(p)) return 'uranus';
-    if (/site-check|site-rendered|\/site\b/.test(p)) return 'parallax';
-    if (/intelligence|activity|live-events|\/stream/.test(p)) return 'pulsar';
-    if (/safety|restore|snapshot|emergency|reset|\/evidence|access-surface/.test(p)) return 'corona';
-    if (/posture|findings|pull-list|standards|branch-protection/.test(p)) return 'posture';
-    if (/alpha|login|logout|accounts|security\/|oauth|github-app|\/me$|provider/.test(p)) return 'identity-access';
-    if (/^\/api\/repo\/|^\/api\/repos|^\/api\/search|^\/api\/user|notifications|stars?/.test(p)) return 'workbench';
-    return 'platform';
+  /* Who answers it, as docs/current/OWNERSHIP_MAP.md names them: the server hands both families of the workspace on to the plane, but for the streams. */
+  const owner = ({ path: p }) => {
+    if (p === '/api/assets/v1/activity/stream') return 'pulsar';
+    if (/^\/api\/(assets|code-security)\/v1\/|^\/integrations\/github\//.test(p)) return 'native-plane';
+    return /^\/(api\/)?(account|workspaces)\b/.test(p) ? 'identity-access' : 'platform';
   };
   const routes = policy.sequence.filter(entry => entry.kind === 'route').map(route => ({
-    method: route.method, path: route.path, owner: owner(route), guards: route.guards,
-    beforeAlphaBoundary: route.publicByPosition
+    method: route.method, path: route.path, owner: owner(route), guards: route.guards
   }));
   const byOwner = {};
   for (const route of routes) byOwner[route.owner] = (byOwner[route.owner] || 0) + 1;

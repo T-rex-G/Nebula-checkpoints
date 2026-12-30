@@ -4,8 +4,9 @@
  * The record of this repository's own build (scripts/qualification-record.js, ADR-127): it states what the checkout
  * states and nothing it did not see, each check rests on parts it names, and a change of the native core is no reason to
  * ask about the server again. Made from what a build left behind, it takes an outcome from a whole report of that very
- * archive alone, says why where it has none, and is worked out again from the same files. That the service takes it as it
- * is written is the native slice's to show.
+ * archive alone, says why where it has none, and is worked out again from the same files. By a key that is made here and
+ * thrown away it is signed as well, so that a changed byte and another's key are seen. That the service takes both as they
+ * are written is the native slice's to show.
  */
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -15,7 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { stableJson } = require('../packages/contracts/src/canonical-json.ts');
 const { createZipArchive } = require('../scripts/package-release.js');
-const { CHECKS, makerOf, readArguments, readReports, recordOf, recordOfBuild, statementOf, verify } = require('../scripts/qualification-record.js');
+const { CHECKS, envelopeOf, keyId, makerOf, opened, readArguments, readReports, recordOf, recordOfBuild, statementOf, verify } = require('../scripts/qualification-record.js');
 const { qualificationProgramClosure } = require('../scripts/qualify-candidate-archive.js');
 
 /*
@@ -324,22 +325,29 @@ else if (args[0] === 'run' && has('--rm', '--name', '--network', 'none', '--read
   docker('process.exit(1);\n');
   noneOf(/could not be run here/);
 
-  /* ---- The statement beside it: not signed, and it says so ---- */
-  const statement = statementOf(made, 'Release-v1.zip', makerOf({}));
-  assert.deepEqual([statement._type, statement.subject], ['https://in-toto.io/Statement/v1', [{ name: 'Release-v1.zip', digest: { sha256: subject } }]]);
+  /* ---- The statement beside it: by itself it proves nothing of who wrote it, and it says so ---- */
+  const shop = { provider: 'github', id: 42, name: 'acme/shop' };
+  const statement = statementOf(made, 'Release-v1.zip', makerOf({}), shop);
+  const commit = git('rev-parse', 'HEAD');
+  assert.deepEqual([statement._type, statement.subject],
+    ['https://in-toto.io/Statement/v1', [{ name: 'Release-v1.zip', digest: { sha256: subject } }, { name: 'acme/shop', digest: { gitCommit: commit } }]]);
   assert.deepEqual(Object.keys(statement).sort(), ['_type', 'predicate', 'predicateType', 'subject']);
   const { predicate } = statement;
-  assert.deepEqual([predicate.madeBy, predicate.invocationId, predicate.record], ['a local build', null, made.record]);
+  assert.deepEqual([predicate.madeBy, predicate.invocationId, predicate.repository, predicate.record], ['a local build', null, shop, made.record]);
+  const nowhere = statementOf(made, 'Release-v1.zip', makerOf({}));
+  assert.deepEqual([nowhere.subject[1], nowhere.predicate.repository], [{ name: 'source', digest: { gitCommit: commit } }, null], 'where nobody said which repository it is of');
   for (const moment of [predicate.startedOn, predicate.finishedOn]) assert.match(moment, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   assert(predicate.startedOn <= predicate.finishedOn && predicate.finishedOn.slice(0, 19) === made.record.observedAt.slice(0, 19));
   assert.deepEqual(Object.keys(predicate.notShown), ['authenticity', 'authorization', 'truth', 'provenance'], 'each question with an answer of its own');
-  assert.match(predicate.notShown.authenticity, /not signed\. It proves nothing about who wrote it/);
+  assert.match(predicate.notShown.authenticity, /^By itself this statement proves nothing about who wrote it, .* a signature over it does, to whoever trusts that key\./);
   assert.match(predicate.notShown.provenance, /No SLSA build level is claimed, and none is reached\./);
   assert.deepEqual(makerOf({ GITHUB_RUN_ID: '51921237708', GITHUB_RUN_ATTEMPT: '2' }), { madeBy: 'a CI run', invocationId: 'github-actions/51921237708/2' });
   for (const env of [{ GITHUB_RUN_ID: '51921237708' }, { GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: '1' }]) assert.equal(makerOf(env).madeBy, 'a local build', 'a run that is not named by its number is none');
 
   /* ---- Worked out again: the same files give the same, and a change of any is named ---- */
-  assert.deepEqual(verify(root, { record: made.record, statement }, given), { other: [], unseen: ['who made it, which by its statement was a local build'] });
+  const byItsWord = ['who made it, which by its statement was a local build', 'which repository it is of, which by its statement is GitHub\'s 42, acme/shop'];
+  assert.deepEqual(verify(root, { record: made.record, statement }, given), { other: [], unseen: byItsWord });
+  assert.deepEqual(verify(root, { record: made.record, statement: nowhere }, given), { other: [], unseen: [byItsWord[0], 'which repository it is of, which its statement does not say'] });
   assert.deepEqual(verify(root, { record: made.record }, given), { other: [], unseen: ['its statement, which is not beside it'] });
   assert.deepEqual(verify(root, { record: bare }, { archive }), { other: [], unseen: ['when it was made, which no report says', 'its statement, which is not beside it'] });
   const flipped = file => { const bytes = fs.readFileSync(file); bytes[bytes.length >> 1] ^= 1; fs.writeFileSync(at('flipped'), bytes); return at('flipped'); };
@@ -361,13 +369,18 @@ else if (args[0] === 'run' && has('--rm', '--name', '--network', 'none', '--read
     [/^record: it holds something twice, or in another order$/, copy => { copy.record.components.unshift({ ...copy.record.components[0], version: '1.0.0' }); }],
     [/^record: it is no qualification record$/, copy => { copy.record = []; }],
     [/^statement, subject 0 digest sha256: /, copy => { copy.statement.subject[0].digest.sha256 = '0'.repeat(64); }],
+    [/^statement, subject 1 digest gitCommit: /, copy => { copy.statement.subject[1].digest.gitCommit = '0'.repeat(40); }],
+    [/^statement, subject 1 name: it says "acme\/shop", the files give "acme\/other"$/, copy => { copy.statement.predicate.repository.name = 'acme/other'; }],
+    [/^statement, predicate repository provider: it says "gitlab", the files give "github"$/, copy => { copy.statement.predicate.repository.provider = 'gitlab'; }],
     [/^statement, predicate notShown authenticity: /, copy => { copy.statement.predicate.notShown.authenticity = 'Signed.'; }],
     [/^statement, predicate madeBy: it says "somebody else", the files give "a local build"$/, copy => { copy.statement.predicate.madeBy = 'somebody else'; }],
     [/^statement, predicate record claims web\.pages outcome: /, copy => { copy.statement.predicate.record.claims[1].outcome = 'fail'; }]
   ]) named(what, other(change), {});
 
   /* ---- The command itself, in the checkout it is of ---- */
-  const run = (...args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [PROGRAM, ...args], { cwd: root, env: { ...process.env, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' }, encoding: 'utf8' }); return [status, `${stdout}${stderr}`]; };
+  const actions = { GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_REPOSITORY_ID: '42', GITHUB_REPOSITORY: 'acme/shop' };
+  const runIn = (env, args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [PROGRAM, ...args], { cwd: root, env: { ...process.env, ...Object.fromEntries(Object.keys(actions).map(name => [name, ''])), ...env }, encoding: 'utf8' }); return [status, `${stdout}${stderr}`]; };
+  const run = (...args) => runIn(actions, args);
   const files = ['--archive', archive, '--report', `server.tests=${matrix}`, '--report', `web.pages=${pages}`, '--sbom', given.sbom];
   const out = at('record.json');
   fs.rmSync(path.join(root, 'node_modules'));
@@ -376,7 +389,96 @@ else if (args[0] === 'run' && has('--rm', '--name', '--network', 'none', '--read
   assert.match(told, /server\.tests: pass\. .* All 3 passed\./);
   assert.equal(readJson(at('record.statement.json')).predicate.invocationId, 'github-actions/7/1');
   assert.equal(fs.statSync(out).mode & 0o777, 0o600);
-  assert.deepEqual(run(...files, '--verify', out), [0, 'The record is what these files give, each part and each result.\nWhat none of them shows:\n  who made it, which by its statement was a CI run, github-actions/7/1\n']);
+  assert(!fs.existsSync(at('record.envelope.json')), 'nothing is signed that nobody gave a key for');
+  const gives = 'The record is what these files give, each part and each result.\n';
+  const unseen = 'What none of them shows:\n  who made it, which by its statement was a CI run, github-actions/7/1\n  which repository it is of, which by its statement is GitHub\'s 42, acme/shop\n';
+  assert.deepEqual(run(...files, '--verify', out), [0, `${gives}${unseen}`]);
+
+  /* ---- Signed, by each kind of key, each made here and thrown away ---- */
+  const pair = (name, type, options) => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync(type, options);
+    fs.writeFileSync(at(`${name}.pem`), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    fs.writeFileSync(at(`${name}.pub`), publicKey.export({ type: 'spki', format: 'pem' }));
+    return { privateKey, publicKey, id: crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex') };
+  };
+  const keys = {
+    ed25519: pair('ed25519', 'ed25519'), p256: pair('p256', 'ec', { namedCurve: 'P-256' }), p384: pair('p384', 'ec', { namedCurve: 'P-384' }), nobody: pair('nobody', 'ed25519')
+  };
+  pair('p521', 'ec', { namedCurve: 'P-521' });
+  pair('rsa', 'rsa', { modulusLength: 2048 });
+  for (const [name, digest] of [['ed25519', null], ['p256', 'sha256'], ['p384', 'sha384']]) {
+    const signedOut = at(`${name}.json`);
+    const [status, said] = runIn({}, [...files, '--out', signedOut, '--repository', '42:acme/shop', '--sign', at(`${name}.pem`)]);
+    assert.equal(status, 0, said);
+    assert.match(said, new RegExp(`\\nSigned by the key ${keys[name].id}, for GitHub's repository 42, acme/shop\\.\\n`));
+    const body = fs.readFileSync(at(`${name}.pem`), 'utf8').split('\n')[1];
+    const [envelope, stated] = ['envelope', 'statement'].map(what => fs.readFileSync(at(`${name}.${what}.json`), 'utf8'));
+    assert(![said, envelope, stated].some(one => one.includes(body)), 'the key is in nothing that is said or written');
+    assert.equal(fs.statSync(at(`${name}.envelope.json`)).mode & 0o777, 0o600);
+    /* The form is DSSE's: its text is encoded here once more, and is found to be signed by Node's crypto and by OpenSSL. */
+    const { payloadType, payload, signatures: [{ keyid, sig }] } = JSON.parse(envelope);
+    const text = Buffer.from(payload, 'base64');
+    const encoded = Buffer.concat([Buffer.from(`DSSEv1 28 application/vnd.in-toto+json ${text.length} `), text]);
+    assert.deepEqual([payloadType, keyid, JSON.parse(text)], ['application/vnd.in-toto+json', keys[name].id, JSON.parse(stated)]);
+    assert(crypto.verify(digest, encoded, keys[name].publicKey, Buffer.from(sig, 'base64')));
+    fs.writeFileSync(at('encoded'), encoded);
+    fs.writeFileSync(at('sig'), Buffer.from(sig, 'base64'));
+    execFileSync('openssl', digest ? ['dgst', `-${digest}`, '-verify', at(`${name}.pub`), '-signature', at('sig'), at('encoded')]
+      : ['pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', at('ed25519.pub'), '-sigfile', at('sig'), '-in', at('encoded')], { stdio: 'ignore' });
+
+    /* Worked out again with the public half: it was signed by that key. Without it, that is told to be unseen. */
+    const again = ['--verify', signedOut];
+    const local = 'What none of them shows:\n  who made it, which by its statement was a local build\n  which repository it is of, which by its statement is GitHub\'s 42, acme/shop\n';
+    assert.deepEqual(runIn({}, [...files, ...again, '--key', at(`${name}.pub`)]), [0, `${gives}The key ${keys[name].id} signed it, and nobody changed it since. Whose key that is, no file here says.\n${local}`]);
+    assert.deepEqual(runIn({}, [...files, ...again]), [0, `${gives}${local}  who signed its envelope, which a public key shows: --key\n`]);
+    const refusedFor = (why, key = name) => { const [failed, reason] = runIn({}, [...files, ...again, '--key', at(`${key}.pub`)]); assert.equal(failed, 1, reason); assert.match(reason, why); };
+    refusedFor(/was not signed by the key [0-9a-f]{64}, or was changed since: nothing in it is read/, 'nobody');
+    /* Changed by who has no key: the payload, the type, the signature; or signed by somebody else under this key's name. */
+    const rewritten = change => { const one = JSON.parse(envelope); change(one); fs.writeFileSync(at(`${name}.envelope.json`), JSON.stringify(one)); };
+    const passed = JSON.parse(text);
+    passed.predicate.record.claims[0].outcome = 'fail';
+    const forged = envelopeOf(passed, keys.nobody.privateKey);
+    for (const change of [
+      one => { one.payload = Buffer.from(JSON.stringify(passed)).toString('base64'); },
+      one => { one.payloadType = 'application/json'; },
+      one => { const bytes = Buffer.from(sig, 'base64'); bytes[bytes.length - 1] ^= 1; one.signatures[0].sig = bytes.toString('base64'); },
+      one => { one.signatures = []; },
+      one => { Object.assign(one, forged); one.signatures[0].keyid = keys[name].id; }
+    ]) {
+      rewritten(change);
+      refusedFor(/or was changed since: nothing in it is read/);
+    }
+    rewritten(() => {});
+    /* The statement beside it is another than the one that was signed. */
+    fs.writeFileSync(at(`${name}.statement.json`), JSON.stringify({ ...JSON.parse(stated), subject: [] }));
+    refusedFor(/the statement beside its envelope, subject 0 name: it says nothing, the files give "Release-v1\.zip"/);
+    fs.writeFileSync(at(`${name}.statement.json`), stated);
+  }
+  /* What anybody signed, of several: the one that the key is of is enough, and what is signed is read as it stands. */
+  const two = envelopeOf(statement, keys.nobody.privateKey);
+  two.signatures.push(...envelopeOf(statement, keys.p256.privateKey).signatures);
+  assert.deepEqual(opened(two, keys.p256.publicKey), statement);
+  assert.equal(opened(two, keys.ed25519.publicKey), null);
+  assert.deepEqual([keyId(keys.p256.privateKey), keyId(keys.p256.publicKey)], [keys.p256.id, keys.p256.id], 'either half has the id of the public one');
+  for (const [args, why, env = {}] of [
+    [['--sign', at('p256.pem')], /--sign needs to know which repository the build is of/],
+    [['--sign', at('p256.pem'), '--repository', 'acme/shop'], /--repository acme\/shop is not <GitHub's number>:<owner>\/<name>/],
+    [['--sign', at('p256.pub')], /holds no private key that can be read/, actions],
+    [['--sign', at('missing.pem')], /holds no private key that can be read: ENOENT/, actions],
+    [['--sign', at('p521.pem')], /A key of ec is not read here: one of Ed25519 is, or of ECDSA on P-256 or P-384/, actions],
+    [['--sign', at('rsa.pem')], /A key of rsa is not read here/, actions],
+    [['--key', at('p256.pub')], /--key of one that is worked out again/]
+  ]) {
+    const [status, said] = runIn(env, [...files, '--out', at('y.json'), ...args]);
+    assert.equal(status, 1, String(why));
+    assert.match(said, why);
+    assert(!['y.json', 'y.statement.json', 'y.envelope.json'].some(name => fs.existsSync(at(name))), 'and nothing is written');
+  }
+  fs.writeFileSync(at('z.envelope.json'), '{}');
+  assert.match(run(...files, '--out', at('z.json'), '--sign', at('p256.pem'))[1], /z\.envelope\.json is there already, and is not written over/);
+  assert.match(run(...files, '--verify', out, '--key', at('p256.pub'))[1], /--key shows who signed .*record\.envelope\.json, which is not there/);
+  assert.match(run(...files, '--verify', out, '--sign', at('p256.pem'))[1], /--repository and --sign are of a record that is made/);
+
   fs.writeFileSync(at('record.statement.json'), JSON.stringify({ ...readJson(at('record.statement.json')), subject: [] }));
   const [refused, reasons] = run(...files, '--verify', out);
   assert.deepEqual([refused, reasons.split('\n')[0]], [1, 'The record is not what these files give:']);

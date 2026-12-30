@@ -1,128 +1,56 @@
 'use strict';
 /*
- * The architecture mission's two server oracles, held on every run:
+ * The server's HTTP surface, held to its record on every run
+ * (test/oracles/route-policy.json): every setting, middleware and route, in
+ * the order Express runs them, with each route's guard chain.
  *
- *  - the route policy: every middleware and route in order, each route's guard
- *    chain, and which routes sit in front of the alpha access boundary;
- *  - the negative-request matrix: what each route answers callers who should
- *    be refused, from a missing app header to an administrator without step-up.
- *
- * Both were recorded from the monolith before it was decomposed. A change to
- * either is a change to the security surface; it must be intended, and listed
- * in test/oracles/intended-changes.js with its reason, or the test fails.
+ * The record was taken when the earlier product's routes went (NX-9). A change
+ * to it is a change to the security surface: it must be intended, and written
+ * with --write, so that the diff shows it to whoever reviews it. What each
+ * route answers a caller who should be refused is asked of a running server by
+ * test/account-route-policy-server.test.js.
  *
  * `node test/architecture-oracles.test.js --write` records the current server.
  */
-const assert = require('assert/strict');
-const fs = require('fs');
-const path = require('path');
-const { currentRoutePolicy } = require('./oracles/current-route-policy');
-const { runNegativeMatrix } = require('./oracles/negative-matrix');
-const { INTENDED_CHANGES, intendedGuards } = require('./oracles/intended-changes');
-const { ACCOUNT_ROUTE_TABLE } = require('../apps/api/src/composition/account-route-table.ts');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { routePolicy } = require('./oracles/route-policy');
 
-const root = path.resolve(__dirname, '..');
-const POLICY_FILE = path.join(__dirname, 'oracles', 'route-policy.json');
-const MATRIX_FILE = path.join(__dirname, 'oracles', 'negative-matrix.json');
-const WRITE = process.argv.includes('--write');
+const RECORD = path.join(__dirname, 'oracles', 'route-policy.json');
+const policy = routePolicy(path.resolve(__dirname, '..'));
+if (process.argv.includes('--write')) fs.writeFileSync(RECORD, `${JSON.stringify(policy, null, 1)}\n`);
+assert.deepEqual(policy, JSON.parse(fs.readFileSync(RECORD, 'utf8')), 'the route policy differs from its record');
 
-/* The current policy without the routes and steps intentionally added since the record: each is held to its own entry instead. */
-function withoutAdded(policy) {
-  const sequence = policy.sequence.filter(entry =>
-    !(entry.kind === 'route' && INTENDED_CHANGES.addedRoutes[`${entry.method} ${entry.path}`]) &&
-    !(entry.kind === 'setting' && INTENDED_CHANGES.addedSettings[entry.call]) &&
-    !(entry.kind === 'middleware' && INTENDED_CHANGES.addedMiddleware[entry.label]));
-  return { ...policy, routes: sequence.filter(entry => entry.kind === 'route').length, sequence };
-}
+/*
+ * What the order is for, said once, so that a new record cannot quietly give it
+ * up: a refusal stands before whatever it keeps a request from reaching.
+ */
+const at = label => {
+  const found = policy.sequence.flatMap((entry, index) => (entry.kind === 'middleware' && entry.label === label ? [index] : []));
+  assert.equal(found.length, 1, `${label} is installed once`);
+  return found[0];
+};
+const route = name => {
+  const index = policy.sequence.findIndex(entry => entry.kind === 'route' && `${entry.method} ${entry.path}` === name);
+  assert(index >= 0, `${name} is registered`);
+  return index;
+};
+const before = (first, second, why) => assert(first < second, why);
+before(at('structured-logging'), at('staging-access'), 'a request the staging boundary refuses is in the request log');
+before(at('security-headers'), at('staging-access'), 'and its answer carries the security headers');
+const firstRoute = policy.sequence.findIndex(entry => entry.kind === 'route');
+before(at('staging-access'), firstRoute, 'the staging boundary stands before every route');
+before(at('staging-access'), at('static-files'), 'and before every file');
+before(at('api-no-store'), at('api-same-origin'), 'no API answer is stored, a refusal\'s among them');
+before(at('api-same-origin'), at('retired-route'), 'a request from another site is refused before anything of the API answers');
+before(at('retired-route'), at('api-rate-admission'), 'a retired address is answered before admission asks whose session a request carries');
+before(at('api-rate-admission'), at('account-route-policy'), 'a request for an unknown route is counted before it is refused');
+before(at('account-route-policy'), at('json-body'), 'and refused before a body is read');
+before(route('POST /integrations/github/webhook'), at('json-body'), 'a delivery is read raw, for its signature');
+before(at('api-maintenance'), at('api-database-readiness'), 'maintenance is said before the database is asked');
+const apiRoutes = policy.sequence.flatMap((entry, index) => (entry.kind === 'route' && entry.path.startsWith('/api/') ? [index] : []));
+assert(apiRoutes.length > 0 && apiRoutes.every(index => index > at('api-database-readiness')), 'every API route stands behind the whole pipeline');
+assert.equal(at('failed-request'), policy.sequence.length - 1, 'what answers for a route that threw is last');
 
-function withoutIntended(policy) {
-  return {
-    ...policy,
-    sequence: policy.sequence.filter(entry =>
-      !(entry.kind === 'route' && INTENDED_CHANGES.removedRoutes[`${entry.method} ${entry.path}`]) &&
-      !(entry.kind === 'middleware' && INTENDED_CHANGES.removedMiddleware[entry.label]))
-      /* A guard renamed since the record is expected under its new name, in its place; nothing else in the chain moves. */
-      .map(entry => (entry.kind === 'route' ? { ...entry, guards: intendedGuards(`${entry.method} ${entry.path}`, entry.guards) } : entry))
-  };
-}
-
-/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
-process.exitCode = 1;
-(async () => {
-  const current = currentRoutePolicy(root);
-  for (const [route, added] of Object.entries(INTENDED_CHANGES.addedRoutes)) {
-    const found = current.sequence.filter(entry => entry.kind === 'route' && `${entry.method} ${entry.path}` === route);
-    assert.equal(found.length, 1, `${route} is added once`);
-    assert.deepStrictEqual({ guards: found[0].guards, publicByPosition: found[0].publicByPosition }, { guards: [...added.guards], publicByPosition: added.publicByPosition },
-      `${route} keeps the guard chain and place it was added with`);
-    assert(fs.existsSync(path.join(root, added.heldBy)), `${route} names the test that holds its refusals`);
-  }
-  for (const [call, added] of Object.entries(INTENDED_CHANGES.addedSettings)) {
-    assert.equal(current.sequence.filter(entry => entry.kind === 'setting' && entry.call === call).length, 1, `${call} is made once`);
-    assert(fs.existsSync(path.join(root, added.heldBy)), `${call} names the test that holds it`);
-  }
-  for (const [label, added] of Object.entries(INTENDED_CHANGES.addedMiddleware)) {
-    const at = current.sequence.flatMap((entry, index) => (entry.kind === 'middleware' && entry.label === label ? [index] : []));
-    assert.equal(at.length, 1, `${label} is added once`);
-    const step = current.sequence[at[0]];
-    const before = current.sequence[at[0] - 1];
-    assert.equal(step.mount, added.mount, `${label} keeps the mount it was added on`);
-    assert.equal(before?.label ?? `${before?.method} ${before?.path}`, added.after, `${label} stands directly after ${added.after}`);
-    assert(fs.existsSync(path.join(root, added.heldBy)), `${label} names the test that holds its refusals`);
-  }
-  /* The routes retired in every profile are the route table's retirements, no more and no fewer, each held by its test. */
-  assert.deepStrictEqual(Object.keys(INTENDED_CHANGES.retiredRoutes).sort(),
-    ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'retired').map(rule => `${rule.method} ${rule.path}`).sort(), 'the retired routes are the table\'s');
-  for (const [route, changed] of Object.entries({ ...INTENDED_CHANGES.retiredRoutes, ...INTENDED_CHANGES.changedGuards })) {
-    assert(fs.existsSync(path.join(root, changed.heldBy)), `${route} names the test that holds it`);
-  }
-  const policy = withoutAdded(current);
-  if (WRITE) {
-    fs.writeFileSync(POLICY_FILE, `${JSON.stringify(policy, null, 1)}\n`);
-  }
-  const recordedPolicy = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));
-  const expectedPolicy = withoutIntended(recordedPolicy);
-  expectedPolicy.routes = expectedPolicy.sequence.filter(entry => entry.kind === 'route').length;
-  assert.deepStrictEqual(policy, expectedPolicy, 'the route policy differs from the recorded monolith');
-  console.log(`  ok  route policy: ${policy.routes} routes and ${policy.sequence.length - policy.routes} pipeline steps in recorded order`);
-
-  const matrix = await runNegativeMatrix(root, policy);
-  if (WRITE) {
-    fs.writeFileSync(MATRIX_FILE, `${JSON.stringify(matrix, null, 1)}\n`);
-  }
-  const recordedMatrix = JSON.parse(fs.readFileSync(MATRIX_FILE, 'utf8'));
-  const removed = new Set(Object.keys(INTENDED_CHANGES.removedRoutes));
-  /*
-   * A retired route answers 410 ROUTE_RETIRED, and a route whose capability is withdrawn 409, to every caller
-   * the steps before them let through; a caller those steps refuse meets the answer recorded for it.
-   */
-  const changedAnswer = cell => INTENDED_CHANGES.retiredRoutes[cell.route] || INTENDED_CHANGES.refusedByWithdrawnCapability[cell.route];
-  const expectedCells = recordedMatrix.cells.filter(cell => !removed.has(cell.route)).map(cell => {
-    const changed = changedAnswer(cell);
-    return changed && !changed.answeredBefore.includes(cell.code) ? { ...cell, status: changed.status, code: changed.code } : cell;
-  });
-  for (const route of [...Object.keys(INTENDED_CHANGES.retiredRoutes), ...Object.keys(INTENDED_CHANGES.refusedByWithdrawnCapability)]) {
-    const changed = changedAnswer({ route });
-    assert(expectedCells.some(cell => cell.route === route && cell.code === changed.code), `the matrix asks ${route} and meets its new answer`);
-  }
-  for (const [route, changed] of Object.entries(INTENDED_CHANGES.refusedByWithdrawnCapability)) {
-    assert(fs.existsSync(path.join(root, changed.heldBy)), `${route} names the test that holds it`);
-  }
-  assert.deepStrictEqual(matrix.contexts, recordedMatrix.contexts, 'the matrix contexts changed');
-  const differences = [];
-  const byKey = new Map(matrix.cells.map(cell => [`${cell.context} ${cell.route}`, cell]));
-  for (const cell of expectedCells) {
-    const now = byKey.get(`${cell.context} ${cell.route}`);
-    if (!now) differences.push(`missing: ${cell.context} ${cell.route}`);
-    else if (now.status !== cell.status || now.code !== cell.code) {
-      differences.push(`${cell.context} ${cell.route}: was ${cell.status} ${cell.code}, now ${now.status} ${now.code}`);
-    }
-  }
-  assert.strictEqual(matrix.cells.length, expectedCells.length, 'the matrix asked a different number of questions');
-  assert.deepStrictEqual(differences, [], `negative-request matrix changed:\n${differences.join('\n')}`);
-  console.log(`  ok  negative-request matrix: ${matrix.cells.length} refusals and answers unchanged across ${matrix.contexts.length} caller contexts`);
-  process.exitCode = 0;
-})().catch(error => {
-  console.error(error);
-  process.exit(1);
-});
+console.log(`route policy: ${policy.routes} routes and ${policy.sequence.length - policy.routes} pipeline steps in recorded order`);

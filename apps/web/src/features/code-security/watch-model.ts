@@ -217,9 +217,9 @@ export function lookText(watch: Watch, { looks, queue }: Service, time: (at: str
 /* Whether pushes arrive at all: until one has, only the hourly look finds what is new. Null when pushes were not asked for. */
 export function deliveryText(watch: Watch, { looks }: Service, time: (at: string) => string): string | null {
   if (watch.state !== 'active' || !watch.onPush) return null;
-  const waiting = watch.pending ? ` ${watch.pending === 1 ? 'One push waits' : `${watch.pending} pushes wait`} for the next look.` : '';
-  if (watch.lastDeliveryAt) return `GitHub last told of a push ${time(watch.lastDeliveryAt)}.${waiting}`;
-  return `GitHub has told of no push yet.${looks ? ` Until it does, ${watch.branch} is looked at about once an hour.` : ''}`;
+  const waiting = watch.pending ? ` ${watch.pending === 1 ? 'One push waits' : `${watch.pending} pushes wait`} for the next check.` : '';
+  if (watch.lastDeliveryAt) return `Last push received ${time(watch.lastDeliveryAt)}.${waiting}`;
+  return `No push received yet.${looks ? ` Until one is, ${watch.branch} is checked about once an hour.` : ''}`;
 }
 
 /* One move of the branch: "main went from 1a2b3c4 to 5d6e7f8". */
@@ -228,7 +228,7 @@ export function moveText(event: Pick<BranchEvent, 'branch' | 'before' | 'after'>
   const from = event.before ? ` from ${shortCommit(event.before)}` : '';
   return `${event.branch} went${from}${to}`;
 }
-export const sourceText = (event: Pick<BranchEvent, 'source'>): string => (event.source === 'delivery' ? 'GitHub told of a push' : 'Found by a look');
+export const sourceText = (event: Pick<BranchEvent, 'source'>): string => (event.source === 'delivery' ? 'Push received' : 'Found by reconciliation');
 /* What the look that followed a move came to. It read where the branch then was, which may be a later commit than the move's own. */
 const MOVES: Readonly<Record<string, string>> = Object.freeze({
   scan_queued: 'A scan was queued, of the commit the branch was then at.',
@@ -238,7 +238,7 @@ const MOVES: Readonly<Record<string, string>> = Object.freeze({
   tried_too_often: 'The branch was then at a commit tried three times in a day with no result. It is tried again later.',
   watch_ended: 'Automatic scans ended before the branch was looked at.'
 });
-export const eventOutcome = ({ outcome }: Pick<BranchEvent, 'outcome'>): string => (outcome ? MOVES[outcome] ?? `${reasonLabel(outcome)}.` : 'Waiting for the next look.');
+export const eventOutcome = ({ outcome }: Pick<BranchEvent, 'outcome'>): string => (outcome ? MOVES[outcome] ?? `${reasonLabel(outcome)}.` : 'Waiting for the next check.');
 
 /* Why a scan exists, beside when; null for one a person asked for, which is every scan until an owner turns this on. */
 const TRIGGERS: Readonly<Record<Exclude<ScanTrigger, 'person'>, string>> = Object.freeze({

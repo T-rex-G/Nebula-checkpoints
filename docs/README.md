@@ -6,13 +6,12 @@ the generated [project state](current/PROJECT_STATE.md), then use the sections
 below according to the decision you need to make.
 
 The golden qualification (alpha.17) is GitHub-only, and it stays the immutable
-qualified baseline. Development main has moved on: where an identity provider is
-named, accounts sign in to a workspace of their own (ADR-107, ADR-108), and a
-native plane holds the authority over what they connect: repositories, scans,
-findings, domains and sites (ADR-112 on). The GitHub profile is
-[the earlier one](reference/EARLIER_PROFILE.md): kept read-only, with what is
-retired retired in every profile (ADR-110). Older development records and history
-may mention retired providers; they are not active support contracts. The
+qualified baseline. Development main has moved on: accounts sign in to a
+workspace of their own (ADR-107, ADR-108), and a native plane holds the authority
+over what they connect: repositories, scans, findings, domains and sites (ADR-112
+on). The earlier product was deleted in NX-9, and `7635a76f` is the last commit
+that holds it. Older development records and history describe it, and may mention
+retired providers; they are not active support contracts. The
 [beta qualification plan](superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
 keeps launch blocked until exact-candidate gates pass; the generated project
 state names the next authorized action.
@@ -30,7 +29,6 @@ state names the next authorized action.
 - [Project state](current/PROJECT_STATE.md) — generated release and gate status
 - [Continuation prompt](current/CONTINUATION_PROMPT.md) — generated handoff for the next working session
 - [Roadmap](current/ROADMAP.md) — approved delivery direction
-- [Provider capabilities](current/PROVIDER_CAPABILITIES.md) — capability and evidence boundaries
 - [Ownership map](current/OWNERSHIP_MAP.md) — who owns each area, module, table and database role
 
 ## Product intent
@@ -53,20 +51,22 @@ Vision describes intent; it never proves delivery or qualification.
 ## Operations and qualification
 
 - [Product review remediation](qualification/PRODUCT_REVIEW_REMEDIATION.md) — PR #72 fixes, evidence and remaining release requirements
-- [Audit platform and rendered browser](operations/AUDIT_PLATFORM.md)
 - [Render and Neon deployment](operations/DEPLOY_RENDER_NEON.md)
+- [One Linux machine](operations/DEPLOY_VPS.md) — the image, its database and its backups on a server of one's own, and what an upgrade does in which order
 - [Security deployment](operations/SECURITY_DEPLOYMENT.md)
 - [Self-audit: what is publicly known of our own stack](operations/SELF_AUDIT.md)
 - [Operator runbooks](operations/runbooks/OPERATOR_CHECKLIST.md)
+- [What becomes of the earlier product's tables](../db/candidates/README.md) — a migration that nothing applies, and what its owner has to decide first
 - [Public-alpha cohort checklist](qualification/PUBLIC_ALPHA_COHORT_CHECKLIST.md)
 - [Known limitations](qualification/PUBLIC_ALPHA_KNOWN_LIMITATIONS.md)
 - [Manual accessibility audit](qualification/accessibility/PUBLIC_ALPHA_MANUAL_AUDIT.md)
 
 ## Reference, history, and development records
 
-- [The earlier profile](reference/EARLIER_PROFILE.md) — the GitHub workbench: its settings, delivery history and limits
-- [Neural Command Center reference](reference/NEURAL_COMMAND_CENTER.md)
 - [Research registry](reference/RESEARCH_REGISTRY.md) — sources outside this repository, how far each was looked at, and what it touches
+- [Metric contracts](reference/METRIC_CONTRACTS.md) — what each figure counts, out of what, and when it is not known
+- [How a committed credential is told](reference/exposure-findings.md)
+- [Names of the product and what still has an older one](reference/NAMING_INVENTORY.md)
 - [Phase 1 historical roadmap](history/phase-1/ROADMAP.md)
 - [Approved public-alpha plans](history/public-alpha/approved-plans/2026-07-29-public-alpha-master-sequence.md)
 - [Development plans](superpowers/plans/2026-08-09-documentation-truth-architecture.md)

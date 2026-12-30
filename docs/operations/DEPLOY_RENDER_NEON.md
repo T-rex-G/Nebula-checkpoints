@@ -2,89 +2,60 @@
 
 Public alpha: **NO-GO** until the exact documentation successor completes the
 automated, live-provider, hosted, manual-accessibility, and final release gates.
-Use one dedicated Render Free service and one dedicated Neon Free project for
-the cohort; do not reuse a production environment.
+Use one Render web service and one dedicated Neon project; do not reuse a
+production environment.
 
-This package intentionally deploys only one Render resource:
+The service is made from `deploy/genesis/Dockerfile`: one image with the server,
+the native control plane and the scan worker. The Blueprint that made the
+earlier product's service was deleted with it. A service it made keeps its
+settings and its last build until somebody changes it at Render: do not resume
+it.
 
-```text
-nebulaverse-x-public-alpha — Web Service — Free
-```
+The order, once the owner has approved the deployment:
 
-The service keeps its Render name, `nebulaverse-x-public-alpha`: renaming it is a
-provider change, outside this release (ADR-098).
+1. **A service of its own**, from `deploy/genesis/Dockerfile`, with automatic
+   deploys off. Making it starts a deploy even so: enter no address and no secret
+   yet, and suspend it at once. Give its address to the identity provider, and to
+   the GitHub App as its setup, callback and webhook addresses.
+2. **The database**: [made from nothing](#a-database-made-from-nothing-instead-of-a-migrated-one),
+   its roles, a backup of it, the migrations, the roles' statements, the check.
+3. **The settings** of section 1.
+4. **Resume it and deploy** the commit whose qualification was read, by its SHA.
+5. **Hold it to that commit** (section 2). `/readyz` answers 200, says
+   `connected`, and names the newest file of `db/migrations` in that commit; a
+   503 names one too, and proves nothing. `/api/version` answers the two digests
+   that the reviewed archive gives. Anything else: suspend, keep what it said, and
+   do not try again in a loop.
+6. **Point the [identity key monitor](#identity-key-monitor) at it**, and run it
+   once by hand.
 
-It does not create a Render PostgreSQL database.
+[NX6 16.6](../architecture/mission/NX6_GENESIS.md) is this order as it was
+planned on 24 December 2026. The migration and the digest that it names are of
+that release, and no later one answers them.
 
-The built-in bounded upload signature gate requires no extra package. The optional YARA adapter is not required for deployment and should remain disabled on Render Free unless you deliberately provide and maintain a trusted YARA binary and rules file.
+## 1. Settings
 
-## 1. Repository
-
-Extract the ZIP and put its contents at the root of your private GitHub repository. Do not upload `node_modules`, `.env`, database URLs, PATs, or secrets.
-
-## 2. Render Blueprint
-
-Create or update the Blueprint from that repository. Confirm the review screen shows only the free web service.
-
-The Blueprint runs:
-
-```text
-Build: npm ci --include=dev && npm run build && npm prune --omit=dev
-Start: npm start
-Health check: /healthz
-```
-
-The build installs every dependency, builds the page into `dist/web` and then
-prunes the build tools, so the running service carries only its runtime
-dependencies and the built page. The server refuses to start without that
-build. A service created before the page was built, whose build command is
-still `npm ci --omit=dev`, must take this command before it runs this release.
-
-The install names the build tools (`--include=dev`) because the service's
-`NODE_ENV` is `production` while it builds, and under it a plain `npm ci`
-installs none of them: the build then stops with `Cannot find package 'vite'`
-and the deploy fails, leaving the earlier deploy in place. A service whose
-build command is set by hand takes the whole command, word for word.
-
-A sync writes every value the Blueprint file gives over what the service has,
-and leaves alone what the file marks `sync: false`. The maintenance switch is
-marked so: it is the operator's, and a sync neither opens nor ends a window.
-Read a sync's plan before approving it. A value set on the service by hand
-goes back to the file's.
-
-## 3. Environment
-
-Open:
-
-```text
-Render Dashboard
-→ nebulaverse-x-public-alpha
-→ Environment
-```
-
-Keep these values:
+Keep these values on the service, beside the secrets that NX6 5.3 lists. Of the
+settings named there, `NV_SNAPSHOT_SIGNING_KEY_ID` and
+`NV_SNAPSHOT_SIGNING_SECRET` were the earlier product's and are read no more.
+`NV_SCAN_RULESET_DIGEST` is the digest of the engine that the owner has approved.
 
 ```text
 NODE_ENV=production
-SESSION_SECRET=<Render-generated value of at least 32 bytes>
-DATABASE_URL=<your existing Neon pooled connection string>
-NV_ALPHA_ACCESS_MODE=invite
-NV_ALPHA_INVITE_PEPPER=<independent random value of at least 32 UTF-8 bytes>
-NV_ALPHA_TERMS_VERSION=2026-07-29
-NV_SNAPSHOT_SIGNING_KEY_ID=<new unique snapshot-signing key ID>
-NV_SNAPSHOT_SIGNING_SECRET=<independent random value of at least 32 bytes>
+SESSION_SECRET=<random value of at least 32 bytes>
+DATABASE_URL=<the runtime role's address, section 2>
+NV_IDENTITY_PROVIDER=clerk
 NV_DEPLOYMENT_PROFILE=hosted-alpha
 NV_DATABASE_MIGRATION_MODE=verify
 ```
 
 `NV_DEPLOYMENT_PROFILE=hosted-alpha` applies the hosted limit ceilings. With it
 set, production requires `NV_DATABASE_MIGRATION_MODE=verify`, so a deploy checks
-that migrations match and refuses rather than applying them itself. Both are set
-by the Blueprint; they are listed here because a hand-built service will not
-have them.
+that migrations match and refuses rather than applying them itself.
 
-Repository connections are GitHub-only. Self-hosted Git-server connection
-settings are no longer supported and do not enable additional providers.
+No other sign-in exists. A server whose settings name no identity provider, or
+another than Clerk, stops at start and says so. `NV_ALPHA_ACCESS_MODE` may be
+`off` or unset, and nothing else.
 
 ### Check the configuration before deploying
 
@@ -96,11 +67,20 @@ npm run doctor -- --all   # including operator, CI and tooling groups
 `scripts/doctor.js` evaluates the current environment against
 `src/config-registry.js`, which names every variable this project reads, and
 reports what is missing and why. It calls the server's own configuration loaders
-rather than repeating their rules, so a pass here is the same answer the process
-will give at startup. It never prints a value, only whether one is set — it is
-safe to run on the server and paste into an issue.
+rather than repeating their rules, so a pass here is the same answer the server
+will give at startup. It never prints a value, only whether one is set, so what
+it says may be pasted into an issue. It exits non-zero when something required
+for the selected profile is missing.
 
-It exits non-zero when something required for the selected profile is missing.
+Run it from a checkout, with the service's settings in the environment: the
+image does not hold it. **It judges the Node server alone.** The host that the
+image starts asks for more before it starts anything: a `PORT`,
+`NV_NATIVE_AUTHORITY_DATABASE_URL`, and, where repositories are served, the
+settings of the GitHub App and of the scan worker with files that nobody but
+root may read. The service's log says who refused. What the host itself misses
+is in its line `host-refused`. What the plane or the server misses is in that
+program's own line, marked `[plane]` or `[server]`, just before the host's
+`host-process-exited`.
 
 The Neon URL carries SSL parameters. Nebulavisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
@@ -116,14 +96,9 @@ Migrations want the direct host regardless. `runMigrations` takes a
 session-level `pg_advisory_lock`, and session-level locks do not survive
 transaction-mode pooling.
 
-Before opening the cohort, verify the deployed environment still reports
-invite access as active. Do not issue or accept tester invitations while
-`NV_ALPHA_ACCESS_MODE` is absent or `off`, and rotate the invite pepper only
-through the documented invitation invalidation procedure.
+Do not create a Render database.
 
-Do not create a Render database and do not add a `fromDatabase` block.
-
-## 4. Deploy and verify
+## 2. Deploy and verify
 
 After deployment, open:
 
@@ -141,15 +116,27 @@ Expected:
 { "product": "Nebulavisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
-The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
-for the frozen candidate, and `servedAssetsSha256` the digest of the page that
-candidate builds: `npm run build:web`, run in the reviewed release archive,
-prints it. A version string alone is not deployment identity, and
+Both digests must be those that the frozen candidate gives for its image. In the
+unpacked, reviewed release archive:
+
+```bash
+npm ci --include=dev && npm run build:web && node scripts/image-tree.js
+```
+
+`releaseTreeSha256` is taken over what the image holds of the tree, so a
+checkout's own is another. `servedAssetsSha256` is the page's, and is the same
+in both. The plane's program is compiled inside the image, and has other bytes
+each time. So the build writes one digest of what it compiled beside it,
+`bin/nv-control-plane.sources`, and `releaseTreeSha256` counts that: a release
+that differs in the plane alone is another release here too.
+A version string alone is not deployment identity, and
 `/api/version` deliberately carries none. A server run from its compiled tree
 reports `"serverRuntime": "compiled"` and that tree's digest as
 `serverBuildSha256`, which must equal what `npm run build:server` prints in the
-same archive. `npm run check:deployment` and the hosted qualification gates
-hold a deployment to all of these.
+same archive. `npm run check:deployment` holds a deployment to all of these,
+with the values that the [checklist](runbooks/OPERATOR_CHECKLIST.md) names.
+While `NV_STAGING_ACCESS` keeps the site closed it needs the operator's
+credential as well, in `NV_DEPLOYMENT_CHECK_STAGING_CREDENTIAL`.
 
 ### When the release carries a migration the database does not have
 
@@ -209,10 +196,8 @@ GitHub again. It is the owner's decision, like a migration.
 3. Give the release a service of its own, and leave the one that ran before
    suspended. Render applies saved settings only with a deploy, so a service
    that is resumed first starts its last build on the addresses it had. The old
-   database is still that build's, and would serve it. The service is made from
-   `deploy/genesis/Dockerfile` and not from the Blueprint of section 2, which
-   makes the earlier profile. The order and the settings are in
-   [NX6 16.6](../architecture/mission/NX6_GENESIS.md).
+   database is still that build's, and would serve it. The order is the one at
+   the top of this page, and the settings are those of section 1.
 4. All three of its database addresses name the direct host. The native plane
    asks for its search path as it connects, a pooler drops that, and the plane
    then refuses to start.
@@ -306,19 +291,23 @@ login. It is served only behind the maintenance switch.
 1. `NV_MAINTENANCE_MODE=1` on the service, and its redeploy. `/healthz` says
    `"maintenance": true` and every `/api` route answers 503.
 2. The encrypted backup and the database branch, and the backup verified.
-3. Migrations 033 to 035, by the operator, on the direct host.
-4. The build command, then this release deployed, still in maintenance. It is
+3. Every migration of this release that the database lacks, 033 the first, by the
+   operator, on the direct host. Then, as after every migration, the roles that are
+   missing, the grants of all three, and the check (above): without them the control
+   plane does not start, or `/readyz` answers 503.
+4. This release deployed, still in maintenance. It is
    held to the candidate before anything else is done:
    `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`, run
-   from the frozen candidate with the values of section 4. It passes only on
+   from the frozen candidate with the values of section 2. It passes only on
    a deployment that names the candidate's digests in `/api/version`, says
    maintenance in `/healthz` and `/readyz`, and answers 503 on the routes an
    account would use. The deploy's log carries the line
-   `migration verification complete` with `035_owner_only_decisions`.
+   `migration verification complete` with the newest file of `db/migrations` in
+   that candidate, and with 0 for `missingCount`, `changedCount` and `unknownCount`.
 5. The operator's decisions about what is held, and the removal of what was
    retired (below), where they are to stand before anybody signs in.
 6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
-   with `035_owner_only_decisions`, and `/api/version` the candidate's digests.
+   with that same migration, and `/api/version` the candidate's digests.
 
 Going back is the database of step 2. The earlier keys come back with it, so
 the switch of step 1 is on from before the restore until this release, or a
@@ -328,8 +317,8 @@ A service that was suspended instead comes back on its last deploy, and a
 variable saved while it was suspended applies only to a deploy started
 afterwards. Resumed first and switched second, it would serve the earlier
 release in between. So for a suspended service the order is: steps 2 and 3
-while it is still suspended, then the build command and the switch saved,
-then the resume, then step 4. What comes back at the resume is the earlier
+while it is still suspended, then the switch saved, then the resume, then
+step 4. What comes back at the resume is the earlier
 release against a database it does not know, which serves nobody.
 
 #### Removing what a retired scope kept
@@ -385,8 +374,14 @@ of them what it holds on a new table. The rules of migration 035 are restored wi
 meanwhile. After a restore, run the statements of step 2 again, and the check
 of step 4.
 
+After a migration run them again too, and never before it. Migration 062 takes
+back every right on the earlier product's tables: what a server says when the
+order is another is in [DEPLOY_VPS](DEPLOY_VPS.md) §8, "The upgrade that passes
+migration 062".
+
 The runtime role cannot: make an operator's identity decision; write the
-record of migrations; rewrite the evidence chain or the identity record;
+record of migrations; rewrite the identity record; read or write a table of
+the earlier product;
 define, alter, drop or empty anything; create a temporary table; switch
 triggers off; or give itself more.
 
@@ -427,13 +422,11 @@ The driver names the host to TLS only when the URL gives a host name: given an
 address, it checks the certificate against `localhost`, and the event says
 `hostnameChecked: false`. Use the host name Neon gives.
 
-`/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
-
 ### Staging access boundary
 
 A deployment that signs accounts in with a development instance on a public
-address admits only operators (ADR-103). Wherever accounts run hosted the
-service refuses to start without `NV_STAGING_ACCESS`; everything except
+address admits only operators (ADR-103). A hosted service refuses to start
+without `NV_STAGING_ACCESS`; everything except
 `GET`/`HEAD /healthz` answers 401 without a credential.
 
 - **Issue (operator, on their own machine):** `node scripts/staging-access.js issue --key-id <id> --scope full --days <1-14> --out <file>`
@@ -473,27 +466,6 @@ A deployment that signs accounts in with Clerk trusts the keys `NV_CLERK_JWKS` h
 - **What a failure means:** `missing` -- the instance signs with a key the deployment does not trust yet: add it (`clerk-keys.js print`) and redeploy before sign-ins fail. `retired` -- the deployment still trusts a key the instance no longer serves: remove it and redeploy, or record the owner's overlap for this rotation (`--overlap-until`). `mismatch` -- a `kid` the deployment trusts names other key material at the instance: treat as a possible compromise, remove the key and redeploy, and sign the affected accounts out. `issuer-mismatch` -- the deployment trusts keys for another instance than the secret names: one of the two is wrong; until both name the same instance the trust set is not being watched. `deployment-unreachable` -- the deployment did not answer with its set (asleep beyond the wait, suspended, or not in accounts mode). `deployment-refused` -- the staging access boundary refused the monitor: its credential is missing, expired or revoked; issue a new `monitor` credential. `suspended` -- a declared suspension is in force (a warning, not a failure). `suspension-contradicted` -- the deployment answers while declared suspended: either it is running when it should not be, or the variable is stale. `unreachable`/`invalid` -- the instance's key set could not be read. `unconfigured` -- a secret is missing.
 - **It never changes anything:** no key is added, removed or trusted by the monitor; every change is a redeploy the operator makes.
 
-## 5. Connect GitHub live events
-
-Live events are Supported: the hosted gate proves GitHub delivers a push to a
-deployment and that the deployment verifies and streams it. Do not set
-`NV_QUALIFICATION_CAPABILITIES`. It once let a staging deployment serve live
-events ahead of their proof; no capability awaits hosted proof now, so the
-server refuses to start while it is set, and the cohort readiness check
-(`scripts/check-deployment-readiness.js`) fails any deployment that reports a
-capability served that way in `/api/config` (`qualification.capabilities`).
-
-1. Sign in to Nebulavisory.
-2. Open a GitHub repository.
-3. Open **Neural**.
-4. Select **Connect verified live events**.
-
-Render supplies the callback origin through `RENDER_EXTERNAL_URL`. No extra callback environment variable is required for the default Render URL.
-
-## 6. Existing Blueprint note
-
-When updating an existing Blueprint, Render does not prompt again for manually managed secrets. If `DATABASE_URL` is missing, add it directly under the web service's Environment page and redeploy.
-
 ## Maintenance window
 
 ```text
@@ -512,131 +484,31 @@ notice rather than a browser error.
   reads no database, session or account. A release deployed behind the switch
   is held to its candidate with it before the switch is lifted
   (`NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`).
-- **Webhook deliveries are refused too.** They arrive outside `/api`
-  (`/hooks/github/…`) and are stored under the scope their hook belongs to,
-  so during maintenance they get the same `503`. GitHub keeps a failed
-  delivery, and it can be sent again from the hook's delivery log.
-- **The service's own housekeeping keeps running:** retention and the
-  background workers. For a database that nothing writes to, suspend the
+- **GitHub's deliveries still pass.** They arrive outside `/api`
+  (`/integrations/github/webhook`), and the switch does not close that
+  address: a removal or a suspension at GitHub ends access here at once, also
+  during maintenance.
+- **The service's own housekeeping keeps running:** retention, the plane and
+  the scan worker. For a database that nothing writes to, suspend the
   service.
 
 Read once at startup. Changing it on Render redeploys the service, which is what
-applies it; unset it or set `0` to return to service. It is entered on the
-service by hand: the Blueprint marks it `sync: false`, so a sync leaves it as
-the operator set it.
+applies it; unset it or set `0` to return to service.
 
-## 7. Safe rollback
+## 3. Safe rollback
 
 Deploy the last externally qualified commit only after confirming database
 compatibility and preserving an encrypted backup. Never delete a table as part
 of rollback; use the verified migration and restore procedures. Across
 migration 034 the way back is the earlier database, behind the maintenance
-switch (section 4).
+switch (section 2).
 
-
-## Optional free-tier resource controls
+## Optional limits
 
 ```text
 NV_LIVE_CLIENTS_PER_REPO=2
 NV_LIVE_CLIENTS_TOTAL=10
-NV_SNAPSHOT_RETENTION_COUNT=10
-NV_SNAPSHOT_MANIFEST_MAX=5000
-NV_EVENT_RETENTION_DAYS=30
-NV_SESSION_RETENTION_DAYS=7
-NV_GIT_DATA_MAX_MB=16
-NV_NATIVE_PUSH_MAX_MB=16
-NV_UPLOAD_MAX_MB=25
-NV_UPLOAD_CONCURRENCY=1
-NV_UPLOAD_TIMEOUT_MINUTES=10
-NV_STALE_UPLOAD_HOURS=2
-
-# Advanced/self-hosted only; leave empty on ordinary Render Free deployments
-NV_YARA_RULES_PATH=
-NV_YARA_BIN=yara
-NV_YARA_TIMEOUT_SECONDS=5
-NV_REQUIRE_YARA=0
 ```
 
-The defaults are intentionally conservative for one Render Free Node process. Native pushes build an in-memory Git pack, so raising `NV_NATIVE_PUSH_MAX_MB` can multiply memory usage. Do not increase these values without checking memory, temporary disk, database, and connection usage.
-
-
-## Optional GitHub App configuration
-
-The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, Nebulavisory starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
-
-Create a GitHub App with these callback URLs:
-
-```text
-User authorization callback: https://YOUR-HOST/api/github-app/oauth/callback
-Setup URL:                 https://YOUR-HOST/api/github-app/setup
-```
-
-Add the following values manually in Render Environment:
-
-```text
-GITHUB_APP_ID
-GITHUB_APP_SLUG
-GITHUB_APP_CLIENT_ID
-GITHUB_APP_CLIENT_SECRET
-GITHUB_APP_PRIVATE_KEY_BASE64
-GITHUB_APP_CALLBACK_URL=https://YOUR-HOST/api/github-app/oauth/callback
-```
-
-`GITHUB_APP_CALLBACK_URL` can be omitted when `PUBLIC_BASE_URL` contains the canonical HTTPS origin. `GITHUB_APP_WEBHOOK_SECRET` is optional in this task and reserved for later verified App-webhook work. Encode the full PEM private-key file as base64 before pasting it into Render; never put it in Git, browser code, logs, or screenshots.
-
-Recommended minimum repository permissions depend on the operations you intend to allow. Start with only the repositories and permissions required for your deployment, then verify the scope shown in Settings. User-scoped capabilities such as creating repositories remain intentionally unavailable through an installation token; use the existing PAT/OAuth account for those operations.
-
-## Optional YARA adapter
-
-YARA is optional and is not installed by the Render Free native Node environment. Leave `NV_YARA_RULES_PATH` empty to use the built-in whole-file signature gate only. On a compatible self-hosted/container deployment, set the rules path and binary. Set `NV_REQUIRE_YARA=true` only after confirming the scanner is present, because uploads then fail closed when it is unavailable.
-
-## Governance API configuration (v5.3 alpha.6)
-
-Governance policy and draft APIs require a reachable `DATABASE_URL`. When PostgreSQL/Neon is absent or unavailable, governance operations fail with `503 GOVERNANCE_DATABASE_REQUIRED`; existing non-governance features keep their prior behavior.
-
-Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, Nebulavisory derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
-
-Governance write clients may send an `Idempotency-Key` of 8–200 printable characters. Exact retries are replayed for 24 hours; the server stores only a SHA-256 hash of the key.
-
-
-## Runtime governance rollout (v5.3 alpha.10)
-
-Before deployment, confirm no repository scope has more than 100 active governance policies. Migration `011_governance_policy_decisions.sql` deliberately aborts with remediation guidance when this invariant is violated; deactivate excess policies under the previous release and rerun the migration.
-
-Set `NV_GOVERNANCE_RUNTIME_FAILURE_MODE=warn` during the first deployment. This is also the explicit Render Blueprint default. It allows an existing repository mutation to continue when active-policy evaluation cannot reach PostgreSQL or encounters invalid stored evidence, while emitting a bounded `POLICY_EVALUATION_UNAVAILABLE` warning and server log. Use this mode while applying migration `011_governance_policy_decisions.sql`, verifying `/readyz`, and exercising representative mutations in staging.
-
-Change the value to `block` only after all of the following are true:
-
-1. Neon is reachable and all migrations have completed.
-2. Policy decision history can be listed and `/api/repo/:owner/:repo/governance/decisions/verify` reports a valid complete chain.
-3. Active policies have been simulated against representative scenarios.
-4. Observe and warn evidence has been reviewed for false positives.
-5. Repository deletion, branch reset, pull merge, file writes, and provider-specific mutations have been tested with the intended credentials.
-
-Policy document rollout modes are independent of the deployment failure mode:
-
-- `observe`: record the evaluated effect without changing the mutation result.
-- `warn`: allow the mutation and return bounded policy warning headers.
-- `block`: stop a matching deny or approval-required decision before the provider transport executes.
-
-Existing policies created before alpha.10 have no enforcement field and therefore remain in `observe`; upgrading does not unexpectedly block them. Governance control-plane and recovery actions are evaluated and recorded, but active policies cannot block them. This prevents a malformed or overly broad policy from trapping an administrator. Authorization, approval, simulation evidence, optimistic revision, Neon availability, and immutable audit checks continue to protect those operations.
-
-
-## Runtime decision verification
-
-Use the reader-authorized history endpoint with strict integer pagination: `GET /api/repo/:owner/:repo/governance/decisions?limit=100&afterSeq=0`. Continue with the returned `nextAfterSeq` until `complete` is true. Verify the immutable chain with `GET /api/repo/:owner/:repo/governance/decisions/verify?limit=50000`; an otherwise-valid result with `POLICY_DECISION_VERIFICATION_LIMIT` means the requested bounded prefix passed but the full chain is longer.
-
-## Task 14 exception/waiver deployment gate
-
-Before enabling Task 14 in a production repository:
-
-1. Apply and checksum-verify `012_governance_exceptions.sql`.
-2. Keep control catalog `1.0.0` available for historical alpha.10 decision verification; Task 14 writes catalog `1.1.0` and engine version 2.
-3. Verify a request, independent approval, exact requester/target runtime application, wrong-actor and wrong-target rejection, revocation, expiry and policy-head supersession in staging.
-4. Verify that a partial waiver leaves uncovered restrictive rules effective.
-5. Verify the runtime decision chain across both engine versions and both catalog versions.
-6. Confirm the repository/action active-exception count remains below 100. A 101st approval is rejected; revocation remains available.
-7. Exercise concurrent approval/revocation and policy activation against live Neon to confirm advisory-lock behavior.
-8. Confirm target metadata remains under 2 KiB, contains no raw content or credentials, and that optional GitHub App operations bind the exception to the verified human actor rather than the installation principal.
-
-Do not remove historical catalog support after migration. Missing exception persistence or unsupported overflow must enter the configured governance runtime failure mode and must never silently grant a bypass.
+They bound how many live streams one process holds, for one account and
+in all. Do not raise them without checking memory and database connections.

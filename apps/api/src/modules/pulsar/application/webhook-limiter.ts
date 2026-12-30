@@ -49,8 +49,7 @@ export interface WebhookCounter {
 }
 
 export interface WebhookLimiterDeps {
-  /* The shared counter, or null where this process is the only counter there is. */
-  readonly counter: () => WebhookCounter | null;
+  readonly counter: () => WebhookCounter;
   /* The rate limit's own derived key: every key here is a digest under it. */
   readonly hmacKey: Buffer;
   readonly now?: () => number;
@@ -105,16 +104,9 @@ export function createWebhookLimiter(deps: WebhookLimiterDeps) {
       return false;
     }
 
-    const store = deps.counter();
-    if (!store) {
-      if (bucket.count > WEBHOOK_RATE_LIMIT) return false;
-      shared.count += 1;
-      return shared.count <= WEBHOOK_NETWORK_LIMIT;
-    }
-
     let verdict: AdmissionVerdict;
     try {
-      verdict = await store.countAdmission({
+      verdict = await deps.counter().countAdmission({
         namespace: 'webhook', key, aggregateKey, windowMs: WEBHOOK_RATE_WINDOW_MS, limit: WEBHOOK_RATE_LIMIT,
         aggregateLimit: WEBHOOK_NETWORK_LIMIT, inclusiveReset: true
       });

@@ -39,9 +39,9 @@ assert.deepStrictEqual(marks.map(mark => `${mark.kind} ${mark.rule} ${mark.verdi
 assert.throws(() => markersOf([{ path: 'a.js', text: '// expect: HYG-001\n' }]), /not a measured rule/);
 
 /* The figures published elsewhere are today's. */
-const capabilities = fs.readFileSync(path.join(__dirname, '..', 'docs', 'current', 'PROVIDER_CAPABILITIES.md'), 'utf8').replace(/\s+/g, ' ');
-const stated = /measured on a corpus of (\d+) cases in JavaScript, TypeScript, Python, Go, Java and PHP: (\d+)% precision and (\d+)% recall/.exec(capabilities);
-assert(stated, 'PROVIDER_CAPABILITIES.md states the benchmark figures');
+const qualification = fs.readFileSync(path.join(__dirname, '..', 'docs', 'qualification', 'URANUS_QUALIFICATION.md'), 'utf8').replace(/\s+/g, ' ');
+const stated = /(\d+) cases \(\d+ safe\) in JavaScript, TypeScript, Python, Go, Java and PHP, \d+ expected findings: \*\*(\d+)% precision, (\d+)% recall\*\*/.exec(qualification);
+assert(stated, 'URANUS_QUALIFICATION.md states the benchmark figures');
 assert.strictEqual(Number(stated[1]), totals.cases);
 assert.strictEqual(`${stated[2]}%`, percent(totals.precision));
 assert.strictEqual(`${stated[3]}%`, percent(totals.recall));

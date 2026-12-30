@@ -6,6 +6,10 @@
  */
 @import './tokens.css';
 @import './workspace.css';
+@import './neural.css';
+@import './controls.css';
+@import './charts.css';
+@import './overview.css';
 
 @font-face{font-family:'Geist Variable';src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2-variations');
   font-weight:100 900;font-style:normal;font-display:swap}

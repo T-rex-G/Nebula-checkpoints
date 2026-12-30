@@ -19,6 +19,7 @@ const PLACES = 5;
  */
 const CODE = /^[A-Z0-9_]{2,60}$/;
 const textOf = (error: unknown, name: string): string => String(property(error, name) ?? '');
+const OF_A_FILE = Object.freeze(['Content-Type', 'ETag', 'Last-Modified', 'Accept-Ranges'] as const);
 
 export function failedRequest(write: (line: string) => void = line => { console.error(line); }): ErrorRequestHandler {
   /* Express knows a step for errors by its four parameters. */
@@ -34,9 +35,14 @@ export function failedRequest(write: (line: string) => void = line => { console.
         kind: error instanceof Error ? error.name : typeof error, ...(CODE.test(code) ? { code } : {}), at: places.slice(0, PLACES)
       }));
     }
-    /* What an answer of this kind has to say in its head, as Express gave it: how long a file is whose range was not. */
-    const headers = property(error, 'headers');
-    if (!res.headersSent && isFields(headers)) Object.entries(headers).forEach(([name, value]) => { res.setHeader(name, String(value)); });
+    if (!res.headersSent) {
+      /* What a file was going to be sent with says nothing true of the refusal in its place, and would have it kept for a year. */
+      OF_A_FILE.forEach(name => { res.removeHeader(name); });
+      res.setHeader('Cache-Control', 'no-store');
+      /* What an answer of this kind has to say in its head, as Express gave it: how long a file is whose range was not. */
+      const headers = property(error, 'headers');
+      if (isFields(headers)) Object.entries(headers).forEach(([name, value]) => { res.setHeader(name, String(value)); });
+    }
     sendFailure(res, error);
   };
 }

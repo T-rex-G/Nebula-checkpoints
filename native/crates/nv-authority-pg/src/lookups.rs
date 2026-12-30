@@ -558,7 +558,8 @@ pub(crate) async fn strand(
     sqlx::query(
         "WITH stranded AS (
            UPDATE nv_code_scan_lookups SET status = 'unavailable', from_cache = false
-            WHERE lookup_id IN (SELECT lookup_id FROM nv_code_scan_lookups
+            WHERE ($1::uuid IS NULL OR scan_id = $1::uuid)
+              AND lookup_id IN (SELECT lookup_id FROM nv_code_scan_lookups
                                  WHERE status = 'asking' AND asked_at < clock_timestamp() - make_interval(secs => $2)
                                    AND ($1::uuid IS NULL OR scan_id = $1::uuid)
                                  ORDER BY asked_at LIMIT $3 FOR UPDATE SKIP LOCKED)

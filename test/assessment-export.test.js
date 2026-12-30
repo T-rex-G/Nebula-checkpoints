@@ -18,6 +18,7 @@
 const assert = require('node:assert/strict');
 const standingModel = require('../apps/web/src/features/code-security/standing-model.ts');
 const exported = require('../apps/web/src/features/code-security/assessment-export.ts');
+const { refusals } = require('./helpers/official-schemas');
 
 const NOW = new Date('2026-12-20T12:00:00Z');
 const DIGEST = 'b'.repeat(64);
@@ -27,7 +28,7 @@ const record = (over = {}) => ({
   rulesetDigest: DIGEST, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
   finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, lapsedAt: null, ...over
 });
-const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, ...over });
+const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, waived: true, ...over });
 const asset = (n, over = {}) => ({
   assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, head: null, latestScan: null, latestSucceeded: null, ...over
 });
@@ -88,6 +89,7 @@ function checkLocation(location, bases, where) {
 }
 
 function checkSarif(log) {
+  assert.deepEqual(refusals('sarif', log), [], 'the schema refuses nothing');
   assert.equal(log.version, '2.1.0', 'sarifLog.version is "2.1.0" (3.13.2)');
   assert(isText(log.$schema));
   assert(Array.isArray(log.runs), 'sarifLog.runs is an array (3.13.4)');
@@ -191,7 +193,8 @@ function exportsOf(body, workspace = uuid(999)) {
   failures.forEach(result => {
     const one = byKey.get(`${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
     assert.equal(result.scanId, one.scanId, 'each in the run of the scan that found it');
-    assert.equal(Boolean(result.suppressions), one.status !== 'open', 'suppressed exactly when decided');
+    /* A log's reader counts a result as suppressed where every suppression of it is accepted. */
+    assert.equal((result.suppressions ?? []).some(suppression => suppression.status === 'accepted'), one.status !== 'open', 'suppressed exactly when decided');
     /* Each finding's day, whose days and advisory check are the same words in JSON and in SARIF. */
     for (const fact of ['dueAt', 'dueState', 'daysToAct', 'daysSource', 'advisoryCheck']) assert.equal(result.properties[fact], one[fact], `${fact} agrees`);
   });
@@ -249,6 +252,15 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(run.versionControlProvenance[0].revisionId, 'c'.repeat(40));
   assert.deepEqual([json.counts.complete, json.counts.zeroFindings, json.counts.scanned], [1, 1, 1]);
   assert.deepEqual(json.engine, { name: 'uranus', version: '3.0.0', rulesetDigests: [DIGEST] });
+}
+
+/* Read in full before scans listed what the repository waives: each of the three says that something may be missing, and why. */
+{
+  const { json, csv, sarif } = exportsOf(answer({ assets: [done(1, 1, 0, { waived: false })] }));
+  assert.deepEqual([json.assets[0].stale, json.assets[0].staleReasons, json.assets[0].latestSucceeded.coverage.waived, json.counts.stale], [true, ['waived_not_listed'], false, 1]);
+  assert.deepEqual([csv[0].stale, csv[0].stale_reasons], ['yes', 'waived_not_listed']);
+  assert.deepEqual(sarif.runs[0].invocations[0].toolExecutionNotifications.map(one => [one.level, one.descriptor.id, one.message.text]),
+    [['warning', 'waived_not_listed', 'Results may be missing: its result was made before findings waived in the code were listed.']]);
 }
 
 /* Read in part, nothing found: partial, never clean; the run ran, found nothing in what it read, and warns of each limit. */
@@ -315,6 +327,10 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.deepEqual(sarif.runs.map(run => [run.automationDetails.guid, run.invocations[0].executionSuccessful]), [[uuid(1), true], [uuid(2), false]]);
   assert.deepEqual(sarif.runs[0].properties.staleReasons, ['newer_scan_unsuccessful'], 'the older result\'s run says it is not current');
   assert.equal(json.findings[0].engine, 'uranus', 'a finding names the engine of the scan that found it');
+  assert.deepEqual(json.findings[0].cweTop25, [], 'a finding without a weakness has no place in a list');
+  const standards = { cwe: 'CWE-352', cweName: 'Cross-Site Request Forgery', owasp: null, owaspName: null, top25: 3 };
+  const known = exportsOf({ ...body, tracked: [finding(1, 1, 'f-1', { evidence: { v: 1, kind: 'pattern', trace: [], standards } })] }).json.findings[0];
+  assert.deepEqual([known.evidence.standards.top25, known.cweTop25], [3, [{ edition: '2026', rank: null }, { edition: '2025', rank: 3 }]], 'the stored rank is of 2025, and each edition is told by name');
   assert.equal(json.counts.stale, 1);
 }
 
@@ -368,6 +384,21 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(byId('f-lapsed').suppressions, undefined, 'an acceptance past its day is open again');
   assert.deepEqual(json.findings.map(one => one.status), ['accepted_risk', 'false_positive', 'open']);
   assert.deepEqual([csv[0].accepted_risk, csv[0].false_positive, csv[0].open_serious], ['1', '1', '1']);
+}
+
+/* Waived by the scanned repository: a suppression that nobody here accepted yet, so a reader of the log still counts it. Once it is decided, the decision is what is told. */
+{
+  const waived = { v: 1, kind: 'fact', trace: [], waived: 'source' };
+  const { json, csv, sarif } = exportsOf(answer({
+    assets: [done(1, 1, 2)],
+    tracked: [finding(1, 1, 'f-waived', { evidence: waived }), finding(1, 1, 'f-both', { evidence: waived, disposition: decided('accepted_risk', 'Behind the VPN') })]
+  }));
+  const [open, both] = sarif.runs[0].results;
+  assert.deepEqual(open.suppressions.map(one => [one.kind, one.status]), [['inSource', 'underReview']]);
+  assert.match(open.suppressions[0].justification, /decides nothing here/);
+  assert.deepEqual(both.suppressions.map(one => [one.kind, one.status]), [['external', 'accepted']]);
+  assert.deepEqual(json.findings.map(one => one.status), ['open', 'accepted_risk']);
+  assert.equal(csv[0].open_critical, '1');
 }
 
 /* Left out: a repository no longer selected, or no longer listed, is named with why, and is in no row, run or count of the assessment. */

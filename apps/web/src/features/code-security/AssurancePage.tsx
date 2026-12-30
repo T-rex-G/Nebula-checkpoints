@@ -2,38 +2,42 @@
  * Code Security -> Assurance (NX-7, ADR-127): which earlier results still stand. For each repository, what was checked of
  * it, what may be said of that now, every reason where it does not stand, and what to do next; what each result rests
  * on, and what the build is made of as four separate questions; and, when asked for, all that became of each result,
- * from what was claimed to the newer check that took its place. Every sentence is assurance-model.ts's.
+ * from what was claimed to the check that took its place. Every sentence is assurance-model.ts's.
  *
  * All repositories come in one answer, without what each result rests on, what became of it, or what a build is made of:
  * that is read of one repository when it is opened, and again whenever the page is told anything else of its results.
  *
  * A result comes from a scan of this service or from a qualification record that the owner adds here. A record is its
- * author's word, and the page says so of each result, and of the repository that has any.
+ * author's word, and the page says so of each result, and of the repository that has any: signed, and then by whom, or
+ * only stated.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
+import { About } from '../../components/controls.tsx';
 import type { ActivityEvent } from '../activity/activity-model.ts';
 import { useLiveActivity } from '../activity/use-live-activity.ts';
 import { NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
 import {
-  Callout, ConfirmDialog, Failed, Freshness, LeavesFocus, Outcome, Reading, StatusChip, When, formatInstant, loaded, succeeded, useHeld, useInTurn, useOverview, useReturn,
+  Callout, ConfirmDialog, Failed, Freshness, LeavesFocus, Outcome, Reading, StatusChip, When, WhenShort, formatInstant, loaded, succeeded, useHeld, useInTurn, useOverview, useReturn,
   useSend, useVisible
 } from '../assets/AssetPages.tsx';
 import type { Held, Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
-import { investigateAdvisory } from '../neural/neural-address.ts';
+import { investigateAdvisory, investigateClaim } from '../neural/neural-address.ts';
+import { MetricText } from '../overview/Panel.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds, inOrder, isCut,
-  isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, tallyVerdict, verdictOf
+  ASSURANCE_PATH, EMPTY_STEP, LAYERS, LAYER_LABELS, NAMED_NOT_REACHED, REVOKE_PATH, UNCOMPARED, WHAT_SIGNED_SAYS, advisoryText, asOf, assetAssurancePath, byUrgency, cameText, commitText, countedText, holds,
+  inOrder, isCut, isFollowed, isHistoryCut, isOpen, nextStep, overdueText, partRows, partText, policiesOf, readAssurance, readFile, readTaken, reasonText, recordsPath, shortSha, standingNamed, standingOf, standings, takenText,
+  tallyVerdict, verdictOf, whoseText, whyText, withinText
 } from './assurance-model.ts';
 import type { Assurance, AssuredRepository, Claim, ClaimChange, Part, Standing } from './assurance-model.ts';
 import { feedProblem } from './known-model.ts';
 import { namedRepository } from './ScanHistoryPage.tsx';
 import { ShareBar } from './ShareBar.tsx';
 
-const UNREADABLE = 'What still stands could not be read, so nothing is shown.';
+const UNREADABLE = 'Assurance unavailable: the answer could not be read.';
 const taken = (answer: Answer | null): Loaded<Assurance> => loaded(answer, readAssurance, UNREADABLE);
 /* While a result has not been asked about yet, or is being checked again, the page asks again by itself: this often at first, and seldom once it has asked this many times. */
 const ASK_MS = 2_500;
@@ -69,7 +73,7 @@ function useOwn(send: Send, assetId: string, wanted: boolean, told: unknown): Ow
 
 /* Why a read failed, with what is shown all the same, and the way to try again. Once it succeeds, the button that had the focus is gone, and `goOn` says where that goes. */
 function NotRead({ own: { held: { read, busy, failed }, again }, goOn }: { readonly own: Own; readonly goOn: () => void }): ReactElement | null {
-  const said = read.kind === 'failed' ? read.said : failed && `${failed} What is shown is from the read before, and may no longer be so.`;
+  const said = read.kind === 'failed' ? read.said : failed && `Refresh failed. ${failed} What is shown is as last updated.`;
   return said ? <LeavesFocus to={goOn}><Failed said={said} retry={again} busy={busy} /></LeavesFocus> : null;
 }
 
@@ -82,8 +86,8 @@ function OnOpening({ summary, detail, children }: { readonly summary: string; re
   return (
     <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) detail.want(); }}>
       <summary ref={opener}>{summary}</summary>
-      {read.kind === 'loading' ? <Reading what="Reading it…" /> : null}
-      {read.kind === 'ready' && busy ? <Reading what="Something has changed. This is as it was before, and is read again now." /> : null}
+      {read.kind === 'loading' ? <Reading what="Loading…" /> : null}
+      {read.kind === 'ready' && busy ? <Reading what="Something has changed. Refreshing…" /> : null}
       <NotRead own={detail.own} goOn={() => opener.current?.focus()} />
       {repository ? children(repository) : null}
     </details>
@@ -94,12 +98,12 @@ function OnOpening({ summary, detail, children }: { readonly summary: string; re
 function EvidenceText({ claim, assetId, link }: { readonly claim: Claim; readonly assetId: string; readonly link: PageLinkOf }): ReactElement {
   const { record, scanId } = claim;
   if (!record) {
-    return <>From a scan of this service. {link(`/workspace/security/code?asset=${encodeURIComponent(assetId)}&scan=${encodeURIComponent(scanId ?? '')}`, 'Open the scan', `Open the scan behind: ${claim.title}`)}</>;
+    return <>From a scan of this service. {link(scanOf(assetId, scanId), 'Open the scan', `Open the scan behind: ${claim.title}`)}</>;
   }
   return (
     <>
       From the record “{record.name}” <span className="ws-mono">{shortSha(record.digest)}</span>, added {record.byYou ? 'by you' : 'by a member'} on <When at={record.submittedAt} />, under policy{' '}
-      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. It is its author's word: this service did not check it.{' '}
+      <span className="ws-mono">{record.policyId} {record.policyVersion}</span>{record.artifact ? <>, of the build <span className="ws-mono">{shortSha(record.artifact)}</span></> : null}. {whoseText(record, formatInstant)}{' '}
       {commitText(record)}
     </>
   );
@@ -114,24 +118,39 @@ function PartLine({ part }: { readonly part: Part }): ReactElement {
   );
 }
 
-/* One result: what it was, what may be said of it now, why, and what to do. Where it goes, or what to do of it does, under the reader's focus, `onGone` says where that goes on. */
+/* The scan that a result is of. */
+const scanOf = (assetId: string, scanId: string | null): string => `/workspace/security/code?asset=${encodeURIComponent(assetId)}&scan=${encodeURIComponent(scanId ?? '')}`;
+/*
+ * One result in a line: what may be said of it now, what was checked, at which commit and when, why, and what is next. It
+ * opens to all of that in sentences and to its evidence. Where it goes, or what to do of it does, under the reader's focus,
+ * `onGone` says where that goes on.
+ */
 function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
   readonly claim: Claim; readonly repository: AssuredRepository; readonly advisories: Assurance['advisories']; readonly detail: Detail; readonly link: PageLinkOf; readonly onGone: () => void;
 }): ReactElement {
+  const [isOpened, setOpened] = useState(false);
   const verdict = verdictOf(claim);
   const next = nextStep(claim, repository.assetId);
   const named = [...new Set(claim.because.map(one => advisoryText(one, advisories)).filter(one => one !== null))];
+  const go = next ? next.link && link(next.link.to, next.short, `${next.short}: ${claim.title}, ${repository.fullName}`, 'ws-link') : claim.scanId && link(scanOf(repository.assetId, claim.scanId), 'Open the scan', `Open the scan behind: ${claim.title}`, 'ws-link');
   return (
-    <li className="ws-mini">
+    <li className="ws-result">
       <LeavesFocus to={onGone}>
-        <p className="ws-row-title">{claim.title} <StatusChip look={verdict.look} live={claim.state === 'requalifying'}>{verdict.label}</StatusChip>
-          {claim.since ? <span className="ws-row-meta">since <When at={claim.since} /></span> : null}</p>
-        <p className="ws-text">{cameText(claim, formatInstant)} {claim.scope}</p>
+        <div className="ws-result-line">
+          <span className="ws-result-state"><StatusChip look={verdict.look} live={claim.state === 'requalifying'}>{verdict.label}</StatusChip></span>
+          <button type="button" className="ws-fold ws-row-fold" aria-expanded={isOpened} onClick={() => setOpened(now => !now)}>{claim.title}</button>
+          <span className="ws-row-meta"><span className="ws-sr">Commit </span><span className="ws-mono">{shortSha(claim.revision)}</span> · <WhenShort at={claim.observedAt} /></span>
+          <span className="ws-result-why ws-row-meta">{whyText(claim)}</span>
+          {/* What is next can go while the result stays. */}
+          <LeavesFocus key={next?.short ?? ''} to={onGone}><span className="ws-result-next ws-row-meta">{go || next?.short}</span></LeavesFocus>
+        </div>
+        <div className="ws-opened ws-result-more" hidden={!isOpened}>
+        <p className="ws-text">{cameText(claim, formatInstant)} {claim.scope}{claim.since ? <> {verdict.label} since <When at={claim.since} />.</> : null}</p>
         {claim.because.length ? (
           <ul className="ws-list" aria-label={`Why: ${claim.title}`}>
             {claim.because.map(one => (
               <li key={[one.why, one.layer, one.kind, one.name, one.then, one.advisory].join(' ')}>
-                {reasonText(one, claim, formatInstant)}{one.advisory ? (
+                {reasonText(one, claim, formatInstant)}{one.advisory && isFollowed(claim) ? (
                   <LeavesFocus to={onGone}> {link(investigateAdvisory(one.advisory, repository.assetId), 'Investigate', `Investigate ${one.advisory} in ${repository.fullName}`)}</LeavesFocus>
                 ) : null}
               </li>
@@ -146,11 +165,14 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
           </LeavesFocus>
         ) : null}
         <p className="ws-row-meta"><EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
+        {/* All that it rests on, was answered about it and took its place, as records that are joined. */}
+        <p className="ws-row-meta">{link(investigateClaim(repository.assetId, claim.claimId), 'Investigate this result', `Investigate this result: ${claim.title} of ${repository.fullName}`)}</p>
         {claim.record ? (
-          <OnOpening summary="What it rests on" detail={detail}>
+          <OnOpening summary="Components it rests on" detail={detail}>
             {({ claims }) => <RestsOn parts={claims.find(one => one.claimId === claim.claimId)?.restsOn ?? []} />}
           </OnOpening>
         ) : null}
+        </div>
       </LeavesFocus>
     </li>
   );
@@ -158,18 +180,19 @@ function ClaimItem({ claim, repository, advisories, detail, link, onGone }: {
 
 function RestsOn({ parts }: { readonly parts: readonly Part[] }): ReactElement {
   /* Every result of a record rests on something: where nothing is here, it is not in what was read of the repository. */
-  if (!parts.length) return <p className="ws-text ws-muted">What it rests on is not in what was read of this repository, and is not listed here.</p>;
+  if (!parts.length) return <p className="ws-text ws-muted">Evidence unavailable: what it rests on is not in what was read of this repository, and is not listed here.</p>;
   return <ul className="ws-list">{parts.map(part => <PartLine key={`${part.layer} ${part.kind} ${part.name}`} part={part} />)}</ul>;
 }
 
-const VersionText = ({ part }: { readonly part: Part | null }): ReactElement => <span className={part?.version ? 'ws-mono' : 'ws-muted'}>{partText(part)}</span>;
+const VersionText = ({ part }: { readonly part: Part | null }): ReactElement =>
+  <><span className={part?.version ? 'ws-mono' : 'ws-muted'}>{partText(part)}</span>{part?.version && part.signed ? <span className="ws-muted"> signed</span> : null}</>;
 
 /* What the build is made of: what is declared, what that was resolved to, what is installed, and what was seen deployed, never one for another. */
 function BuildParts({ repository }: { readonly repository: AssuredRepository }): ReactElement {
   const rows = partRows(repository.parts);
   return (
     <>
-      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here. What nobody looked at is said to be not observed.{repository.partsTruncated ? ' It has more parts than are listed here.' : ''}</p>
+      <p className="ws-text ws-muted">The latest version seen of each part in each place, by the records added here, and whether a builder that is trusted signed the one that says so. What nobody looked at is said to be not observed.{repository.partsTruncated ? ' It has more parts than are listed here.' : ''}</p>
       <table className="ws-table ws-only-wide" aria-label={`What the build of ${repository.fullName} is made of`}>
         <thead><tr><th scope="col">Part</th>{LAYERS.map(layer => <th key={layer} scope="col">{LAYER_LABELS[layer]}</th>)}</tr></thead>
         <tbody>
@@ -193,33 +216,34 @@ function BuildParts({ repository }: { readonly repository: AssuredRepository }):
   );
 }
 
-/* Why a result came to stand as it did then: its reasons, or the newer check that took its place. */
-function changeText(claim: Claim, change: ClaimChange, newer: Claim | undefined): string {
+/* Why a result came to stand as it did then: its reasons, or the check that took its place. Where a key is taken back, that can be an older one. */
+function changeText(claim: Claim, change: ClaimChange, other: Claim | undefined): string {
   if (change.state !== 'replaced') return change.because.map(one => reasonText(one, claim, formatInstant)).join(' ');
-  if (!newer) return '';
-  return `The check of ${formatInstant(newer.observedAt)} took its place${newer.record ? `, record ${shortSha(newer.record.digest)}` : ''}.`;
+  if (!other) return '';
+  return `The check of ${formatInstant(other.observedAt)} took its place${other.record ? `, record ${shortSha(other.record.digest)}` : ''}.`;
 }
 
-/* All that became of each result, those that a newer check took the place of among them. */
+/* All that became of each result, those that another check took the place of among them. */
 function Becoming({ repository, link }: { readonly repository: AssuredRepository; readonly link: PageLinkOf }): ReactElement {
   const { claims } = repository;
   const titled = new Map(claims.map(one => [one.claimId, one]));
   return (
     <>
       {claims.length ? (
-        <ol className="ws-rows" aria-label={`What became of each result of ${repository.fullName}, the newest check first`}>
+        <ol className="ws-rows" aria-label={`Result history of ${repository.fullName}, the newest check first`}>
           {claims.map(claim => {
-            const newer = claim.replacedBy ? titled.get(claim.replacedBy) : undefined;
+            const other = claim.replacedBy ? titled.get(claim.replacedBy) : undefined;
             return (
               <li key={claim.claimId} className="ws-row">
                 <div className="ws-row-main">
-                  <p className="ws-row-title">{claim.title}: {verdictOf(claim).label.toLowerCase()}</p>
-                  <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} /></p>
+                  <p className="ws-row-title">{claim.title}: {withinText(verdictOf(claim).label)}</p>
+                  <p className="ws-row-meta">{cameText(claim, formatInstant)} <EvidenceText claim={claim} assetId={repository.assetId} link={link} />{' '}
+                    {link(investigateClaim(repository.assetId, claim.claimId), 'Investigate this result', `Investigate what became of: ${claim.title}, checked ${formatInstant(claim.observedAt)}`)}</p>
                   <ul className="ws-list">
                     {isHistoryCut(claim) ? <li>What was before is kept, and not listed here.</li> : null}
                     {[...claim.changes].reverse().map(change => (
                       <li key={change.seq}>
-                        <When at={change.at} />: {verdictOf({ ...claim, state: change.state }).label.toLowerCase()}. {changeText(claim, change, newer)}
+                        <When at={change.at} />: {withinText(verdictOf({ ...claim, state: change.state }).label)}. {changeText(claim, change, other)}
                       </li>
                     ))}
                   </ul>
@@ -256,7 +280,7 @@ function OwnersSay({ repository, send, onDone, onGone }: {
     if ('problem' in read) { setProblem(read.problem); return; }
     const kept = answer && succeeded(answer) ? readTaken(answer.body) : null;
     if (!kept) { setProblem(answer ? failureText(answer) : NO_ANSWER); return; }
-    onDone(kept.again ? `${repository.fullName}: this record had been added before, and changes nothing.` : `${repository.fullName}: the record was added. What it says is asked about now.`);
+    onDone(`${repository.fullName}: ${takenText(kept)}`);
   };
   const revoke = async (): Promise<void> => {
     if (!revoking) return;
@@ -267,30 +291,30 @@ function OwnersSay({ repository, send, onDone, onGone }: {
     setRevoking(null);
     if (!answer || !succeeded(answer)) { setProblem(answer ? failureText(answer) : NO_ANSWER); return; }
     setReason('');
-    onDone(`Policy ${revoking.id} ${revoking.version} was taken back. Every result made under it is to be checked again.`);
+    onDone(`Policy ${revoking.id} ${revoking.version} was revoked. Every result made under it requires requalification.`);
   };
   const close = useCallback(() => setRevoking(null), []);
   const policies = policiesOf(repository.claims);
   return (
     <details className="ws-ids ws-owner-says">
-      <summary>Add a record, or take a policy back</summary>
+      <summary>Add a record or revoke a policy</summary>
       <form ref={picker} className="ws-field" onSubmit={event => event.preventDefault()}>
-        <label className="ws-field-label" htmlFor={field}>Add a qualification record (a JSON file of 32 KiB at most)</label>
+        <label className="ws-field-label" htmlFor={field}>Add a qualification record, by itself or as its builder signed it (a JSON file of 32 KiB at most, or of 64 KiB where it is signed)</label>
         <input id={field} className="ws-input" type="file" accept="application/json,.json" aria-disabled={busy || undefined}
           onChange={event => { void add(event.currentTarget.files?.[0]); }} />
       </form>
-      <p className="ws-text ws-muted">It says what one build was made of and what was checked of it. It is kept as it is, and is your word: this service does not make those checks.</p>
+      <p className="ws-text ws-muted">It says what one build was made of and what was checked of it. It is kept as it is: this service does not make those checks. By itself it is your word. In the envelope that a builder signed it is that builder's, where whoever runs this deployment trusts its key.</p>
       {policies.length ? (
         <div className="ws-actions">
           {policies.map(policy => (
             <LeavesFocus key={`${policy.id} ${policy.version}`} to={onGone}>
-              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setRevoking(policy)}>Take back policy {policy.id} {policy.version}</button>
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setRevoking(policy)}>Revoke policy {policy.id} {policy.version}</button>
             </LeavesFocus>
           ))}
         </div>
       ) : null}
       {problem ? <Callout tone="critical" alert>{problem}</Callout> : null}
-      <ConfirmDialog open={revoking !== null} title={`Take back policy ${revoking?.id ?? ''} ${revoking?.version ?? ''}?`} confirm="Take it back" busy={busy} incomplete={!reason.trim()}
+      <ConfirmDialog open={revoking !== null} title={`Revoke policy ${revoking?.id ?? ''} ${revoking?.version ?? ''}?`} confirm="Revoke policy" busy={busy} incomplete={!reason.trim()}
         onConfirm={() => { void revoke(); }} onCancel={close}>
         <p className="ws-text">Every result of this workspace that was made under it, in any repository, is then to be checked again. It cannot be undone: what is checked under another version stands.</p>
         <div className="ws-field">
@@ -303,8 +327,8 @@ function OwnersSay({ repository, send, onDone, onGone }: {
 }
 
 function standingFold(count: number): string {
-  if (!count) return 'The results that still stand';
-  return count === 1 ? 'The result that still stands' : `The ${count} results that still stand`;
+  if (!count) return 'Current results';
+  return count === 1 ? '1 current result' : `${count} current results`;
 }
 /*
  * The results of one repository: what asks for something is laid open, and what still stands is counted and opened on
@@ -326,7 +350,7 @@ function Results({ repository, only, item }: { readonly repository: AssuredRepos
   );
   /* All in one array: of two beside each other React would keep neither's rows for the other. */
   const rows = [...open.map(item), ...(standing.length || (isOpened && !only) ? [fold] : []), ...(isOpened ? standing.map(item) : [])];
-  return <ul className="ws-rows ws-cards ws-claims" aria-label={`Results of ${repository.fullName}`}>{rows}</ul>;
+  return <div className="ws-room"><ul className="ws-rows ws-claims" aria-label={`Results of ${repository.fullName}`}>{rows}</ul></div>;
 }
 
 /* `readAt` is when what is shown was read. `came` where the reader asked for this card, and the button they pressed for it is gone: reading goes on at its heading. */
@@ -361,9 +385,11 @@ function RepositoryCard({ repository, assurance, readAt, only = null, came = fal
         : <p className="ws-text ws-muted">{asked ? 'Nothing was checked yet. A scan of it, or a record added here, is a first result.' : 'It was checked, and what that came to is being written down.'}</p>}
       {isCut(repository) ? <p className="ws-text ws-muted">More was claimed of it than is listed here.</p> : null}
       {repository.uncompared ? <p className="ws-text ws-muted">{UNCOMPARED}</p> : null}
-      {repository.recorded ? <OnOpening summary="What the build is made of" detail={detail}>{own => <BuildParts repository={own} />}</OnOpening> : null}
-      {repository.claims.length ? <OnOpening summary="What became of each result" detail={detail}>{own => <Becoming repository={own} link={link} />}</OnOpening> : null}
-      <OwnersSay repository={repository} send={send} onDone={onDone} onGone={toHeading} />
+      <div className="ws-folds">
+        {repository.recorded ? <OnOpening summary="Build components" detail={detail}>{own => <BuildParts repository={own} />}</OnOpening> : null}
+        {repository.claims.length ? <OnOpening summary="Result history" detail={detail}>{own => <Becoming repository={own} link={link} />}</OnOpening> : null}
+        <OwnersSay repository={repository} send={send} onDone={onDone} onGone={toHeading} />
+      </div>
     </section>
   );
 }
@@ -441,7 +467,7 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
   const narrow = (next: Standing | null): void => { keep(new Set()); setState(next); };
 
   if (held.read.kind === 'loading') return <Reading what="Reading which results still stand…" />;
-  if (held.read.kind === 'failed') return <Failed said={held.read.said} retry={again} busy={held.busy} />;
+  if (held.read.kind === 'failed') return <Failed said={held.read.said} retry={again} busy={held.busy} takesFocus={held.read.isGone} />;
   const { value } = held.read;
   /* A repository that is selected and has no result yet is listed too: a record can be added to it. */
   const known = new Set(value.assets.map(one => one.assetId));
@@ -479,23 +505,27 @@ export function AssurancePage({ deps, link, workspaceId }: { readonly deps: Page
     <>
       <Outcome said={said} />
       <section className="ws-card" aria-labelledby="wsStandingTitle">
+        <Freshness isAtTitle held={held} again={whole} what="assurance" />
         <div className="ws-card-head">
-          <h2 className="ws-card-title" id="wsStandingTitle">What can be relied on now</h2>
-          <div className="ws-viewbar-repository">
+          <span className="ws-card-name">
+            <h2 className="ws-card-title" id="wsStandingTitle">Current assurance</h2>
+            <About of="Current assurance"><MetricText names={['Current assurance']}><p>What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does. What an earlier feed stated counts until it is taken back.</p></MetricText></About>
+          </span>
+          <div>
             <label className="ws-sr" htmlFor="wsAssuranceRepository">Repository</label>
-            <select id="wsAssuranceRepository" className="ws-select" value={choice} onChange={event => setOnly(event.target.value)}>
+            <select id="wsAssuranceRepository" className="ws-select ws-select-quiet" value={choice} onChange={event => setOnly(event.target.value)}>
               <option value={ALL}>All {all.length} repositories</option>
               {all.map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
             </select>
           </div>
         </div>
         <p className="ws-summary">{isUntold ? 'What was checked of this repository is not in this answer, and is not counted here.' : countedText(told, kind !== null)}</p>
-        {of.length ? <ShareBar name="Results by whether they stand" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
-        <p className="ws-text ws-muted">What a check came to never changes. Whether it can be relied on now is asked again when something it rests on does.{' '}
-          {value.feed?.asOf
-            ? <>The feed of advisories is {value.feed.name}, as of <When at={value.feed.asOf} />. What an earlier feed stated counts until it is taken back.</>
+        {of.length ? <ShareBar name="Results by standing" shares={standings(of)} chosen={state} onChoose={narrow} /> : null}
+        <p className="ws-row-meta">
+          {value.feed?.takenAt
+            ? <>Advisory feed: {value.feed.name}{value.feed.asOf ? <>, as of <When at={value.feed.asOf} /></> : null}.</>
             : 'No feed of advisories was taken here yet, so whatever rests on a package that one could name is not known to hold.'}</p>
-        <Freshness held={held} again={whole} what="which results still stand" />
+        {told.some(({ claims }) => claims.some(one => one.record?.signature)) ? <p className="ws-row-meta">{WHAT_SIGNED_SAYS}</p> : null}
       </section>
       {problem ? <Callout tone="warning"><p className="ws-text">{problem}</p></Callout> : null}
       {overview.kind === 'failed' ? <p className="ws-text ws-muted">Which repositories are selected could not be read, so one without a result may be missing here.</p> : null}

@@ -1078,6 +1078,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             standards: None,
             subject: None,
             secret: None,
+            waived: None,
         }),
         ..finding(path, Some(line))
     };
@@ -2039,6 +2040,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         ),
         ("change-0008", ["trend-kept", "change-g"], unchecked),
         ("change-0009", ["trend-kept", "change-h"], unchecked),
+        ("change-0010", ["trend-kept", "change-i"], unchecked),
+        ("change-0011", ["trend-kept", "change-j"], unchecked),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
         // The one before as an earlier release left it: it never said what it had asked of licences and registries.
@@ -2067,10 +2070,15 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             )
             .await?
         );
-        let claim = serde_json::json!({
+        let mut claim = serde_json::json!({
             "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
-            "limits": [limit], "change": { "findings": 99, "added": 99 }
+            "limits": [limit], "waived": "listed", "change": { "findings": 99, "added": 99 }
         });
+        // One as a release of before NX-9 made it: silent of what the repository waives.
+        if key == "change-0010" {
+            let fields = claim.as_object_mut().ok_or("a coverage")?;
+            fields.remove("waived");
+        }
         let verdict = store
             .publish_scan(
                 &scan,
@@ -2107,10 +2115,12 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(
         changes
             .iter()
-            .take(9)
+            .take(11)
             .map(|(_, change)| change.clone())
             .collect::<Vec<_>>(),
         [
+            of(2, true, 1, 1, false), // The one before was silent of what the repository waives.
+            of(2, true, 1, 1, false), // This one is.
             of(2, true, 1, 1, false), // The one before does not say what it asked.
             of(2, true, 1, 1, false), // Registries left a question unanswered.
             of(2, true, 1, 1, true),  // Neither asked for licences.
@@ -2134,6 +2144,29 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (Some(COMMIT), None, 0, 0, false),
         "the first has nothing before it"
     );
+    // Two that are both silent of what the repository waives were held alike by the release that made them. They are told as
+    // what they are, with the same numbers, and as alike to none.
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET coverage = coverage - 'waived'")
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let silent = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let silent: Vec<Change> = silent
+        .events
+        .into_iter()
+        .filter(|event| event.reason == "published" && event.decision == "allow")
+        .filter_map(|event| event.change)
+        .collect();
+    let unlike = changes.into_iter().map(|(_, change)| Change {
+        alike: false,
+        ..change
+    });
+    assert_eq!(silent, unlike.collect::<Vec<_>>());
     scratch.drop().await
 }
 
@@ -2396,8 +2429,8 @@ async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
         .bind(&alice.workspace)
         .execute(&mut own)
         .await?;
-    // Past the time after which nothing is expected any more.
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    // Past the time after which nothing is expected any more, and the rest of its second.
+    tokio::time::sleep(Duration::from_millis(6100)).await;
     let newest = store
         .activity(&alice.principal, &alice.workspace)
         .await
@@ -2407,6 +2440,11 @@ async fn a_record_that_commits_late_is_given_all_the_same() -> Outcome {
     let live = newest.live_cursor.ok_or("where to follow from")?;
     let quiet = since(&live).await?;
     assert_eq!(quiet.events, []);
+    // The writer may be at work for somebody else: of when it began the second is told, and no more.
+    for cursor in [&live, &quiet.cursor] {
+        let whole = |micros: &str| micros.ends_with("000000");
+        assert!(cursor.split('_').next().is_some_and(whole), "{cursor}");
+    }
     sqlx::raw_sql("COMMIT").execute(&mut own).await?;
     assert_eq!(since(&live).await?.events.len(), 1);
     let given = since(&quiet.cursor).await?;

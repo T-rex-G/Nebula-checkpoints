@@ -1,5 +1,11 @@
 # Exposure findings
 
+> **No page shows these findings any more.** The earlier product scanned a branch
+> for credentials and listed them so. NX-9 deleted its page, its routes, its scans
+> and its verification. The code this explains is read by the engine or kept
+> because the digest of its ruleset is made of it (`scripts/uranus-ruleset.js`).
+> What a workspace is told of a committed credential is ADR-120's.
+
 What a finding says, what each word in it is allowed to mean, and what it
 deliberately does not claim.
 

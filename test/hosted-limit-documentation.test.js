@@ -1,23 +1,22 @@
 'use strict';
 
 /*
- * The hosted profile's ceilings and the documentation that tells an operator
- * what to set must agree, and the agreement has to be derived rather than
- * maintained by hand.
+ * The hosted profile's ceilings and what tells an operator what to set must
+ * agree, and the agreement has to be derived rather than maintained by hand.
  *
- * What happened without this: the README described NV_UPLOAD_MAX_MB as
- * "25-2,048 MB; default 2,048" and the config registry said the variable was
- * "ignored when a hosted profile sets its own ceiling". On hosted-alpha it is
- * capped at 25 and is not ignored -- a larger value throws at startup. Someone
- * set it from the documented range, the value sat there harmlessly until the
- * next deploy, and then five consecutive deploys of unrelated commits died at
- * boot on `NV_UPLOAD_MAX_MB must be between 1 and 25`. The build succeeded
- * every time, the previous instance kept serving, and nothing said a word.
+ * What happened without this: a limit's documented range was wider than what
+ * the hosted profile accepted, and the registry called the setting "ignored".
+ * Someone set it from the documented range, the value sat there harmlessly
+ * until the next deploy, and then five consecutive deploys of unrelated
+ * commits died at boot. The build succeeded every time, the previous instance
+ * kept serving, and nothing said a word.
  */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { loadHostedAlphaLimits, hostedAlphaLimitBounds } = require('../apps/api/src/platform/persistence/hosted-readiness.ts');
+const { loadServerSettings } = require('../apps/api/src/platform/config/server-settings.ts');
+const { accountSettings } = require('./helpers/account-settings');
 const { ENTRIES } = require('../src/config-registry');
 
 const root = path.join(__dirname, '..');
@@ -35,7 +34,6 @@ const defaults = loadHostedAlphaLimits({});
  * Nothing is enumerated here. A limit added to the table is covered the moment
  * it exists, which is the only way this stays true without being maintained.
  */
-assert(bounds.length >= 12, `expected the hosted profile to bound many limits, found ${bounds.length}`);
 assert.deepStrictEqual(bounds.map(b => b.property).sort(), Object.keys(defaults).sort(),
   'the exported bounds and the loaded limits disagree about which limits exist');
 
@@ -66,64 +64,32 @@ assert.strictEqual(raisable, bounds.length,
   'every hosted limit must be raisable; one whose maximum equals its default can only be lowered');
 
 /*
- * The assertion that makes the documentation safe to follow: every value the
- * README prints for these limits must be one the hosted profile accepts. It
- * printed "default 2,048" for an upload ceiling that refused anything over 25,
- * and the reader who followed it took the service down on the next deploy.
+ * The registry is what the doctor prints and what an operator reads: the range
+ * it gives a limit is the range the server holds it to. Outside a hosted
+ * deployment a value beyond the range is brought back to its end; a hosted one
+ * refuses it, and takes a default of its own.
  */
-const readme = read('docs/reference/EARLIER_PROFILE.md'); /* The README until NX-7: these limits are the earlier profile's. */
-const documented = new Map();
-for (const match of readme.matchAll(/^\| `(NV_[A-Z_]+)` \| Optional \| ([^|]+)\|$/gm)) {
-  const stated = /default ([\d,]+)/.exec(match[2]);
-  if (stated) documented.set(match[1], Number(stated[1].replace(/,/g, '')));
-}
-const names = new Set(bounds.map(b => b.key));
-const covered = [...documented.keys()].filter(key => names.has(key));
-assert.strictEqual(covered.length, names.size,
-  `README documents ${covered.length} of the ${names.size} bounded limits; every one needs a row`);
-
-for (const { key } of bounds) {
-  const value = documented.get(key);
-  assert.doesNotThrow(() => loadHostedAlphaLimits({ [key]: String(value) }),
-    `the README prints ${key} default ${value}, which the hosted profile refuses`);
+const local = env => loadServerSettings({ ...accountSettings(), ...env }, { hostingProfile: 'local' });
+for (const { property, key, fallback, maximum } of bounds) {
+  const entry = ENTRIES.find(one => one.name === key);
+  assert(entry, `${key} is missing from the configuration registry`);
+  const stated = /^integer, (\d+) to (\d+); a hosted deployment refuses more and defaults to (\d+)$/.exec(entry.format);
+  assert(stated, `the registry gives ${key} its range and what a hosted deployment does: ${entry.format}`);
+  const [least, most, hosted] = stated.slice(1).map(Number);
+  assert.deepStrictEqual([most, hosted], [maximum, fallback], `the registry's ${key} is the hosted profile's`);
+  assert.deepStrictEqual([local({})[property], local({ [key]: '1000000' })[property], local({ [key]: '-1' })[property]], [Number(entry.fallback), most, least],
+    `and what a server outside it does with ${key}`);
 }
 
-/*
- * The warning has to be adjacent to the table it qualifies. A true sentence
- * elsewhere in a long README is not a warning, and the operator who set the
- * value that broke five deploys was reading this table.
- */
-const tableStart = readme.indexOf('| `NV_EVENT_RETENTION_DAYS` |');
-assert(tableStart > 0, 'the bounded-limit table has moved');
-const preamble = readme.slice(Math.max(0, tableStart - 1200), tableStart);
-for (const required of [/hosted profile/i, /refused at startup/i, /maximum/i, /default/i]) {
-  assert(required.test(preamble),
-    `the limits table needs a warning matching ${required} immediately above it`);
-}
-assert(!/only be lowered/i.test(preamble),
-  'the warning still says a hosted limit can only be lowered; it can be raised to the maximum now');
-
-/*
- * And the registry may not tell an operator the variable is ignored. It is
- * read, validated, and fatal when out of range -- the opposite of ignored.
- */
-const upload = ENTRIES.find(entry => entry.name === 'NV_UPLOAD_MAX_MB');
-assert(upload, 'NV_UPLOAD_MAX_MB is missing from the configuration registry');
-assert(!/ignored/i.test(upload.summary),
-  'the registry must not describe a fatal setting as ignored');
-assert(/refus|caps? it lower|startup/i.test(upload.summary),
-  'the registry summary must say what a hosted profile actually does with it');
-
-/*
- * The deployment runbook is where the hosted values are copied from, so every
- * value it prints must be one the hosted profile accepts.
- */
-const runbook = read('docs/operations/DEPLOY_RENDER_NEON.md');
-for (const { key } of bounds) {
-  const stated = new RegExp(`^${key}=(\\d+)$`, 'm').exec(runbook);
-  if (!stated) continue;
-  assert.doesNotThrow(() => loadHostedAlphaLimits({ [key]: stated[1] }),
-    `the runbook tells an operator to set ${key}=${stated[1]}, which the hosted profile refuses`);
+/* The guides are where the values are copied from: every one they print must be one the hosted profile accepts. */
+const guides = fs.readdirSync(path.join(root, 'docs/operations'), { recursive: true }).filter(name => name.endsWith('.md'));
+assert(guides.length > 10, 'the operations guides are found');
+for (const guide of guides) {
+  for (const { key } of bounds) {
+    for (const [, stated] of read(path.join('docs/operations', guide)).matchAll(new RegExp(`^${key}=(\\d+)$`, 'gm'))) {
+      assert.doesNotThrow(() => loadHostedAlphaLimits({ [key]: stated }), `${guide} tells an operator to set ${key}=${stated}, which the hosted profile refuses`);
+    }
+  }
 }
 
 console.log(`hosted limit documentation tests passed (${bounds.length} limits, all raisable, every documented value accepted)`);

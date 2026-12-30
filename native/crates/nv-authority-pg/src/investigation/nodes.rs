@@ -2,30 +2,32 @@
 
 use serde_json::Value;
 
-use super::rows::{AdvisoryRow, EventRow, FindingRow, MatchRow, RepositoryRow, ScanRow};
-use super::{API, Edge, FINDINGS, FOLLOWS, Graph, Node, link, node, of_asset};
-use crate::advisories::Standing as Feed;
-use crate::relationships::{Basis, evidence, facts, text};
+use super::rows::{AdvisoryRow, EventRow, FindingRow, MatchRow, RepositoryRow, ScanRow, TextRow};
+use super::{API, Edge, FINDINGS, FOLLOWS, Graph, Node, TEXTS, link, node, of_asset};
+use crate::relationships::{Basis, Evidence, evidence, facts, text};
 
 pub(super) fn said(value: Option<&String>) -> Option<Value> {
     value.map(|value| text(value))
 }
 
-/// The advisory, as it was stated last, or by its id alone. `feed` is the one
-/// whose word that is, where it is known to be.
+/// The advisory, as the workspace was told of it last, or by its id alone.
+/// `feed` is the name of the one that is now, where that has it so.
 pub(super) fn advisory(
     g: &mut Graph,
     id: &str,
     known: Option<&AdvisoryRow>,
-    feed: Option<&Feed>,
+    feed: Option<&String>,
 ) -> String {
     let own = format!("advisory:{id}");
+    // Of one that is known by its id alone, nothing that it says is.
+    let known = known.filter(|one| one.modified.is_some());
     let state = match known {
+        None => "not_in_feed",
         Some(one) if one.withdrawn.is_some() => "withdrawn",
-        Some(one) if one.stated => "in_feed",
-        _ => "not_in_feed",
+        Some(one) if one.now => "in_feed",
+        Some(_) => "told_before",
     };
-    let feed = feed.filter(|_| state != "not_in_feed");
+    let aliases = known.filter(|one| !one.aliases.is_empty());
     g.node(Node {
         state: Some(state.to_owned()),
         severity: known.and_then(|one| one.severity.clone()),
@@ -33,30 +35,73 @@ pub(super) fn advisory(
             ("summary", known.map(|one| text(&one.summary))),
             (
                 "aliases",
-                known
-                    .filter(|one| !one.aliases.is_empty())
-                    .map(|one| Value::from(one.aliases.join(", "))),
+                aliases.map(|one| Value::from(one.aliases.join(", "))),
             ),
-            ("modified", known.map(|one| text(&one.modified))),
+            (
+                "modified",
+                known.and_then(|one| said(one.modified.as_ref())),
+            ),
             (
                 "withdrawnAt",
                 known.and_then(|one| said(one.withdrawn.as_ref())),
             ),
-            ("feedName", feed.and_then(|one| said(one.name.as_ref()))),
-            ("feedAsOf", feed.and_then(|one| said(one.as_of.as_ref()))),
+            ("toldSince", known.and_then(|one| said(one.since.as_ref()))),
+            ("feedName", known.and(said(feed))),
+            ("feedAsOf", known.and_then(|one| said(one.as_of.as_ref()))),
         ]),
         ..node(own.clone(), "advisory", id.to_owned(), None)
     });
     own
 }
 
+/// Where the workspace's own record of an advisory is told.
+fn told(record: &'static str, key: String, id: &str) -> Evidence {
+    evidence(record, key, format!("{API}/investigation?advisory={id}"))
+}
+
 /// Another advisory that goes by the id that was asked for, joined to the one
 /// that is followed. Whose word it is, a question about it tells.
 pub(super) fn goes_by(g: &mut Graph, root: &str, one: &AdvisoryRow) {
     let id = advisory(g, &one.id, Some(one), None);
-    let path = format!("{API}/investigation?advisory={}", one.id);
-    let held = evidence("nv_advisories", one.id.clone(), path);
+    let held = told("nv_workspace_advisories", one.id.clone(), &one.id);
     g.edge(link("goes_by", [root, &id], held, [None, None]));
+}
+
+/// What the workspace was told that the advisory says, before it was told
+/// what it says now: each text from when, where that is known, until when.
+pub(super) fn texts(g: &mut Graph, advisory: &str, id: &str, rows: &[TextRow]) {
+    let most = usize::try_from(TEXTS).unwrap_or(usize::MAX);
+    for one in rows.iter().take(most) {
+        let own = format!("text:{id}/{}", one.nth);
+        let state = if one.withdrawn.is_some() {
+            "withdrawn"
+        } else {
+            "stated"
+        };
+        g.node(Node {
+            state: Some(state.to_owned()),
+            severity: one.severity.clone(),
+            at: one.since.clone(),
+            until: Some(one.until.clone()),
+            facts: facts([
+                ("summary", Some(text(&one.summary))),
+                ("modified", Some(text(&one.modified))),
+                ("withdrawnAt", said(one.withdrawn.as_ref())),
+            ]),
+            ..node(own.clone(), "text", id.to_owned(), None)
+        });
+        let held = told(
+            "nv_workspace_advisory_texts",
+            format!("{id}/{}", one.nth),
+            id,
+        );
+        let at = [one.since.as_deref(), Some(one.until.as_str())];
+        g.edge(link("said_before", [advisory, &own], held, at));
+    }
+    if !rows.is_empty() {
+        let told = rows.len().min(most);
+        g.limit("texts", None, [told, most], rows.len() > told);
+    }
 }
 
 /// A repository, and whether its scans, findings and claims were read.

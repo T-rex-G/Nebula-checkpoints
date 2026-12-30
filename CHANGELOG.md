@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### The earlier product is gone from the code (ADR-130)
+
+- **One profile.** `NV_IDENTITY_PROVIDER` must be `clerk` and a database must
+  be named, in every environment. A server without either stops at start and
+  names the setting. Before, one in production without a provider started the
+  GitHub workbench, and asked for no staging boundary.
+- **What it answered is refused.** Twenty-three address prefixes answer
+  `410 ROUTE_RETIRED` before a body, a session or the database is touched. A
+  webhook that an earlier release made at GitHub gets that too, until somebody
+  removes it there.
+- **Deleted:** the workbench's page, its server handlers, workers, provider
+  clients, settings, tools and tests, and 13 packages that only they used.
+- **Kept:** the 57 tables, whole, until the owner decides how long; the rules
+  of the engine, byte for byte.
+- **No role that runs may touch those tables (migration 062).** The server's
+  role holds rights on eleven tables, where it held them on 69, and on no
+  sequence. A server whose role still has the old rights is not ready and
+  names them. Migrate first and run the grants after it: the VPS guide says
+  what each wrong order looks like.
+- **The server no longer deletes the earlier product's rows by their age.**
+  `NV_EVENT_RETENTION_DAYS` and `NV_SESSION_RETENTION_DAYS` are gone.
+- **A note in the scanned code hides no finding.** What `nv-audit-ignore` or
+  the repository's licence policy waives used to be left out without a word. It
+  is published, open, and says who waives it.
+- **For the owner's decision:** `scripts/alpha-db.js retired` exports what is
+  evidence, sealed, and says whether its signatures hold. The migration that
+  would drop the tables waits in `db/candidates/`, and nothing applies it.
+
 ### What is retired is gone everywhere, and the workspace says so plainly
 
 - **The capability document tells the truth (ADR-110).** `/api/capabilities`

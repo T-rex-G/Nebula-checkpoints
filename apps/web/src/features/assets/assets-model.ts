@@ -49,10 +49,11 @@ export interface Overview {
   readonly repositories: readonly Repository[];
 }
 
-/* One answer from the server: its status and its parsed body (account-flow.ts's ApiAnswer). */
+/* One answer from the server: its status, its parsed body, and what it says of when to ask again (account-flow.ts's ApiAnswer). */
 export interface Answer {
   readonly status: number;
   readonly body: unknown;
+  readonly retryAfter?: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -184,14 +185,17 @@ export function proofText(connection: Connection): string | null {
 
 /*
  * How a status is drawn beside its word: a tone, as the workspace's stylesheet
- * names its tones (a severity's name is a tone's name), and a glyph, so that
- * two states differ without their tone. The word is always said as well.
+ * names its tones, and a glyph, so that two states differ without their tone.
+ * The word is always said as well. What says how grave a thing would be, and
+ * not how something works, names that: it is drawn on the scale of severities.
  */
 export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
 export type Tone = (typeof TONES)[number];
-export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock'] as const);
+export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash', 'clock', 'key'] as const);
 export type Glyph = (typeof GLYPH_NAMES)[number];
-export interface Look { readonly tone: Tone; readonly glyph: Glyph }
+export const GRAVITIES = Object.freeze(['critical', 'serious', 'warning', 'high', 'moderate', 'medium', 'low', 'none'] as const);
+export type Gravity = (typeof GRAVITIES)[number];
+export interface Look { readonly tone: Tone; readonly glyph: Glyph; readonly severity?: Gravity }
 
 const CONNECTION_LOOKS: Readonly<Record<ConnectionState, Look>> = Object.freeze({
   pending: { tone: 'pending', glyph: 'ring' },
@@ -300,6 +304,17 @@ const BAD_GATEWAY = 502;
 export function codeOf(body: unknown): string {
   return isRecord(body) && typeof body.code === 'string' ? body.code : '';
 }
+
+/*
+ * Whether an answer says that there is nothing here for this reader, or not any more. That is an answer, and what was
+ * shown before it goes. A sign-in that is only to be confirmed again, as the account does by itself, is not over: a
+ * read refused for that is one that failed.
+ */
+const REFUSED = 403;
+const NOT_FOUND = 404;
+const NOTHING_HERE: ReadonlySet<number> = new Set([SIGNED_OUT, REFUSED, NOT_FOUND]);
+const TO_CONFIRM = 'ACCOUNT_REVERIFY';
+export const isNothingHere = (answer: Answer | null): boolean => answer !== null && NOTHING_HERE.has(answer.status) && codeOf(answer.body) !== TO_CONFIRM;
 
 /*
  * What a refusal says, in the envelope's own words where it has them. A

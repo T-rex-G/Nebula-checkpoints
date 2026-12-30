@@ -1620,7 +1620,7 @@ fn keyed(assets: &Assets, coverage: &Value, findings: &[Finding]) -> bool {
 }
 
 /// The fields a coverage may hold: what is stored is what was checked.
-const COVERAGE_KEYS: [&str; 15] = [
+const COVERAGE_KEYS: [&str; 16] = [
     "filesInTree",
     "eligible",
     "read",
@@ -1636,6 +1636,7 @@ const COVERAGE_KEYS: [&str; 15] = [
     "analysis",
     "sla",
     "secrets",
+    "waived",
 ];
 
 /// An SLA clock: exactly the three severities, each a whole number of days
@@ -1761,6 +1762,8 @@ fn coverage_holds(coverage: &Value) -> bool {
         && flag("complete")
         // Whether every manifest is in the inventory (ADR-125). Optional.
         && coverage.get("inventoryComplete").is_none_or(Value::is_boolean)
+        // That what the repository waives is among the findings (ADR-130). Optional.
+        && coverage.get("waived").is_none_or(|said| said == "listed")
         && skipped
         && limits
         && by_class
@@ -2355,6 +2358,11 @@ mod tests {
             !with("blocker", json!("x".repeat(601))),
             "a blocker past its bound"
         );
+        assert!(with("waived", json!("source")) && with("waived", json!("policy")));
+        assert!(
+            !with("waived", json!("a demo")) && !with("waived", json!(true)),
+            "by whom it was waived, and never in whose words"
+        );
         assert!(
             evidence(json!({ "v": 1, "kind": "fact", "value": "secret" })).is_none(),
             "an unknown field is refused"
@@ -2494,6 +2502,15 @@ mod tests {
             let mut inventoried = base.clone();
             set(&mut inventoried, "inventoryComplete", said.clone());
             assert_eq!(coverage_holds(&inventoried), holds, "{said}");
+        }
+        for (said, holds) in [
+            (json!("listed"), true),
+            (json!("left out"), false),
+            (json!(true), false),
+        ] {
+            let mut waived = base.clone();
+            set(&mut waived, "waived", said.clone());
+            assert_eq!(coverage_holds(&waived), holds, "{said}");
         }
     }
 

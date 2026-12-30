@@ -7,7 +7,7 @@
  */
 
 const assert = require('assert');
-const { readAuditPolicy, clockOf, daysFor, slaOf, DEFAULT_SLA, POLICY_PATH } = require('../apps/api/src/modules/kepler/index.ts');
+const { readAuditPolicy, clockOf, daysFor, slaOf, DEFAULT_SLA, POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
 const { analyse, selectFiles } = require('../apps/api/src/modules/uranus/index.ts');
 
 const file = text => [{ path: POLICY_PATH, text }];

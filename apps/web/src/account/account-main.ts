@@ -38,9 +38,9 @@ export const CLERK_APPEARANCE = Object.freeze({
     colorInputForeground: 'var(--text-primary)',
     colorBorder: 'var(--border-default)',
     colorRing: 'var(--focus-ring)',
-    colorDanger: 'var(--status-critical-solid)',
-    colorSuccess: 'var(--status-good-solid)',
-    colorWarning: 'var(--status-serious-solid)',
+    colorDanger: 'var(--state-failed)',
+    colorSuccess: 'var(--state-good)',
+    colorWarning: 'var(--state-attention)',
     colorShadow: '#000000',
     borderRadius: 'var(--radius-md)',
     fontFamily: 'var(--font-body)',
@@ -68,7 +68,7 @@ async function api(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unkno
   });
   let parsed: unknown = null;
   try { parsed = await response.json(); } catch { parsed = null; }
-  return { status: response.status, body: parsed };
+  return { status: response.status, body: parsed, retryAfter: response.headers.get('retry-after') };
 }
 
 /*

@@ -1,19 +1,16 @@
 'use strict';
 /*
  * The platform's own routes, over HTTP (D12), on their registrations in
- * apps/api/src/http/routes: the probes, the public files and the page, the
- * webhook intake, the configuration and capabilities, the account's API
- * budget, the build's identity and the shell fallback.
+ * apps/api/src/http/routes: the probes, the public files, the addresses of the
+ * earlier application, the build's identity and the fallback.
  *
- * What each must hold: the chain and the place among the pipeline's steps
- * that the route policy records; health that names no release and readiness
- * that drains for maintenance and a hosted deployment without its database;
- * a security.txt whose canonical origin is the configured HTTPS one and whose
- * expiry never lapses; no vendor route at all, so nothing is fetched from a
- * CDN on a visitor's behalf (ADR-091); a webhook body handed over as the exact
- * bytes; the configuration publishing the
- * server's own ceilings; and a 404, not the page, for an API path or a file
- * that is not there.
+ * What each must hold: health that names no release, and readiness that drains
+ * for maintenance and for a database that does not answer; a security.txt
+ * whose canonical origin is the configured HTTPS one and whose expiry never
+ * lapses; every page of the earlier application leading to /account, and the
+ * worker that retires its own; and a 404, not a way in, for an API path or a
+ * file that is not there. Where they stand among the pipeline's steps is
+ * test/architecture-oracles.test.js's.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,54 +19,20 @@ const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
 const routes = require('../apps/api/src/http/routes/index.ts');
-const { locations } = require('./oracles/route-policy');
-const inventory = require('../docs/architecture/mission/ROUTE_INVENTORY.json');
-
-const root = path.resolve(__dirname, '..');
-const MB = 1024 * 1024;
-
-/* ---- The chains and positions, as the baseline inventory recorded them and the route policy reads them now ---- */
-const MOVED = [
-  'GET /healthz', 'GET /readyz', 'GET /.well-known/security.txt', 'GET /robots.txt', 'GET /apple-touch-icon.png', 'GET /apple-touch-icon-precomposed.png',
-  'POST /hooks/github/:hookId', 'GET /', 'GET /index.html', 'GET /sw.js', 'GET /api/config', 'GET /api/capabilities',
-  'GET /api/account/capabilities', 'GET /api/rate', 'GET /api/version', 'GET *'
-];
-{
-  const entries = locations(root);
-  const now = new Map(entries.filter(entry => entry.kind === 'route').map(entry => [`${entry.method} ${entry.path}`, entry]));
-  const baseline = new Map(inventory.routes.map(route => [`${route.method} ${route.path}`, route]));
-  assert.equal(MOVED.length, 16);
-  /* The page's libraries and fonts are part of its build (ADR-091): the route that served copies of them is retired. */
-  assert(baseline.has('GET /vendor/*') && !now.has('GET /vendor/*'), 'the vendor route the baseline served is retired');
-  for (const key of MOVED) {
-    const route = baseline.get(key);
-    assert(route && route.owner === 'platform', `${key} is the platform's`);
-    const entry = now.get(key);
-    assert(entry, `${key} is registered`);
-    assert.deepEqual(entry.guards, route.guards, `${key} keeps its chain`);
-    assert(entry.at.startsWith('apps/api/src/http/routes/'), `${key} is registered by the platform (${entry.at})`);
-  }
-  /* The webhook reads its raw body before the JSON parser; the page is served before the API's maintenance gate; the fallback is last. */
-  const order = entries.map(entry => (entry.kind === 'route' ? `${entry.method} ${entry.path}` : `use ${entry.label}`));
-  assert(order.indexOf('POST /hooks/github/:hookId') < order.indexOf('use json-body'), 'the webhook is read before the JSON parser');
-  assert(order.indexOf('GET /sw.js') < order.indexOf('use api-maintenance'), 'the page is served before the API is gated for maintenance');
-  assert.deepEqual(order.slice(-2), ['GET *', 'use failed-request'], 'the shell fallback is the last route, and what answers for one that threw stands after it');
-}
 
 const files = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-routes-'));
-const webRoot = path.join(files, 'web');
+/* Under a folder with a dot before its name, as a checkout may be: that hides no file which is served. */
+const webRoot = path.join(files, '.work', 'web');
 fs.mkdirSync(path.join(webRoot, 'assets'), { recursive: true });
 fs.writeFileSync(path.join(webRoot, 'assets', 'apple-touch-icon.png'), Buffer.from('PNGicon'));
-const WEB_BUILD = { index: '<!doctype html><title>N</title>', serviceWorker: 'self.x = 1;', servedAssetsSha256: 'f'.repeat(64) };
 
 function harness(settings = {}) {
   const calls = [];
-  const state = { ready: true, readiness: { ok: true, state: 'ready' }, poolFails: false, rate: { resources: { core: { remaining: 9, limit: 60, reset: 99 } } } };
+  const state = { ready: true, readiness: { ok: true, state: 'connected' }, poolFails: false };
   const app = express();
   routes.registerProbeRoutes(app, {
-    maintenance: !!settings.maintenance, bootId: 'boot-1', hostedAlpha: settings.profile !== 'local',
-    databaseConfigured: () => settings.database !== false,
-    databaseReady: async () => state.ready,
+    maintenance: !!settings.maintenance, bootId: 'boot-1',
+    databaseReady: async () => { calls.push(['ready']); return state.ready; },
     selectOne: async () => { calls.push(['select']); if (state.poolFails) throw new Error('connection reset'); },
     readiness: () => state.readiness, migration: () => '20261026_latest',
     invalidateDatabaseReady: reason => { calls.push(['invalidate', reason]); state.readiness = { ok: false, state: reason }; }
@@ -77,31 +40,10 @@ function harness(settings = {}) {
   routes.registerPublicFileRoutes(app, {
     securityContact: () => 'mailto:security@nebula.example', configuredOrigin: () => settings.origin || '', webRoot
   });
-  routes.registerWebhookIntakeRoute(app, {
-    receiveGithubWebhook: (req, res) => { calls.push(['webhook', req.params.hookId, Buffer.isBuffer(req.body) ? req.body.toString() : req.body]); res.status(202).end(); }
-  });
-  app.use(express.json());
-  routes.registerWebShellRoutes(app, { webBuild: WEB_BUILD });
-  const pass = (_req, _res, next) => next();
-  const session = (req, _res, next) => { req.gh = { login: 'alice', provider: 'github', authMethod: 'oauth' }; next(); };
-  routes.registerConfigRoutes(app, {
-    providerSessionAccess: session,
-    hostedConfig: () => ({ profile: 'hosted-alpha', alphaMode: 'invite', termsVersion: '2026-07-30', limits: { uploadMaxMb: 25 }, database: state.readiness }),
-    oauth: true, githubApp: { enabled: false, webhookConfigured: false },
-    uploads: { uploadMaxMb: 25, gitDataMaxMb: 64, nativePushMaxMb: 64, contentsMaxMb: 40 },
-    qualificationCapabilities: settings.qualification || [],
-    projectCapabilities: context => ({ projected: context }), deployment: 'hosted-alpha',
-    accountCapabilityContext: account => ({ provider: account.provider, authMethod: account.authMethod }), account: req => req.gh
-  });
-  routes.registerProviderRateRoute(app, {
-    auth: session, capabilityAccess: () => pass, account: req => req.gh,
-    fail: (res, error) => res.status(500).json({ error: error.message }),
-    gh: async (account, apiPath) => { calls.push(['gh', account.login, apiPath]); return state.rate; }
-  });
-  routes.registerVersionRoute(app, { product: 'Nebulavisory', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: WEB_BUILD.servedAssetsSha256, serverRuntime: settings.runtime || { mode: 'native' } });
-  routes.registerShellFallback(app, { webBuild: WEB_BUILD });
-  /* A refused body answers its status, without express printing the refusal. */
-  app.use((error, _req, res, _next) => res.status(error.status || 500).end());
+  routes.registerWebShellRoutes(app);
+  app.get('/account', (req, res) => res.send('the account page'));
+  routes.registerVersionRoute(app, { product: 'Nebulavisory', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: 'f'.repeat(64), serverRuntime: settings.runtime || { mode: 'native-ts' } });
+  routes.registerShellFallback(app);
   return { app, calls, state };
 }
 
@@ -109,10 +51,9 @@ async function serve(app, run) {
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const port = server.address().port;
-  const call = (method, route, { body, type, host } = {}) => new Promise((resolve, reject) => {
-    const headers = { host: host || `127.0.0.1:${port}` };
-    if (body !== undefined) { headers['content-type'] = type || 'application/json'; headers['content-length'] = Buffer.byteLength(body); }
-    const outgoing = http.request({ host: '127.0.0.1', port, method, path: route, headers }, response => {
+  /* Not fetch: it would write the path its own way, and follow what is answered. */
+  const call = (method, route, { host } = {}) => new Promise((resolve, reject) => {
+    const outgoing = http.request({ host: '127.0.0.1', port, method, path: route, headers: { host: host || `127.0.0.1:${port}` } }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
@@ -123,7 +64,7 @@ async function serve(app, run) {
       });
     });
     outgoing.on('error', reject);
-    outgoing.end(body);
+    outgoing.end();
   });
   try { await run(call); } finally { await new Promise(resolve => server.close(resolve)); }
 }
@@ -135,12 +76,14 @@ process.exitCode = 1;
   {
     const { app, calls, state } = harness();
     await serve(app, async call => {
-      const health = await call('GET', '/healthz');
-      assert.deepEqual(health.json, { ok: true, service: 'alive', maintenance: false, bootId: 'boot-1' }, 'health names no release');
-      assert.deepEqual((await call('GET', '/readyz')).json, { ok: true, database: 'ready', migration: '20261026_latest' });
+      assert.deepEqual((await call('GET', '/healthz')).json, { ok: true, service: 'alive', maintenance: false, bootId: 'boot-1' }, 'health names no release');
+      assert.deepEqual(calls, [], 'and asks the database nothing');
+      assert.deepEqual((await call('GET', '/readyz')).json, { ok: true, database: 'connected', migration: '20261026_latest' });
       state.ready = false;
-      state.readiness = { ok: false, state: 'migration-pending' };
-      assert.deepEqual([(await call('GET', '/readyz')).status, calls.filter(entry => entry[0] === 'select').length], [503, 1], 'a database not ready is not asked again');
+      state.readiness = { ok: false, state: 'migration-mismatch' };
+      const behind = await call('GET', '/readyz');
+      assert.deepEqual([behind.status, behind.json], [503, { ok: false, database: 'migration-mismatch', migration: '20261026_latest' }]);
+      assert.equal(calls.filter(entry => entry[0] === 'select').length, 1, 'a database not ready is not asked again');
       state.ready = true;
       state.poolFails = true;
       const failed = await call('GET', '/readyz');
@@ -149,19 +92,15 @@ process.exitCode = 1;
     });
   }
   {
-    const { app } = harness({ maintenance: true });
+    const { app, calls } = harness({ maintenance: true });
     await serve(app, async call => {
       assert.equal((await call('GET', '/healthz')).json.service, 'maintenance', 'health stays green in maintenance');
       const ready = await call('GET', '/readyz');
-      assert.deepEqual([ready.status, ready.headers['retry-after']], [503, '120'], 'maintenance drains');
+      assert.deepEqual([ready.status, ready.headers['retry-after'], calls], [503, '120', []], 'maintenance drains, without a question to the database');
     });
   }
-  for (const [profile, status] of [['hosted-alpha', 503], ['local', 200]]) {
-    const { app } = harness({ database: false, profile });
-    await serve(app, async call => assert.equal((await call('GET', '/readyz')).status, status, `${profile} without a database`));
-  }
 
-  /* ---- The public files and the page ---- */
+  /* ---- The public files ---- */
   {
     const { app } = harness({ origin: 'https://nebula.example///' });
     await serve(app, async call => {
@@ -171,15 +110,6 @@ process.exitCode = 1;
       assert(expires > Date.now() + 181 * 86400000 && expires < Date.now() + 183 * 86400000, 'security.txt expires six months out');
       assert.equal((await call('GET', '/robots.txt')).text, 'User-agent: *\nAllow: /$\nDisallow: /api/\n');
       for (const icon of ['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png']) assert.equal((await call('GET', icon)).text, 'PNGicon');
-      const worker = await call('GET', '/sw.js');
-      assert.deepEqual([worker.headers['cache-control'], worker.headers['service-worker-allowed']], ['no-cache, no-store, must-revalidate', '/']);
-      assert.equal((await call('GET', '/index.html')).headers['cache-control'], 'no-cache');
-      assert.equal((await call('GET', '/settings/profile')).text, WEB_BUILD.index, 'a route the browser owns gets the page');
-      for (const missing of ['/api/nope', '/.env', '/.git/HEAD', '/package.json']) {
-        const answer = await call('GET', missing);
-        assert.equal(answer.status, 404, `${missing} is not there`);
-        assert.notEqual(answer.text, WEB_BUILD.index);
-      }
     });
   }
   {
@@ -189,52 +119,33 @@ process.exitCode = 1;
     });
   }
 
-  /*
-   * ---- The retired vendor paths ----
-   * The page's libraries and fonts are bundled by its build (ADR-091). What the
-   * vendor route served -- a copy from disk, or the same path fetched from a
-   * CDN on the visitor's behalf -- is now no file at all: a 404, never the page.
-   */
+  /* ---- The addresses of the earlier application ---- */
   {
     const { app } = harness();
     await serve(app, async call => {
-      for (const retired of ['/vendor/marked/15.0.12/marked.min.js', '/vendor/codemirror/5.65.16/codemirror.min.css', '/vendor/fonts/public-sans-variable-latin.woff2']) {
-        const answer = await call('GET', retired);
-        assert.equal(answer.status, 404, `${retired} is no longer served`);
-        assert.notEqual(answer.text, WEB_BUILD.index, `${retired} is not answered with the page`);
+      for (const address of ['/', '/index.html', '/INDEX.html', '/settings/profile', '/repo/owner/name', '/workspaces/overview']) {
+        const answer = await call('GET', address);
+        assert.deepEqual([answer.status, answer.headers.location, answer.headers['cache-control']], [302, '/account', 'no-store'], `${address} leads to the account page`);
       }
+      assert.equal((await call('GET', '/account')).text, 'the account page', 'which is no address of its own to be led from');
+      const worker = await call('GET', '/sw.js');
+      assert.deepEqual([worker.status, worker.headers['cache-control'], worker.headers['service-worker-allowed'], worker.headers['content-type'].split(';')[0]],
+        [200, 'no-cache, no-store, must-revalidate', '/', 'application/javascript']);
+      assert.match(worker.text, /registration\.unregister\(\)/, 'the earlier application\'s worker is replaced by one that retires itself');
+      /* What the vendor route once served from disk or a CDN (ADR-091), a file that never was, and an API path: nothing leads anywhere. */
+      for (const missing of ['/.env', '/.git/HEAD', '/package.json', '/vendor/marked/15.0.12/marked.min.js', '/build/app-old.js', '/manifest.webmanifest']) {
+        const answer = await call('GET', missing);
+        assert.deepEqual([answer.status, answer.text, answer.headers['cache-control']], [404, 'Not found\n', 'no-store'], `${missing} is not there`);
+      }
+      const api = await call('GET', '/api/nope');
+      assert.deepEqual([api.status, api.json], [404, { error: 'Not found' }]);
     });
   }
 
-  /* ---- The webhook intake ---- */
+  /* ---- The build ---- */
   {
-    const { app, calls } = harness();
+    const { app } = harness({ runtime: { mode: 'compiled', buildSha256: 'b'.repeat(64) } });
     await serve(app, async call => {
-      const payload = '{"zen": "Keep it logically awesome.",  "hook_id": 1}';
-      assert.equal((await call('POST', '/hooks/github/h1', { body: payload })).status, 202);
-      assert.deepEqual(calls.at(-1), ['webhook', 'h1', payload], 'the receiver gets the exact bytes GitHub signed');
-      assert.equal((await call('POST', '/hooks/github/h1', { body: 'x'.repeat(2 * MB + 1) })).status, 413, 'a body over 2 MB is refused');
-    });
-  }
-
-  /* ---- Configuration, capabilities, the API budget and the build ---- */
-  {
-    const { app, calls } = harness({ qualification: ['lfs'], runtime: { mode: 'compiled', buildSha256: 'b'.repeat(64) } });
-    await serve(app, async call => {
-      const config = await call('GET', '/api/config');
-      assert.deepEqual(config.json, {
-        profile: 'hosted-alpha', alphaMode: 'invite', termsVersion: '2026-07-30', limits: { uploadMaxMb: 25 }, database: { state: 'ready' },
-        oauth: true, githubApp: { enabled: false, webhookConfigured: false },
-        uploadMaxMb: 25, gitDataMaxMb: 64, nativePushMaxMb: 64, contentsMaxMb: 40, qualification: { capabilities: ['lfs'] }
-      });
-      assert.equal((await call('GET', '/api/capabilities?provider=gitlab')).json.code, 'PROVIDER_UNSUPPORTED');
-      assert.equal((await call('GET', '/api/capabilities?authority=ghe.example')).json.code, 'PROVIDER_AUTHORITY_UNSUPPORTED');
-      const capabilities = await call('GET', '/api/capabilities?provider=github');
-      assert.deepEqual([capabilities.json, capabilities.headers['cache-control']], [{ projected: { provider: 'github', authority: 'github.com', deployment: 'hosted-alpha' } }, 'public, max-age=300']);
-      const account = await call('GET', '/api/account/capabilities');
-      assert.deepEqual([account.json, account.headers['cache-control'], account.headers.vary], [{ projected: { provider: 'github', authMethod: 'oauth' } }, 'private, no-store', 'Cookie']);
-      assert.deepEqual((await call('GET', '/api/rate')).json, { remaining: 9, limit: 60, reset: 99 });
-      assert.deepEqual(calls.at(-1), ['gh', 'alice', '/rate_limit']);
       assert.deepEqual((await call('GET', '/api/version')).json, {
         product: 'Nebulavisory', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: 'f'.repeat(64), serverRuntime: 'compiled', serverBuildSha256: 'b'.repeat(64)
       }, 'the build is named by digest, never by version');

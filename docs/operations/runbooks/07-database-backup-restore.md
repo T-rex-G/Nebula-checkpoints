@@ -6,7 +6,7 @@ Use this runbook before migration, for the weekly backup rehearsal, or when data
 
 ## Containment
 
-Freeze new invitations and mutations. Use a trusted workstation with `pg_dump` and `pg_restore`; never create plaintext backup material on Render. The restore target must be an isolated Neon branch, never the cohort database. While a command runs, the dump lies unencrypted in a directory of its own under `TMPDIR`: point that at an encrypted disk or at memory. It goes when the command ends or is interrupted; a power cut or `kill -9` can leave it.
+Use a trusted workstation with `pg_dump` and `pg_restore`; never create plaintext backup material on Render. The restore target must be an isolated Neon branch, never the cohort database. While a command runs, the dump lies unencrypted in a directory of its own under `TMPDIR`: point that at an encrypted disk or at memory. It goes when the command ends or is interrupted; a power cut or `kill -9` can leave it.
 
 Taking a backup, proving it and restoring it change nothing in the database it came from. Only an approved upgrade does, and that is the one section below which names it. Recovery evidence and the weekly rehearsal leave that section out.
 
@@ -87,21 +87,21 @@ address:
    DATABASE_URL="$NV_RESTORE_RUNTIME_URL" node scripts/db-role-grants.js check
    ```
 3. End every session: one signed out of since the backup is open again in it.
-   In a rehearsal, also silence the governance webhooks, or what was waiting is
-   sent to its real receivers a second time. A database that is to become the
-   service keeps them on.
+   In a rehearsal under a release before NX-9, also silence the governance
+   webhooks, or what was waiting is sent to its real receivers a second time.
+   This release sends none.
 
    ```sql
    DELETE FROM nv_account_sessions;
    DELETE FROM nv_sessions;
    UPDATE nv_alpha_sessions SET revoked_at = now() WHERE revoked_at IS NULL;
-   UPDATE nv_governance_webhooks SET enabled = false; -- a rehearsal only
+   UPDATE nv_governance_webhooks SET enabled = false; -- a rehearsal under a release before NX-9
    ```
 
 Only then expose a separately approved application deployment whose database
 connection is the restored database. Record its immutable deploy ID and origin
-as `NV_RESTORE_APP_DEPLOY_ID` and `NV_RESTORE_APP_BASE_URL`; never run the smoke
-check against the cohort application. Continue in the same trusted shell:
+as `NV_RESTORE_APP_DEPLOY_ID` and `NV_RESTORE_APP_BASE_URL`; never ask the
+service itself in its place. Continue in the same trusted shell:
 
 ```bash
 set -euo pipefail
@@ -109,7 +109,9 @@ set -euo pipefail
 : "${NV_RESTORE_APP_BASE_URL:?set the approved restore-backed application origin}"
 export NV_ALPHA_BASE_URL="$NV_RESTORE_APP_BASE_URL"
 readonly NV_ALPHA_BASE_URL NV_RESTORE_APP_DEPLOY_ID
-node scripts/alpha-smoke.js
+curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/healthz" | grep -qx '200'
+curl --proto '=https' --fail --silent --show-error --max-time 10 --write-out '%{http_code}\n' --output /dev/null "$NV_ALPHA_BASE_URL/readyz" | grep -qx '200'
+curl --proto '=https' --fail --silent --show-error --max-time 10 "$NV_ALPHA_BASE_URL/api/version"
 ```
 
 ### Only for an approved upgrade
@@ -161,11 +163,11 @@ Going back to the release before an upgrade is more than a restore:
 
 ## Recovery
 
-Keep the encrypted backup outside source control. Promote no restored data automatically; record schema/count/smoke proof and use a separately approved recovery decision if cohort replacement is necessary.
+Keep the encrypted backup outside source control. Promote no restored data automatically; record the schema, the counts and what the probes answered, and use a separately approved recovery decision if cohort replacement is necessary.
 
 ## Evidence
 
-Record source commit, backup/manifest paths, non-secret digests, the backup's `schemaVersion`, isolated target reference, table counts, smoke output, and plaintext-cleanup confirmation.
+Record source commit, backup/manifest paths, non-secret digests, the backup's `schemaVersion`, isolated target reference, table counts, what the probes answered, and plaintext-cleanup confirmation.
 
 ```bash
 set -euo pipefail
@@ -174,37 +176,3 @@ git status --short
 # No dump was left in the open: this prints nothing.
 find "$(node -p 'os.tmpdir()')/" -maxdepth 1 -name 'nvx-alpha-db-*'
 ```
-
-For the protected Alpha.17 live-qualification workflow, configure the
-`alpha17-live-qualification` environment with secrets
-`ALPHA17_DATABASE_URL`, `ALPHA17_RESTORE_DATABASE_URL` and
-`ALPHA17_NEON_API_KEY`. The backup key is not one of them: the job draws a
-fresh one for the step that writes and restores the backup, masks it, and
-drops it before anything else runs, so no stored key can open a backup a
-cancelled job left behind. Configure variables
-`ALPHA17_NEON_PROJECT_ID`, `ALPHA17_COHORT_NEON_BRANCH_ID`,
-`ALPHA17_RESTORE_NEON_PROJECT_ID`, `ALPHA17_RESTORE_NEON_BRANCH_ID`, and the
-out-of-band-reviewed `ALPHA17_RESTORE_TARGET_FINGERPRINT`, plus
-`ALPHA17_RESTORE_APP_BASE_URL` and its immutable
-`ALPHA17_RESTORE_APP_DEPLOY_ID` for the separately approved application wired
-to that isolated branch; also configure
-`ALPHA17_OPERATOR_KEY_ID` and `ALPHA17_OPERATOR_PUBLIC_KEY_BASE64` as one
-reviewed Ed25519 verification-key binding. The hosted job
-requires authorization schema `1.3.0`; its target hash binds all of those
-project/branch identifiers, the isolated-target kind, and the reviewed
-fingerprint. It verifies that signed target from an exact trusted checkout and
-installs that checkout without lifecycle scripts before any of these secrets are
-exposed. Its reviewed runner then
-creates a fresh encrypted backup, verifies the isolated target, performs the
-restore, records migration/count evidence, removes the backup directory, and
-writes a bounded credential-free runner attestation directly under
-`RUNNER_TEMP`. A per-run HMAC authenticates that record and binds the repository,
-workflow path, workflow run, exact source/candidate identity, and reviewed
-restore-target fingerprint; the ephemeral HMAC key is never written to an
-artifact or exposed to candidate code.
-
-Only the final sanitized hosted envelope is uploaded. It binds that complete
-runner record and its SHA-256; neither the encrypted dump, its manifest, nor the
-standalone runner record is an Actions artifact. The separate Ed25519-signed
-operator record covers only the remaining console/operational observations and
-must not claim `isolated-database-restore`.

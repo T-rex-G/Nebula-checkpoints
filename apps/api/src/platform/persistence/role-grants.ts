@@ -8,9 +8,8 @@
  *
  * Privileges say what a table may have done to it at all: nothing defined,
  * altered, dropped or emptied; the record of migrations read and never
- * written; the evidence chain and the identity record appended to and never
- * rewritten. This module writes those statements out and reads back what a
- * credential actually holds.
+ * written; the identity record appended to and never rewritten. This module
+ * writes those statements out and reads back what a credential actually holds.
  *
  * Rules in the schema (migration 035) say what privileges cannot: which
  * change of a directory row is a sign-in's and which is a decision. They
@@ -45,22 +44,6 @@ export const RUNTIME_TABLE_PRIVILEGES: readonly string[] = Object.freeze(['SELEC
 /* What no table gives it. MAINTAIN is PostgreSQL 17's: a lock, a rewrite and a refresh, none of them the service's. */
 export const RUNTIME_REFUSED_PRIVILEGES: readonly string[] = Object.freeze(['TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']);
 
-/* The tables of apps/api/src the service reads and changes freely. */
-const SERVICE_TABLES = [
-  'nv_account_sessions',
-  'nv_alpha_audit_purge_authorizations', 'nv_alpha_cleanup_manifest', 'nv_alpha_cleanup_tasks', 'nv_alpha_cohort_retention', 'nv_alpha_deletion_blocks',
-  'nv_alpha_deletion_requests', 'nv_alpha_feedback', 'nv_alpha_invites', 'nv_alpha_provider_bindings', 'nv_alpha_provider_session_ownership',
-  'nv_alpha_provider_webhook_ownership', 'nv_alpha_purge_reports', 'nv_alpha_redemption_locks', 'nv_alpha_retained_integrity', 'nv_alpha_sessions', 'nv_alpha_testers',
-  'nv_code_audit_alerts', 'nv_code_audit_components', 'nv_code_audit_findings', 'nv_code_audit_resolutions', 'nv_code_audit_triage', 'nv_code_audit_triage_events', 'nv_code_audits',
-  'nv_exposure_findings', 'nv_exposure_history_sightings', 'nv_exposure_observations', 'nv_exposure_readability_probes', 'nv_exposure_scans', 'nv_exposure_verifications',
-  'nv_github_app_audit', 'nv_github_app_installations',
-  'nv_governance_activation_evidence', 'nv_governance_activations', 'nv_governance_approvals', 'nv_governance_audit', 'nv_governance_event_outbox',
-  'nv_governance_exception_events', 'nv_governance_exception_requests', 'nv_governance_exports', 'nv_governance_idempotency', 'nv_governance_notification_preferences',
-  'nv_governance_policies', 'nv_governance_policy_decisions', 'nv_governance_policy_drafts', 'nv_governance_policy_heads', 'nv_governance_policy_versions',
-  'nv_governance_review_assignments', 'nv_governance_version_withdrawals', 'nv_governance_webhook_attempts', 'nv_governance_webhook_deliveries', 'nv_governance_webhooks',
-  'nv_intelligence_events', 'nv_rate_limit_buckets', 'nv_recovery_snapshots', 'nv_security_state', 'nv_sessions', 'nv_single_use_guards', 'nv_webhooks'
-];
-
 /*
  * Every relation the runtime role holds anything on, and what it holds there.
  * test/role-grants.test.js holds the list to the migrations and to the
@@ -73,10 +56,14 @@ const SERVICE_TABLES = [
  * a workspace's sites (048, 055) are not here: they have one writer, the native
  * asset store under a role of its own (ADR-112), and the runtime role holds
  * nothing on them.
+ *
+ * Nor are the 57 tables and the view of the earlier product, which stand until
+ * their owner lets them go. Migration 062 took away the one thing that read
+ * them as this role. On a schema before it, these statements stop every new
+ * account's first sign-in: migrate first, then run them.
  */
 export const RUNTIME_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   nv_schema_migrations: Object.freeze(['SELECT']),
-  nv_evidence_chain: Object.freeze(['SELECT', 'INSERT']),
   nv_identity_events: Object.freeze(['SELECT', 'INSERT']),
   nv_identity_principals: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
   nv_external_identities: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
@@ -85,9 +72,9 @@ export const RUNTIME_TABLES: Readonly<Record<string, readonly string[]>> = Objec
   /* A workspace and its membership are made by a sign-in and changed or ended by nobody but the owner's role (036). */
   nv_account_workspaces: Object.freeze(['SELECT', 'INSERT']),
   nv_account_workspace_members: Object.freeze(['SELECT', 'INSERT']),
-  /* A view (034): nv_identity_same_actor reads it as its caller, when a rule keeps a person from deciding their own request. */
-  nv_identity_actor_keys: Object.freeze(['SELECT']),
-  ...Object.fromEntries(SERVICE_TABLES.map(table => [table, RUNTIME_TABLE_PRIVILEGES]))
+  nv_account_sessions: RUNTIME_TABLE_PRIVILEGES,
+  nv_rate_limit_buckets: RUNTIME_TABLE_PRIVILEGES,
+  nv_single_use_guards: RUNTIME_TABLE_PRIVILEGES
 });
 
 export interface RuntimeRoleNames {
@@ -136,8 +123,8 @@ export function runtimeGrantStatements(names: RuntimeRoleNames): readonly string
     ...Object.entries(RUNTIME_TABLES).map(([table, held]) => `GRANT ${held.join(', ')} ON ${schema}."${table}" TO ${runtime}`),
     /* The removal of a retired scope's rows is the owner's to call. The function refuses anybody else whoever may call it; a restore gives the call back to everybody, and this takes it away again. */
     `REVOKE ALL ON FUNCTION ${schema}.nv_identity_scope_purge(text) FROM PUBLIC, ${runtime}`,
+    /* None is given back: the one table of its own that counts its rows has an identity column, which PostgreSQL advances for whoever may insert. */
     `REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${schema} FROM ${runtime}`,
-    `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schema} TO ${runtime}`,
     /* A table or a sequence the owner makes later gives the runtime role nothing. This also takes back the default the statements of earlier releases gave. */
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} REVOKE ALL ON TABLES FROM ${runtime}`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} REVOKE ALL ON SEQUENCES FROM ${runtime}`,
@@ -163,13 +150,16 @@ export const NATIVE_READER_TABLES: Readonly<Record<string, readonly string[]>> =
 export const NATIVE_WRITER_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   ...every(READ, 'nv_identity_principals', 'nv_account_workspaces', 'nv_account_workspace_members', 'nv_schema_migrations', 'nv_asset_site_suspensions'),
   ...every(CHANGE, 'nv_asset_issuers', 'nv_asset_connections', 'nv_asset_repositories', 'nv_asset_grants', 'nv_asset_watches', 'nv_code_scans', 'nv_code_scan_lookups',
-    'nv_asset_site_policies', 'nv_advisory_feed', 'nv_asset_advisory_judgements', 'nv_asset_advisories', 'nv_assurance_standings', 'nv_assurance_reviews', 'nv_assurance_rules'),
+    'nv_asset_site_policies', 'nv_advisory_feed', 'nv_advisory_snapshots', 'nv_asset_advisory_judgements', 'nv_asset_advisories', 'nv_workspace_advisories',
+    'nv_assurance_standings', 'nv_assurance_reviews', 'nv_assurance_rules', 'nv_assurance_signature_standings', 'nv_provenance_trust'),
   ...every(APPEND, 'nv_asset_proofs', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scan_findings', 'nv_code_finding_decisions', 'nv_code_scan_inventories',
     'nv_code_scan_components', 'nv_asset_dependency_consents', 'nv_code_scan_finding_advisories', 'nv_assurance_records', 'nv_assurance_components', 'nv_assurance_claims',
-    'nv_assurance_needs', 'nv_assurance_changes', 'nv_assurance_revocations'),
-  ...every(Object.freeze(['SELECT', 'INSERT', 'DELETE']), 'nv_code_scan_manifests', 'nv_advisory_packages', 'nv_advisory_coverage', 'nv_advisory_feed_history'),
+    'nv_assurance_needs', 'nv_assurance_changes', 'nv_assurance_revocations', 'nv_advisory_list_names', 'nv_workspace_advisory_texts', 'nv_assurance_doubts',
+    'nv_assurance_signatures'),
+  ...every(Object.freeze(['SELECT', 'INSERT', 'DELETE']), 'nv_code_scan_manifests', 'nv_advisory_packages', 'nv_advisory_coverage', 'nv_advisory_lacks',
+    'nv_advisory_feed_history', 'nv_provenance_signers'),
   ...every(RUNTIME_TABLE_PRIVILEGES, 'nv_asset_connect_states', 'nv_asset_events', 'nv_code_scan_files', 'nv_dependency_lookup_cache', 'nv_asset_sites',
-    'nv_asset_site_challenges', 'nv_asset_site_observations', 'nv_advisories')
+    'nv_asset_site_challenges', 'nv_asset_site_observations', 'nv_advisories', 'nv_advisory_lists')
 });
 
 /*

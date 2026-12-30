@@ -397,18 +397,9 @@ const READ_ORDER = Object.freeze([
 ].map((file, index) => `${index + 1}. \`${file}\``));
 
 function renderProjectState(state) {
-  const { loadCapabilityDocument, projectCapabilities, withdrawCapabilities } = require('./capability-registry');
-  const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
   validateContinuity(state);
   const baseline = state.recordedBaseline;
   const automated = state.gates.automated;
-  /* What the earlier profile serves: the release registry with the features the product no longer offers withdrawn (NX-2 closure). */
-  const registry = withdrawCapabilities(loadCapabilityDocument(path.join(__dirname, '..', 'config/public-alpha-capabilities.json')), WITHDRAWN_CAPABILITIES);
-  const capabilityRows = Object.keys(registry.providers).sort().map(provider => {
-    const features = Object.values(projectCapabilities(registry, { provider, deployment: 'hosted-alpha' }).features);
-    const count = (field, value) => features.filter(feature => feature[field] === value).length;
-    return `| ${provider} | ${count('status', 'Supported')} | ${count('status', 'Experimental')} | ${count('status', 'Unavailable')} | ${count('evidenceState', 'Provider-verified')} |`;
-  });
   return [
     `# ${PRODUCT_NAME} Project State`,
     '',
@@ -450,14 +441,6 @@ function renderProjectState(state) {
     '## Known limitations',
     '',
     ...state.limitations.map(item => `- ${item}`),
-    '',
-    '## Capability registry summary',
-    '',
-    'Generated from the document the earlier profile serves: the release registry with the features the product no longer offers withdrawn. Where accounts sign in, none of these is offered. Evidence maturity is not current-candidate qualification.',
-    '',
-    '| Provider | Supported | Experimental | Unavailable | Provider-verified evidence |',
-    '|---|---:|---:|---:|---:|',
-    ...capabilityRows,
     '',
     '## Next authorized action',
     '',

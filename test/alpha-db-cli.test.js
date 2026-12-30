@@ -281,7 +281,7 @@ function ownershipDependencies(overrides = {}) {
   const observedVerificationOptions = [];
   const fakeClient = {
     async query() {
-      return { rows: [{ testers: '0', invites: '0', feedback: '0', cleanup_tasks: '0', deletion_requests: '0' }] };
+      return { rows: [] };
     },
     async end() {}
   };

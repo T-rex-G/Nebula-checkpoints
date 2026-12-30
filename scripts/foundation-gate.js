@@ -8,14 +8,14 @@ const root = path.resolve(__dirname, '..');
 const checks = [
   'scripts/verify.js',
   'test/public-alpha-provenance.test.js',
-  'test/capability-registry.test.js',
-  'test/capability-registry-server-contract.test.js',
-  'test/provider-route-inventory.test.js',
-  'test/public-alpha-documentation.test.js'
+  'test/architecture-oracles.test.js',
+  'test/account-route-policy.test.js',
+  'test/account-identity-config.test.js',
+  'test/config-startup.test.js'
 ];
 
 /*
- * Run first, and not a check: one of the checks starts the server, which serves
+ * Run first, and not a check: the last check starts the server, which serves
  * the page build and refuses to start without one. A release is cut from a
  * clean checkout, so the gate builds when there is no build. It does not
  * rebuild one that exists: the archive carries sources, never the build, and
@@ -25,7 +25,7 @@ const checks = [
 const prerequisites = [
   'scripts/build-web.js'
 ];
-const built = () => ['index.html', 'sw.js'].every(file => fs.existsSync(path.join(root, 'dist', 'web', file)));
+const built = () => fs.existsSync(path.join(root, 'dist', 'web', 'account.html')) && !fs.existsSync(path.join(root, 'dist', 'web', 'index.html'));
 
 /* One check in its own process, with what it wrote held, in the order it wrote it, until its turn. */
 function runCheck(check) {

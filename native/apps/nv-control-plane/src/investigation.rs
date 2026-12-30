@@ -1,6 +1,6 @@
-//! One question about the workspace's records, followed from an advisory or
-//! from a finding (ADR-129). The store reads it in one snapshot for the
-//! owner alone; nothing is kept of what was asked.
+//! One question about the workspace's records, followed from an advisory,
+//! from a finding or from an earlier result (ADR-129). The store reads it in
+//! one snapshot for the owner alone; nothing is kept of what was asked.
 
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -16,13 +16,15 @@ use crate::mint_correlation_id;
 use crate::scans::{PREFIX, STANDING_BYTES};
 
 /// Where a question starts, as the query says it: `advisory`, and `assetId`
-/// for one repository alone; or `assetId` and `findingId`. Each once at the
-/// most, and nothing else, so that nobody takes one answer for another.
+/// for one repository alone; or `assetId`, and `findingId` or `claimId`. Each
+/// once at the most, and nothing else, so that nobody takes one answer for
+/// another.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
     advisory: Option<String>,
     asset: Option<String>,
     finding: Option<String>,
+    claim: Option<String>,
 }
 
 /// An advisory's id, or another name that it goes by, as its feed writes one.
@@ -49,6 +51,7 @@ impl Asked {
                 "advisory" if is_advisory(&value) => &mut asked.advisory,
                 "assetId" if is_lower_uuid(&value) => &mut asked.asset,
                 "findingId" if is_finding(&value) => &mut asked.finding,
+                "claimId" if is_lower_uuid(&value) => &mut asked.claim,
                 _ => return None,
             };
             if part.replace(value.into_owned()).is_some() {
@@ -60,9 +63,11 @@ impl Asked {
 
     fn start(&self) -> Option<Start<'_>> {
         let asset = self.asset.as_deref();
-        match (self.advisory.as_deref(), self.finding.as_deref()) {
-            (Some(id), None) => Some(Start::Advisory { id, asset }),
-            (None, Some(finding)) => asset.map(|asset| Start::Finding { asset, finding }),
+        let of = [&self.advisory, &self.finding, &self.claim].map(Option::as_deref);
+        match of {
+            [Some(id), None, None] => Some(Start::Advisory { id, asset }),
+            [None, Some(finding), None] => asset.map(|asset| Start::Finding { asset, finding }),
+            [None, None, Some(claim)] => asset.map(|asset| Start::Claim { asset, claim }),
             _ => None,
         }
     }
@@ -83,7 +88,7 @@ async fn investigation(
         return refuse(
             StatusCode::BAD_REQUEST,
             "INVESTIGATION_REQUEST_INVALID",
-            "Ask about one advisory, or about one finding of one repository.",
+            "Ask about one advisory, or about one finding or one earlier result of one repository.",
             &correlation,
         );
     };
@@ -131,6 +136,9 @@ mod tests {
         let (asset, finding) = (ASSET, "f_1-a");
         let found = Start::Finding { asset, finding };
         assert!(starts(&format!("assetId={ASSET}&findingId=f_1-a"), found));
+        let claim = "76543210-89ab-4cde-8f01-23456789abcd";
+        let claimed = Start::Claim { asset, claim };
+        assert!(starts(&format!("claimId={claim}&assetId={ASSET}"), claimed));
 
         for unread in [
             "advisory=GH",
@@ -140,6 +148,8 @@ mod tests {
             "assetId=x",
             "findingId=",
             "findingId=a%2Fb",
+            "claimId=x",
+            "claimId=01234567-89AB-4CDE-8F01-23456789ABCD",
             "advisory=CVE-1&advisory=CVE-1",
             "advisory=CVE-1&workspaceId=01234567-89ab-4cde-8f01-23456789abcd",
         ] {
@@ -149,6 +159,10 @@ mod tests {
             None,
             Some(""),
             Some("findingId=f_1"),
+            Some("claimId=01234567-89ab-4cde-8f01-23456789abcd"),
+            Some(
+                "claimId=01234567-89ab-4cde-8f01-23456789abcd&findingId=f_1&assetId=01234567-89ab-4cde-8f01-23456789abcd",
+            ),
             Some("assetId=01234567-89ab-4cde-8f01-23456789abcd"),
             Some("advisory=CVE-1&findingId=f_1&assetId=01234567-89ab-4cde-8f01-23456789abcd"),
         ] {

@@ -38,7 +38,7 @@ const linesOf = file => {
 const sizes = new Map(['apps/api/src', 'packages/contracts/src']
   .flatMap(root => sources(path.join(ROOT, root)))
   .map(file => [path.relative(ROOT, file).split(path.sep).join('/'), linesOf(file)]));
-assert(sizes.size > 250, `the server's files are found (${sizes.size})`);
+assert(sizes.size > 150, `the server's files are found (${sizes.size})`);
 
 const over = [];
 for (const [file, lines] of sizes) {

@@ -66,5 +66,16 @@ for (const [what, change, says] of [
   ['a risk without its year', (_, { otherLists }) => { otherLists.risks[10].id = 'LLM01'; }, /has no year/]
 ]) assert.match(changed(change), says, what);
 
-const count = state => matrix.requirements.filter(row => row.state === state && row.level <= 2).length;
-console.log(`asvs matrix tests passed (345 requirements; up to level 2: ${STATES.map(state => `${count(state)} ${state}`).join(', ')})`);
+/* ---- What the roadmap says of it is counted here: each five figures with the number of rows that they are of -------------- */
+const told = (rows, figures) => {
+  const [met, partly, notMet, not, unknown] = STATES.map(state => figures.filter(row => row.state === state).length);
+  return `${rows}${met} are met, ${partly} in part, ${notMet} not met, ${not} do not apply and ${unknown} are not known.`;
+};
+const upTo2 = matrix.requirements.filter(({ level }) => level <= 2);
+const roadmap = fs.readFileSync(path.join(ROOT, 'docs/current/ROADMAP.md'), 'utf8').replace(/\s+/g, ' ');
+for (const said of [told(`Of the ${upTo2.length} requirements of ASVS up to level 2, which is the aim, `, upTo2), told(`Of all ${matrix.requirements.length}, level 3 with them, `, matrix.requirements)]) {
+  assert(roadmap.includes(said), `the roadmap does not say: ${said}`);
+}
+
+const count = state => upTo2.filter(row => row.state === state).length;
+console.log(`asvs matrix tests passed (345 requirements; of the ${upTo2.length} up to level 2: ${STATES.map(state => `${count(state)} ${state}`).join(', ')})`);

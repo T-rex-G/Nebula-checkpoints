@@ -58,9 +58,10 @@ assert(roadmap.includes('Public alpha: **NO-GO**'));
 assert(roadmap.includes('independent-review remediation successor'));
 
 const productVision = read('docs/vision/PRODUCT_VISION.md');
-assert(productVision.includes(
-  'Nebulavisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.'
-));
+/* The workbench is deleted (ADR-130): the page may say that there was one, and not that there is. */
+assert(productVision.includes('It is not a Git client'));
+assert(productVision.includes('The workbench was deleted in NX-9 (ADR-130)'));
+assert(!/Nebulavisory is [^.]*workbench/.test(productVision), 'the vision promises a Git workbench');
 
 const founderVision = read('docs/vision/FOUNDER_VISION.md');
 for (const label of ['Implemented', 'Committed roadmap', 'Exploratory', 'Out of current scope']) {

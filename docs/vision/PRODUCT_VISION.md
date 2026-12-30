@@ -18,7 +18,9 @@ have an authorization and an investigation of their own.
 From here on the page is of the time before accounts. Its principles still hold.
 Its position and its non-goals are those of the first hosted alpha.
 
-Nebulavisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.
+That product was a GitHub repository security-governance and recovery platform
+with a Git workbench in it. The workbench was deleted in NX-9 (ADR-130), and
+nothing on this page promises one.
 
 The broader founder intent and its maturity labels are preserved in the
 [Founder Vision](FOUNDER_VISION.md). Current delivery claims remain governed by

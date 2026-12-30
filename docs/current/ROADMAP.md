@@ -38,7 +38,12 @@ and made data, and none of them has run on a host:
    [metric contracts](../reference/METRIC_CONTRACTS.md)).
 4. What is handed to others follows CycloneDX 1.7, CWE's list of 2026 and ASVS
    5.0.0, and [one file](../../config/standards.json) says which editions are in
-   use (ADR-132). The server runs on Express 5 (ADR-095, amendment).
+   use (ADR-132). The server runs on Express 5 (ADR-095, amendment). Of the 253
+   requirements of ASVS up to level 2, which is the aim, 78 are met, 69 in part,
+   14 not met, 83 do not apply and 9 are not known. Of all 345, level 3 with
+   them, 79 are met, 72 in part, 16 not met, 102 do not apply and 76 are not
+   known. It is [our own reading](../../config/asvs-5.0.0.json), row by row, and
+   no conformity is claimed.
 5. Candidate 3.3.0 of the engine finds 58 of 64 weak programs that nobody here
    had read, where 3.0.0 finds 30, and misses its gate on two lines. It is
    [not proposed](../architecture/mission/URANUS_3.3.0_CANDIDATE.md), and 3.0.0

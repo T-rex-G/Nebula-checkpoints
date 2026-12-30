@@ -11,6 +11,7 @@ pub(crate) fn package_json(text: &str, found: &mut Declared) -> Option<()> {
     let source = pattern(r"^(git\+|git:|github:|gitlab:|bitbucket:|https?:)")?;
     let shorthand = pattern(r"^[\w.-]+/[\w.-]+(#.*)?$")?;
     let local = pattern(r"^(file:|link:|workspace:|portal:|npm:)")?;
+    let alias = pattern(r"^npm:(@?[^@\s]+)@([^@]+)$")?;
     for section in [
         "dependencies",
         "devDependencies",
@@ -22,6 +23,10 @@ pub(crate) fn package_json(text: &str, found: &mut Declared) -> Option<()> {
         };
         for (name, spec) in declared {
             let spec = spec.as_str().unwrap_or_default().trim();
+            // Under a name of the project's own, the package that is there.
+            let (name, spec) = alias
+                .captures(spec)
+                .map_or((name.as_str(), spec), |one| (part(&one, 1), part(&one, 2)));
             // Another registry's package, a repository's or a folder's: not one of npm's by this name.
             if source.is_match(spec) || shorthand.is_match(spec) || local.is_match(spec) {
                 continue;
@@ -99,7 +104,9 @@ pub(crate) fn pnpm_lock(text: &str, found: &mut Declared) -> Option<()> {
         if section.is_match(line) {
             packages = line.trim_end() == "packages:";
         } else if let (true, Some(one)) = (packages, entry.captures(line)) {
-            found.installed(NPM, part(&one, 1), part(&one, 2));
+            // Before lockfile 6 the peers that it was resolved with follow a "_", which no version has.
+            let version = part(&one, 2).split('_').next().unwrap_or_default();
+            found.installed(NPM, part(&one, 1), version);
         }
     }
     Some(())

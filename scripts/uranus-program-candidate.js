@@ -1,9 +1,9 @@
 'use strict';
 
 /*
- * The Uranus candidates that follow a value through a program's own functions and tests beside the pinned engine, each as a
- * patch that is never applied to this tree: 3.2.0, whose evidence stands as it was written, and 3.3.0, which mends what an
- * escape is worth once it is undone and what a list proves that others may add to.
+ * The Uranus candidates that follow a value through a program's own functions and tests beside 3.0.0, each as a patch: 3.2.0,
+ * whose evidence stands as it was written, and 3.3.0, which mends what an escape is worth once it is undone and what a list
+ * proves that others may add to. The owner put 3.3.0 in force on 30 December 2026, though it misses its gate on two lines.
  *
  *   node scripts/uranus-program-candidate.js check [--of=3.3.0]                            stage it, and hold it to its record
  *   node scripts/uranus-program-candidate.js record --of=3.3.0                             write the record of the patch as it stands
@@ -19,7 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { baseOf, compareLabelled, engineAt, identityOf, regressionsOf, stage, staged, writeRecord, ROOT } = require('./uranus-candidate');
+const { compareLabelled, engineAt, identityOf, regressionsOf, releaseOf, staged, writeRecord, ROOT } = require('./uranus-candidate');
 const locks = require('./uranus-lock-candidate');
 
 const filesOf = version => ({
@@ -130,14 +130,14 @@ function judgeSet(set, { pinned: was, candidate: is }, decides = DECIDES) {
   return { ...judged, misses: missesOf(judged) };
 }
 /* The middle of three runs, one engine after the other: a program takes a few milliseconds, and so does anything else that this machine does. */
-function judgePrograms(root, of = CANDIDATES['3.2.0']) {
+function judgePrograms({ release, root }, of = CANDIDATES['3.2.0']) {
   return of.SETS.map(set => {
-    const runs = [1, 2, 3].map(() => [ROOT, root].map(engine => readBy(engine, set)));
+    const runs = [1, 2, 3].map(() => [release, root].map(engine => readBy(engine, set)));
     const [pinned, candidate] = [0, 1].map(side => runs.map(run => run[side]).sort((a, b) => a.cost.p95Ms - b.cost.p95Ms)[1]);
     return judgeSet(set, { pinned, candidate }, of.DECIDES);
   });
 }
-const judgeLocks = root => locks.judgeHeldOut({ pinned: ROOT, candidate: root }, readJson(LOCKS).projects, { sets: [LOCK_SET], decides: LOCK_SET });
+const judgeLocks = ({ release, root }) => locks.judgeHeldOut({ pinned: release, candidate: root }, readJson(LOCKS).projects, { sets: [LOCK_SET], decides: LOCK_SET });
 
 /* ---- Everything it is held to ---------------------------------------------------------------------- */
 
@@ -152,13 +152,12 @@ const failuresOf = ({ programs, heldOut, broken, cost, internal, paired, expecte
 
 async function compare(checkout, of) {
   const { root, record, dispose } = candidateOf(of);
-  /* The engine in force, in a tree of the commit that the candidate was made for. */
-  const release = stage({ patch: null, commit: baseOf(record) });
+  const release = releaseOf(record);
+  const both = { release: release.root, root };
   try {
-    if (release.digest !== record.base.ruleset) throw new Error(`The commit that the candidate was made for has the ruleset ${release.digest}, and the record names ${record.base.ruleset}`);
     const measured = {
-      programs: judgePrograms(root, of), heldOut: await judgeLocks(root), broken: await locks.judgeBroken(root), cost: locks.costOf(root, release.root),
-      ...await compareLabelled(checkout, { root, record }, becauseOf)
+      programs: judgePrograms(both, of), heldOut: await judgeLocks(both), broken: await locks.judgeBroken(root), cost: locks.costOf(root, release.root),
+      ...await compareLabelled(checkout, { ...both, record }, becauseOf)
     };
     return { engines: { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } }, node: process.version, ...measured, failures: failuresOf(measured) };
   } finally {

@@ -18,7 +18,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { cases, filesOf } = require('./uranus-benchmark');
 const { applicationCases } = require('./uranus-framework-inputs');
-const { compareFindings, compareTree, engineAt, identityOf, staged, writeRecord, ROOT } = require('./uranus-candidate');
+const { compareFindings, compareTree, engineAt, identityOf, releaseOf, staged, writeRecord, ROOT } = require('./uranus-candidate');
 const { corpus } = require('./uranus-repository-benchmark');
 
 const PATCH = path.join(ROOT, 'docs/architecture/mission/uranus-3.1.0.patch');
@@ -211,7 +211,7 @@ if (what === 'memory') {
   const times = Array.from({ length: 5 }, () => { const from = performance.now(); run(text); return performance.now() - from; }).sort((a, b) => a - b);
   console.log(JSON.stringify([...[times[2], times[4]].map(Math.ceil), what === 'reading' ? run(text).inventory.length : 0]));
 }`;
-function costOf(root, release = ROOT) {
+function costOf(root, release) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-locks-'));
   const file = path.join(directory, 'lock');
   const run = (engine, format, what) => JSON.parse(execFileSync(process.execPath, ['-e', RUNS, engine, file, format, what], { encoding: 'utf8' }));
@@ -235,12 +235,13 @@ function costOf(root, release = ROOT) {
 /* ---- What changes besides ------------------------------------------------------------------------ */
 
 const changesOf = ({ removed, added, changed }) => removed.length + added.length + changed.length;
-async function findingsOf(pinned, candidate, checkout, root, record) {
+async function findingsOf({ release, root }, checkout, record) {
+  const [pinned, candidate] = [engineAt(release), engineAt(root)];
   const both = files => [pinned, candidate].map(({ analyse }) => analyse({ files, paths: files.map(file => file.path) }).findings);
   const differ = list => list.filter(({ files }) => changesOf(compareFindings(...both(files)))).map(({ id }) => id);
   const internal = cases().map(({ id, dir }) => ({ id, files: filesOf(dir) }));
   const paired = applicationCases(checkout).cases.map(({ id, path: file, text }) => ({ id, files: [{ path: file, text }] }));
-  const trees = { 'juice-shop': await compareTree(checkout, corpus.revision, root), 'this repository': await compareTree(ROOT, record.base.commit, root) };
+  const trees = { 'juice-shop': await compareTree(checkout, corpus.revision, { release, root }), 'this repository': await compareTree(ROOT, record.base.commit, { release, root }) };
   return {
     internal: { programs: internal.length, differ: differ(internal) }, paired: { programs: paired.length, differ: differ(paired) },
     trees: Object.fromEntries(Object.entries(trees).map(([name, { report }]) => [name, { revision: report.revision, findings: report.pinned.findings, differ: changesOf(report.findings) }]))
@@ -300,16 +301,18 @@ function failuresOf({ heldOut, broken, cost, findings, others }) {
 
 async function compare(checkout) {
   const { root, record, dispose } = candidateOf();
+  const release = releaseOf(record);
   try {
     const measured = {
-      heldOut: await judgeHeldOut({ pinned: ROOT, candidate: root }), broken: await judgeBroken(root), cost: costOf(root),
-      findings: await findingsOf(engineAt(ROOT), engineAt(root), checkout, root, record), others: othersOf({ pinned: engineAt(ROOT), candidate: engineAt(root) })
+      heldOut: await judgeHeldOut({ pinned: release.root, candidate: root }), broken: await judgeBroken(root), cost: costOf(root, release.root),
+      findings: await findingsOf({ release: release.root, root }, checkout, record), others: othersOf({ pinned: engineAt(release.root), candidate: engineAt(root) })
     };
     return {
       engines: { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } }, node: process.version,
       heldTo: { foundOfHundred: FOUND, rightOfHundred: RIGHT, largestMs: LARGE_MS, hostileMs: HOSTILE_MS, moreMib: MORE_MIB, moreAnalysisMs: MORE_ANALYSIS_MS }, ...measured, failures: failuresOf(measured)
     };
   } finally {
+    release.dispose();
     dispose();
   }
 }

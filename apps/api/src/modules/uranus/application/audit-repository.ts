@@ -243,7 +243,7 @@ export async function auditRepository(input: AuditRepositoryInput) {
   for (const file of files) {
     if (isFixturePath(file.path)) continue;
     if (baseName(file.path) === 'package.json') packages.push(...packageJsonFindings(file).packages);
-    if (isRequirements(baseName(file.path))) packages.push(...requirementsPackages({ ...file, base: baseName(file.path) }));
+    if (isRequirements(file.path)) packages.push(...requirementsPackages(file));
   }
   const inventory = dependencyInventory(files);
   progress('advisories');
@@ -275,7 +275,7 @@ export async function auditRepository(input: AuditRepositoryInput) {
   const inventoryComplete = !tree.truncated && paths.filter(filePath => {
     if (EXCLUDED_DIR.test(filePath) || isFixturePath(filePath)) return false;
     const base = baseName(filePath);
-    return base === 'package.json' || isRequirements(base) || ecosystems.manifestParserFor(filePath) || LOCK_PARSERS[base];
+    return base === 'package.json' || isRequirements(filePath) || ecosystems.manifestParserFor(filePath) || LOCK_PARSERS[base];
   }).every(filePath => inventoried.has(filePath));
   const audit = {
     commitSha: resolved.commitSha,

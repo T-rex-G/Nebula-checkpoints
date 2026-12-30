@@ -3,6 +3,9 @@
  * A manifest that the pinned engine would take hours over does not hold the thread that reads it (manifest-trial.ts). It is
  * tried on the analysis thread, and held back when it does not come back; what else the repository has is read as before,
  * and the scan says that one file was too slow to read and that its inventory is not whole.
+ *
+ * 3.0.0 took hours over the texts here, and 3.3.0 reads them at once. The trial stays for the ones that nobody has found:
+ * so a real thread that never answers stands for the engine wherever it is given one of them.
  */
 const assert = require('node:assert/strict');
 const { Worker } = require('node:worker_threads');
@@ -17,6 +20,17 @@ const grown = name => `\${${name}}`.repeat(200);
 const growing = `<project><properties><a>${grown('b')}</a><b>${grown('c')}</b><c>${grown('d')}</c><d>${'x'.repeat(800)}</d></properties><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>\${a}</version></dependency></dependencies></project>`;
 const dependency = n => `<dependency><groupId>org.example</groupId><artifactId>part-${n}</artifactId><version>1.${n}.0</version></dependency>`;
 const pomOf = count => `<project><dependencies>\n${Array.from({ length: count }, (_, n) => dependency(n)).join('\n')}\n</dependencies></project>`;
+
+const unended = `<project><version>${blanks}`;
+const twice = `group ${blanks}x`;
+/* What the thread does not come back from, by the kind of file it is read as. */
+const HANGS = [['pom.xml', unended], ['pom.xml', growing], ['Gemfile', twice]];
+class Stuck extends Worker {
+  constructor(file, options) {
+    const isStuck = options.workerData.files.some(({ path, text }) => HANGS.some(([name, one]) => path.endsWith(name) && text === one));
+    super(...(isStuck ? ['for (;;);', { eval: true, resourceLimits: options.resourceLimits, env: {} }] : [file, options]));
+  }
+}
 
 /* A reader over files, as the broker's: a tree of blob ids, and each blob's text. Files with one text share its id. */
 function readerOf(files) {
@@ -34,7 +48,7 @@ function readerOf(files) {
 }
 async function handedOn(files, options) {
   const { reader, shaOf } = readerOf(files);
-  const tried = triedFirst(reader, options);
+  const tried = triedFirst(reader, { spawn: Stuck, ...options });
   assert.equal(tried.reader.marker, 'kept', 'what else the reader has stays');
   await tried.reader.readTree({});
   const texts = await Promise.all(files.map(({ text }) => tried.reader.readBlob({ sha: shaOf(text) })));
@@ -53,20 +67,22 @@ async function main() {
   for (const [path, text, expected] of signs) assert.equal(mayBeSlow({ path, text }), expected, `${path}: ${text.slice(0, 40)}`);
 
   /* ---- What comes back, and what does not ------------------------------------------------------------------ */
-  const slow = { path: 'pom.xml', text: `<project><version>${blanks}` };
+  const slow = { path: 'pom.xml', text: unended };
   const large = Array.from({ length: 12 }, (_, n) => ({ path: `m${n}/pom.xml`, text: pomOf(300 + n) }));
   const from = performance.now();
   const mixed = await handedOn([slow, ...large, { path: 'b/pom.xml', text: growing }, { path: 'src/a.js', text: 'export {};\n' }]);
   assert.deepEqual(mixed, { given: [...large.map(({ path }) => path), 'src/a.js'], held: 2 }, 'the two that do not end, and nothing beside them');
   assert.ok(performance.now() - from < TRIAL.allMs + 10_000, `${Math.round(performance.now() - from)} ms`);
+  /* The engine itself comes back from every one of them. */
+  const known = HANGS.map(([path, text], n) => ({ path: `k${n}/${path}`, text }));
+  assert.deepEqual(await handedOn(known, { spawn: Worker }), { given: known.map(({ path }) => path), held: 0 });
   /* One text under many paths is tried once, and counted wherever it stands. */
   const same = [slow, { path: 'a/pom.xml', text: slow.text }, { path: 'c/pom.xml', text: slow.text }];
   const short = { ...TRIAL, onceMs: 1000 };
   let threads = 0;
-  class Counted extends Worker { constructor(...given) { super(...given); threads += 1; } }
+  class Counted extends Stuck { constructor(...given) { super(...given); threads += 1; } }
   assert.deepEqual([await handedOn(same, { limits: short, spawn: Counted }), threads], [{ given: [], held: 3 }, 2], 'one thread, and the one that the engine starts after it and ends at once');
   /* As each of the kinds that it stands for: only one of the two readers is slow over this. */
-  const twice = `group ${blanks}x`;
   for (const paths of [['Gemfile', 'packages.config'], ['packages.config', 'Gemfile']]) {
     assert.equal((await handedOn(paths.map(path => ({ path, text: twice })), { limits: short })).held, 2, paths.join());
   }
@@ -102,7 +118,7 @@ async function main() {
       return { status: 200, body: sha ? await reader.readBlob({ sha }) : {} };
     }
   };
-  assert.equal(await runOnce({ broker, worker: 'test', log: () => {} }), 'published');
+  assert.equal(await runOnce({ broker, worker: 'test', log: () => {}, thread: { spawn: Stuck } }), 'published');
   const { findings, coverage } = calls.find(({ path }) => path.endsWith('/publish')).body;
   assert.deepEqual([coverage.complete, coverage.inventoryComplete, coverage.unreadable, coverage.skipped], [false, false, 0, { slow_to_read: 1 }]);
   assert.ok(coverage.limits.includes('skipped_slow_to_read'));

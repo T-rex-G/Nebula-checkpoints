@@ -1,5 +1,6 @@
 import { EXCLUDED_DIR, LOCKFILES, baseName, isFixturePath, isRequirements } from '../domain/audit-files.ts';
 import { LOCK_PARSERS } from '../domain/dependencies.ts';
+import { isUnreadable } from '../domain/ecosystems.ts';
 import type { AuditReader } from './audit-repository.ts';
 
 /*
@@ -75,7 +76,7 @@ export function componentInventory(audit: unknown, released: ReadonlySet<string>
 const UNREAD_LOCKS: ReadonlySet<string> = new Set([...LOCKFILES, 'uv.lock', 'pdm.lock', 'deno.lock', 'pylock.toml', 'paket.lock'].filter(name => !LOCK_PARSERS[name]));
 /* "pylock.dev.toml", "requirements/base.txt", "dev-requirements.txt", "gradle/dependency-locks/compile.lockfile"; not "pylock.toml" or "docs/notes.txt". */
 const OTHER_PINS = /(?:^|\/)(?:pylock\.[^./]+\.toml|requirements\/[^/]+\.txt|[^/]*[-_.]requirements\.txt|gradle\/dependency-locks\/[^/]+\.lockfile)$/i;
-const isUnread = (path: string): boolean => UNREAD_LOCKS.has(baseName(path)) || (OTHER_PINS.test(path) && !isRequirements(baseName(path)));
+const isUnread = (path: string): boolean => UNREAD_LOCKS.has(baseName(path)) || (OTHER_PINS.test(path) && !isRequirements(path) && !isRequirements(baseName(path)));
 
 const valuesOf = (value: unknown): unknown[] => (typeof value === 'object' && value !== null ? Object.values(value) : []);
 /* What a lockfile of JSON has where `packagesOf` looks; null for one that is not whole. */
@@ -133,6 +134,8 @@ const LEAVES_OUT: Readonly<Record<string, (text: string) => boolean>> = Object.f
   'go.mod': text => GO_REQUIRES.test(text) && (/^go 1\.(?:\d|1[0-6])(?:\.\d+)?[ \t\r]*$/m.test(text) || !/^[ \t]*go[ \t]/m.test(text))
 });
 
+/* The manifests of JSON and TOML: one with a mistake in it gives nothing of what it declares. */
+const WHOLE_OR_NOT: ReadonlySet<string> = new Set(['package.json', 'composer.json', 'Cargo.toml', 'pyproject.toml', 'Pipfile']);
 /* A line that a merge leaves until somebody ends it: "<<<<<<< HEAD", ">>>>>>> theirs"; not "=======", which is an underline elsewhere. */
 const MERGE_LEFT = /^(?:<{7}|>{7})(?:\s|$)/m;
 /*
@@ -141,6 +144,7 @@ const MERGE_LEFT = /^(?:<{7}|>{7})(?:\s|$)/m;
  * among them, whose version the engine drops; or it gives no package and nothing shows that it means to name none.
  */
 function isLost(name: string, text: string): boolean {
+  if (WHOLE_OR_NOT.has(name)) return isUnreadable({ path: name, text });
   const parse = LOCK_PARSERS[name]?.[1];
   if (!parse) return false;
   if (MERGE_LEFT.test(text)) return true;
@@ -165,7 +169,7 @@ export function lockWatch(reader: AuditReader): { readonly reader: AuditReader; 
       ...reader,
       async readTree(input) {
         const tree = await reader.readTree(input);
-        tree.entries.filter(({ path }) => LOCK_PARSERS[baseName(path)] && isAsked(path)).forEach(({ path, sha }) => {
+        tree.entries.filter(({ path }) => (LOCK_PARSERS[baseName(path)] || WHOLE_OR_NOT.has(baseName(path))) && isAsked(path)).forEach(({ path, sha }) => {
           const paths = pathsOf.get(String(sha)) ?? [];
           paths.push(path);
           pathsOf.set(String(sha), paths);

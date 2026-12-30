@@ -5,7 +5,7 @@
 //!
 //! Separation. The control plane admits and publishes; the broker reads
 //! GitHub with a token minted for that one repository and kept here; the
-//! worker (a separate process running Uranus 3.0.0) sees source text and a
+//! worker (a separate process running Uranus 3.3.0) sees source text and a
 //! lease token, never a provider credential. Every broker step and the
 //! publication re-read the scan's authority, epoch and requester in the same
 //! transaction as their write (`judge_scan`), so a revocation, a moved epoch
@@ -47,9 +47,9 @@ use crate::provider::{RepositoryProvider, pinned_tree};
 pub const PREFIX: &str = "/api/code-security/v1";
 pub const WORKER_PREFIX: &str = "/internal/scans/v1";
 /// Uranus as the worker runs it; a worker that runs another refuses to publish.
-pub const ENGINE_VERSION: &str = "3.0.0";
+pub const ENGINE_VERSION: &str = "3.3.0";
 /// The ruleset a scan is queued for; what a worker ran it declares by digest.
-pub(crate) const RULESET: &str = "uranus-3.0.0";
+pub(crate) const RULESET: &str = "uranus-3.3.0";
 pub(crate) const LEASE_SECONDS: u32 = 60;
 /// The most one file may be.
 const FILE_LIMIT_BYTES: usize = 1024 * 1024;

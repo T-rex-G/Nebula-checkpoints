@@ -83,7 +83,7 @@ export interface LedgerInput {
   readonly prepared: readonly RuleFile[];
   readonly allPaths: readonly string[];
   readonly surface: SurfaceReading;
-  readonly flowResult: FlowReading;
+  readonly flowResult: FlowReading & { readonly asWritten?: number };
   readonly beyond?: Beyond;
   readonly advisories: { readonly versions: number; readonly checked: number; readonly unknown: number };
   readonly licences?: LicenceSummary | null;
@@ -108,6 +108,7 @@ export function ledger({ findings, prepared, allPaths, surface, flowResult, advi
   const cut = (flowResult.stats && flowResult.stats.cut) || 0;
   const truncated = flowResult.stats.truncated || 0;
   const limit = flowResult.stats.limit;
+  const asWritten = flowResult.asWritten ?? 0;
   const semanticGap = flowResult.stats.semantic?.complete === false;
   const followed = (['javascript', 'python', 'go', 'java', 'php'] as const).reduce((sum, language) => sum + ((flowResult.stats && flowResult.stats[language]) || 0), 0);
   /* Why tracing stopped, in the words the ledger uses for it. */
@@ -125,7 +126,7 @@ export function ledger({ findings, prepared, allPaths, surface, flowResult, advi
       else if (!traced && !untraced.length) { status = 'not-applicable'; detail = 'No application code was found to read.'; }
       else if (!traced) { status = 'patterns'; detail = `Only pattern-checked: values are traced in JavaScript, TypeScript, Python, Go, Java and PHP, and this code is ${untraced.join(', ')}.`; }
       else if (limit && !followed) { status = 'patterns'; detail = `Only pattern-checked: following values across ${traced} files ${stopped}, so every file was checked against the rules instead.`; }
-      else if (untraced.length || failed || deep || cut || truncated || rulesOnly || (entry.needs === 'code' && semanticGap)) {
+      else if (untraced.length || failed || deep || cut || truncated || asWritten || rulesOnly || (entry.needs === 'code' && semanticGap)) {
         status = 'partial';
         const gaps = [];
         if (untraced.length) gaps.push(`${untraced.join(', ')} files were only pattern-checked`);
@@ -134,6 +135,7 @@ export function ledger({ findings, prepared, allPaths, surface, flowResult, advi
         if (truncated) gaps.push(`${truncated} ${truncated === 1 ? 'file exceeded' : 'files exceeded'} the per-file flow reporting limit`);
         if (deep) gaps.push(`${deep} ${deep === 1 ? 'file nests' : 'files nest'} expressions deeper than values are followed`);
         if (cut) gaps.push(`${cut} ${cut === 1 ? 'file was' : 'files were'} left to the rules when tracing ${stopped} (server code is traced first)`);
+        if (asWritten) gaps.push(`in ${asWritten} ${asWritten === 1 ? 'file' : 'files'} values were followed without what called functions and tests do to them, as this is done for a part of a large repository`);
         if (rulesOnly) gaps.push(`${rulesOnly} more ${rulesOnly === 1 ? 'file' : 'files'} beyond the traced set ${rulesOnly === 1 ? 'was' : 'were'} checked against the rules`);
         detail = `Traced across ${followed} files; ${gaps.join('; ')}.`;
       }

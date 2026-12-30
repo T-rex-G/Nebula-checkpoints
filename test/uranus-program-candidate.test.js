@@ -12,14 +12,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+const { releaseOf } = require('../scripts/uranus-candidate');
 const { judgeBroken } = require('../scripts/uranus-lock-candidate');
 const tool = require('../scripts/uranus-program-candidate');
 
 const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const [record, results] = [tool.RECORD, tool.RESULTS].map(readJson);
-const ROOT = path.join(__dirname, '..');
 const run = promisify(execFile);
 /* Written for the candidate: what it says of small programs, of manifests, and of a repository that is large. */
 const OWN = ['uranus-programs', 'uranus-inventory', 'uranus-program-parts', 'uranus-ruleset', 'uranus-finding-ids', 'code-audit-worker'];
@@ -33,26 +32,27 @@ const side = (of, cost = { p50Ms: 5, p95Ms: 20, maxMs: 300, peakMib: 280 }) => (
 });
 
 async function main() {
-  /* ---- The release is the pin, and the candidate is another engine --------------------------- */
-  assert.deepEqual([ENGINE.version, ENGINE.ruleset], ['3.0.0', RELEASE], 'the release runs the pinned engine');
+  /* ---- It was measured against 3.0.0, and is another engine ----------------------------------- */
   assert.deepEqual([record.version, record.base.version, record.base.ruleset], ['3.2.0', '3.0.0', RELEASE]);
   assert.equal(record.patchSha256, crypto.createHash('sha256').update(fs.readFileSync(tool.PATCH)).digest('hex'));
 
   const { root, digest, dispose } = tool.candidateOf();
+  const release = releaseOf(record);
   /* All at once, and beside what follows: one after another they take as long as the matrix gives a whole program. */
   const own = Promise.allSettled(OWN.map(name => run(process.execPath, [path.join(root, 'test', `${name}.test.js`)], { cwd: root })));
   try {
-    assert.equal(digest, record.ruleset);
+    assert.deepEqual([digest, release.digest], [record.ruleset, RELEASE]);
 
     /* ---- Held out ------------------------------------------------------------------------------ */
-    const now = tool.SETS.map(set => tool.judgeSet(set, { pinned: tool.readBy(ROOT, set), candidate: tool.readBy(root, set) }));
+    const now = tool.SETS.map(set => tool.judgeSet(set, { pinned: tool.readBy(release.root, set), candidate: tool.readBy(root, set) }));
     const answers = ({ set, pinned, candidate, lost, gained, wrong }) => ({ set, pinned: [pinned.all, pinned.classes], candidate: [candidate.all, candidate.classes], lost, gained, wrong });
     assert.deepEqual(now.map(answers), results.programs.map(answers), 'the programs, as it is recorded');
-    assert.deepEqual(await tool.judgeLocks(root), results.heldOut, 'the lockfiles, as it is recorded');
+    assert.deepEqual(await tool.judgeLocks({ release: release.root, root }), results.heldOut, 'the lockfiles, as it is recorded');
     assert.deepEqual(await judgeBroken(root), results.broken, 'and the broken ones');
     assert.deepEqual((await own).flatMap(({ reason }) => (reason ? [reason.message] : [])), [], 'its own tests pass');
   } finally {
     await own;
+    release.dispose();
     dispose();
   }
 

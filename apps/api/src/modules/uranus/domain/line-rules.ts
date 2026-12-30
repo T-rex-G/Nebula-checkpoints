@@ -360,8 +360,15 @@ export const LINE_RULES: readonly LineRule[] = Object.freeze([
  * script. First-party actions (actions/*, github/*) may use a version tag.
  */
 export const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
-const EVENT_TEXT = /\$\{\{[^}]*\b(github\.event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref|head\.label|head\.repo\.default_branch)|comment\.body|review\.body|review_comment\.body|discussion\.(title|body)|head_commit\.(message|author\.(name|email))|commits\b[^}]*\.(message|author)|workflow_run\.(head_branch|display_title|head_commit\.message))|github\.head_ref)\b/;
-const PRIVILEGED_TRIGGER = /^\s*(pull_request_target|workflow_run)\s*:|^\s*on\s*:.*\b(pull_request_target|workflow_run)\b|^\s*-\s*(pull_request_target|workflow_run)\s*$/m;
+const EVENT_FIELD = /\b(github\.event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref|head\.label|head\.repo\.default_branch)|comment\.body|review\.body|review_comment\.body|discussion\.(title|body)|head_commit\.(message|author\.(name|email))|workflow_run\.(head_branch|display_title|head_commit\.message))|github\.head_ref)\b/;
+/* What stands in a `${{ }}`, and there a field that someone outside writes: `github.event.issue.title`, `join(github.event.commits.*.message)`. Each is looked at once. */
+const EVENT_TEXT = {
+  test: (line: string): boolean => line.split('${{').slice(1).map(part => part.split('}')[0] ?? '').some(said => {
+    const commits = said.search(/\bgithub\.event\.commits\b/);
+    return EVENT_FIELD.test(said) || (commits >= 0 && /\.(message|author)\b/.test(said.slice(commits)));
+  })
+};
+const PRIVILEGED_TRIGGER = /^[ \t]*(pull_request_target|workflow_run)[ \t]*:|^[ \t]*on[ \t]*:.*\b(pull_request_target|workflow_run)\b|^[ \t]*-[ \t]*(pull_request_target|workflow_run)[ \t]*$/m;
 const HEAD_CHECKOUT = /^\s*(-\s+)?ref\s*:.*\$\{\{\s*(github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref|github\.event\.workflow_run\.head_(sha|branch))\s*\}\}/;
 
 function workflowFindings(file: RuleFile): RuleHit[] {

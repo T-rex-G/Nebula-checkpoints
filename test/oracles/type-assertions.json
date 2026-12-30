@@ -1,5 +1,5 @@
 {
- "total": 137,
+ "total": 138,
  "files": {
   "apps/api/src/http/errors.ts": 1,
   "apps/api/src/modules/identity-access/domain/clerk-session-token.ts": 4,
@@ -19,6 +19,7 @@
   "apps/api/src/modules/quasar/domain/exposure-findings.ts": 5,
   "apps/api/src/modules/quasar/domain/exposure-narration.ts": 2,
   "apps/api/src/modules/quasar/domain/supabase-key-kinds.ts": 1,
+  "apps/api/src/modules/uranus/domain/uranus-ts-lists.ts": 1,
   "apps/api/src/platform/authorization/authorization-resolver.ts": 7,
   "apps/api/src/platform/crypto/key-derivation.ts": 1,
   "apps/api/src/platform/mutation-gateway/protected-paths.ts": 3,

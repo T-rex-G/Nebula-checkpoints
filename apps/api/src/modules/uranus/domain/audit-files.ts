@@ -68,8 +68,9 @@ export const EXCLUDED_DIR = /(^|\/)(node_modules|vendor|bower_components|dist|bu
 export const EXCLUDED_FILE = /(\.min\.(js|css)|\.map|\.bundle\.js|\.chunk\.js)$/i;
 export const LOCKFILES: readonly string[] = Object.freeze(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock', 'npm-shrinkwrap.json']);
 /* The lockfiles read for installed versions. The others are only noticed. */
-export const OTHER_LOCKFILES: ReadonlySet<string> = new Set(['poetry.lock', 'Pipfile.lock', 'Cargo.lock', 'Gemfile.lock', 'gems.locked', 'composer.lock', 'packages.lock.json', 'gradle.lockfile', 'go.sum']);
-export const READ_LOCKS: ReadonlySet<string> = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Pipfile.lock',
+export const OTHER_LOCKFILES: ReadonlySet<string> = new Set(['poetry.lock', 'Pipfile.lock', 'Cargo.lock', 'Gemfile.lock', 'gems.locked', 'composer.lock', 'packages.lock.json', 'gradle.lockfile', 'go.sum', 'uv.lock', 'pdm.lock', 'pylock.toml']);
+/* Read for that alone, and not by the rules. `pylock.toml` is read for it too, and by its ending is a settings file, which the rules always read. */
+export const READ_LOCKS: ReadonlySet<string> = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Pipfile.lock', 'uv.lock', 'pdm.lock', 'bun.lock',
   ...Object.keys(ecosystems.LOCKS)]);
 /* Manifests read for what a project declares, in every ecosystem the advisory lookup covers. */
 export const MANIFESTS = /(^|\/)(package\.json|pyproject\.toml|Pipfile|setup\.py|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile|gems\.rb|Cargo\.toml|Directory\.Packages\.props|packages\.config|[^/]+\.(cs|fs|vb)proj)$/;
@@ -107,7 +108,7 @@ export function isFixturePath(filePath: string): boolean {
  */
 function auditPriority(filePath: string, policyPath: string | null): number | null {
   const base = baseName(filePath);
-  if (MANIFESTS.test(filePath) || isRequirements(base) || base === '.gitignore' || base === 'tsconfig.json' || isDockerfile(filePath) || FIREBASE_RULES.has(base)) return 0;
+  if (MANIFESTS.test(filePath) || isRequirements(filePath) || base === '.gitignore' || base === 'tsconfig.json' || isDockerfile(filePath) || FIREBASE_RULES.has(base)) return 0;
   /* The project's own licence and its licence policy: what every dependency's licence is judged against. */
   if (licences.isLicenceFile(filePath) || licences.POLICY_PATHS.includes(filePath)) return 0;
   /* The repository's own clock for its findings. */
@@ -115,7 +116,7 @@ function auditPriority(filePath: string, policyPath: string | null): number | nu
   if (READ_LOCKS.has(base) || (extensionOf(filePath) === 'sql' && /(^|\/)(supabase|migrations?|db|database|sql|schema)\//i.test(filePath))) return 1;
   if (/^\.github\/workflows\//.test(filePath) || base === 'Makefile' || /\.(sh|ps1)$/.test(base) || /^\.env/.test(base) ||
     /^(next|vite|nuxt|svelte|astro)\.config\./.test(base) || base === 'vercel.json' || base === 'netlify.toml' ||
-    base === 'settings.py' || base === 'docker-compose.yml' || base === 'docker-compose.yaml') return 1;
+    base === 'settings.py' || base === 'pylock.toml' || base === 'docker-compose.yml' || base === 'docker-compose.yaml') return 1;
   const ext = extensionOf(filePath);
   // Apply the full tracing budget to application paths first. Static assets and
   // examples remain eligible for both passes, including the per-file rules.
@@ -185,4 +186,5 @@ export function selectFiles<E extends TreeEntry>(entries: readonly E[], limits: 
   }
   return { selected, overflow, eligible: candidates.length + skipped.oversize + unreadable, unreadable, skipped };
 }
-export const isRequirements = (base: string): boolean => /^requirements([-_.][\w.-]+)?\.txt$/i.test(base);
+/* "requirements.txt", "requirements-dev.txt", "dev-requirements.txt", "requirements/base.txt"; not "docs/notes.txt". */
+export const isRequirements = (filePath: string): boolean => /(?:^|\/)(?:(?:[\w.-]*[-_.])?requirements(?:[-_.][\w.-]+)?|requirements\/[\w.-]+)\.txt$/i.test(filePath);

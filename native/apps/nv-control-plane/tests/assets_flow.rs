@@ -45,9 +45,9 @@ const SECRET_KEY: &str = "sim-credential-master-0123456789-0123456789";
 /// The ruleset digest the test worker declares, as Uranus's ENGINE.ruleset would be.
 const RULESET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// A worker's claim, declaring Uranus 3.0.0 and the test ruleset.
+/// A worker's claim, declaring Uranus 3.3.0 and the test ruleset.
 fn claim_body() -> String {
-    json!({ "worker": "test-worker", "engine": { "version": "3.0.0", "ruleset": RULESET } })
+    json!({ "worker": "test-worker", "engine": { "version": "3.3.0", "ruleset": RULESET } })
         .to_string()
 }
 
@@ -1450,9 +1450,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     // A worker declaring another engine or ruleset than this broker runs.
     for engine in [
-        json!({ "version": "3.0.0", "ruleset": "f".repeat(64) }),
+        json!({ "version": "3.3.0", "ruleset": "f".repeat(64) }),
         json!({ "version": "2.9.0", "ruleset": RULESET }),
-        json!({ "version": "3.0.0" }),
+        json!({ "version": "3.3.0" }),
     ] {
         let refused = gate
             .worker(
@@ -2157,7 +2157,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         "only definite answers are kept"
     );
 
-    // A publication from another engine is refused; Uranus 3.0.0's lands.
+    // A publication from another engine is refused; Uranus 3.3.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
     // The days the run applied, and whose: here the defaults, the repository having no audit policy file.
@@ -2180,7 +2180,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     // A clock of more than a year is no clock the repository could set.
     let unset = json!({ "filesInTree": 4, "eligible": 4, "read": 4, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
         "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 366 } });
-    let unset = json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": unset })
+    let unset = json!({ "engine": { "version": "3.3.0", "ruleset": RULESET }, "findings": [finding], "coverage": unset })
         .to_string();
     assert_eq!(
         gate.worker(
@@ -2195,7 +2195,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         "an SLA outside 1 to 365 days is refused"
     );
     let publication =
-        json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
+        json!({ "engine": { "version": "3.3.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
     let done = gate
         .worker(
@@ -3189,7 +3189,7 @@ async fn another_tenant_and_a_lapsed_session_change_nothing_and_a_deselect_stops
     let coverage = json!({ "filesInTree": 4, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": false,
         "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 60 } });
     let publication =
-        json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
+        json!({ "engine": { "version": "3.3.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
     let published = gate
         .worker(
@@ -3899,7 +3899,7 @@ async fn a_followed_repository_is_scanned_when_it_changes_and_only_while_it_may(
             &format!("/internal/scans/v1/{scan}/publish"),
             Some(&lease),
             &json!({
-                "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [],
+                "engine": { "version": "3.3.0", "ruleset": RULESET }, "findings": [],
                 "coverage": { "filesInTree": 4, "eligible": 2, "read": 0, "unreadable": 0, "skipped": {}, "treeTruncated": false,
                               "complete": false, "limits": [] }
             })
@@ -4277,7 +4277,7 @@ async fn a_scans_credentials_are_named_under_its_assets_own_key() -> Outcome {
             );
         }
         json!({
-            "engine": { "version": "3.0.0", "ruleset": RULESET },
+            "engine": { "version": "3.3.0", "ruleset": RULESET },
             "findings": [{ "findingId": format!("xs1-{}", "0a".repeat(32)), "ruleId": "SCR-001", "category": "secrets", "severity": "critical", "verdict": "confirmed",
                 "title": "t", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1,
                 "evidence": { "v": 1, "kind": "fact", "trace": [], "secret": secret } }],

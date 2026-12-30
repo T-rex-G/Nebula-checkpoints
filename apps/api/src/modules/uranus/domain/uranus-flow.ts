@@ -39,7 +39,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
-import { MONGO_METHODS, mayContainSemanticSink } from './uranus-ts-candidates.ts';
+import { MONGO_METHODS, OURS, SITE, mayContainSemanticSink } from './uranus-ts-candidates.ts';
 import type * as Semantic from './uranus-ts-analysis.ts';
 import { lexJs, lexPython, matching, partners, splitArgs, opensWith } from './uranus-lex.ts';
 import type { LogicalLine, PlainToken, TemplateToken, Token } from './uranus-lex.ts';
@@ -48,7 +48,7 @@ import type { Binding, CallStep, Chain, FnInfo, FunctionEntry as ShapeEntry, Imp
 import { fileRoutes, jsRoutes, safeRoute } from './uranus-routes.ts';
 import { analyseCFamily, CFAMILY_FILE } from './uranus-cfamily.ts';
 import { Scope, merge, type Value, type FlowValue, type Guard } from './uranus-scope.ts';
-import { CONTRACTS, SAFE, htmlTextPieces, isAllowListReplace, jsExportTransform, jsIntrinsic, jsTransformName, noteReturn, returnedThrough, sanitised, sanitising, type Returned, type Sanitising } from './uranus-sanitise.ts';
+import { A_TEXT, BYTES, CONTRACTS, SAFE, htmlTextPieces, isAllowListReplace, isPutBack, jsExportTransform, jsIntrinsic, jsTransformName, noteReturn, returnedThrough, sanitised, sanitising, undoesEscape, type Returned, type Sanitising } from './uranus-sanitise.ts';
 import type { CFamilyReading, Flow, Step } from './uranus-cfamily.ts';
 import { expressPolicyTie, type Route, type RouteUse } from './uranus-surface.ts';
 
@@ -91,6 +91,11 @@ interface PyRoles {
   request: Set<string>;
   lambda: string | null;
 }
+/* What is done in one arm of a test, up to which line. */
+interface Arm {
+  readonly scope: Scope;
+  readonly end: number;
+}
 /* An endpoint the tracer finds, with where its handler's body lies once the walk reaches it. */
 export interface FlowRoute extends Route {
   route: string | null;
@@ -119,6 +124,8 @@ interface SummarySink {
   /* The parameter is a statement handed to the database as it came: a flow only once a caller builds that statement from a value. */
   readonly statement?: boolean;
   readonly uncertainHtml?: boolean;
+  /* The function gives the text back from how it was written before it uses it: whatever its caller knew of it is gone. */
+  readonly undone?: boolean;
 }
 /* What a function's parameters reach: the sinks each one ends in, and the positions it returns. */
 interface Summary {
@@ -204,6 +211,8 @@ export interface FlowFile {
   readonly path: string;
   readonly text?: unknown;
   readonly client?: unknown;
+  /* What each test of a list proves is written into its text (uranus-trace.ts): one that is found here proves nothing more. */
+  readonly isDecided?: boolean;
 }
 interface ReadableFile extends FlowFile {
   readonly text: string;
@@ -360,6 +369,11 @@ const CHECK_TEXT = /\b(includes|has|startsWith|endsWith|test|match|indexOf|isVal
 const STRONG_CHECK = /\bNumber\s*\.\s*(isInteger|isSafeInteger)\s*\(|\b(isUUID|isUuid|uuidValidate|isInt|isNumeric|isMongoId)\s*\(|\/\^[^/]*\$\/[a-z]*\s*\.\s*test\s*\(/;
 const ALLOW_LIST = /\b([A-Z][A-Z0-9_]{2,}|\w*(allow|whitelist|permitted|trusted|safe|valid)\w*)\s*\.\s*(has|includes)\s*\(|\bin\s+([A-Z][A-Z0-9_]{2,}|\w*(allow|whitelist|permitted|trusted)\w*)\b/i;
 
+
+/* What a caller sends as more than text: `{"name": {"$ne": null}}`, `?name[$ne]=`. A route's parameter and a header are text. */
+const MAY_BE_RECORD = /^(?:request body|query string)$/;
+/* Past a call a value is no longer the record that was sent: a filter of a database takes it for a text. */
+const asText = (value: FlowValue): FlowValue => ({ ...value, cleared: new Set<FlowSinkKind>([...value.cleared ?? [], 'nosql']) });
 
 /* Every string literal and template text in a token range, joined: how a sink's argument reads. */
 function literalText(tokens: Tokens): string {
@@ -850,22 +864,42 @@ class JsWalker {
     }
   }
 
-  /* if (cond): a value tested before use is still followed, marked as checked. */
-  guard(start: number, stop: number, scope: Scope): void {
+  /* Whether what each test of a list proves is written into this file's text already. */
+  get isDecided(): boolean { return this.program.files.get(this.ctx.path)?.isDecided === true; }
+  /* What stands in parentheses. `(name as ours$)` holds nothing of a caller's, and `(to as site$)` is no choice of where to go. */
+  enclosed(open: number, close: number, scope: Scope, roles: Roles | null): Value {
+    const claim = this.isDecided ? this.tokens[close - 1] : undefined;
+    if (isWord(claim, OURS)) return null;
+    const value = this.expression(open + 1, close, scope, roles);
+    return value && isWord(claim, SITE) ? { ...value, cleared: new Set<FlowSinkKind>([...value.cleared ?? [], 'ssrf', 'redirect']) } : value;
+  }
+  /* Whether a condition finds a value in a list of what is allowed, as far as its words tell: not in one that a caller sends, or puts something into. */
+  allows(condition: string, scope: Scope): boolean {
+    const said = this.isDecided ? null : ALLOW_LIST.exec(condition);
+    const name = said?.[1] ?? said?.[4];
+    if (name === undefined) return false;
+    return !SENDS.test(name) && !scope.lookup(name) && !grownIn(this.ctx).has(name);
+  }
+
+  /* if (cond): a value tested before use is still followed, marked as checked. `arm`: what is done where a list has it and nothing goes on after that, as with a list of what is refused: only there is it one of the list. */
+  guard(start: number, stop: number, scope: Scope, arm: Arm | null = null): void {
     const tokens = this.tokens;
     const text = tokens.slice(start, stop).map(t => t.v).join(' ');
     if (!CHECK_TEXT.test(text)) return;
     /* An allow-list lookup or a check of the value's whole shape settles it; any other test leaves it to be confirmed. */
-    const allowList = ALLOW_LIST.test(text) || STRONG_CHECK.test(text);
+    const isListed = this.allows(text, scope);
+    const allowList = STRONG_CHECK.test(text) || isListed;
+    /* Where it holds, up to which line. */
+    const [within, to] = arm && isListed ? [arm.scope, arm.end] : [scope, this.bodyEndLine || Infinity];
     for (let index = start; index < stop; index += 1) {
       const token = at(tokens, index);
       if (token.t !== 'id' || isPunc(tokens[index - 1], '.') || isPunc(tokens[index - 1], '?.')) continue;
       /* settled: a line that splices only settled names is not a lead either, whatever the name held */
-      if (allowList && this.mode === 'flow' && Array.isArray(this.ctx.settled)) this.ctx.settled.push({ name: token.v, from: token.line, to: this.bodyEndLine || Infinity });
+      if (allowList && this.mode === 'flow' && Array.isArray(this.ctx.settled)) this.ctx.settled.push({ name: token.v, from: token.line, to });
       const value = scope.lookup(token.v);
       if (!value) continue;
-      if (allowList) scope.assign(token.v, null);
-      else if (!value.guarded) scope.assign(token.v, { ...value, guarded: { path: this.ctx.path, line: token.line } });
+      if (allowList) within.assign(token.v, null);
+      if ((!allowList || within !== scope) && !value.guarded) scope.assign(token.v, { ...value, guarded: { path: this.ctx.path, line: token.line } });
     }
   }
 
@@ -975,10 +1009,11 @@ class JsWalker {
       }
       if (token.t === 'tpl') {
         operands += 1;
-        result = merge(result, this.template(token, scope, roles));
+        const read = this.onwards(this.template(token, scope, roles), index, stop, scope, roles);
+        result = merge(result, read.value);
         sawString = true;
         sawTemplate = true;
-        index += 1;
+        index = read.next;
         continue;
       }
       if (token.t === 'str') { sawString = true; htmlParts.push(token.v); index += 1; continue; }
@@ -1009,22 +1044,10 @@ class JsWalker {
         let value: Value;
         if (isPunc(token, '{')) value = this.objectLiteral(index, close, scope, roles);
         else if (isPunc(token, '[')) value = this.arrayLiteral(index, close, scope, roles);
-        else value = this.expression(index + 1, close, scope, roles);
-        /* (await x.json()).field and (a || b).trim(): keep reading the chain on the value. */
-        if (isPunc(token, '(') && (isPunc(tokens[close + 1], '.') || isPunc(tokens[close + 1], '?.'))) {
-          const virtual: Token[] = [{ t: 'id', v: '#value', line: token.line, i: close }, ...tokens.slice(close + 1, stop)];
-          const chain = readChain(virtual, 0, virtual.length);
-          if (chain) {
-            const inner = new Scope(scope);
-            inner.declare('#value', value);
-            const walker = this.child(virtual);
-            result = merge(result, walker.chain(chain, inner, roles, undefined));
-            index = close + chain.end;
-            continue;
-          }
-        }
-        result = merge(result, value);
-        index = close + 1;
+        else value = this.enclosed(index, close, scope, roles);
+        const read = isPunc(token, '(') ? this.onwards(value, close, stop, scope, roles) : { value, next: close + 1 };
+        result = merge(result, read.value);
+        index = read.next;
         continue;
       }
       index += 1;
@@ -1037,6 +1060,35 @@ class JsWalker {
       return this.htmlContext(result, at(tokens, start).line);
     }
     return result;
+  }
+
+  /* Where the chain ends that goes on at `from`: `.field(…)[…]`. */
+  chainEnd(from: number, stop: number): number {
+    const tokens = this.tokens;
+    let cursor = from;
+    while (cursor < stop) {
+      const token = at(tokens, cursor);
+      const isNamed = isPunc(tokens[cursor - 1], '.') || isPunc(tokens[cursor - 1], '?.');
+      if (isPunc(token, '(') || isPunc(token, '[')) cursor = matching(tokens, cursor) + 1;
+      else if (isPunc(token, '.') || isPunc(token, '?.') || isPunc(token, '!') || token.t === 'tpl' || ((token.t === 'id' || token.t === 'kw') && isNamed)) cursor += 1;
+      else break;
+    }
+    return Math.min(cursor, stop);
+  }
+  /* `(await x.json()).field`, `(a || b).trim()`, `` `<p>${a}</p>`.replace(…) ``: the chain that goes on at the token after `last` is read on that value. */
+  onwards(value: Value, last: number, stop: number, scope: Scope, roles: Roles | null): { readonly value: Value; readonly next: number } {
+    const tokens = this.tokens;
+    if (isPunc(tokens[last + 1], '.') || isPunc(tokens[last + 1], '?.')) {
+      /* No more of a line is looked at than the chain: one of a hundred thousand such would be gone through as often. */
+      const virtual: Token[] = [{ t: 'id', v: '#value', line: at(tokens, last).line, i: last }, ...tokens.slice(last + 1, this.chainEnd(last + 1, stop))];
+      const chain = readChain(virtual, 0, virtual.length);
+      if (chain) {
+        const inner = new Scope(scope);
+        inner.declare('#value', value);
+        return { value: this.child(virtual).chain(chain, inner, roles, undefined), next: last + chain.end };
+      }
+    }
+    return { value, next: last + 1 };
   }
 
   /*
@@ -1064,7 +1116,7 @@ class JsWalker {
     const condition = tokens.slice(start, question).map(t => t.v).join(' ');
     const yes = this.expression(question + 1, colon, scope, roles);
     const no = this.expression(colon + 1, stop, scope, roles);
-    if (ALLOW_LIST.test(condition)) return null;
+    if (this.allows(condition, scope)) return null;
     return merge(yes, no);
   }
 
@@ -1230,6 +1282,9 @@ class JsWalker {
     return null;
   }
 
+  /* How many calls there may be in a row, `a.b().c()`, before the rest of them is left unknown: each is called on all that comes before it. */
+  static readonly MAX_ROW = 500;
+
   chain(chain: Chain, scope: Scope, roles: Roles | null, receiver?: Value): Value {
     const tokens = this.tokens;
     const segments = chain.segments;
@@ -1245,7 +1300,8 @@ class JsWalker {
       /* A field read off the whole body is no longer the whole body. */
       if (value && segments.length > 1 && value.whole && !found) value = { ...value, whole: false, wholeInside: null };
     }
-    for (const call of chain.calls) {
+    for (const [place, call] of chain.calls.entries()) {
+      if (place >= JsWalker.MAX_ROW) { this.ctx.tooDeep = true; break; }
       if (call.computed) {
         this.expression(call.open + 1, call.close, scope, roles);
         if (value && value.whole) value = { ...value, whole: false };
@@ -1293,7 +1349,8 @@ class JsWalker {
       return { value: taint(hono, this.ctx.path, line, { whole: name === 'json' || name === 'parseBody' }) };
     }
     if (receiver && ['get', 'getAll'].includes(name) && (segments.includes('searchParams') || segments.includes('query') || receiver.kind === 'query string' || receiver.kind === 'the page’s URL' || receiver.kind === 'request body')) {
-      return { value: extend({ ...receiver, whole: false }, this.ctx.path, line, 'read from the request') };
+      /* What stands in an address is decoded: it is not that address, and no text that was escaped for a page. */
+      return { value: extend({ ...receiver, whole: false, cleared: receiver.cleared?.has('nosql') ? A_TEXT : null }, this.ctx.path, line, 'read from the request') };
     }
 
     /* A model's reply is data somebody else's prompt shaped. */
@@ -1317,16 +1374,19 @@ class JsWalker {
     if (summary) return { value: this.throughSummary(summary, args, call.args, line, scope, roles, false) };
 
     const any = args.find(Boolean);
+    const undoing = any && !receiver ? this.undoes(segments, chainText, call) : null;
+    if (any && undoing !== null) return { value: this.undone(undoing ? any : this.unverified(any, line, 'method return could not be verified'), line) };
     /* Methods on a tainted value carry it: .trim(), .toString(), .then(...). */
     if (receiver) {
       if (/^(then|catch|finally)$/.test(name)) return { value: receiver };
       if (/^(json|text|formData)$/.test(name) && receiver.kind === 'request body') return { value: receiver };
-      return { value: extend({ ...receiver, whole: false, wholeInside: null }, this.ctx.path, line, 'transformed') };
+      if (isPutBack(name, call.args)) return { value: this.undone(receiver, line) };
+      return { value: extend({ ...asText(receiver), whole: false, wholeInside: null }, this.ctx.path, line, 'transformed') };
     }
-    if (any && segments.length === 1 && !NON_CARRYING.test(name)) return { value: extend({ ...any, whole: false }, this.ctx.path, line, 'passed through a function') };
+    if (any && segments.length === 1 && !NON_CARRYING.test(name)) return { value: extend({ ...asText(any), whole: false }, this.ctx.path, line, 'passed through a function') };
     if (any && segments.length > 1 && CARRYING_METHOD.test(name)) {
-      if (name === 'stringify' || name === 'parse') return { value: { ...any, whole: false, wholeInside: null } };
-      return { value: extend({ ...any, whole: false, wholeInside: null }, this.ctx.path, line, name === 'join' || name === 'resolve' ? 'joined into a path' : 'transformed') };
+      if (name === 'stringify' || name === 'parse') return { value: { ...(chainText === 'JSON.parse' ? any : asText(any)), whole: false, wholeInside: null } };
+      return { value: extend({ ...asText(any), whole: false, wholeInside: null }, this.ctx.path, line, name === 'join' || name === 'resolve' ? 'joined into a path' : 'transformed') };
     }
     if (any && this.summaryOf && segments.length > 1) return { value: this.unverified(any, line, 'method return could not be verified') };
     return { value: null };
@@ -1456,12 +1516,10 @@ class JsWalker {
     }
     if (childProcess && /^(spawn|spawnSync|execFile|execFileSync)$/.test(name)) {
       const shell = call.args.some(arg => arg.some((t, i) => t.v === 'shell' && isPunc(arg[i + 1], ':') && arg[i + 2] !== undefined && at(arg, i + 2).v !== 'false'));
-      if (first && shell) {
-        const open = this.tokens[call.open];
-        this.sink('command', first, line, open?.t === 'punc' ? open.offset : undefined);
-        return true;
-      }
-      return false;
+      /* A shell reads the arguments as it reads the command. */
+      const [said, open] = [first ?? (args[1]?.object ? null : args[1]), this.tokens[call.open]];
+      if (said && shell) this.sink('command', said, line, open?.t === 'punc' ? open.offset : undefined);
+      return Boolean(said && shell);
     }
     if ((module === 'execa' || root === 'execa') && /^(command|commandSync|execaCommand|execaCommandSync)$/.test(name) && first) { this.sink('command', first, line); return true; }
     /* SQL. */
@@ -1522,9 +1580,9 @@ class JsWalker {
     if (segments.length === 1 && name === 'RegExp' && first) { this.sink('regex', first, line); return true; }
     /* Document databases: a request's own object as the query. */
     const collectionUpdate = name === 'update' && /collection/i.test(objectName);
-    if ((MONGO_METHODS.has(name) || collectionUpdate) && segments.length > 1 && first && first.param === null && (first.whole || (first.object && first.kind !== 'parameter'))) {
+    if ((MONGO_METHODS.has(name) || collectionUpdate) && segments.length > 1 && first && (first.object || (first.whole && first.param === null))) {
       const mongo = /^[A-Z]/.test(root) || /collection|model|coll|users|posts|db/i.test(objectName) || /mongoose|mongodb/.test(module);
-      if (mongo && (first.whole || argTokens(0).some(t => t.t === 'id' && (t.v === 'body' || t.v === 'query')))) { this.sink('nosql', first, line); return true; }
+      if (mongo && (first.whole || first.param !== null || MAY_BE_RECORD.test(first.kind) || argTokens(0).some(t => t.t === 'id' && (t.v === 'body' || t.v === 'query')))) { this.sink('nosql', first.built ? null : first, line); return true; }
     }
     /* A record written as it arrived. */
     if (MASS_METHODS.has(name) && segments.length > 1) {
@@ -1568,16 +1626,32 @@ class JsWalker {
     return this.program.named(this.ctx.path, names, false, 0);
   }
 
+  /* Whether a call gives a text back from how a page, an address or a code wrote it: true where that is known, false where only its name says so, null where nothing does. */
+  undoes(segments: readonly string[], joined: string, call: CallStep): boolean | null {
+    const imported = this.ctx.imports.get(segments[0] ?? '');
+    const isWhole = imported?.name === '*' || imported?.name === 'default';
+    const member = [...imported && !isWhole ? [imported.name] : [], ...segments.slice(imported ? 1 : 0)].join('.');
+    const [as] = call.args[1] ?? [];
+    if (joined === 'atob' || (joined === 'Buffer.from' && as?.t === 'str' && BYTES.has(as.v))) return true;
+    const how = (imported && undoesEscape(imported.module, member)) ?? undoesEscape('', lastOf(segments));
+    return how === false && segments.length === 1 ? true : how;
+  }
+  undone(value: FlowValue, line: number): FlowValue {
+    return { ...extend(value, this.ctx.path, line, 'decoded'), cleared: A_TEXT, whole: false, wholeInside: null, uncertainHtml: false, undone: true };
+  }
+
   /* A statement handed to the database as it came, in a function being summarised: its caller may have built it. */
   handedStatement(first: FlowValue, line: number): boolean {
     if (!this.summaryOf || first.param === null || first.built || first.sql) return false;
-    this.summaryOf.sinks.push({ kind: 'sql', param: first.param, path: this.ctx.path, line, steps: first.steps.slice(1), guarded: first.guarded, statement: true });
+    this.summaryOf.sinks.push({ kind: 'sql', param: first.param, path: this.ctx.path, line, steps: first.steps.slice(1), guarded: first.guarded, undone: first.undone, statement: true });
     return true;
   }
 
   throughHelper(value: FlowValue, sink: SummarySink, line: number, argTokens: Tokens | null, scope: Scope, roles: Roles | null): void {
+    if (sink.undone) value = { ...value, cleared: A_TEXT, undone: true };
     if (sink.uncertainHtml && (sink.kind === 'html' || sink.kind === 'dom')) value = this.htmlContext(value, line);
     if (value.cleared && value.cleared.has(sink.kind)) return;
+    if (sink.kind === 'nosql' && value.param === null && !value.whole && (value.built || !MAY_BE_RECORD.test(value.kind))) return;
     /* A URL or a redirect target led by a fixed origin or a local path where it is built is not the caller's to choose. */
     if ((sink.kind === 'ssrf' || sink.kind === 'redirect') && argTokens && argTokens.length) {
       const lead = this.lead(argTokens, scope, roles);
@@ -1588,7 +1662,7 @@ class JsWalker {
     const unbuilt = Boolean(sink.statement) && !value.built && !value.sql;
     if (value.param !== null && this.summaryOf) {
       /* A parameter handed on to a helper that misuses it: this function misuses it too. */
-      this.summaryOf.sinks.push({ ...sink, uncertainHtml: value.uncertainHtml || sink.uncertainHtml, statement: unbuilt, param: value.param, steps: [...value.steps.slice(1), { path: this.ctx.path, line, role: 'propagation', note: 'passed to a function' }, ...sink.steps] });
+      this.summaryOf.sinks.push({ ...sink, uncertainHtml: value.uncertainHtml || sink.uncertainHtml, undone: value.undone || sink.undone, statement: unbuilt, param: value.param, steps: [...value.steps.slice(1), { path: this.ctx.path, line, role: 'propagation', note: 'passed to a function' }, ...sink.steps] });
       return;
     }
     if (this.mode !== 'flow' || unbuilt) return;
@@ -1601,7 +1675,7 @@ class JsWalker {
     if (!value) return;
     if (value.cleared && value.cleared.has(kind)) return;
     if (value.param !== null) {
-      if (this.summaryOf) this.summaryOf.sinks.push({ kind, callOffset, param: value.param, path: this.ctx.path, line, steps: value.steps.slice(1), guarded: value.guarded, uncertainHtml: value.uncertainHtml });
+      if (this.summaryOf) this.summaryOf.sinks.push({ kind, callOffset, param: value.param, path: this.ctx.path, line, steps: value.steps.slice(1), guarded: value.guarded, uncertainHtml: value.uncertainHtml, undone: value.undone });
       return;
     }
     if (this.mode !== 'flow') return;
@@ -1642,7 +1716,32 @@ class JsWalker {
   }
 }
 
+/* ---- Lists, as far as the words of a file tell ---------------------------------------- */
+
+/* What a request, and all that it holds, is called. */
+const SENDS = /^(?:ctx|event|req|request)$/i;
+/* `name = request.args["name"]`: a name for something that was sent. */
+const SENT_AS = /([A-Za-z_]\w*)[ \t]{0,9}=(?!=)[^\n]{0,200}\b(?:ctx|event|req|request)\b/g;
+/* `NAMES.append(name)`, `MAP[name] = 1`, `NAMES += names`: a list, and what is put into it. What stands at the beginning of a line is done once, as the program starts. */
+const PUTS = /[ \t;{(]([A-Za-z_]\w*)[ \t]{0,9}(?:\.(?:append|extend|insert|update|add|push|unshift|set)\(([^\n]{0,200})|\[([^\n]{0,200}?)\][ \t]{0,9}=(?!=)|[+|]=([^\n]{0,200}))/g;
+const grown = new WeakMap<object, ReadonlySet<string>>();
+/* The lists of a file that something of a request is put into, as far as its words tell. */
+function grownIn({ text, functions }: ContextBase): ReadonlySet<string> {
+  const before = grown.get(functions);
+  if (before) return before;
+  const sent = new Set([...text.matchAll(SENT_AS)].map(([, name]) => name));
+  const isSent = (said: string): boolean => (said.match(/(?<![.\w])[A-Za-z_]\w*/g) ?? []).some(word => SENDS.test(word) || sent.has(word));
+  const found = new Set([...text.matchAll(PUTS)].flatMap(([, name, ...said]) => (name !== undefined && isSent(said.join(' ')) ? [name] : [])));
+  grown.set(functions, found);
+  return found;
+}
+
 /* ---- Python ------------------------------------------------------------------------ */
+
+/* What ends a function or a turn of a loop, or answers with an error: `return`, `abort(400)`, `sys.exit(1)`, `self.fail(name)`; not `print(name)`. */
+const PY_LEAVES = /^(?:return|raise|continue|break|(?:\w+\.)*(?:abort|deny|exit|_exit|fail|forbid|quit|refuse|reject)\w*\()/;
+/* An arm of a condition, with its lines, and whether no other clause follows it. */
+interface PyArm extends Arm { readonly body: readonly LogicalLine[]; readonly isLast: boolean }
 
 const PY_ROUTE_DECORATOR = /^@(\w+)\.(route|get|post|put|patch|delete|api_route|websocket)$/;
 const PY_AUTH_DECORATOR = /^@(login_required|jwt_required|auth\.login_required|requires_auth|token_required|permission_required|admin_required|roles_required|roles_accepted|fresh_jwt_required|authenticated|requires_login|user_passes_test|staff_member_required|api_view|permission_classes|authentication_classes)/;
@@ -1744,9 +1843,12 @@ class PyWalker extends JsWalker {
       if (!line || (cursor !== index && !(line.indent === indent && continuing.some(word => isWord(first, word))))) break;
       const arm = new Scope(scope, true);
       if (isWord(first, 'else')) covered = coverable;
-      const inline = this.pyClause(line, isWord(first, 'except') ? arm : scope, roles);
-      if (inline) this.pyStatement(inline, arm, roles);
       const bodyEnd = this.blockEnd(cursor + 1, end, indent);
+      const body = this.lines.slice(cursor + 1, bodyEnd);
+      const next = bodyEnd < end ? this.lines[bodyEnd] : undefined;
+      const isLast = next?.indent !== indent || !continuing.some(word => isWord(next.tokens[0], word));
+      const inline = this.pyClause(line, isWord(first, 'except') ? arm : scope, roles, { scope: arm, end: body.at(-1)?.line ?? line.line, body, isLast });
+      if (inline) this.pyStatement(inline, arm, roles);
       this.block(cursor + 1, bodyEnd, arm, roles, indent);
       arms.push(arm);
       cursor = bodyEnd;
@@ -1755,8 +1857,20 @@ class PyWalker extends JsWalker {
     return cursor;
   }
 
+  /*
+   * How far a list that is asked in a condition says something: null for all that follows, as after `if name not in KNOWN:
+   * abort(400)`. What is found by `if name in REFUSED: abort(400)`, or by a test after which it goes on either way, is one
+   * of the list only in the clause, and after `if name not in KNOWN: print(name)` it is not one anywhere.
+   */
+  pyWithin(condition: Tokens, body: readonly Tokens[], arm: PyArm): Arm | null {
+    const isLeft = body.some(one => PY_LEAVES.test(one.map(({ v }) => v).join('')));
+    if (!condition.some(one => isWord(one, 'not') || one.v === '!=')) return isLeft || arm.isLast ? arm : null;
+    const isGiven = body.some(([first, after]) => isPunc(after, '=') && condition.some(({ v }) => v === first?.v));
+    return isLeft || isGiven || !arm.isLast ? null : { scope: new Scope(arm.scope), end: arm.end };
+  }
+
   /* A clause's own line: its condition read (and checked), its loop target or caught name bound; what follows its colon on the same line, if anything. */
-  pyClause(line: LogicalLine, scope: Scope, roles: Roles | null): LogicalLine | null {
+  pyClause(line: LogicalLine, scope: Scope, roles: Roles | null, arm: PyArm | null = null): LogicalLine | null {
     const tokens = line.tokens;
     const first = tokens[0];
     this.tokens = tokens;
@@ -1770,7 +1884,7 @@ class PyWalker extends JsWalker {
       if (depth === 0 && isPunc(token, ':')) { colon = index; break; }
     }
     if (isWord(first, 'if') || isWord(first, 'elif') || isWord(first, 'while')) {
-      this.guard(1, colon, scope);
+      this.guard(1, colon, scope, arm && this.pyWithin(tokens.slice(1, colon), [tokens.slice(colon + 1), ...arm.body.map(one => one.tokens)], arm));
       this.expression(1, colon, scope, roles);
     } else if (isWord(first, 'for')) {
       const inAt = tokens.findIndex(t => isWord(t, 'in'));
@@ -2094,8 +2208,10 @@ class PyWalker extends JsWalker {
     /* Helpers. */
     const summary = this.summaryFor(segments);
     if (summary) return { value: this.throughSummary(summary, args, null, line, scope, roles, false) };
-    if (receiver) return { value: extend(receiver, this.ctx.path, line, 'transformed') };
+    if (receiver) return { value: isPutBack(name, call.args) ? this.undone(receiver, line) : extend(receiver, this.ctx.path, line, 'transformed') };
     const any = args.find(Boolean);
+    /* `html.unescape(name)`, `unquote(name)`, `base64.b64decode(name)`. */
+    if (any && undoesEscape('', name) !== null) return { value: this.undone(any, line) };
     if (any && segments.length === 1 && !/^(print|len|isinstance|type|jsonify|render_template|url_for|abort|log|logger|range|enumerate|zip|sorted)$/.test(name)) return { value: extend(any, this.ctx.path, line, 'passed through a function') };
     if (any && joined === 'json.loads') return { value: any };
     if (any && /^(dumps|join|format|lower|upper|strip|replace|split|encode|decode|unquote|unquote_plus)$/.test(name)) return { value: extend(any, this.ctx.path, line, 'transformed') };
@@ -2502,14 +2618,15 @@ function analyseLexicalFlows(files: readonly FlowFile[], sources: ReadableFile[]
   return { flows, routes, settled, stats, callSites: program.callSites };
 }
 
+/* A flow something holds back: another on the same line speaks for the line before it does. */
+const heldBack = (flow: TracedFlowRecord): boolean => flow.blocker?.reason === 'path-contained' || flow.blocker?.reason === 'sandboxed-frame';
 /* One flow per rule and sink line: several sources into one call are one finding with the first trace. */
 function dedupe<T extends TracedFlowRecord>(flows: readonly T[]): T[] {
   const seen = new Map<string, T>();
   for (const flow of flows) {
     const key = `${flow.rule}\0${flow.path}\0${flow.line}`;
     const existing = seen.get(key);
-    if (!existing || (existing.verdict !== 'confirmed' && flow.verdict === 'confirmed') ||
-        (existing.blocker?.reason === 'path-contained' && flow.blocker?.reason !== 'path-contained')) seen.set(key, flow);
+    if (!existing || (existing.verdict !== 'confirmed' && flow.verdict === 'confirmed') || (heldBack(existing) && !heldBack(flow))) seen.set(key, flow);
   }
   return [...seen.values()];
 }

@@ -233,6 +233,7 @@ const GENERIC_CHECKS: Readonly<Record<string, readonly [string, string]>> = Obje
   'SEC-007': ['Whether the signature is checked somewhere this file does not show, such as a shared middleware.', 'In a local run, post an unsigned event to the endpoint. A 2xx answer proves it.'],
   'SEC-012': ['Whether a proxy, a gateway or the platform limits these routes outside the code.', 'Against a local run or a staging copy, send fifty failed sign-ins in a minute. If none is refused, add a limit.'],
   'SUP-004': ['Whether the encoded blob is an asset or code.', 'Decode it in a sandbox and read what it is. Code nobody wrote is a compromise.'],
+  'SCR-001': ['The file is named as a store of keys or passwords. It was identified by its extension and not opened, so what it holds is not known.', 'Open it and see whether it holds a private key or a password that is still in use. If it does, replace them; if not, remove the file.'],
   'DEP-004': ['Whether the name is the package you meant.', 'Compare it with the package’s documentation and with the URL the lockfile resolved it from.'],
   'SEC-031': ['Whether this response reaches clients in production.', 'Trigger the error against a production-mode build. If the answer shows a stack or a raw message, this is confirmed.'],
   'SEC-032': ['Whether the check the note asks for was added elsewhere.', 'Search for the check the note names. If it is missing, do the work or track it.']
@@ -257,6 +258,11 @@ function validationText(item: RawItem): { blocker: string; check: string } {
       return {
         blocker: 'Application input selects a filesystem pathname. The permitted directory or set of filenames needs verification.',
         check: 'Review the accepted filenames and check that the resolved path stays inside the authorized directory.'
+      };
+    case 'sandboxed-frame':
+      return {
+        blocker: 'The document is written into a frame whose sandbox keeps its script from this page. Outside input still chooses what the frame shows.',
+        check: 'Check whether a visitor could take the frame’s content for the site’s own, and that nothing widens its sandbox elsewhere.'
       };
     case 'detached-document':
       return {

@@ -40,11 +40,12 @@
  * test/module-boundaries.test.js names.
  */
 
+import { setFlagsFromString } from 'node:v8';
 import { Worker, isMainThread, parentPort, workerData, type ResourceLimits, type WorkerOptions } from 'node:worker_threads';
 import { entryFile } from '../../../entrypoint.ts';
 import { assertAuditActive } from '../domain/audit-cancellation.ts';
 import type { AnalyseInput, AuditFile } from '../domain/code-audit.ts';
-import { analyse, scanRules } from './audit-engine.ts';
+import { analyse, plainForm, scanRules } from './audit-engine.ts';
 
 const KIND = 'nv-code-audit';
 
@@ -109,10 +110,12 @@ function publicFailure(code: string, message: string, status: number): Error {
 type TraceBound =
   | { readonly traceMs: number; readonly heapCeiling: number }
   | { readonly skip: Limit | 'rules' };
-/* What crosses into the worker: paths and text, and the lookups' answers. */
+type Plain = NonNullable<AnalyseInput['trace']>['plain'];
+/* What crosses into the worker: paths and text, the lookups' answers, and the form that another thread made of the programs. */
 interface WorkerData {
   readonly kind: typeof KIND;
-  readonly mode: 'analyse' | 'rules';
+  readonly mode: 'analyse' | 'rules' | 'plain';
+  readonly plain?: Plain;
   readonly files: readonly AuditFile[];
   readonly paths: AnalyseInput['paths'];
   readonly registry: AnalyseInput['registry'];
@@ -123,7 +126,7 @@ interface WorkerData {
   readonly incompleteFiles?: boolean;
   readonly trace: TraceBound;
 }
-type WorkerInput = Partial<AnalyseInput> & { readonly files: readonly AuditFile[]; readonly mode?: 'analyse' | 'rules' };
+type WorkerInput = Partial<AnalyseInput> & { readonly files: readonly AuditFile[]; readonly mode?: WorkerData['mode']; readonly plain?: Plain };
 /*
  * What a run hands back: the analysis, or a rules-only batch's scan, as the
  * worker posted it. It crosses a thread boundary by structured clone, so it
@@ -139,10 +142,15 @@ function runInWorker(data: WorkerData): void {
     parentPort?.postMessage({ result: scanRules(files) });
     return;
   }
+  const deadline = Date.now() + ('skip' in trace ? 0 : Math.max(0, Number(trace.traceMs) || 0));
+  if (mode === 'plain') {
+    parentPort?.postMessage({ result: plainForm(files, deadline) });
+    return;
+  }
   /* A memory or time limit leaves tracing to the rules; the rules-only bound is never posted to an analysis. */
   const bounded = 'skip' in trace
     ? { skip: trace.skip === 'rules' ? null : trace.skip }
-    : { deadline: Date.now() + Math.max(0, Number(trace.traceMs) || 0), heapCeiling: Number(trace.heapCeiling) || Infinity };
+    : { deadline, heapCeiling: Number(trace.heapCeiling) || Infinity, plain: data.plain };
   const result = analyse({ files, paths, registry, advisories, licences: licences || null, intel, incompleteFiles, trace: bounded, extra: extra || null });
   parentPort?.postMessage({ result });
 }
@@ -195,8 +203,10 @@ function runWorker(input: WorkerInput, trace: TraceBound, hardMs: number, budget
         .catch(() => {});
     }, budget.watchMs);
     const resourceLimits: ResourceLimits = { maxOldGenerationSizeMb: Math.max(HEAP_FLOOR_MB, budget.heapMb), maxYoungGenerationSizeMb: budget.youngMb, stackSizeMb: 8 };
-    const data: WorkerData = { kind: KIND, mode: input.mode || 'analyse', files: input.files, paths: input.paths, registry: input.registry, advisories: input.advisories, licences: input.licences || null, intel: input.intel || null, extra: input.extra || null, incompleteFiles: input.incompleteFiles, trace };
+    const data: WorkerData = { kind: KIND, mode: input.mode || 'analyse', plain: input.plain, files: input.files, paths: input.paths, registry: input.registry, advisories: input.advisories, licences: input.licences || null, intel: input.intel || null, extra: input.extra || null, incompleteFiles: input.incompleteFiles, trace };
     try {
+      /* Node 26 does not apply a thread's own limit: V8 sizes each heap by this as it makes it, and collects before it is reached. Heaps that are there keep theirs. */
+      setFlagsFromString(`--max-old-space-size=${resourceLimits.maxOldGenerationSizeMb}`);
       worker = new spawn(entryFile('code-audit-worker'), { workerData: data, resourceLimits, env: {} });
     } catch {
       finish(publicFailure('AUDIT_ANALYSIS_FAILED', 'The audit could not start its analysis. Run it again.', 503));
@@ -258,6 +268,30 @@ export interface OffThreadOptions {
 }
 
 /*
+ * The programs of a large repository are put into the form that they are traced in by a thread of its own, which has ended
+ * before the analysis begins: the tree of a program takes up to ninety times its text, and what is left of it would count
+ * against the tracer's heap. A smaller repository's are done by the analysis itself.
+ */
+const PLAIN_ABOVE = 768 * 1024;
+/* Of the time to trace in: after the first part of it no further program is begun, and after the second the thread is stopped. */
+const PLAIN_SHARE = 0.35;
+const PLAIN_HARD_SHARE = 0.6;
+const PROGRAM = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const isLarge = (files: readonly AuditFile[]): boolean => files.reduce((sum, { path, text }) => sum + (typeof text === 'string' && PROGRAM.test(path) ? text.length : 0), 0) > PLAIN_ABOVE;
+const isPlainForm = (value: unknown): value is NonNullable<Plain> => typeof value === 'object' && value !== null && 'texts' in value && value.texts instanceof Map && 'decided' in value && value.decided instanceof Set && 'marks' in value && 'origins' in value;
+/* The form; null where no program needs it; one of nothing, which says why, where the thread was stopped: every file is then traced as it is. */
+async function plainOffThread(files: readonly AuditFile[], budget: WorkerBudget, spawn: AuditThreadSpawn, signal: AbortSignal | null | undefined): Promise<Plain> {
+  try {
+    const form = await runWorker({ mode: 'plain', files }, { traceMs: budget.traceMs * PLAIN_SHARE, heapCeiling: Infinity }, budget.traceMs * PLAIN_HARD_SHARE, budget, spawn, signal);
+    return isPlainForm(form) ? form : null;
+  } catch (error) {
+    assertAuditActive(signal);
+    if (!(error instanceof AuditLimitError)) throw error;
+    return { texts: new Map(), decided: new Set(), marks: [], origins: [], left: files.filter(({ path, text }) => typeof text === 'string' && PROGRAM.test(path)).length, limit: error.limit };
+  }
+}
+
+/*
  * Analyse off the main thread. `onStage` hears 'queued' while another
  * analysis holds the worker, 'analysing' when this one starts, and
  * 'patterns' when the first run was stopped and the rules-only run begins.
@@ -269,7 +303,11 @@ export async function analyseOffThread(input: AnalyseInput, { budget = BUDGET, o
     onStage('analysing');
     try {
       const heapCeiling = budget.heapMb * budget.traceHeapShare * 1024 * 1024;
-      const result = await runWorker(input, { traceMs: budget.traceMs, heapCeiling }, budget.hardMs, budget, spawn, signal);
+      const started = Date.now();
+      const plain = isLarge(input.files) ? await plainOffThread(input.files, budget, spawn, signal) : undefined;
+      /* What that took is of the analysis's own time. */
+      const left = (ms: number): number => Math.max(0, ms - (Date.now() - started));
+      const result = await runWorker({ ...input, plain }, { traceMs: left(budget.traceMs), heapCeiling }, left(budget.hardMs), budget, spawn, signal);
       assertAuditActive(signal);
       return result;
     } catch (error) {

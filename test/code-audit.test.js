@@ -467,13 +467,12 @@ const paths = files => [...BASE, ...files].map(file => file.path);
   assert.deepStrictEqual(poetry.map(entry => `${entry.name}@${entry.version}${entry.dev ? ':dev' : ''}`), ['django@3.2.0', 'pytest@7.0.0:dev']);
 
   /*
-   * A requirements file named for development or tests declares what only
-   * development needs, in the inventory as on the rules' own pass: the
-   * inventory used to read the file without its name and call every package
-   * in it one the application installs.
+   * A requirements file's name says nothing that pip acts on: a server may
+   * install "requirements-dev.txt" and nothing else. What it declares keeps
+   * its severity, in the inventory as on the rules' own pass.
    */
   const requirements = audit.dependencyInventory([{ path: 'requirements-dev.txt', text: 'pytest==7.0.0\n' }, { path: 'requirements.txt', text: 'django==3.2.0\n' }]);
-  assert.deepStrictEqual(requirements.map(entry => `${entry.name}${entry.dev ? ':dev' : ''}`), ['pytest:dev', 'django']);
+  assert.deepStrictEqual(requirements.map(entry => `${entry.name}${entry.dev ? ':dev' : ''}`), ['pytest', 'django']);
 }
 
 /* ---- Advisory records read as data ---------------------------------------------------- */

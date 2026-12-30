@@ -76,7 +76,7 @@ async fn a_plane_that_runs_says_its_rules_and_asks_about_what_is_due() -> Outcom
         sqlx::query_as("SELECT engine_version, ruleset_digest FROM nv_assurance_rules")
             .fetch_one(&mut world.owner)
             .await?;
-    assert_eq!(rules, ("3.0.0".to_owned(), Some(pin)));
+    assert_eq!(rules, ("3.3.0".to_owned(), Some(pin)));
     world.end().await
 }
 
@@ -140,7 +140,7 @@ async fn a_plane_that_takes_no_workers_says_the_rules_it_was_given() -> Outcome 
     std::fs::remove_file(&secret)?;
     std::fs::remove_file(&key)?;
     std::fs::remove_dir(&folder)?;
-    assert_eq!(said, Some(("3.0.0".to_owned(), Some(pin))));
+    assert_eq!(said, Some(("3.3.0".to_owned(), Some(pin))));
     world.end().await
 }
 

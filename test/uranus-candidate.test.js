@@ -8,17 +8,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { staged, compareFindings, regressionsOf, PATCH, RECORD, RESULTS } = require('../scripts/uranus-candidate');
-const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+const { releaseOf, staged, compareFindings, identityOf, regressionsOf, PATCH, RECORD, RESULTS } = require('../scripts/uranus-candidate');
 
-/* The engine the owner released, and the digest they approved for it: 3.0.0 on Node 26.15.1 (22 December 2026; ADR-095, last amendment). */
+/* The engine that was in force before 3.3.0, and the digest the owner approved for it: 3.0.0 on Node 26.15.1 (22 December 2026; ADR-095, last amendment). */
 const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
 const RULESET = path.join(__dirname, '../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
 const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
 const results = JSON.parse(fs.readFileSync(RESULTS, 'utf8'));
 
-/* ---- The release is the pin, and the candidate is another engine ----------------------------- */
-assert.deepEqual([ENGINE.version, ENGINE.ruleset], ['3.0.0', RELEASE], 'the release runs the pinned engine');
+/* ---- It was measured against 3.0.0, which can still be made, and is another engine ------------- */
+{
+  const { root, digest, dispose } = releaseOf(record);
+  assert.deepEqual([identityOf(root), digest], [{ version: '3.0.0', ruleset: RELEASE }, RELEASE]);
+  dispose();
+}
 assert.deepEqual([record.base.version, record.base.ruleset], ['3.0.0', RELEASE]);
 assert.equal(record.version, '3.0.1');
 assert.notEqual(record.ruleset, RELEASE);

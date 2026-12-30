@@ -1,11 +1,12 @@
 # Uranus 3.3.0 candidate: what an escape is worth once it is undone, and what a list proves that others may add to
 
-Status: **measured, misses its gate on two lines, and is not proposed for use.** On a set of programs that nobody had opened it
+Status: **in force since 30 December 2026 as the baseline of development, by the owner's decision, though it misses its gate on two lines.**
+It was not proposed for use, and its gate was not changed (section 7). On a set of programs that nobody had opened it
 finds 58 of 64 weaknesses, where 3.0.0 finds 30 and 3.2.0 finds 56. It reports 19 programs that are right, where 3.0.0 reports 18, and
-confirms 9 of them, where 3.0.0 confirms 5. The gate allows no more than 3.0.0 on both. The release stays on 3.0.0 (`fe842418…`), and
-nothing here activates anything. 3.2.0 and its evidence are as they were.
+confirms 9 of them, where 3.0.0 confirms 5. The gate allows no more than 3.0.0 on both. 3.0.0 (`fe842418…`), 3.2.0
+and their evidence are as they were. Sections 1 to 6 are as they were written before the decision.
 
-The candidate is one patch, `uranus-3.3.0.patch`, with its record in `docs/qualification/uranus-3.3.0-candidate.json`
+The engine is 3.0.0 and one patch, `uranus-3.3.0.patch`, with its record in `docs/qualification/uranus-3.3.0-candidate.json`
 (ruleset `42c184e3…`). It holds 3.2.0 and what this page adds, and is staged from the commit that it was made for, 7635a76f.
 
 ```
@@ -103,9 +104,27 @@ up: they say whether a way of writing a program is followed, and not how often i
 - A list from a file that is not read is taken for the program's own. In PHP and Java only the functions of the table undo an escape.
 - pnpm itself was not run, and no outside corpus was tried beyond Juice Shop and the twelve published pairs.
 
-## 7. If it were ever adopted
+## 7. Adopted, and what that does not say
 
-It is a decision of the owner about one digest, in a pull request of its own. `test/native-manifests.test.js --write` with the Rust side,
-`test/manifest-trial.test.js` and the places that pin the release would move with it. Both tests fail on the candidate's tree today, as
-they did on that of 3.2.0. Every finding of an active workspace would be read by another ruleset, and results that rest on the old one asked
-about again (ADR-127).
+On 30 December 2026 the owner asked for 3.3.0 to be put in force "as our new development baseline", with 3.0.0, the evidence and the
+thresholds kept, and the lines that it misses said. It is not a pass: **19 right programs are reported where 18 were allowed, and 9 are
+confirmed where 5 were.** `test/uranus-mended-candidate.test.js` holds both failures, and that the engine in force is the one that was
+measured, to the byte. No deployment runs it.
+
+*What moved with it.* The control plane takes scans of 3.3.0 only. Its own reader of manifests (`native/crates/nv-manifests`) knows a
+package under an alias, and a version of pnpm 5 without its peers, as this engine does. The trial of slow manifests is tried on a thread
+that never answers, since this engine reads at once the texts that 3.0.0 took hours over. No threshold of the engine and no time limit changed.
+
+*One rule about the source was loosened for it, by the owner's word of the same day.* `uranus-flow.ts` has 2,632 lines, and its recorded
+length was 2,521, which had only ever gone down (`test/oracles/source-sizes.json`). Dividing the file would have made another engine than
+the one that was measured. It is still to be divided, with the next candidate. One type assertion more is recorded as well.
+
+*What does not follow it yet.* The plane's reader does not know `uv.lock`, `pylock.toml`, `pdm.lock` and `bun.lock`, which this engine
+reads. A lookup, where those are ever allowed, asks nothing about a package that stands in these alone, and the scan says that it was not
+checked.
+
+*What a workspace sees.* Findings are read by another ruleset from the next scan on, and results that rest on the old one are asked about
+again (ADR-127). A deployment names the digest in `NV_SCAN_RULESET_DIGEST`: with the old one there, every scan is refused.
+
+*The way back* is the revert of that one pull request. 3.0.0 is what is left when the patch is taken out again, and the same test makes it
+so and compares its digest each time it runs.

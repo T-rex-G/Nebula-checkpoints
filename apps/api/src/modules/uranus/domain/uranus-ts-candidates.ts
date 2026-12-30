@@ -1,3 +1,6 @@
+/* How a program's plain form says what a test proves of a value and no constant can stand for: `(name as ours$)`, that it is in a list of the program's which is not seen; `(to as site$)`, that it leads to a known site, whatever else is in it. The token tracer takes that at its word, the compiler's analysis does not. */
+export const OURS = 'ours$', SITE = 'site$';
+
 export const MONGO_METHODS = new Set(['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'countDocuments', 'where', 'find_one', 'update_one', 'update_many', 'delete_one', 'delete_many', 'count_documents', 'find_one_and_update']);
 
 const mongooseModule = /['"]mongoose['"]/;
@@ -23,7 +26,8 @@ export function filesystemPathCount(name: string): number {
   return onePath.has(name) ? 1 : 0;
 }
 
-const filesystemOperation = new RegExp('\\b(?:' + [...onePath, ...twoPaths].join('|') + ')(?:Sync)?\\b');
+/* A stream is not modeled as a use of its path, but a guard on the path is read (uranus-ts-filesystem.ts streamPath). */
+const filesystemOperation = new RegExp('\\b(?:create(?:Read|Write)Stream|(?:' + [...onePath, ...twoPaths].join('|') + ')(?:Sync)?)\\b');
 const filesystemModule = /["'`](?:node:)?fs(?:\/promises)?["'`]/;
 export function mayUseNodeFilesystem(text: string): boolean {
   return filesystemModule.test(text) || text.includes('\\');

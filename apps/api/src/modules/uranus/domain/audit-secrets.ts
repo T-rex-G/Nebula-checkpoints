@@ -1,11 +1,13 @@
 import type { DetectedCandidate, RuleNarration } from '../../quasar/domain.ts';
-import { isTestPath } from './audit-files.ts';
+import { EXCLUDED_DIR, isFixturePath, isTestPath } from './audit-files.ts';
 import type { RuleFile, RuleHit } from './line-rules.ts';
 
 /* Exposure's detectors and what it says of each, as the audit is handed them: the module's wiring passes Quasar's own. */
 export interface SecretPorts {
   readonly detectSecrets: (text: string) => readonly DetectedCandidate[];
   readonly narrationOf: (rule: string) => RuleNarration | undefined;
+  /* Exposure's path rule for a file that is a credential store whatever it holds (a keystore, a password database). */
+  readonly pathRuleOf: (path: string) => string | undefined;
 }
 
 /* A committed credential: the detector's kind of credential in words, never its value. */
@@ -58,6 +60,29 @@ export function secretFindings(file: RuleFile, { detectSecrets, narrationOf }: S
       }
       out.push({ rule: 'SCR-001', line: occurrence.line, severity, detail });
     }
+  }
+  return out;
+}
+
+/* A file-level secret hit: a path, no line. */
+export interface PathSecretHit extends Omit<SecretHit, 'line'> {
+  readonly path: string;
+  readonly line: null;
+}
+
+/*
+ * A committed keystore or password database, named by its path and never read: it is binary, and its contents are the
+ * exposure. One finding per file, on no line. Tests, fixtures and vendored or built trees are left to Exposure, as the
+ * text detectors leave them.
+ */
+export function pathSecretFindings(paths: readonly string[], { pathRuleOf, narrationOf }: SecretPorts): PathSecretHit[] {
+  const out: PathSecretHit[] = [];
+  for (const path of paths) {
+    if (EXCLUDED_DIR.test(path) || isFixturePath(path)) continue;
+    const rule = pathRuleOf(path);
+    if (!rule) continue;
+    const narration = narrationOf(rule);
+    out.push({ rule: 'SCR-001', path, line: null, severity: narration ? narration.severity : 'serious', detail: { credential: credentialKind(rule, narrationOf) } });
   }
   return out;
 }

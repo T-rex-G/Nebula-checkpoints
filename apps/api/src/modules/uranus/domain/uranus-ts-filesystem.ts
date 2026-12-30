@@ -8,9 +8,9 @@ import { intact, library } from './uranus-ts-libraries.ts';
 import { member, methodReplaced, unwrap } from './uranus-ts-symbols.ts';
 
 type PathDialect = 'native' | 'posix' | 'win32';
-type PathOperation = 'join' | 'resolve' | 'relative' | 'isAbsolute' | 'sep';
+type PathOperation = 'join' | 'resolve' | 'relative' | 'isAbsolute' | 'sep' | 'dirname';
 function knownOperation(name: string): name is PathOperation {
-  return name === 'join' || name === 'resolve' || name === 'relative' || name === 'isAbsolute' || name === 'sep';
+  return name === 'join' || name === 'resolve' || name === 'relative' || name === 'isAbsolute' || name === 'sep' || name === 'dirname';
 }
 
 export function pathOperation(expression: ts.Expression, checker: ts.TypeChecker): { name: PathOperation; dialect: PathDialect } | null {
@@ -90,6 +90,19 @@ export function filesystemPaths(call: ts.CallExpression, checker: ts.TypeChecker
         !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn))) return [];
   }
   return call.arguments.slice(0, count);
+}
+
+/* Whether a filesystem call takes away or replaces a directory as a whole, when that is what its path names. */
+export function takesDirectory(call: ts.CallExpression, checker: ts.TypeChecker): boolean {
+  const name = library(unwrap(call.expression), checker)?.name.replace(/^promises\./, '').replace(/Sync$/, '');
+  return name === 'rm' || name === 'rmdir' || name === 'rename' || name === 'cp';
+}
+
+/* The pathname of a file stream. What the stream does with it is the token tracer's to report; only a guard on it is read. */
+export function streamPath(call: ts.CallExpression, checker: ts.TypeChecker): ts.Expression | null {
+  const id = library(unwrap(call.expression), checker), first = call.arguments[0];
+  const opens = id && (id.package === 'node:fs' || id.package === 'fs') && (id.name === 'createReadStream' || id.name === 'createWriteStream');
+  return opens && first && !ts.isSpreadElement(first) ? first : null;
 }
 
 /* A strict comparison can restrict an unchanged local binding to a finite set

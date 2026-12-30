@@ -44,16 +44,23 @@ and made data, and none of them has run on a host:
    them, 79 are met, 72 in part, 16 not met, 102 do not apply and 76 are not
    known. It is [our own reading](../../config/asvs-5.0.0.json), row by row, and
    no conformity is claimed.
-5. Candidate 3.3.0 of the engine finds 58 of 64 weak programs that nobody here
-   had read, where 3.0.0 finds 30, and misses its gate on two lines. It is
-   [not proposed](../architecture/mission/URANUS_3.3.0_CANDIDATE.md), and 3.0.0
-   stays in force. What one server bears is
+5. The engine is 3.3.0 since 30 December, by the owner's decision, as the
+   baseline of development. It finds 58 of 64 weak programs that nobody here had
+   read, where 3.0.0 finds 30, and it
+   [misses its gate](../architecture/mission/URANUS_3.3.0_CANDIDATE.md) on two
+   lines: 19 right programs are reported where 18 were allowed, and 9 confirmed
+   where 5 were. The gate was not changed, and 3.0.0 comes back by one revert. What one server bears is
    [measured](../architecture/mission/LOAD_PROFILE.md).
 
 What it leaves for later:
 
 - Eight readers at once of a workspace with 1,000 repositories are mostly
   refused.
+- How long the page of where a workspace stands takes to answer still tells, on
+  some runs of CI, that another workspace has data: 0.36 of 8.5 ms on 30
+  December. The same code passes on others, and the cause is not known.
+- The plane's own reader of manifests does not know `uv.lock`, `pylock.toml`,
+  `pdm.lock` and `bun.lock`, which the engine reads now.
 - What the next candidate of the engine has to do better is known by its kind,
   filters of a database and addresses that are fetched. 35 of 177 sampled changes
   to its code are noticed by no test.

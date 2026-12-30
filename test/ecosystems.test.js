@@ -111,7 +111,7 @@ const summary = list => list.map(item => `${item.name}@${item.version || item.sp
 /* ---- NuGet --------------------------------------------------------------------------- */
 {
   const csproj = eco.msbuildPackages({ path: 'src/App/App.csproj', text: '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />\n    <PackageReference Include="StyleCop.Analyzers" Version="1.1.118">\n      <PrivateAssets>all</PrivateAssets>\n    </PackageReference>\n    <PackageReference Include="Serilog">\n      <Version>2.10.0</Version>\n    </PackageReference>\n  </ItemGroup>\n</Project>\n' });
-  assert.deepStrictEqual(summary(csproj), ['Newtonsoft.Json@12.0.1', 'StyleCop.Analyzers@1.1.118:dev', 'Serilog@2.10.0'], 'private assets are build tooling');
+  assert.deepStrictEqual(summary(csproj), ['Newtonsoft.Json@12.0.1', 'StyleCop.Analyzers@1.1.118', 'Serilog@2.10.0'], 'private assets are not passed on, which does not say that the program goes without them');
   const legacy = eco.msbuildPackages({ path: 'Web.csproj', text: '<Project>\n  <Reference Include="Newtonsoft.Json, Version=4.5.0.0, Culture=neutral">\n    <HintPath>..\\packages\\Newtonsoft.Json.4.5.11\\lib\\net40\\Newtonsoft.Json.dll</HintPath>\n  </Reference>\n  <Reference Include="System.Web" />\n  <Reference Include="MySql.Data, Version=6.4.4.0" />\n</Project>\n' });
   assert.deepStrictEqual(summary(legacy), ['Newtonsoft.Json@4.5.11'], 'the restored package folder names the version; an assembly version does not');
   assert.strictEqual(legacy[0].line, 3);
@@ -130,7 +130,7 @@ const summary = list => list.map(item => `${item.name}@${item.version || item.sp
 /* ---- Python manifests beyond requirements files ----------------------------------------- */
 {
   const pep621 = eco.pyprojectPackages({ path: 'pyproject.toml', text: '[project]\nname = "app"\ndependencies = [\n  "requests>=2.20",\n  "django==3.2.0 ; python_version >= \'3.8\'",\n]\n\n[project.optional-dependencies]\ndev = ["pytest>=7"]\n' });
-  assert.deepStrictEqual(summary(pep621), ['requests@>=2.20', 'django@==3.2.0', 'pytest@>=7:dev']);
+  assert.deepStrictEqual(summary(pep621), ['requests@>=2.20', 'django@==3.2.0', 'pytest@>=7'], 'an extra is asked for by its name, whatever that is');
   const poetry = eco.pyprojectPackages({ path: 'pyproject.toml', text: '[tool.poetry.dependencies]\npython = "^3.9"\nflask = "^1.0"\npyyaml = { version = "5.3", optional = true }\n\n[tool.poetry.group.dev.dependencies]\nblack = "22.1.0"\n' });
   assert.deepStrictEqual(summary(poetry), ['flask@^1.0', 'pyyaml@5.3', 'black@22.1.0:dev'], 'the Python version is not a package');
   const pipfile = eco.pipfilePackages({ path: 'Pipfile', text: '[packages]\nrequests = "==2.19.0"\nflask = "*"\n\n[dev-packages]\npytest = ">=6"\n' });
@@ -152,7 +152,7 @@ const summary = list => list.map(item => `${item.name}@${item.version || item.sp
 /* ---- Versions: what is exact, and what a range accepts -------------------------------------- */
 {
   const floors = [['cargo', '1.2'], ['cargo', '=1.2.3'], ['packagist', '^6.3'], ['packagist', '~1.2'], ['rubygems', '~> 6.1.0'], ['rubygems', '>= 1.0, < 2'], ['pypi', '^1.0'], ['maven', '[1.0,2.0)']];
-  assert.deepStrictEqual(floors.map(([ecosystem, spec]) => audit.rangeFloor(spec, ecosystem)), ['1.2.0', '1.2.3', '6.3.0', '1.2.0', '6.1.0', '1.0.0', '1.0.0', null]);
+  assert.deepStrictEqual(floors.map(([ecosystem, spec]) => audit.rangeFloor(spec, ecosystem)), ['1.2.0', '1.2.3', '6.3.0', '1.2.0', '6.1.0', '1.0.0', '1.0.0', '1.0.0']);
   const ceilings = [['cargo', '1.2'], ['packagist', '~1.2'], ['packagist', '~1.2.3'], ['rubygems', '~> 6.1'], ['rubygems', '~> 6.1.0'], ['pypi', '^1.0'], ['rubygems', '>= 1.0']];
   assert.deepStrictEqual(ceilings.map(([ecosystem, spec]) => audit.rangeCeiling(spec, ecosystem)), ['2.0.0', '2.0.0', '1.3.0', '7.0.0', '6.2.0', '2.0.0', null], 'caret for Cargo and Poetry, pessimistic for Composer ~ and Bundler ~>');
 }

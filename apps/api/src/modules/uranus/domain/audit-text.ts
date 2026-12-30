@@ -13,6 +13,18 @@ export function lineOf(text: string, index: number): number {
   return line;
 }
 
+/* No name and no number is longer, no line is set in further, and a rule knows a payload that is encoded in the code by less (SUP-004). */
+const LONGEST_RUN = 2048;
+/*
+ * A source file as the rules and the tracer read it. A word of thousands of letters, a picture in hexadecimal for
+ * instance, is data, and a run of blanks as long says nothing: but many an expression looks at such a run once from each of
+ * its signs, and a file of Go with one word of sixteen thousand took six seconds. What is past the longest is left out,
+ * and every line keeps its number.
+ */
+export function readable(text: string): string {
+  return text.replace(/\b\w{2049,}/g, word => word.slice(0, LONGEST_RUN)).replace(/(?<![^\S\n])[^\S\n]{2049,}/g, blanks => blanks.slice(0, LONGEST_RUN));
+}
+
 /* A JSON document, or null when the text is not one; what it holds is read field by field. */
 export function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
@@ -45,7 +57,28 @@ export function fingerprint(rule: string, filePath: string, context: string): st
  * the same line. Waived findings are not scored and are still reported, with
  * their reason, so nothing disappears silently.
  */
-const WAIVER = /nv-audit-ignore\s+([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)(?:\s*(?:--|:|\u2014)\s*([^*\n]{1,200}?))?\s*(?:\*\/|-->)?\s*$/;
+const WAIVER = /nv-audit-ignore\s+([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)/g;
+const MAX_REASON = 200;
+/*
+ * What follows the rules is read by hand, not by the expression: one expression for the whole line tried every way to
+ * share a run of spaces between its parts, and a line of 800 spaces held a scan for twelve seconds. Of several notes on
+ * a line, the first that is one counts.
+ */
+function waiverOn(text: string): { rules: string[]; reason: string | null } | null {
+  if (!text.includes('nv-audit-ignore')) return null;
+  const said = text.trimEnd().replace(/(?:\*\/|-->)$/, '').trimEnd();
+  for (const match of said.matchAll(WAIVER)) {
+    const rules = (match[1] ?? '').split(',').map(part => part.trim());
+    const from = match.index + match[0].length;
+    if (from === said.length) return { rules, reason: null };
+    const separator = /\s*(?:--|:|\u2014)\s*/y;
+    separator.lastIndex = from;
+    const start = separator.test(said) ? separator.lastIndex : said.length;
+    // A note that stops at its separator was never finished.
+    if (start < said.length && said.length - start <= MAX_REASON && !said.includes('*', start)) return { rules, reason: said.slice(start) };
+  }
+  return null;
+}
 /* A waiver: why the finding was waived, if the note says, and the line the note is on. */
 export interface Suppression {
   readonly reason: string | null;
@@ -55,11 +88,8 @@ export interface Suppression {
 export function suppression(lines: readonly string[] | null | undefined, line: number, rule: string): Suppression | null {
   if (!lines) return null;
   for (const index of [line - 1, line - 2]) {
-    const match = WAIVER.exec(lines[index] || '');
-    if (!match) continue;
-    const named = match[1] ?? '';
-    const rules = named.split(',').map(part => part.trim());
-    if (rules.includes(rule)) return Object.freeze({ reason: match[2] ? match[2].trim() : null, line: index + 1 });
+    const waiver = waiverOn(lines[index] || '');
+    if (waiver?.rules.includes(rule)) return Object.freeze({ reason: waiver.reason, line: index + 1 });
   }
   return null;
 }

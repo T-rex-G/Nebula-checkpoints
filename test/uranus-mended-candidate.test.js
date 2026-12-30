@@ -6,6 +6,9 @@
  * the programs and lockfiles as it is recorded to. The first three sets were read before it was made, so they show only that
  * nothing is lost. The fourth decides, and on that it misses two lines of its gate: that is recorded, and is not to be read as
  * a pass by anybody. And nothing can write over what is recorded of 3.2.0.
+ *
+ * The owner put it in force on 30 December 2026, knowing that. So the engine of this tree is the one that was measured, to
+ * the byte, and 3.0.0, which it was measured against, is what is left when its patch is taken out again.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -14,6 +17,7 @@ const path = require('node:path');
 const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+const { releaseOf, stage } = require('../scripts/uranus-candidate');
 const { judgeBroken } = require('../scripts/uranus-lock-candidate');
 const tool = require('../scripts/uranus-program-candidate');
 
@@ -29,7 +33,11 @@ const run = promisify(execFile);
 const OWN = ['uranus-programs', 'uranus-inventory', 'uranus-program-parts', 'uranus-ruleset', 'uranus-finding-ids', 'code-audit-worker'];
 
 async function main() {
-  assert.deepEqual([ENGINE.version, ENGINE.ruleset], ['3.0.0', RELEASE], 'the release runs the pinned engine');
+  assert.deepEqual([ENGINE.version, ENGINE.ruleset], [record.version, record.ruleset], 'the engine in force is the one that was measured');
+  /* The way back: these files without the patch are 3.0.0 again. */
+  const back = stage({ patch: null, base: RELEASE });
+  back.dispose();
+  assert.equal(back.digest, RELEASE);
   assert.deepEqual([record.version, record.base.version, record.base.ruleset], ['3.3.0', '3.0.0', RELEASE]);
   assert.equal(record.patchSha256, crypto.createHash('sha256').update(fs.readFileSync(of.PATCH)).digest('hex'));
 
@@ -48,18 +56,20 @@ async function main() {
   assert.deepEqual(written(), was);
 
   const { root, digest, dispose } = tool.candidateOf(of);
+  const release = releaseOf(record);
   /* All at once, and beside what follows: one after another they take as long as the matrix gives a whole program. */
   const own = Promise.allSettled(OWN.map(name => run(process.execPath, [path.join(root, 'test', `${name}.test.js`)], { cwd: root })));
   try {
-    assert.equal(digest, record.ruleset);
-    const now = of.SETS.map(set => tool.judgeSet(set, { pinned: tool.readBy(ROOT, set), candidate: tool.readBy(root, set) }, of.DECIDES));
+    assert.deepEqual([digest, release.digest], [record.ruleset, RELEASE]);
+    const now = of.SETS.map(set => tool.judgeSet(set, { pinned: tool.readBy(release.root, set), candidate: tool.readBy(root, set) }, of.DECIDES));
     const answers = ({ set, decides, pinned, candidate, lost, gained, wrong }) => ({ set, decides, pinned: [pinned.all, pinned.classes], candidate: [candidate.all, candidate.classes], lost, gained, wrong });
     assert.deepEqual(now.map(answers), results.programs.map(answers), 'the programs, as it is recorded');
-    assert.deepEqual(await tool.judgeLocks(root), results.heldOut, 'the lockfiles, as it is recorded');
+    assert.deepEqual(await tool.judgeLocks({ release: release.root, root }), results.heldOut, 'the lockfiles, as it is recorded');
     assert.deepEqual(await judgeBroken(root), results.broken, 'and the broken ones');
     assert.deepEqual((await own).flatMap(({ reason }) => (reason ? [reason.message] : [])), [], 'its own tests pass');
   } finally {
     await own;
+    release.dispose();
     dispose();
   }
 
@@ -69,7 +79,7 @@ async function main() {
   assert.deepEqual(results.programs.map(({ lost }) => lost), of.SETS.map(() => []), 'nothing that the release finds is lost');
   /* The gate as it was written before the set was made, and what of it does not hold: whoever changes either has to say so here. */
   assert.deepEqual(results.failures.programs, ['reports 19 programs that are right, and the release 18', 'confirms 9 programs that are right, and the release 5']);
-  console.log('uranus mended candidate tests passed: 3.3.0 is the one recorded, and does not hold its gate');
+  console.log('uranus mended candidate tests passed: 3.3.0 is the one recorded and in force, and does not hold its gate');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

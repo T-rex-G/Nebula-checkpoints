@@ -1,15 +1,19 @@
 'use strict';
 
 /*
- * The Uranus candidate beside the pinned engine: a patch and its record, never applied to this tree.
+ * The Uranus candidate 3.0.1 beside 3.0.0: a patch and its record, never applied to this tree.
  *
  *   node scripts/uranus-candidate.js check                            stage it, and hold it to its record
  *   node scripts/uranus-candidate.js record                           write the record of the patch as it stands
  *   node scripts/uranus-candidate.js compare <juice-shop> [--write]   read the same inputs with both engines
  *
  * `stage` unpacks the commit into a new directory outside this repository, applies the patch there and computes the
- * ruleset digest of what results. The release stays on 3.0.0 whatever this says: adopting the candidate is the owner's
- * decision about one digest (URANUS_3.0.1_CANDIDATE.md). Nothing read here is run, and nothing is asked of a network.
+ * ruleset digest of what results. What is in force does not change by it: adopting a candidate is the owner's decision
+ * about one digest. Nothing read here is run, and nothing is asked of a network.
+ *
+ * Every candidate was measured against 3.0.0, and 3.3.0 is in force since 30 December 2026. So 3.0.0 is read from a tree of
+ * its own (`releaseOf`): of the commit that the candidate was made for, or, where that commit cannot be asked, of these files
+ * with the adopted patch taken out again.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -29,6 +33,8 @@ const RECORD = path.join(ROOT, 'docs/qualification/uranus-3.0.1-candidate.json')
 const RESULTS = path.join(ROOT, 'docs/qualification/uranus-3.0.1-candidate-results.json');
 const HELD_OUT = path.join(ROOT, 'docs/qualification/uranus-3.0.1-heldout-cases.json');
 const ENGINE = 'apps/api/src/modules/uranus';
+/* The candidate that was adopted: the engine in force is what its patch makes of 3.0.0. */
+const ADOPTED = { patch: path.join(ROOT, 'docs/architecture/mission/uranus-3.3.0.patch'), ruleset: '42c184e38f1f28782cb8bf320c83cef0ad26c89236d94ee599352aa726288876' };
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const engineAt = root => require(path.join(root, ENGINE, 'index.ts'));
@@ -40,8 +46,9 @@ const identityOf = root => {
 /*
  * The candidate's own tree, or without a patch the one that it was made for. The directory's real path is used: the digest
  * leaves out what lies outside its root, and a temporary directory reached through a link would look as if everything did.
+ * `base` is the ruleset that the tree has to have before the patch: where it has the adopted one instead, that is taken out.
  */
-function stage({ patch = PATCH, commit = 'HEAD' } = {}) {
+function stage({ patch = PATCH, commit = 'HEAD', base = null } = {}) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uranus-candidate-')));
   const dispose = () => fs.rmSync(directory, { recursive: true, force: true });
   try {
@@ -60,7 +67,9 @@ function stage({ patch = PATCH, commit = 'HEAD' } = {}) {
      * Applied to plain files: no repository is looked for above the directory, and none is made. A candidate's patch also
      * changes the engine's version in the test of the earlier application's report screens, which went with them (NX-9).
      */
-    if (patch) execFileSync('git', ['apply', '--whitespace=nowarn', '--exclude=test/code-audit-ui.test.js', path.resolve(patch)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
+    const apply = (file, ...how) => execFileSync('git', ['apply', '--whitespace=nowarn', '--exclude=test/code-audit-ui.test.js', ...how, path.resolve(file)], { cwd: root, env: { ...process.env, GIT_CEILING_DIRECTORIES: directory }, stdio: ['ignore', 'ignore', 'pipe'] });
+    if (base && base !== ADOPTED.ruleset && rulesetDigest({ root }) === ADOPTED.ruleset) apply(ADOPTED.patch, '--reverse');
+    if (patch) apply(patch);
     return { root, digest: rulesetDigest({ root }), dispose };
   } catch (error) {
     dispose();
@@ -90,12 +99,23 @@ function baseOf({ base: { commit } }) {
   } catch { return 'HEAD'; }
 }
 
+/* The engine that a candidate is measured against, in a tree of its own, or a refusal: whatever is in force here. */
+function releaseOf(record) {
+  const tree = stage({ patch: null, commit: baseOf(record), base: record.base.ruleset });
+  const { version, ruleset } = identityOf(tree.root);
+  if (tree.digest !== record.base.ruleset || ruleset !== record.base.ruleset || version !== record.base.version) {
+    tree.dispose();
+    throw new Error(`What the candidate was made for is ${version} ${tree.digest}, and the record names ${record.base.version} ${record.base.ruleset}`);
+  }
+  return tree;
+}
+
 /* A staged candidate that is the one recorded, or a refusal that says what differs. */
 function staged({ patch = PATCH, recordAt = RECORD } = {}) {
   const record = JSON.parse(fs.readFileSync(recordAt, 'utf8'));
   const found = sha256(fs.readFileSync(patch));
   if (found !== record.patchSha256) throw new Error(`The patch is not the one recorded: sha256 ${found}`);
-  const tree = stage({ patch, commit: baseOf(record) });
+  const tree = stage({ patch, commit: baseOf(record), base: record.base.ruleset });
   const { version, ruleset } = identityOf(tree.root);
   if (tree.digest !== record.ruleset || ruleset !== record.ruleset || version !== record.version) {
     tree.dispose();
@@ -205,8 +225,8 @@ const count = (findings, field) => findings.reduce((all, finding) => ({ ...all, 
 const summaryOf = ({ findings, analysisComplete, coverage: { filesInTree, eligible, read, rulesOnly, skipped } }) => ({
   findings: findings.length, byVerdict: count(findings, 'verdict'), bySeverity: count(findings, 'severity'), coverage: { filesInTree, eligible, read, rulesOnly, skipped, analysisComplete }
 });
-async function compareTree(checkout, revision, root, because = changeOf) {
-  const [was, is] = [await auditCorpus(checkout, ROOT, revision), await auditCorpus(checkout, root, revision)];
+async function compareTree(checkout, revision, { release, root }, because = changeOf) {
+  const [was, is] = [await auditCorpus(checkout, release, revision), await auditCorpus(checkout, root, revision)];
   return {
     was, is,
     report: { revision, tree: git(checkout, 'rev-parse', `${revision}^{tree}`).trim(), pinned: summaryOf(was), candidate: summaryOf(is), findings: compareFindings(was.findings, is.findings, because) }
@@ -214,8 +234,8 @@ async function compareTree(checkout, revision, root, because = changeOf) {
 }
 
 /* What both engines say of everything that was labelled before: this repository's corpus, the paired programs, and two whole trees, one with its published weaknesses. */
-async function compareLabelled(checkout, { root, record }, because = changeOf) {
-  const [pinned, candidate] = [engineAt(ROOT), engineAt(root)];
+async function compareLabelled(checkout, { release, root, record }, because = changeOf) {
+  const [pinned, candidate] = [engineAt(release), engineAt(root)];
   const [was, is] = [runBenchmark({ analyse: pinned.analyse }), runBenchmark({ analyse: candidate.analyse })];
   const figures = ({ totals: { cases: total, safeCases, tp, fn, fp, precision, recall } }) => ({ cases: total, safeCases, tp, fn, fp, precision, recall });
   const known = new Set(report(was).problems);
@@ -225,10 +245,10 @@ async function compareLabelled(checkout, { root, record }, because = changeOf) {
   const overall = engine => scoreCases(twelve, engine.analyse).overall;
   const paired = { cases: twelve.length, positives: twelve.filter(one => one.positive).length, pinned: overall(pinned), candidate: overall(candidate) };
 
-  const juice = await compareTree(checkout, corpus.revision, root, because);
-  const self = await compareTree(ROOT, record.base.commit, root, because);
+  const juice = await compareTree(checkout, corpus.revision, { release, root }, because);
+  const self = await compareTree(ROOT, record.base.commit, { release, root }, because);
   const { set } = setFor(checkout);
-  const [old, now] = [adjudicate(set, juice.was.findings, cweOfEngine(ROOT)), adjudicate(set, juice.is.findings, cweOfEngine(root))];
+  const [old, now] = [adjudicate(set, juice.was.findings, cweOfEngine(release)), adjudicate(set, juice.is.findings, cweOfEngine(root))];
   const said = ({ located, classified, confirmed }) => ({ located, classified, confirmed });
   const entries = old.rows.map((row, at) => ({ id: row.id, inScope: row.inScope, cwe: row.cwe, sameAs: set.entries[at].sameAs, pinned: said(row), candidate: said(now.rows[at]), ...(!now.rows[at].located && { missed: MISSES[row.id] }) }))
     .filter(row => row.inScope);
@@ -238,10 +258,11 @@ async function compareLabelled(checkout, { root, record }, because = changeOf) {
 
 async function compare(checkout) {
   const { root, record, dispose } = staged();
+  const release = releaseOf(record);
   try {
-    const [pinned, candidate] = [engineAt(ROOT), engineAt(root)];
+    const [pinned, candidate] = [engineAt(release.root), engineAt(root)];
     const cases = judgeCases(pinned, candidate), heldOut = judgeHeldOut(pinned, candidate);
-    const { internal, paired, expected, trees } = await compareLabelled(checkout, { root, record });
+    const { internal, paired, expected, trees } = await compareLabelled(checkout, { release: release.root, root, record });
     return {
       engines: { pinned: record.base, candidate: { version: record.version, ruleset: record.ruleset, patchSha256: record.patchSha256 } },
       node: process.version,
@@ -257,6 +278,7 @@ async function compare(checkout) {
       regressions: regressionsOf({ cases, heldOut, internal, paired, expected: expected.entries, trees })
     };
   } finally {
+    release.dispose();
     dispose();
   }
 }
@@ -280,4 +302,4 @@ async function main([command, checkout, flag, ...extra]) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { stage, staged, baseOf, writeRecord, identityOf, engineAt, compareFindings, compareTree, compareLabelled, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };
+module.exports = { releaseOf, stage, staged, writeRecord, identityOf, engineAt, compareFindings, compareTree, compareLabelled, regressionsOf, judgeCases, ROOT, PATCH, RECORD, RESULTS };

@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { childProcessMethod } from './uranus-ts-candidates.ts';
 import { library } from './uranus-ts-libraries.ts';
-import { constantText, member, methodReplaced, reassigned, unwrap, valueDeclaration } from './uranus-ts-symbols.ts';
+import { constantText, constInitializer, member, methodReplaced, reassigned, unwrap, valueDeclaration } from './uranus-ts-symbols.ts';
 import type { createSemanticReader, SemanticValue } from './uranus-ts-values.ts';
 
 type Reader = ReturnType<typeof createSemanticReader>;
@@ -14,6 +14,14 @@ function childMethod(call: ts.CallExpression, checker: ts.TypeChecker): string |
   const api = library(callee, checker);
   if (!api || (api.package !== 'node:child_process' && api.package !== 'child_process') || !childProcessMethod(api.name)) return null;
   return prop && methodReplaced(call, prop.base, prop.name, checker) ? null : api.name;
+}
+
+/* `const jobs = { spawn() {} }`: a method of the program's own, under a name that a module has elsewhere in the file. */
+export function isOwnMethod(call: ts.CallExpression, checker: ts.TypeChecker): boolean {
+  const base = member(unwrap(call.expression), checker)?.base;
+  const root = base && unwrap(base);
+  const own = root && ts.isIdentifier(root) ? constInitializer(root, checker) : null;
+  return own !== null && ts.isObjectLiteralExpression(unwrap(own));
 }
 
 /** Node copies the options record and argument vector. Another call may have

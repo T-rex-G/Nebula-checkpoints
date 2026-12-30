@@ -121,7 +121,7 @@ export function sqlEvents(files: readonly RuleFile[]): SqlEvent[] {
       if (policy) {
         const rest = policy[2] ?? '';
         const command = (/\bfor\s+(all|select|insert|update|delete)\b/i.exec(rest)?.[1] ?? 'all').toLowerCase();
-        const open = /\b(using|with\s+check)\s*\(\s*\(?\s*true\s*\)?\s*\)/i.test(rest);
+        const open = /\b(using|with\s+check)\s*\(\s*(?:\(\s*)?true\s*(?:\)\s*)?\)/i.test(rest);
         if (open && command !== 'select') action = 'open-policy';
       }
       const named = (create || alter || policy)?.[1];
@@ -167,10 +167,21 @@ export function sqlFindings(events: readonly SqlEvent[], supabase: boolean): Dat
  * publishes the whole database; a public read of one collection is usually
  * the point of that collection.
  */
+/* `allow read, write: if request.auth != null;`: what the first of a line allows, and when. Without a condition it is always. */
+function allowedBy(line: string): { readonly operations: readonly string[]; readonly condition: string } | null {
+  const start = line.search(/\ballow\s/i);
+  const end = start < 0 ? -1 : line.indexOf(';', start);
+  if (end < 0) return null;
+  const said = line.slice(start + 'allow'.length, end);
+  const colon = said.indexOf(':');
+  const operations = colon < 0 ? said : said.slice(0, colon);
+  const condition = colon < 0 ? 'true' : /^\s*if\s+(\S.*)$/i.exec(said.slice(colon + 1))?.[1];
+  return condition !== undefined && /^[a-z,\s]+$/i.test(operations) ? { operations: operations.split(',').map(part => part.trim().toLowerCase()).filter(Boolean), condition: condition.trim() } : null;
+}
 export function firebaseFindings(file: RuleFile): RuleHit[] {
   const out: RuleHit[] = [];
   if (file.base === 'database.rules.json') {
-    const root = read(parseJson(file.text.replace(/^\s*\/\/.*$/gm, '')), 'rules');
+    const root = read(parseJson(file.text.replace(/^[ \t]*\/\/.*$/gm, '')), 'rules');
     if (root && typeof root === 'object') {
       const write = read(root, '.write');
       const readable = read(root, '.read');
@@ -182,13 +193,12 @@ export function firebaseFindings(file: RuleFile): RuleHit[] {
   const stack: { path: string; depth: number }[] = [];
   let depth = 0;
   file.text.split('\n').forEach((raw, index) => {
-    const line = raw.replace(/\/\/.*$/, '');
+    const [line = ''] = raw.split('//');
     const match = /\bmatch\s+(\S+)\s*\{/.exec(line);
     if (match) stack.push({ path: match[1] ?? '', depth: depth + 1 });
-    const allow = /\ballow\s+([a-z,\s]+?)\s*(?::\s*if\s+(.+?))?\s*;/i.exec(line);
+    const allow = allowedBy(line);
     if (allow) {
-      const operations = (allow[1] ?? '').split(',').map(part => part.trim().toLowerCase()).filter(Boolean);
-      const condition = (allow[2] || 'true').trim();
+      const { operations, condition } = allow;
       const always = /^true$/i.test(condition) || /^request\.time\s*<\s*timestamp\.date\s*\(/i.test(condition);
       const writes = operations.some(operation => ['write', 'create', 'update', 'delete'].includes(operation));
       const reads = operations.some(operation => ['read', 'get', 'list'].includes(operation));

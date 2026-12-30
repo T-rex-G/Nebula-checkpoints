@@ -20,6 +20,7 @@ export interface FlowValue {
   built: boolean;
   guarded: Guard | null;
   cleared: ReadonlySet<FlowSinkKind> | null; /* The sinks a sanitiser has made this value safe for; every other sink still counts. */
+  undone?: boolean; /* Given back from how it was written, `he.decode(name)`: nothing that was known of it before holds any more. */
   steps: Step[];
   object?: boolean;
   wholeInside?: FlowValue | null;
@@ -33,7 +34,7 @@ export function merge(a: Value | undefined, b: Value | undefined): Value {
   /* A strong source outranks a weak one, and a real source a parameter placeholder. */
   const rank = (value: FlowValue): number => (value.param !== null ? 0 : value.weak ? 1 : 2);
   const first = rank(b) > rank(a) ? b : a;
-  return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, built: a.built || b.built, guarded: first.guarded, cleared: bothCleared(a.cleared, b.cleared) };
+  return { ...first, sql: a.sql || b.sql, html: a.html || b.html, uncertainHtml: a.uncertainHtml || b.uncertainHtml, undone: a.undone || b.undone, built: a.built || b.built, guarded: first.guarded, cleared: bothCleared(a.cleared, b.cleared) };
 }
 
 /* Each binding owns its fields. Rebinding discards them in constant time.

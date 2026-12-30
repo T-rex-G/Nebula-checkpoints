@@ -116,9 +116,36 @@ export function jsIntrinsic(callee: string): Sanitising | null {
   return callee === 'encodeURIComponent' ? { contract: JS_HTML } : null;
 }
 
+/* What each library calls what escapes a text for a page, and what gives the text back; `default` for a library that is the one function itself. */
+interface PageNames { readonly escapes: ReadonlySet<string>; readonly undoes: ReadonlySet<string> }
+const names = (escapes: readonly string[], undoes: readonly string[]): PageNames => ({ escapes: new Set(escapes), undoes: new Set(undoes) });
+const [ESCAPES, UNDOES, BY_NAME] = [names(['default'], []), names([], ['default']), names(['escape'], ['unescape'])];
+const DECODERS = ['decode', 'decodeHTML', 'decodeHTMLAttribute', 'decodeHTMLStrict', 'decodeXML', 'decodeXMLStrict'];
+const PAGE_LIBRARIES: ReadonlyMap<string, PageNames> = new Map([
+  ['escape-html', ESCAPES], ['lodash.escape', ESCAPES], ['lodash/escape', ESCAPES], ['lodash.unescape', UNDOES], ['lodash/unescape', UNDOES], ['unescape', UNDOES], ['decode-uri-component', UNDOES],
+  ['lodash', BY_NAME], ['lodash-es', BY_NAME], ['underscore', BY_NAME], ['validator', BY_NAME], ['html-escaper', BY_NAME], ['querystring', names([], ['unescape'])], ['node:querystring', names([], ['unescape'])],
+  ['he', names(['escape', 'encode'], ['unescape', 'decode'])], ['ent', names(['encode'], ['decode'])], ['html-entities', names(['encode'], ['decode', 'decodeEntity'])], ['escape-goat', names(['htmlEscape'], ['htmlUnescape'])],
+  ['entities', names(['escape', 'escapeUTF8', 'escapeText', 'escapeAttribute', 'encodeHTML', 'encodeXML'], DECODERS)], ['entities/decode', names([], DECODERS)]
+]);
+export const escapesPage = (module: string, member: string): boolean => PAGE_LIBRARIES.get(module)?.escapes.has(member || 'default') === true;
+/* What a function says of itself by its name, whoever wrote it: `decodeEntities`, `htmlUnescape`, `unquote_plus`, `b64decode`; not `decoder`. */
+const SAYS_UNDOES = /^(?:(?:html|xml|ur[il]|(?:standard_|urlsafe_)?(?:b|base)\d\d)?_?(?:decode|unescape|unquote)(?!(?:rs?|d)$)\w*|unhexlify|fromhex)$/i;
+/* Whether a function gives a text back from how it was written for a page or an address: true of a library that is known, false where its name alone says so, null where nothing does. */
+export function undoesEscape(module: string, member: string): boolean | null {
+  if (PAGE_LIBRARIES.get(module)?.undoes.has(member || 'default')) return true;
+  return SAYS_UNDOES.test(member.slice(member.lastIndexOf('.') + 1)) ? false : null;
+}
+/* `Buffer.from(text, "base64")`: the bytes that letters and digits stand for may be any. */
+export const BYTES: ReadonlySet<string> = new Set(['base64', 'base64url', 'hex']);
+/* A sign as an escape writes it, `&lt;`, `%3c`, or any of them, `&(\w+);`, `&#(\d+);`; not the tags that `&lt;(b|i)&gt;` names, and not an `&` that begins none, `&(?!\w+;)`. */
+const WRITTEN_SIGN = /^(?:&(?:lt|#0*60|#x0*3c);?\??|%3c|&#?x?(?:\[|\((?!\?!)|\\[wd])[^]*;\??\)?|%[([][^]*)$/i;
+/* One of those that may be a `<`: `lt`, `\d`, `[0-9a-f]`; not `&(?:quot|#39);`. */
+const MAY_BEGIN_TAG = /lt|60|3c|\\[wd]|\[/i;
+/* Whether `text.replace(sought, by)` puts back signs that an escape wrote in another way: with a `<` or with what was found, `$1`, and with no escape of its own. */
+export const putsBack = (sought: string, by: string | null): boolean => WRITTEN_SIGN.test(sought) && MAY_BEGIN_TAG.test(sought) && (by === null || (/[<$\\]/.test(by) && !/^(?:&|%|\\u)/.test(by)));
+
 export function jsExportTransform(module: string, member: string): { contract: Contract } | { conditional: Contract } | null {
-  if ((module === 'escape-html' || module === 'lodash/escape') && member === '') return { contract: JS_HTML };
-  if (module === 'lodash' && member === 'escape') return { contract: JS_HTML };
+  if (escapesPage(module, member)) return { contract: JS_HTML };
   /* The active policy, argument type, quoting mode or filesystem root would be additional evidence. */
   if ((module === 'sanitize-html' && member === '') || (module === 'dompurify' && member === 'sanitize')) return { conditional: JS_HTML };
   if (/^(?:node:)?path(?:\/(?:posix|win32))?$/.test(module) && /^(?:(?:posix|win32)\.)?(?:basename|extname)$/.test(member)) return { conditional: JS_PATH };
@@ -160,39 +187,56 @@ interface Sanitisable {
  * sanitised, and that it was not enough.
  */
 export function sanitised<V extends Sanitisable>(value: V, contract: Contract, path: string, line: number, note: string, limit: number): V {
-  const steps: Step[] = [...value.steps, { path, line, role: 'propagation', note }];
+  const steps: Step[] = [...value.steps, { path, line, role: 'propagation', note: contract === NOTHING_LEFT ? 'decoded' : note }];
+  if (contract === NOTHING_LEFT) return { ...value, steps: steps.slice(0, limit), cleared: null, whole: false };
   return { ...value, steps: steps.slice(0, limit), cleared: value.cleared ? new Set([...value.cleared, ...contract]) : contract, whole: false };
 }
-/* How safe a summarised function left a parameter it returns. */
-export interface Returned<G> { cleared: Contract | null; guarded: G | null; built: boolean; sql: boolean; html: boolean; uncertainHtml?: boolean }
+/* The contract of what gives a text back from how a sanitiser wrote it, or a page, an address or a code: whatever was known of it holds no more. */
+const NOTHING_LEFT: Contract = new Set();
+/* What still holds of such a text for the JavaScript and Python tracer: that it is a text, and no record that a database would take for a question. */
+export const A_TEXT: Contract = new Set(['nosql']);
+/* How safe a summarised function left a parameter it returns; `undone` where it gave the text back from how it was written, so that nothing holds that its caller knew. */
+export interface Returned<G> { cleared: Contract | null; guarded: G | null; built: boolean; sql: boolean; html: boolean; uncertainHtml?: boolean; undone?: boolean }
 /* A summarised function returns one of its parameters: remember how safe every return left it. */
-export function noteReturn<G>(summary: { readonly returns: Set<number>; readonly returned: Map<number, Returned<G>> } | null | undefined, value: { param: number | null; cleared: Contract | null; guarded: G | null; built: boolean; sql: boolean; html: boolean; uncertainHtml?: boolean } | null): void {
+export function noteReturn<G>(summary: { readonly returns: Set<number>; readonly returned: Map<number, Returned<G>> } | null | undefined, value: (Returned<G> & { param: number | null }) | null): void {
   if (!summary || !value || value.param === null) return;
   const before = summary.returned.get(value.param);
   summary.returns.add(value.param);
   summary.returned.set(value.param, before
-    ? { cleared: bothCleared(before.cleared, value.cleared), guarded: before.guarded && value.guarded, built: before.built || value.built, sql: before.sql || value.sql, html: before.html || value.html, uncertainHtml: before.uncertainHtml || value.uncertainHtml }
-    : { cleared: value.cleared, guarded: value.guarded, built: value.built, sql: value.sql, html: value.html, uncertainHtml: value.uncertainHtml });
+    ? { cleared: bothCleared(before.cleared, value.cleared), guarded: before.guarded && value.guarded, built: before.built || value.built, sql: before.sql || value.sql, html: before.html || value.html, uncertainHtml: before.uncertainHtml || value.uncertainHtml, undone: before.undone || value.undone }
+    : { cleared: value.cleared, guarded: value.guarded, built: value.built, sql: value.sql, html: value.html, uncertainHtml: value.uncertainHtml, undone: value.undone });
 }
 /* What a call to a summarised function returns to its caller: the argument, as safe as the function's body left it; one that only claims to sanitise leaves a check to be confirmed. */
-export function returnedThrough<G, V extends { cleared: Contract | null; guarded: G | null; built: boolean; sql: boolean; html: boolean; uncertainHtml?: boolean }>(value: V, left: Returned<G> | undefined, claimed: G | null): V {
-  const cleared = left && left.cleared ? new Set([...(value.cleared || []), ...left.cleared]) : value.cleared;
+export function returnedThrough<G, V extends Returned<G>>(value: V, left: Returned<G> | undefined, claimed: G | null): V {
+  const known = left?.undone ? null : value.cleared;
+  const cleared = left && left.cleared ? new Set([...(known || []), ...left.cleared]) : known;
   /* A statement or a page the function built around the argument is still built when it comes back. */
-  const shape = left ? { built: value.built || left.built, sql: value.sql || left.sql, html: value.html || left.html, uncertainHtml: value.uncertainHtml || left.uncertainHtml } : null;
+  const shape = left ? { built: value.built || left.built, sql: value.sql || left.sql, html: value.html || left.html, uncertainHtml: value.uncertainHtml || left.uncertainHtml, undone: value.undone || left.undone } : null;
   return { ...value, ...shape, cleared, guarded: value.guarded || (left && left.guarded) || claimed };
+}
+/* An argument as its tokens. */
+type Said = readonly { readonly t: string; readonly v: string; readonly src?: string }[];
+/* `text.replace(/&lt;/g, "<")`, by its tokens. */
+export function isPutBack(name: string, args: readonly Said[]): boolean {
+  if (name !== 'replace' && name !== 'replaceAll') return false;
+  const [sought, by] = args.map(([only, ...more]) => (more.length ? undefined : only));
+  const pattern = sought?.t === 're' ? /^\/([^]*)\/[a-z]*$/.exec(sought.src ?? '')?.[1] : undefined;
+  const text = sought?.t === 'str' ? sought.v : pattern;
+  return text !== undefined && putsBack(text, by?.t === 'str' ? by.v : null);
 }
 /*
  * `x.replace(/[^A-Za-z0-9_-]/g, '')`: every match of a class that keeps only
  * letters, digits, underscore and hyphen, replaced by nothing a sink can
  * misread. What is left carries nothing of the caller's that matters.
  */
-export function isAllowListReplace(name: string, args: readonly (readonly { readonly t: string; readonly v: string; readonly src?: string }[])[]): boolean {
+export function isAllowListReplace(name: string, args: readonly Said[]): boolean {
   if ((name !== 'replace' && name !== 'replaceAll') || args.length !== 2) return false;
   const pattern = args[0]?.length === 1 ? args[0][0] : undefined;
   const filler = args[1]?.length === 1 ? args[1][0] : undefined;
   if (!pattern || pattern.t !== 're' || !filler || filler.t !== 'str' || !/^[A-Za-z0-9_-]*$/.test(filler.v)) return false;
   const source = pattern.src || '';
-  return /^\/\[\^((?:A-Z|a-z|0-9|\\w|\\d|[A-Za-z0-9_]|\\-|-)+)\]\+?\/[gimsuy]*$/.test(source) && /g/.test(source.slice(source.lastIndexOf('/')));
+  /* A range, `A-Z`, is three of the signs too: each is taken one way alone, for of two ways to read each of thirty ranges none came to an end. */
+  return /^\/\[\^(?:[A-Za-z0-9_-]|\\[wd-])+\]\+?\/[gimsuy]*$/.test(source) && /g/.test(source.slice(source.lastIndexOf('/')));
 }
 
 /* ---- Go, Java and PHP ----------------------------------------------------------- */
@@ -206,21 +250,25 @@ export const SANITISERS: Readonly<Record<Language, RegExp>> = Object.freeze(Obje
 
 /*
  * The calls of each language that make a value safe for one context only.
- * The value goes on, cleared for the sinks its contract covers.
+ * The value goes on, cleared for the sinks its contract covers; and for
+ * none after a call that gives the text back from how one of them wrote it.
  */
 const CONTEXT_SANITISERS: Readonly<Record<Language, readonly (readonly [RegExp, Contract])[]>> = Object.freeze(Object.assign(Object.create(null), {
   go: [
+    [/^(UnescapeString|QueryUnescape|PathUnescape|Unquote|DecodeString)$/, NOTHING_LEFT],
     [/^(EscapeString|HTMLEscapeString|JSEscapeString)$/, CONTRACTS.html],
     [/^(QueryEscape|PathEscape)$/, CONTRACTS.urlComponent],
     [/^Base$/, CONTRACTS.fileName]
   ],
   java: [
+    [/^(unescape(Html|Xml|EcmaScript|Java)\w*|htmlUnescape|decode)$/, NOTHING_LEFT],
     [/^(escapeHtml\w*|escapeXml\w*|escapeEcmaScript|escapeJava|htmlEscape\w*|encodeForHTML\w*|clean)$/, CONTRACTS.html],
     [/^encodeForSQL$/, CONTRACTS.sql],
     [/^encodeForURL$/, CONTRACTS.urlComponent],
     [/^encodeForOS$/, CONTRACTS.shell]
   ],
   php: [
+    [/^(urldecode|rawurldecode|base64_decode|hex2bin|quoted_printable_decode|stripslashes|stripcslashes|html_entity_decode|htmlspecialchars_decode)$/, NOTHING_LEFT],
     [/^(htmlspecialchars|htmlentities|strip_tags|e|esc_html|esc_attr|sanitize_(text_field|textarea_field|email|user|url|option|meta|term_field|post_field|comment_cookies))$/, CONTRACTS.html],
     [/^(esc_sql|addslashes|mysqli_real_escape_string|real_escape_string|quote|pg_escape_string|pg_escape_literal)$/, CONTRACTS.sql],
     [/^(escapeshellarg|escapeshellcmd)$/, CONTRACTS.shell],

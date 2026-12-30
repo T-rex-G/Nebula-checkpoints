@@ -2,15 +2,20 @@ import { fieldsOf, lookupTable, read } from '../../../platform/values/fields.ts'
 import * as ecosystems from './ecosystems.ts';
 import type { DeclaredPackage, LockRoot, ManifestFile } from './ecosystems.ts';
 import * as POPULAR from './popular-packages.ts';
-import { keyLine, parseJson } from './audit-text.ts';
+import { parseJson } from './audit-text.ts';
 import { baseName, dirName, isFixturePath, isRequirements } from './audit-files.ts';
+import { lineCounter, linesOf, quotedPlaces, uncommented } from './manifest-text.ts';
+import { ALIAS, packageLockEntries, pipfileLockEntries, pnpmLockEntries, poetryLockEntries, yarnLockEntries } from './package-locks.ts';
+import { RESOLVED_LOCKS } from './resolved-locks.ts';
+import { compareVersions, exactVersion, rangeCeiling, rangeFloor, requirementOf } from './versions.ts';
 import type { RuleHit } from './line-rules.ts';
 
 /*
  * What a repository depends on: the packages its manifests declare, the
- * versions its lockfiles installed and what required what, how versions and
- * ranges compare, and the names one keystroke from a popular package.
+ * versions its lockfiles installed and what required what, and the names one
+ * keystroke from a popular package.
  */
+export { compareVersions, rangeCeiling, rangeFloor };
 
 /* ---- Types ------------------------------------------------------------------------ */
 
@@ -31,8 +36,13 @@ export interface LockParse {
   readonly roots: LockRoot[] | null;
   readonly workspaces?: string[];
   readonly flat?: boolean;
+  /* Whether all that the file says is installed from a registry is in `entries`, where the reader can tell; a scan passes it on. */
+  readonly whole?: boolean;
+  /* Whether the file says of every package if the project needs it: one that `dev` does not mark is then the project's. */
+  readonly tells?: boolean;
 }
-type LockParser = (text: string) => LockParse;
+/* A reader of a lockfile's text; `manifest` is the pyproject.toml beside it, which alone says what PDM's groups are for. */
+export type LockParser = (text: string, manifest?: string) => LockParse;
 /* One package version worth asking about, and where a reader would change it. */
 export interface InventoryEntry {
   readonly ecosystem: string;
@@ -61,6 +71,8 @@ export interface DependencyReading {
   readonly inventory: InventoryEntry[];
   readonly graphs: Map<string, LockGraph>;
   readonly setAside: string[];
+  /* The directories each npm lock installs beside its own, by the lock's directory, for the locks that say. */
+  readonly npmWorkspaces: ReadonlyMap<string, readonly string[]>;
 }
 interface ManifestRecord {
   readonly dir: string;
@@ -75,279 +87,93 @@ interface LockRecord {
   readonly roots: LockRoot[] | null;
   readonly workspaces: string[] | null;
   readonly flat: boolean;
+  readonly tells: boolean;
   readonly declared: LockRoot[];
-  readonly index: Map<string, Installed>;
-  locations: Map<string, Installed>;
+  /* Each lockfile by name and by place once, so a large one is not searched once per declared package. */
+  readonly versions: ReadonlyMap<string, readonly Installed[]>;
+  readonly locations: ReadonlyMap<string, Installed>;
 }
 export interface PackageJsonReading {
   readonly out: RuleHit[];
   readonly packages: DeclaredPackage[];
   readonly hasDependencies?: boolean;
-}
-/* A requirements file: its base name says whether only development needs it. */
-export interface RequirementsFile extends ManifestFile {
-  readonly base: string;
+  readonly workspaces?: readonly string[];
 }
 
 /* ---- Manifests --------------------------------------------------------------- */
 
+const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'preuninstall', 'postuninstall'];
+const PACKAGE_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 export function packageJsonFindings(file: ManifestFile): PackageJsonReading {
   const out: RuleHit[] = [];
   const manifest = parseJson(file.text);
   if (!manifest || typeof manifest !== 'object') return { out, packages: [] };
-  const declaredScripts = read(manifest, 'scripts');
-  const scripts = declaredScripts && typeof declaredScripts === 'object' ? fieldsOf(declaredScripts) : {};
-  for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'preuninstall', 'postuninstall']) {
+  const objectAt = (key: string): Record<string, unknown> => {
+    const value = read(manifest, key);
+    return value && typeof value === 'object' ? fieldsOf(value) : {};
+  };
+  const scripts = objectAt('scripts');
+  const asked = PACKAGE_SECTIONS.flatMap(section => Object.entries(objectAt(section)).map(([name, version]) => ({ section, name, version: String(version || '').trim() })));
+  const places = quotedPlaces(file.text, [...INSTALL_HOOKS, ...asked.map(({ name }) => name)]);
+  const lineAt = lineCounter(file.text);
+  const lineOf = (key: string): number => lineAt(places.get(key) ?? 0);
+  for (const hook of INSTALL_HOOKS) {
     const script = String(scripts[hook] || '');
     if (/\b(curl|wget|Invoke-WebRequest|iwr|node\s+-e|node\s+--eval|eval|base64\s+(-d|--decode)|bash\s+-c|sh\s+-c|powershell|python\s+-c)\b/i.test(script)) {
-      out.push({ rule: 'SUP-001', line: keyLine(file.text, hook) });
+      out.push({ rule: 'SUP-001', line: lineOf(hook) });
     }
   }
   const packages: DeclaredPackage[] = [];
   const open: string[] = [];
-  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
-    const declared = read(manifest, section);
-    const deps = declared && typeof declared === 'object' ? fieldsOf(declared) : {};
-    for (const [name, rawVersion] of Object.entries(deps)) {
-      const version = String(rawVersion || '').trim();
-      if (/^(git\+|git:|github:|gitlab:|bitbucket:|https?:)/.test(version) || /^[\w.-]+\/[\w.-]+(#.*)?$/.test(version)) {
-        out.push({ rule: 'SUP-006', line: keyLine(file.text, name) });
-        continue;
-      }
-      if (/^(file:|link:|workspace:|portal:|npm:)/.test(version)) continue;
-      if (section !== 'peerDependencies' && (version === '*' || version === '' || /^(latest|x|next)$/i.test(version) || /^>=?\s*[\d.]+$/.test(version))) {
-        open.push(name);
-      }
-      if (/^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(name)) {
-        packages.push({ ecosystem: 'npm', name, path: file.path, line: keyLine(file.text, name), spec: version, dev: section === 'devDependencies' });
-      }
+  for (const { section, name, version } of asked) {
+    if (/^(git\+|git:|github:|gitlab:|bitbucket:|https?:)/.test(version) || /^[\w.-]+\/[\w.-]+(#.*)?$/.test(version)) {
+      out.push({ rule: 'SUP-006', line: lineOf(name) });
+      continue;
+    }
+    /* `"old-a": "npm:a@^1"`: the package that is there is `a`, under a name of the project's own. */
+    const [, real = name, range = version] = ALIAS.exec(version) ?? [];
+    if (/^(file:|link:|workspace:|portal:|npm:)/.test(range)) continue;
+    if (section !== 'peerDependencies' && (range === '*' || range === '' || /^(latest|x|next)$/i.test(range) || /^>=?\s*[\d.]+$/.test(range))) {
+      open.push(name);
+    }
+    if (/^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(real)) {
+      packages.push({ ecosystem: 'npm', name: real, path: file.path, line: lineOf(name), spec: range, dev: section === 'devDependencies', ...(real !== name && { alias: name }) });
     }
   }
   const first = open[0];
-  if (first !== undefined) out.push({ rule: 'HYG-005', line: keyLine(file.text, first) });
-  return { out, packages, hasDependencies: packages.length > 0 };
+  if (first !== undefined) out.push({ rule: 'HYG-005', line: lineOf(first) });
+  const declaredWorkspaces = read(manifest, 'workspaces');
+  const listed = Array.isArray(declaredWorkspaces) ? declaredWorkspaces : read(declaredWorkspaces, 'packages');
+  const workspaces = Array.isArray(listed) ? listed.filter((pattern): pattern is string => typeof pattern === 'string') : [];
+  return { out, packages, hasDependencies: packages.length > 0, workspaces };
 }
 
-export function requirementsPackages(file: RequirementsFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  file.text.split('\n').forEach((raw, index) => {
-    const line = raw.replace(/#.*$/, '').trim();
-    if (!line || line.startsWith('-') || /^(git\+|https?:|\.|\/)/.test(line) || line.includes('@ ')) return;
-    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*([^;]*)/.exec(line);
-    if (match) packages.push({ ecosystem: 'pypi', name: match[1] ?? '', path: file.path, line: index + 1, spec: (match[3] ?? '').trim(), dev: /dev|test/i.test(file.base) });
+/* Whether a package.json's workspaces name a directory below it: `*` stands for part of one name, `**` for any below,
+ * and `!` takes one out again. */
+export function namesWorkspace(patterns: readonly string[], dir: string): boolean {
+  const names = dir.split('/');
+  const matches = (pattern: string): boolean => {
+    const parts = pattern.split('/').filter(part => part && part !== '.');
+    const deep = parts.indexOf('**');
+    if (deep < 0 && parts.length !== names.length) return false;
+    return (deep < 0 ? parts : parts.slice(0, deep)).every((part, at) => {
+      const name = names[at] ?? '', star = part.indexOf('*');
+      return star < 0 ? name === part : name.length >= part.length - 1 && name.startsWith(part.slice(0, star)) && name.endsWith(part.slice(part.lastIndexOf('*') + 1));
+    });
+  };
+  return patterns.some(pattern => !pattern.startsWith('!') && matches(pattern)) &&
+    !patterns.some(pattern => pattern.startsWith('!') && matches(pattern.slice(1)));
+}
+
+/* A list of requirements. To pip it is one like any other whatever it is called, so none is known to be for development alone. */
+export function requirementsPackages(file: ManifestFile): DeclaredPackage[] {
+  return linesOf(file.text).flatMap((raw, index) => {
+    const asked = requirementOf(uncommented(raw, '#'));
+    return asked ? [{ ecosystem: 'pypi', name: asked.name, path: file.path, line: index + 1, spec: asked.spec, dev: false }] : [];
   });
-  return packages;
 }
 
 /* ---- Installed versions --------------------------------------------------------- */
-
-/*
- * What the lockfiles say is installed: name, version, the line it is on, and
- * whether only development tooling needs it. Each parser reads the format's
- * stable shape and skips what it does not recognise -- an unparsed entry is
- * a package not checked, which coverage reports, never a guess.
- */
-/*
- * Each lockfile parser answers with the versions it installed and, where the
- * format records them, what each package requires by name and which packages
- * the project itself asked for (`roots`). The requirements are what let a
- * transitive vulnerability be traced to the dependency that brought it in.
- */
-const requiredNames = (...maps: unknown[]): string[] => [...new Set(maps.flatMap(map => (map && typeof map === 'object' ? Object.keys(map) : [])))];
-
-function packageLockEntries(text: string): LockParse {
-  const lock = parseJson(text);
-  if (!lock || typeof lock !== 'object') return { entries: [], roots: null };
-  const lines = new Map<string, number>();
-  text.split('\n').forEach((line, index) => {
-    const key = /^\s*"((?:node_modules\/)[^"]+)"\s*:\s*\{/.exec(line)?.[1];
-    if (key !== undefined && !lines.has(key)) lines.set(key, index + 1);
-  });
-  const out: Installed[] = [];
-  const packages = read(lock, 'packages');
-  if (packages && typeof packages === 'object') {
-    const workspaces: string[] = [];
-    for (const entry of Object.values(fieldsOf(packages))) {
-      const resolved = read(entry, 'resolved');
-      if (read(entry, 'link') !== true || typeof resolved !== 'string') continue;
-      const dir = resolved.replace(/^\.\//, '');
-      if (dir && !dir.startsWith('/') && !dir.split('/').includes('..')) workspaces.push(dir);
-    }
-    const root = read(packages, '');
-    const roots = root && typeof root === 'object'
-      ? [...requiredNames(read(root, 'dependencies'), read(root, 'optionalDependencies')).map(name => ({ name, dev: false })), ...requiredNames(read(root, 'devDependencies')).map(name => ({ name, dev: true }))]
-      : null;
-    for (const [key, entry] of Object.entries(fieldsOf(packages))) {
-      const version = read(entry, 'version');
-      if (!key || !entry || typeof entry !== 'object' || read(entry, 'link') || typeof version !== 'string') continue;
-      const declaredName = read(entry, 'name');
-      const name = typeof declaredName === 'string' && declaredName ? declaredName : key.slice(key.lastIndexOf('node_modules/') + 13);
-      /* Workspace package records describe local projects, not installed registry components. */
-      if (!key.includes('node_modules/')) continue;
-      const license = read(entry, 'license');
-      out.push({ name, version, location: key, line: lines.get(key) || 1, dev: Boolean(read(entry, 'dev')), top: key === `node_modules/${name}`, requires: requiredNames(read(entry, 'dependencies'), read(entry, 'optionalDependencies')),
-        license: typeof license === 'string' ? license.slice(0, 120) : null });
-    }
-    return { entries: out, roots, workspaces };
-  }
-  const walk = (dependencies: unknown, top: boolean): void => {
-    for (const [name, entry] of Object.entries(fieldsOf(dependencies))) {
-      const version = read(entry, 'version');
-      if (!entry || typeof version !== 'string' || /^(file|link|git|github|https?):/.test(version)) continue;
-      out.push({ name, version, line: keyLine(text, name), dev: Boolean(read(entry, 'dev')), top, requires: requiredNames(read(entry, 'requires')) });
-      const nested = read(entry, 'dependencies');
-      if (nested) walk(nested, false);
-    }
-  };
-  walk(read(lock, 'dependencies'), true);
-  return { entries: out, roots: null };
-}
-
-/* A package name as a YAML or yarn key writes it: quoted or not, with a range or a version after it. */
-const LOCK_DEP_LINE = /^\s+['"]?((?:@[^@/\s'"]+\/)?[^@\s'":]+)['"]?:?\s+\S/;
-/* The same name as a YAML map key, whatever follows it. */
-const LOCK_KEY_LINE = /^\s+['"]?((?:@[^@/\s'"]+\/)?[^@\s'":]+)['"]?:/;
-
-function yarnLockEntries(text: string): LockParse {
-  const out: Installed[] = [];
-  const lines = text.split('\n');
-  for (let index = 0; index < lines.length; index += 1) {
-    const header = /^"?((?:@[^@/\s"]+\/)?[^@\s",]+)@[^\n]*:\s*$/.exec(lines[index] ?? '');
-    if (!header) continue;
-    let version: string | null = null;
-    let listing = false;
-    const requires: string[] = [];
-    let cursor = index + 1;
-    for (; cursor < lines.length && /^\s/.test(lines[cursor] ?? ''); cursor += 1) {
-      const line = lines[cursor] ?? '';
-      const found = /^\s{2}version:?\s+"?([^"\s]+)"?\s*$/.exec(line);
-      if (found) { version = found[1] ?? ''; listing = false; continue; }
-      if (/^\s{2}\S/.test(line)) { listing = /^\s{2}(dependencies|optionalDependencies):\s*$/.test(line); continue; }
-      const dep = listing && /^\s{4}\S/.test(line) && LOCK_DEP_LINE.exec(line);
-      if (dep) requires.push(dep[1] ?? '');
-    }
-    if (version && !/^0\.0\.0-use\.local$/.test(version)) out.push({ name: header[1] ?? '', version, line: index + 1, dev: false, top: false, requires });
-    index = cursor - 1;
-  }
-  return { entries: out, roots: null };
-}
-
-/*
- * pnpm keeps versions under `packages:` and, from lockfile 9, what each
- * resolved package requires under `snapshots:`; `importers:` names what each
- * workspace project asked for.
- */
-function pnpmLockEntries(text: string): LockParse {
-  const out: Installed[] = [];
-  const byKey = new Map<string, Installed>();
-  const edges = new Map<string, Set<string>>();
-  const roots: LockRoot[] = [];
-  let section: string | null = null;
-  let current: string | null = null;
-  let listing: boolean | null = false;
-  let rootDev: boolean | null = null;
-  text.split('\n').forEach((line, index) => {
-    if (/^\S/.test(line)) {
-      section = /^(packages|snapshots|importers|dependencies|devDependencies|optionalDependencies):\s*$/.exec(line)?.[1] || null;
-      current = null;
-      listing = section === 'importers' ? null : false;
-      /* Lockfile 5 lists the project's own dependencies at the top level. */
-      rootDev = section === 'devDependencies' ? true : section === 'dependencies' || section === 'optionalDependencies' ? false : null;
-      return;
-    }
-    if (rootDev !== null) {
-      const dep = /^ {2}\S/.test(line) && LOCK_KEY_LINE.exec(line);
-      if (dep) roots.push({ name: dep[1] ?? '', dev: rootDev });
-      return;
-    }
-    if (section === 'importers') {
-      if (/^ {4}\S/.test(line)) { listing = /^ {4}(dependencies|devDependencies|optionalDependencies):\s*$/.test(line) ? /devDependencies/.test(line) : null; return; }
-      const dep = listing !== null && /^ {6}\S/.test(line) && LOCK_KEY_LINE.exec(line);
-      if (dep && listing !== null) roots.push({ name: dep[1] ?? '', dev: listing });
-      return;
-    }
-    if (section !== 'packages' && section !== 'snapshots') return;
-    const entry = /^ {2}['"]?\/?((?:@[^@/\s'"]+\/)?[^@/\s'"(]+)[@/](\d[^:('"\s]*)(?:\([^:]*\))?['"]?:\s*$/.exec(line);
-    if (entry) {
-      current = `${entry[1]}@${entry[2]}`;
-      listing = false;
-      if (section === 'packages' && !byKey.has(current)) {
-        const item: Installed = { name: entry[1] ?? '', version: entry[2] ?? '', line: index + 1, dev: false, top: false, requires: [] };
-        byKey.set(current, item);
-        out.push(item);
-      }
-      return;
-    }
-    if (!current) return;
-    if (/^ {4}\S/.test(line)) {
-      listing = /^ {4}(dependencies|optionalDependencies):\s*$/.test(line);
-      const item = byKey.get(current);
-      if (section === 'packages' && /^ {4}dev:\s*true\s*$/.test(line) && item) item.dev = true;
-      return;
-    }
-    const dep = listing && /^ {6}\S/.test(line) && LOCK_DEP_LINE.exec(line);
-    if (dep) {
-      let required = edges.get(current);
-      if (!required) { required = new Set(); edges.set(current, required); }
-      required.add(dep[1] ?? '');
-    }
-  });
-  for (const [key, names] of edges) {
-    const item = byKey.get(key);
-    if (item) item.requires = [...new Set([...item.requires, ...names])];
-  }
-  return { entries: out, roots: roots.length ? roots : null };
-}
-
-function poetryLockEntries(text: string): LockParse {
-  const out: Installed[] = [];
-  const lines = text.split('\n');
-  lines.forEach((line, index) => {
-    if (!/^\[\[package\]\]\s*$/.test(line)) return;
-    let name: string | null = null;
-    let version: string | null = null;
-    let dev = false;
-    let table = 'package';
-    const requires: string[] = [];
-    /* A package runs to the next package or the next top-level table; its own tables are `[package.*]`. */
-    for (let cursor = index + 1; cursor < lines.length && !/^\[\[/.test(lines[cursor] ?? ''); cursor += 1) {
-      const text = lines[cursor] ?? '';
-      const heading = /^\[([^\]]+)\]\s*$/.exec(text)?.[1];
-      if (heading !== undefined) {
-        if (!heading.startsWith('package.')) break;
-        table = heading;
-        continue;
-      }
-      if (table === 'package.dependencies') {
-        const dep = /^([A-Za-z0-9][\w.-]*)\s*=/.exec(text);
-        if (dep) requires.push(dep[1] ?? '');
-        continue;
-      }
-      if (table !== 'package') continue;
-      const pair = /^(name|version|category)\s*=\s*"([^"]*)"/.exec(text);
-      if (!pair) continue;
-      if (pair[1] === 'name') name = pair[2] ?? '';
-      if (pair[1] === 'version') version = pair[2] ?? '';
-      if (pair[1] === 'category') dev = pair[2] === 'dev';
-    }
-    if (name && version) out.push({ name, version, line: index + 1, dev, top: false, requires });
-  });
-  return { entries: out, roots: null };
-}
-
-const PIPFILE_SECTIONS: readonly (readonly [string, boolean])[] = [['default', false], ['develop', true]];
-function pipfileLockEntries(text: string): LockParse {
-  const lock = parseJson(text);
-  const out: Installed[] = [];
-  for (const [section, dev] of PIPFILE_SECTIONS) {
-    for (const [name, entry] of Object.entries(fieldsOf(read(lock, section)))) {
-      const version = entry ? /^==\s*([^\s,;]+)$/.exec(String(read(entry, 'version') || ''))?.[1] : undefined;
-      if (version !== undefined) out.push({ name, version, line: keyLine(text, name), dev, top: true, requires: [] });
-    }
-  }
-  /* Pipfile.lock records no requirements between packages. */
-  return { entries: out, roots: null, flat: true };
-}
 
 export const LOCK_PARSERS = lookupTable<Record<string, readonly [string, LockParser]>>({
   'package-lock.json': ['npm', packageLockEntries],
@@ -356,11 +182,67 @@ export const LOCK_PARSERS = lookupTable<Record<string, readonly [string, LockPar
   'pnpm-lock.yaml': ['npm', pnpmLockEntries],
   'poetry.lock': ['pypi', poetryLockEntries],
   'Pipfile.lock': ['pypi', pipfileLockEntries],
+  ...RESOLVED_LOCKS,
   ...ecosystems.LOCKS
 });
 
 export function nameKey(ecosystem: string, name: unknown): string {
   return ecosystem === 'pypi' ? normalizePypi(name) : String(name).toLowerCase();
+}
+
+function lockRecord(path: string, ecosystem: string, parsed: LockParse): LockRecord {
+  const versions = new Map<string, Installed[]>();
+  for (const entry of parsed.entries) {
+    const key = nameKey(ecosystem, entry.name);
+    const known = versions.get(key);
+    if (known) known.push(entry);
+    else versions.set(key, [entry]);
+  }
+  return {
+    dir: dirName(path), ecosystem, path, entries: parsed.entries, roots: parsed.roots, workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : null,
+    flat: Boolean(parsed.flat), tells: Boolean(parsed.tells), declared: [], versions,
+    locations: new Map(parsed.entries.flatMap((entry): [string, Installed][] => (entry.location ? [[entry.location, entry]] : [])))
+  };
+}
+
+/* No project's lockfile has a package in more versions than this. */
+const MOST_VERSIONS = 100;
+/* What a lockfile has for a line of a manifest: the one at the top, where it says which; of several, the highest that the line accepts; else the first. */
+function installedFor(lock: LockRecord, key: string, spec: string): Installed | undefined {
+  const all = lock.versions.get(key) ?? [];
+  const top = all.find(entry => entry.top);
+  if (top || all.length < 2) return top ?? all[0];
+  const [pin, floor, ceiling] = [exactVersion(spec, lock.ecosystem), rangeFloor(spec, lock.ecosystem), rangeCeiling(spec, lock.ecosystem)];
+  const accepts = ({ version }: Installed): boolean => (pin ? version === pin
+    : floor !== null && compareVersions(version, floor) >= 0 && (ceiling === null || compareVersions(version, ceiling) < 0));
+  return all.slice(0, MOST_VERSIONS).filter(accepts).sort((a, b) => compareVersions(b.version, a.version))[0] ?? all[0];
+}
+
+/*
+ * What production needs of a lockfile, by name and by version. One that says it of every package is taken at its word,
+ * whatever a manifest lists the package under. In one that does not say it, what is listed for production is needed, and
+ * what that requires: what a package manager installs when it is told to leave development out. Such a file names no
+ * version where it says what requires what, so there one that is needed is needed in all its versions.
+ */
+interface Needs {
+  readonly hasName: (key: string) => boolean;
+  readonly hasVersion: (name: string, version: string) => boolean;
+}
+function needsOf(lock: LockRecord): Needs {
+  const keyOf = (name: string): string => nameKey(lock.ecosystem, name);
+  if (lock.tells) {
+    const kept = lock.entries.filter(entry => !entry.dev);
+    const [names, versions] = [new Set(kept.map(entry => keyOf(entry.name))), new Set(kept.map(entry => `${keyOf(entry.name)}@${entry.version}`))];
+    return { hasName: key => names.has(key), hasVersion: (name, version) => versions.has(`${keyOf(name)}@${version}`) };
+  }
+  const roots = lock.roots ?? [];
+  const listed = new Set(lock.declared.map(({ name }) => keyOf(name)));
+  /* A lockfile that marks no root as development's does not say which are: of its own roots, those that no manifest lists count too. */
+  const isSaid = roots.some(({ dev }) => dev);
+  const needed = new Set([...lock.declared, ...roots.filter(({ name }) => isSaid || !listed.has(keyOf(name)))].filter(({ dev }) => !dev).map(({ name }) => keyOf(name)));
+  /* What is added to a set while it is walked is walked too. */
+  for (const key of needed) for (const { requires } of lock.versions.get(key) ?? []) for (const name of requires) needed.add(keyOf(name));
+  return { hasName: key => needed.has(key), hasVersion: name => needed.has(keyOf(name)) };
 }
 
 /*
@@ -384,6 +266,7 @@ export function readDependencies(files: readonly DependencyFile[]): DependencyRe
   const manifests: ManifestRecord[] = [];
   const locks: LockRecord[] = [];
   const setAside: string[] = [];
+  const projects = new Map(files.flatMap(({ path, text }): [string, string][] => (baseName(path) === 'pyproject.toml' && typeof text === 'string' ? [[dirName(path), text]] : [])));
   for (const source of files) {
     const text = source.text;
     if (typeof text !== 'string') continue;
@@ -393,13 +276,13 @@ export function readDependencies(files: readonly DependencyFile[]): DependencyRe
     const manifestParser = ecosystems.manifestParserFor(file.path);
     const lockParser = LOCK_PARSERS[base];
     if (isFixturePath(file.path)) {
-      if (base === 'package.json' || isRequirements(base) || manifestParser || lockParser) setAside.push(file.path);
+      if (base === 'package.json' || isRequirements(file.path) || manifestParser || lockParser) setAside.push(file.path);
       continue;
     }
     if (base === 'package.json') {
       manifests.push({ dir, ecosystem: 'npm', packages: packageJsonFindings(file).packages });
-    } else if (isRequirements(base)) {
-      manifests.push({ dir, ecosystem: 'pypi', packages: requirementsPackages({ ...file, base }) });
+    } else if (isRequirements(file.path)) {
+      manifests.push({ dir, ecosystem: 'pypi', packages: requirementsPackages(file) });
     } else if (manifestParser) {
       /* One manifest can only speak for one ecosystem; an empty one declares nothing. */
       const packages = manifestParser(file);
@@ -407,79 +290,97 @@ export function readDependencies(files: readonly DependencyFile[]): DependencyRe
       if (first) manifests.push({ dir, ecosystem: first.ecosystem, packages });
     } else if (lockParser) {
       const [ecosystem, parse] = lockParser;
-      const parsed = parse(file.text);
-      locks.push({ dir, ecosystem, path: file.path, entries: parsed.entries, roots: parsed.roots, workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : null, flat: Boolean(parsed.flat), declared: [], index: new Map(), locations: new Map() });
+      locks.push(lockRecord(file.path, ecosystem, parse(file.text, projects.get(dir))));
     }
   }
-  const entries: InventoryEntry[] = [];
-  const installedDirect = new Set<string>();
-  /* Each lockfile indexed by name once, so a large one is not searched once per declared package. */
-  for (const lock of locks) {
-    lock.locations = new Map(lock.entries.flatMap((entry): [string, Installed][] => (entry.location ? [[entry.location, entry]] : [])));
-    for (const entry of lock.entries) {
-      const key = nameKey(lock.ecosystem, entry.name);
-      const known = lock.index.get(key);
-      if (!known || (entry.top && !known.top)) lock.index.set(key, entry);
-    }
-  }
+  const listed: InventoryEntry[] = [];
   for (const manifest of manifests) {
     const workspaceDir = (candidate: LockRecord): string => candidate.dir ? manifest.dir.slice(candidate.dir.length + 1) : manifest.dir;
     const above = (candidate: LockRecord): boolean => candidate.ecosystem === manifest.ecosystem && (!candidate.dir || manifest.dir.startsWith(`${candidate.dir}/`));
     /*
      * A lock that lists its workspaces (npm's packages map) answers only for those. One that does not
      * (yarn, pnpm, poetry and the rest) is the nearest lock above, as a monorepo installs from its root.
+     * Of several beside the manifest, the first that has the package, a pylock.toml last: it is made from another one. Of
+     * those that 3.0.0 read it is the first of all, as it was, whatever that has.
      */
-    const lock = locks.find(candidate => candidate.ecosystem === manifest.ecosystem && candidate.dir === manifest.dir) ||
+    const inPlace = locks.filter(candidate => candidate.ecosystem === manifest.ecosystem && candidate.dir === manifest.dir);
+    const earlier = inPlace.find(candidate => !RESOLVED_LOCKS[baseName(candidate.path)]);
+    const beside = inPlace.filter(candidate => candidate === earlier || RESOLVED_LOCKS[baseName(candidate.path)])
+      .sort((a, b) => Number(baseName(a.path) === 'pylock.toml') - Number(baseName(b.path) === 'pylock.toml'));
+    const nearest = beside.find(candidate => candidate.entries.length) || beside[0] ||
       locks.find(candidate => above(candidate) && candidate.workspaces && candidate.workspaces.includes(workspaceDir(candidate))) ||
       locks.filter(candidate => above(candidate) && candidate.workspaces === null).sort((a, b) => b.dir.length - a.dir.length)[0];
+    /* No workspace lies deeper, and each step up to the root is asked for each package. */
+    const tooDeep = manifest.dir.split('/').length > 64;
     for (const declared of manifest.packages) {
       const key = nameKey(manifest.ecosystem, declared.name);
-      if (lock) lock.declared.push({ name: declared.name, dev: Boolean(declared.dev) });
-      let installed: Installed | null | undefined = lock ? lock.index.get(key) : null;
-      if (lock && lock.dir !== manifest.dir && !lock.workspaces) {
+      const spec = String(declared.spec || '').trim();
+      const lock = beside.find(candidate => candidate.versions.has(key)) ?? nearest;
+      const place = `node_modules/${declared.alias ?? declared.name}`;
+      /* What is made from pyproject.toml or a Pipfile says nothing of a list of requirements beside it. As 3.0.0 did, those of Poetry's and Pipenv's are followed from it all the same. */
+      const ofAnother = Boolean(lock && lock.dir === manifest.dir && isRequirements(declared.path));
+      if (lock && !(ofAnother && RESOLVED_LOCKS[baseName(lock.path)])) lock.declared.push({ name: declared.name, dev: Boolean(declared.dev) });
+      let installed: Installed | null | undefined = lock ? lock.locations.get(place) ?? installedFor(lock, key, spec) : null;
+      if (lock && (ofAnother || (lock.dir !== manifest.dir && !lock.workspaces))) {
         /* That lock cannot prove it installed this manifest, so an exact pin it did not install stands. */
-        const pin = installed && exactVersion(String(declared.spec || '').trim(), manifest.ecosystem);
+        const pin = installed && exactVersion(spec, manifest.ecosystem);
         if (installed && pin && pin !== installed.version) installed = null;
       } else if (lock && lock.dir !== manifest.dir) {
         /* A linked npm workspace resolves its own nested install before walking up to the root. */
         let dir = workspaceDir(lock);
         installed = null;
-        while (true) {
-          installed = lock.locations.get(`${dir ? `${dir}/` : ''}node_modules/${declared.name}`);
+        while (!tooDeep) {
+          installed = lock.locations.get(`${dir ? `${dir}/` : ''}${place}`);
           if (installed || !dir) break;
           dir = dirName(dir);
         }
       }
       const base = { ecosystem: manifest.ecosystem, name: declared.name, path: declared.path, line: declared.line, direct: true, dev: Boolean(declared.dev) };
       if (installed && lock) {
-        entries.push({ ...base, version: installed.version, source: 'lock', lock: lock.path, license: installed.license || null });
-        installedDirect.add(advisoryKey({ ecosystem: manifest.ecosystem, name: declared.name, version: installed.version }));
+        /* Under an alias or an override, the package that is there. */
+        const name = nameKey(manifest.ecosystem, installed.name) !== key ? installed.name : declared.name;
+        listed.push({ ...base, name, version: installed.version, source: 'lock', lock: lock.path, license: installed.license || null });
         continue;
       }
-      const spec = String(declared.spec || '').trim();
       const pinned = exactVersion(spec, manifest.ecosystem);
-      if (pinned) { entries.push({ ...base, version: pinned, source: 'pin' }); continue; }
+      if (pinned) { listed.push({ ...base, version: pinned, source: 'pin' }); continue; }
       const floor = rangeFloor(spec, manifest.ecosystem);
-      if (floor) entries.push({ ...base, version: floor, source: 'range', range: spec });
+      if (floor) listed.push({ ...base, version: floor, source: 'range', range: spec });
     }
   }
-  for (const lock of locks) {
+  /* A package that is listed for development is only for that where production does not need it all the same. */
+  const needs = new Map(locks.map(lock => [lock.path, needsOf(lock)]));
+  const direct = listed.map((entry): InventoryEntry => (entry.dev && entry.lock !== undefined && needs.get(entry.lock)?.hasVersion(entry.name, entry.version) ? { ...entry, dev: false } : entry));
+  const shown = new Map<string, { dev: boolean; readonly locks: Set<string> }>();
+  for (const entry of direct) {
+    if (entry.lock === undefined) continue;
+    const key = advisoryKey(entry);
+    const known = shown.get(key) ?? { dev: true, locks: new Set() };
+    known.dev = known.dev && entry.dev;
+    known.locks.add(entry.lock);
+    shown.set(key, known);
+  }
+  const brought = locks.flatMap(lock => {
     /* A lockfile with no manifest beside it (go.mod is both) still says which packages were asked for. */
     const asked = !lock.declared.length && lock.roots ? new Set(lock.roots.map(root => nameKey(lock.ecosystem, root.name))) : null;
-    for (const entry of lock.entries) {
-      if (installedDirect.has(advisoryKey({ ecosystem: lock.ecosystem, name: entry.name, version: entry.version }))) continue;
-      const direct = Boolean(asked && asked.has(nameKey(lock.ecosystem, entry.name)));
-      entries.push({ ecosystem: lock.ecosystem, name: entry.name, version: entry.version, path: lock.path, line: entry.line, direct, dev: entry.dev, source: 'lock', lock: lock.path, license: entry.license || null });
-    }
-  }
-  const seen = new Set();
-  const inventory = entries.filter(entry => {
+    return lock.entries.flatMap((entry): InventoryEntry[] => {
+      const known = shown.get(advisoryKey({ ecosystem: lock.ecosystem, name: entry.name, version: entry.version }));
+      /* A manifest's own line has it already, unless that is for development and this lockfile is another project's, which needs it. */
+      if (known && (known.locks.has(lock.path) || !known.dev || entry.dev)) return [];
+      return [{ ecosystem: lock.ecosystem, name: entry.name, version: entry.version, path: lock.path, line: entry.line, direct: Boolean(asked?.has(nameKey(lock.ecosystem, entry.name))),
+        dev: entry.dev, source: 'lock', lock: lock.path, license: entry.license || null }];
+    });
+  });
+  const rows = new Map<string, InventoryEntry>();
+  for (const entry of [...direct, ...brought]) {
     const key = `${advisoryKey(entry)}\0${entry.path}`;
+    const known = rows.get(key);
     /* A version starts with a digit; Go writes a v before it. */
-    if (seen.has(key) || !/^v?\d/.test(entry.version)) return false;
-    seen.add(key);
-    return true;
-  }).sort((a, b) => Number(b.direct) - Number(a.direct));
+    if (!known && /^v?\d/.test(entry.version)) rows.set(key, entry);
+    /* What one file names twice is for development only where it says so both times. */
+    else if (known?.dev && !entry.dev) rows.set(key, { ...known, dev: false });
+  }
+  const inventory = [...rows.values()].sort((a, b) => Number(b.direct) - Number(a.direct));
 
   const graphs = new Map<string, LockGraph>();
   for (const lock of locks) {
@@ -498,13 +399,14 @@ export function readDependencies(files: readonly DependencyFile[]): DependencyRe
     for (const root of rootList) {
       const key = nameKey(lock.ecosystem, root.name);
       const known = roots.get(key);
-      roots.set(key, { name: root.name, dev: known ? known.dev && root.dev : root.dev });
+      roots.set(key, { name: root.name, dev: root.dev && (!known || known.dev) && !needs.get(lock.path)?.hasName(key) });
     }
     const namespaces = new Map<string, string[]>();
     for (const entry of lock.entries) if (Array.isArray(entry.namespaces) && entry.namespaces.length) namespaces.set(nameKey(lock.ecosystem, entry.name), entry.namespaces);
     graphs.set(lock.path, { ecosystem: lock.ecosystem, requires, names, roots, namespaces, linked: !lock.flat && [...requires.values()].some(set => set.size > 0) });
   }
-  return { inventory, graphs, setAside };
+  const npmWorkspaces = new Map(locks.flatMap((lock): [string, string[]][] => (lock.ecosystem === 'npm' && lock.workspaces ? [[lock.dir, lock.workspaces]] : [])));
+  return { inventory, graphs, setAside, npmWorkspaces };
 }
 
 export function dependencyInventory(files: readonly DependencyFile[]): InventoryEntry[] {
@@ -555,114 +457,6 @@ export function introducedThrough(graph: LockGraph | null | undefined, name: str
 
 export function advisoryKey(entry: { readonly ecosystem: string; readonly name: unknown; readonly version: string }): string {
   return `${entry.ecosystem}:${nameKey(entry.ecosystem, entry.name)}@${entry.version}`;
-}
-
-/* ---- Versions ------------------------------------------------------------------ */
-
-/*
- * Ordering versions well enough to say which advisory range a version sits in
- * and whether a fix is inside a declared range: numbers compare as numbers,
- * a pre-release sorts before its release, build metadata is ignored.
- */
-function versionTokens(version: unknown): string[] {
-  return String(version).replace(/^v/i, '').replace(/\+.*$/, '').toLowerCase().match(/\d+|[a-z]+/g) || [];
-}
-export function compareVersions(a: unknown, b: unknown): number {
-  const left = versionTokens(a).map(token => (/^\d+$/.test(token) ? Number(token) : token));
-  const right = versionTokens(b).map(token => (/^\d+$/.test(token) ? Number(token) : token));
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const x = left[index];
-    const y = right[index];
-    if (x === undefined) return typeof y === 'string' && y !== 'post' ? 1 : -1;
-    if (y === undefined) return typeof x === 'string' && x !== 'post' ? -1 : 1;
-    if (x === y) continue;
-    if (typeof x === 'number' && typeof y === 'number') return x < y ? -1 : 1;
-    if (typeof x === 'number') return 1;
-    if (typeof y === 'number') return -1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
-}
-
-function padded(version: string): string {
-  const parts = String(version).split('.');
-  while (parts.length < 3) parts.push('0');
-  return parts.join('.');
-}
-
-/*
- * The version a spec pins exactly, or null. What "exact" looks like differs:
- * a bare version is exact in npm, Maven, NuGet, Bundler and Composer, but a
- * caret range in Cargo; PyPI needs `==`; a Go requirement is always exact.
- */
-function exactVersion(spec: unknown, ecosystem: string): string | null {
-  const text = String(spec || '').trim();
-  const pick = (match: RegExpExecArray | null): string | null => (match ? match[1] ?? null : null);
-  switch (ecosystem) {
-    case 'npm': return pick(/^=?v?(\d+\.\d+\.\d+(?:-[\w.]+)?)$/.exec(text));
-    case 'pypi': return pick(/^===?\s*([\w.!+-]+)$/.exec(text));
-    case 'cargo': return pick(/^=\s*(\d[\w.+-]*)$/.exec(text));
-    case 'rubygems': return pick(/^=?\s*(\d[\w.]*)$/.exec(text));
-    case 'packagist': return pick(/^=?\s*v?(\d+(?:\.\d+)+(?:-[\w.]+)?)$/.exec(text));
-    case 'maven': case 'nuget': return pick(/^\[?\s*v?(\d[\w.+-]*?)\s*\]?$/.exec(text));
-    case 'go': return pick(/^(v?\d[\w.+-]*)$/.exec(text));
-    default: return null;
-  }
-}
-
-/*
- * The lowest version a declared range accepts, or null when it has no floor.
- * npm, Cargo and Composer share caret ranges (a bare Cargo version is one);
- * Bundler's `~>` and Composer's `~` are pessimistic; Poetry writes carets in
- * a PyPI manifest.
- */
-const NPM_LIKE: ReadonlySet<string> = new Set(['npm', 'cargo', 'packagist']);
-export function rangeFloor(spec: unknown, ecosystem: string): string | null {
-  const text = String(spec || '').trim().split(/\s*,\s*/)[0];
-  if (!text || /\|\||^[<*xX]|^latest$|^next$/.test(text)) return null;
-  let match: RegExpExecArray | null = null;
-  if (NPM_LIKE.has(ecosystem) || (ecosystem === 'pypi' && /^[\^~](?!=)/.test(text))) {
-    match = /^(?:\^|~|>=|=)?\s*v?(\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?)/.exec(text);
-  } else if (ecosystem === 'pypi') {
-    match = /^(?:>=|~=|==)\s*([\d]+(?:\.\d+)*)/.exec(text);
-  } else if (ecosystem === 'rubygems') {
-    match = /^(?:~>|>=|=)\s*(\d+(?:\.\d+)*)/.exec(text);
-  }
-  return match ? padded((match[1] ?? '').replace(/\.[xX*]/g, '.0')) : null;
-}
-
-/* The first version a declared range refuses, or null when it has no ceiling. */
-/*
- * In the arithmetic below a part the range leaves open is null, and counts
- * as nought, exactly as JavaScript adds it: `Number(part)` says so.
- */
-export function rangeCeiling(spec: unknown, ecosystem: string): string | null {
-  const text = String(spec || '').trim();
-  const upper = /<\s*=?\s*v?([\d.]+)/.exec(text);
-  if (upper) return padded(upper[1] ?? '');
-  const numbers = (/(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?/.exec(text) || []).slice(1).map(part => (part === undefined || /[xX*]/.test(part) ? null : Number(part)));
-  const [major, minor, patch] = numbers;
-  if (major === undefined || major === null) return null;
-  /* Pessimistic: the last written part may rise, the one before it may not. */
-  const pessimistic = (): string => (patch !== null && patch !== undefined ? `${major}.${Number(minor) + 1}.0` : `${major + 1}.0.0`);
-  if (ecosystem === 'rubygems') return text.startsWith('~>') ? pessimistic() : null;
-  if (ecosystem === 'packagist' && /^~(?!>)/.test(text)) return pessimistic();
-  if (ecosystem === 'pypi' && !/^[\^~](?!=)/.test(text)) {
-    if (!text.startsWith('~=')) return null;
-    return patch !== null && patch !== undefined ? `${major}.${Number(minor) + 1}.0` : `${major + 1}.0.0`;
-  }
-  if (!NPM_LIKE.has(ecosystem) && ecosystem !== 'pypi') return null;
-  /* A bare Cargo version is a caret range. */
-  const caret = text.startsWith('^') || (ecosystem === 'cargo' && /^\d/.test(text));
-  if (caret) {
-    if (major > 0 || minor === null) return `${major + 1}.0.0`;
-    if (Number(minor) > 0 || patch === null) return `0.${Number(minor) + 1}.0`;
-    return `0.0.${Number(patch) + 1}`;
-  }
-  if (text.startsWith('~')) return minor === null ? `${major + 1}.0.0` : `${major}.${Number(minor) + 1}.0`;
-  if (minor === null) return `${major + 1}.0.0`;
-  if (patch === null) return `${major}.${Number(minor) + 1}.0`;
-  return null;
 }
 
 /* ---- Look-alike names ---------------------------------------------------------- */

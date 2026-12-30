@@ -3,9 +3,10 @@ import ts from 'typescript';
 import { MONGO_METHODS, mayContainMarkupSink, mayContainSemanticSink, mayUseChildProcess, mayUseKoa, mayUseMongoose, mayUseNodeFilesystem } from './uranus-ts-candidates.ts';
 import { isOrdinaryHtmlReceiver, semanticSink } from './uranus-ts-framework.ts';
 import { koaRedirect, redirectValue } from './uranus-ts-koa.ts';
-import { commandCall, type CommandBlocker, type Shell } from './uranus-ts-child-process.ts';
-import { filesystemPaths, fixedPathChoice } from './uranus-ts-filesystem.ts';
+import { commandCall, isOwnMethod, type CommandBlocker, type Shell } from './uranus-ts-child-process.ts';
+import { filesystemPaths, fixedPathChoice, streamPath, takesDirectory } from './uranus-ts-filesystem.ts';
 import { restrictedDirectory } from './uranus-ts-path-guard.ts';
+import { runtimeFunction } from './uranus-ts-control.ts';
 import { mongooseFilter } from './uranus-ts-mongoose.ts';
 import { buildSemanticProject } from './uranus-ts-project.ts';
 import { semanticSqlSink } from './uranus-ts-sql.ts';
@@ -14,7 +15,7 @@ import { createSemanticReader, type SemanticValue } from './uranus-ts-values.ts'
 import type { FlowFile, FlowRecord, CallSites, TracedFlowRecord } from './uranus-flow.ts';
 import type { Step } from './uranus-cfamily.ts';
 
-export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | 'redirect-authority' | CommandBlocker;
+export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | 'redirect-authority' | 'sandboxed-frame' | CommandBlocker;
 export interface SemanticStats {
   files: number;
   nodes: number;
@@ -34,6 +35,7 @@ interface LineEvidence {
   start: number;
   operations: number;
   safe: boolean;
+  sandboxed?: boolean;
   unresolvedReturn?: boolean;
   directReturn?: boolean;
   leads: SemanticLead[];
@@ -103,9 +105,24 @@ function traced(value: SemanticValue, path: string, line: number, kind: 'sql' | 
   trace.push({ path, line, role: 'sink', note: label });
   const valueReason = value.reason === 'declared-input' || value.reason === 'unverified-tag' ? value.reason : null;
   const reason = (kind === 'nosql' ? 'nosql' : blocker) ?? valueReason ?? (value.conditional ? 'conditional' : null);
-  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011', redirect: 'SEC-020' }[kind], kind, severity: kind === 'sql' || kind === 'command' ? 'critical' : kind === 'redirect' ? 'warning' : 'serious', path, line,
+  // What is left past a proven restriction is a check to make, not a serious weakness.
+  const restricted = reason === 'path-contained' || reason === 'sandboxed-frame';
+  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011', redirect: 'SEC-020' }[kind], kind,
+    severity: kind === 'sql' || kind === 'command' ? 'critical' : kind === 'redirect' || restricted ? 'warning' : 'serious', path, line,
     source: 'a modeled application input', verdict: reason ? 'needs-validation' : 'confirmed',
     blocker: reason ? { reason } : null, trace, viaHelper: trace.some(step => step.path !== path) ? 'file' : null };
+}
+
+/* The tests that hold where a call stands and, for a call in a callback, those that held where the callback was written: a
+ * function expression exists only past them. They prove facts of immutable values alone, which no later call can change. */
+function guardsAround(node: ts.Node, guards: (node: ts.Node) => ReadonlyMap<ts.Node, boolean>): ReadonlyMap<ts.Node, boolean> {
+  const held = new Map(guards(node));
+  for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
+    if (!runtimeFunction(at)) continue;
+    if (!ts.isArrowFunction(at) && !ts.isFunctionExpression(at)) break;
+    for (const [test, taken] of guards(at)) if (!held.has(test)) held.set(test, taken);
+  }
+  return held;
 }
 
 export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedFlowRecord[], stop: () => boolean, perFileLimit: number, callSites: CallSites) {
@@ -117,6 +134,7 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
   const shellModes = new Map<TracedFlowRecord, Shell>();
   const unresolvedPaths = new Set<TracedFlowRecord>();
   const replacedPaths = new Set<TracedFlowRecord>();
+  const containedPaths = new Set<TracedFlowRecord>();
   const safeFilters = new Map<string, boolean>();
   const reported = new Map<string, Set<string>>();
   for (const flow of legacy) {
@@ -169,6 +187,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
               const value = values().read(expression);
               if (value.kind === 'literal' || value.kind === 'scalar' || value.kind === 'trusted-html' ||
                   (value.kind === 'encoded-text' && sink.context === 'text')) continue;
+              // A sandbox keeps script from the page, so only markup an outsider can write is worth a look.
+              if (sink.policy === 'sandboxed-frame' && value.kind !== 'input') { line.sandboxed = true; continue; }
               line.safe = false;
               if (value.unresolvedReturn) { line.unresolvedReturn = true; stats.unresolvedOperations++; }
               const obstacle = sink.policy;
@@ -228,6 +248,11 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
             for (const flow of callSites.get(path)?.get(offset) ?? []) if (flow.rule === 'SEC-011') shellModes.set(flow, call.shell);
           }
           const argument = call?.argument;
+          /* The token tracer takes an argument vector for a text. Where this model reads the vector, or knows the method for the program's own, its answer stands. */
+          const command = node.arguments[0];
+          if ((argument && command && values().read(command).kind === 'literal') || (!call && isOwnMethod(node, checker))) {
+            for (const flow of callSites.get(path)?.get(offset) ?? []) if (flow.rule === 'SEC-011') replacedPaths.add(flow);
+          }
           if (argument) {
             const at = file.getLineAndCharacterOfPosition(node.arguments.pos - 1).line + 1;
             const flow = traced(argument.value, path, at, 'command', 'supplied in the child process argument position', argument.blocker, project.pathOf);
@@ -244,19 +269,30 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
             if (value.kind === 'unknown') stats.unresolvedOperations++;
           }
         }
-        if (filesystem && ts.isCallExpression(node)) {
+        const streamed = filesystem && ts.isCallExpression(node) && callSites.get(path)?.has(node.arguments.pos - 1) && streamPath(node, checker);
+        if (streamed && ts.isCallExpression(node) && restrictedDirectory(streamed, guardsAround(node, values().guards), checker)) {
+          for (const flow of callSites.get(path)?.get(node.arguments.pos - 1) ?? []) if (flow.rule === 'SEC-022') containedPaths.add(flow);
+        }
+        const paths = filesystem && ts.isCallExpression(node) ? filesystemPaths(node, checker) : [];
+        if (ts.isCallExpression(node) && paths.length && values().reachable(node)) {
           let unresolved = false;
-          for (const argument of filesystemPaths(node, checker)) {
-            const reader = values();
-            if (!reader.reachable(node)) break;
+          const reader = values(), guards = reader.guards(node), around = guardsAround(node, reader.guards), whole = takesDirectory(node, checker);
+          const slots = paths.map((argument, slot) => {
             const value = reader.readPath(argument);
-            const guards = reader.guards(node);
-            const first = argument === node.arguments[0];
-            const previous = first && (value.pathConstruction || value.asyncResult) ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
-            const contained = value.kind === 'input' && value.pathConstruction && restrictedDirectory(argument, guards, checker);
+            const traces = slot === 0 ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
+            // An input this model does not know leaves the token tracer's flow: its guard is read all the same.
+            const guarded = value.kind === 'input' ? value.pathConstruction : value.kind === 'unknown' && (slot > 0 || !!traces?.length);
+            return { argument, value, traces, restricted: guarded && restrictedDirectory(argument, around, checker, whole) };
+          });
+          // One finding stands for the call, so it says no less than its least known path: a copy is not contained by its source alone.
+          const settled = !slots.some(({ value, restricted }) => value.kind === 'unknown' && !restricted);
+          for (const { argument, value, traces, restricted } of slots) {
+            const previous = value.pathConstruction || value.asyncResult ? traces : undefined;
+            const contained = restricted && settled;
+            if (contained && value.kind === 'unknown') for (const flow of traces ?? []) if (flow.rule === 'SEC-022') containedPaths.add(flow);
             // The token tracer observes only the first path slot. Replace its
             // exact call only when the compiler settles that slot.
-            if (contained || value.kind === 'literal' || (value.asyncResult && value.kind === 'scalar')) {
+            if ((contained && value.kind === 'input') || value.kind === 'literal' || (value.asyncResult && value.kind === 'scalar')) {
               for (const flow of previous ?? []) if (flow.rule === 'SEC-022') replacedPaths.add(flow);
             }
             if (value.kind === 'literal' || value.kind === 'scalar' || fixedPathChoice(argument, guards, checker)) continue;
@@ -300,7 +336,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
     if (flow.rule !== 'SEC-002') return true;
     const line = covered.get(keyOf(flow.path, flow.line));
     if (!line) return true;
-    if (line.safe) return false;
+    // What is written into a sandboxed frame settles that write alone: the token tracer may have seen another beside it.
+    if (line.safe) return !!line.sandboxed;
     const entry = flow.trace[0];
     if (!entry) return true;
     const sourceLine = keyOf(entry.path, entry.line);
@@ -323,6 +360,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
   const reconciled = kept.map(flow => flow.verdict === 'confirmed' && shellModes.has(flow)
     ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'shell-option' as const } } : flow);
   const flows = reconciled.map(flow => {
+    if (inspected && containedPaths.has(flow))
+      return { ...flow, severity: 'warning' as const, verdict: 'needs-validation' as const, blocker: { reason: 'path-contained' as const } };
     if (inspected && flow.verdict === 'confirmed' && unresolvedPaths.has(flow))
       return { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'unknown-origin' as const } };
     const line = flow.rule === 'SEC-002' && flow.verdict === 'confirmed' && covered.get(keyOf(flow.path, flow.line));

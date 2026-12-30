@@ -20,7 +20,7 @@ export interface SemanticSink {
   readonly additionalValues?: readonly ts.Expression[];
   readonly kind: 'dom' | 'html';
   readonly context: 'markup' | 'text';
-  readonly policy: 'trust-boundary' | 'unknown-receiver' | 'detached-document' | null;
+  readonly policy: 'trust-boundary' | 'unknown-receiver' | 'detached-document' | 'sandboxed-frame' | null;
   readonly label: string;
 }
 
@@ -280,6 +280,116 @@ export function isOrdinaryHtmlReceiver(node: ts.Node, checker: ts.TypeChecker): 
   return !!(prop && ['innerHTML', 'outerHTML', 'srcdoc'].includes(prop.name) && ordinaryData(prop.base, prop.name, checker));
 }
 
+/* What a file does to a frame it holds in a const: where it writes a restricted sandbox, where it puts the frame into a
+ * document, where the frame goes to code this model does not know, and whether the file itself may widen the sandbox. */
+interface FrameUse {
+  readonly block: ts.Node;
+  readonly restricted: ts.Node[];
+  readonly shown: ts.Node[];
+  readonly escapes: ts.Node[];
+  open: boolean;
+}
+/* Putting an element into a document changes none of its attributes. */
+const INSERTIONS = new Set(['appendChild', 'append', 'prepend', 'insertBefore', 'replaceChildren', 'replaceChild', 'replaceWith', 'before', 'after']);
+const ATTRIBUTE_WRITES = new Set(['setAttribute', 'removeAttribute', 'toggleAttribute']);
+/* The members of a frame through which nothing reaches its sandbox. Any other hands the frame on: a handler is given it. */
+const FRAME_MEMBERS = new Set(['srcdoc', 'src', 'title', 'name', 'width', 'height', 'className', 'classList', 'id', 'style', 'dataset', 'hidden', 'loading',
+  'referrerPolicy', 'tabIndex', 'isConnected', 'remove']);
+
+/* A sandbox under which a document's script cannot reach the page it stands in: none runs, or it runs in an origin of its
+ * own, and nothing in it can navigate the page or open a window without the sandbox. */
+function restrictive(sandbox: string): boolean {
+  const flags = sandbox.toLowerCase().split(/\s+/);
+  return !(flags.includes('allow-scripts') && flags.includes('allow-same-origin')) && !flags.includes('allow-popups-to-escape-sandbox') &&
+    !flags.some(flag => flag.startsWith('allow-top-navigation'));
+}
+
+function recordFrameUse(name: ts.Identifier, frame: FrameUse, checker: ts.TypeChecker): void {
+  const access = name.parent;
+  if (ts.isVariableDeclaration(access) && access.name === name) return;
+  const write = (value: ts.Expression | undefined, at: ts.Node) => {
+    const sandbox = value && constantText(value, checker);
+    if (typeof sandbox === 'string' && restrictive(sandbox)) frame.restricted.push(at);
+    else frame.open = true;
+  };
+  if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== name) {
+    // The call answers with the frame, so its value is another name for it; and a method the project declares is not the DOM's.
+    const insertion = ts.isCallExpression(access) && ts.isExpressionStatement(access.parent) && member(access.expression, checker);
+    if (insertion && INSERTIONS.has(insertion.name) && !valueDeclaration(access.expression, checker)) frame.shown.push(name);
+    else frame.escapes.push(name);
+    return;
+  }
+  const prop = member(access, checker), use = access.parent;
+  if (prop?.name === 'sandbox') {
+    write(ts.isBinaryExpression(use) && use.left === access && use.operatorToken.kind === ts.SyntaxKind.EqualsToken ? use.right : undefined, use);
+  } else if (prop && ATTRIBUTE_WRITES.has(prop.name)) {
+    const args = ts.isCallExpression(use) && use.expression === access ? use.arguments : undefined;
+    const attribute = args?.[0] && constantText(args[0], checker)?.toLowerCase();
+    if (attribute === 'sandbox') write(prop.name === 'setAttribute' ? args?.[1] : undefined, use);
+    else if (!attribute || attribute.startsWith('on')) frame.escapes.push(name);
+  } else if (!prop || !FRAME_MEMBERS.has(prop.name)) frame.escapes.push(name);
+}
+
+/* Every frame a file creates and holds in a const, read in one pass over the file. */
+const framesByFile = new WeakMap<ts.SourceFile, ReadonlyMap<ts.Symbol, FrameUse>>();
+function framesIn(file: ts.SourceFile, checker: ts.TypeChecker): ReadonlyMap<ts.Symbol, FrameUse> {
+  const cached = framesByFile.get(file);
+  if (cached) return cached;
+  const names = new Set<string>(), frames = new Map<ts.Symbol, FrameUse>(), identifiers: ts.Identifier[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isIdentifier(node)) identifiers.push(node);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const init = initializer(node), created = init && unwrap(init);
+      const symbol = created && ts.isCallExpression(created) && roleOf(created, checker) === 'frame' && checker.getSymbolAtLocation(node.name);
+      if (symbol) {
+        const statement = node.parent.parent;
+        names.add(node.name.text);
+        frames.set(symbol, { block: statement.parent, restricted: [], shown: [], escapes: [],
+          open: !ts.isVariableStatement(statement) || !!(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) || reassigned(node, checker) });
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  for (const name of identifiers) {
+    if (!names.has(name.text)) continue;
+    const { parent } = name;
+    const symbol = ts.isShorthandPropertyAssignment(parent) ? checker.getShorthandAssignmentValueSymbol(parent)
+      : ts.isExportSpecifier(parent) ? checker.getExportSpecifierLocalTargetSymbol(parent) : checker.getSymbolAtLocation(name);
+    const frame = symbol && frames.get(symbol);
+    if (frame) recordFrameUse(name, frame, checker);
+  }
+  framesByFile.set(file, frames);
+  return frames;
+}
+
+/* Whether one of `kinds` stands between a node and the block a frame is declared in. */
+function between(node: ts.Node, block: ts.Node, kinds: (at: ts.Node) => boolean): boolean {
+  for (let at = node; at !== block && at.parent; at = at.parent) if (kinds(at)) return true;
+  return false;
+}
+
+/* Whether a frame has a restrictive sandbox by the time a document is written into it, and keeps it while the document
+ * loads: written earlier in a block that holds the write, by the only code that can reach the frame. Code this model does
+ * not know may be given the frame only once the document is in it and on the page, and only where what stands later also
+ * runs later: not from a function or a loop that may come round again. */
+function sandboxedFrame(base: ts.Expression, write: ts.Node, checker: ts.TypeChecker): boolean {
+  const name = unwrap(base);
+  const symbol = ts.isIdentifier(name) && checker.getSymbolAtLocation(name);
+  const frame = symbol && framesIn(name.getSourceFile(), checker).get(symbol);
+  if (!frame || frame.open) return false;
+  const once = !frame.escapes.length || !between(write, frame.block, at => ts.isFunctionLike(at) || ts.isIterationStatement(at, false));
+  if (!once || !frame.escapes.every(escape => escape.pos >= write.end && frame.shown.some(shown => shown.pos < escape.pos) &&
+    !between(escape, frame.block, at => ts.isFunctionDeclaration(at) || ts.isClassLike(at)))) return false;
+  const blocks = new Set<ts.Node>();
+  for (let at: ts.Node = write; at.parent; at = at.parent) {
+    // A declared function can run before the statements written above it.
+    if (ts.isFunctionDeclaration(at) || ts.isClassLike(at)) break;
+    blocks.add(at.parent);
+  }
+  return frame.restricted.some(set => set.pos < write.pos && ts.isExpressionStatement(set.parent) && blocks.has(set.parent.parent));
+}
+
 /* A character-escaped value only carries its guarantee where the surrounding
  * expression supplies an HTML text insertion. Attribute, URL and raw-script
  * parser states stay distinct. */
@@ -326,8 +436,9 @@ export function semanticSink(node: ts.Node, checker: ts.TypeChecker): SemanticSi
     const role = roleOf(prop.base, checker);
     const supported = prop.name === 'srcdoc' ? role === 'frame' : element(role);
     if (role && !supported) return null;
+    const sandboxed = supported && prop.name === 'srcdoc' && sandboxedFrame(prop.base, node, checker);
     return { site: prop.key, value: node.right, kind: 'dom', context: role === 'raw-text-element' || !textContext(node.right) ? 'markup' : 'text',
-      policy: supported ? null : 'unknown-receiver', label: 'HTML property assignment' };
+      policy: sandboxed ? 'sandboxed-frame' : supported ? null : 'unknown-receiver', label: 'HTML property assignment' };
   }
   if (ts.isCallExpression(node)) {
     const call = htmlInvocation(node, checker);

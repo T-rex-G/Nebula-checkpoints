@@ -9,19 +9,17 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const pinned = require('../apps/api/src/modules/uranus/index.ts');
-const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+const { releaseOf } = require('../scripts/uranus-candidate');
 const tool = require('../scripts/uranus-lock-candidate');
 
 const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
-const ROOT = path.join(__dirname, '..');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const record = readJson(tool.RECORD);
 const results = readJson(tool.RESULTS);
 const none = Object.fromEntries(tool.FORMATS.map(format => [format, []]));
 
-/* What it lists of a lockfile, by example. */
-function examples({ readDependencies }) {
+/* What it lists of a lockfile, by example. `pinned` is 3.0.0, which it was measured against. */
+function examples({ readDependencies }, pinned) {
   const listed = (...files) => readDependencies(files.map(([at, text]) => ({ path: at, text }))).inventory;
   const row = ({ name, version, source, direct, dev, line }) => [name, version, source, direct, dev, line];
   const from = (name, version, source, needs = '') => `\n[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { ${source} }\n${needs && `dependencies = [\n    { name = "${needs}" },\n]\n`}`;
@@ -79,16 +77,16 @@ function examples({ readDependencies }) {
 }
 
 async function main() {
-  /* ---- The release is the pin, and the candidate is another engine --------------------------- */
-  assert.deepEqual([ENGINE.version, ENGINE.ruleset], ['3.0.0', RELEASE], 'the release runs the pinned engine');
+  /* ---- It was measured against 3.0.0, and is another engine ----------------------------------- */
   assert.deepEqual([record.version, record.base.version, record.base.ruleset], ['3.1.0', '3.0.0', RELEASE]);
   assert.equal(record.patchSha256, crypto.createHash('sha256').update(fs.readFileSync(tool.PATCH)).digest('hex'));
 
   const { root, digest, dispose } = tool.candidateOf();
+  const release = releaseOf(record);
   try {
-    assert.equal(digest, record.ruleset);
-    const candidate = require(path.join(root, 'apps/api/src/modules/uranus/index.ts'));
-    examples(candidate);
+    assert.deepEqual([digest, release.digest], [record.ruleset, RELEASE]);
+    const [pinned, candidate] = [release.root, root].map(at => require(path.join(at, 'apps/api/src/modules/uranus/index.ts')));
+    examples(candidate, pinned);
     /* Nothing changes for the kinds that 3.0.0 reads, and one that leaves a package out is seen to. */
     assert.deepEqual(tool.othersOf({ pinned, candidate }), results.others);
     const without = { readDependencies: files => { const { inventory, ...more } = pinned.readDependencies(files); return { ...more, inventory: inventory.filter(({ name }) => name !== 'ms') }; } };
@@ -96,7 +94,7 @@ async function main() {
 
     /* ---- The lockfiles of projects whose authors knew nothing of the readers ----------------- */
     const { projects } = readJson(tool.HELD_OUT);
-    const heldOut = await tool.judgeHeldOut({ pinned: ROOT, candidate: root }, projects);
+    const heldOut = await tool.judgeHeldOut({ pinned: release.root, candidate: root }, projects);
     assert.deepEqual(heldOut, results.heldOut, 'as it is recorded');
     assert.deepEqual(heldOut.formats.filter(({ decides }) => decides).map(({ format, set, candidate }) => [format, set, tool.holds(candidate)]), [['uv.lock', 4, false], ['pylock.toml', 4, true], ['pdm.lock', 4, false], ['bun.lock', 4, true]], 'two hold, and two do not');
     assert.equal(heldOut.formats.find(({ format, set }) => format === 'bun.lock' && set === 1).candidate.found, 549, 'and the run that did not hold is not left out');
@@ -116,6 +114,7 @@ async function main() {
     const swapped = await tool.judgeBroken(root, [{ ...whole, truth: null }, { ...whole, lacks: true }, { ...refused, truth: [] }]);
     assert.deepEqual(swapped.map(({ ok }) => ok), [false, false, false], 'what is read where nothing should be, and what a scan does not say, or says without cause');
   } finally {
+    release.dispose();
     dispose();
   }
 

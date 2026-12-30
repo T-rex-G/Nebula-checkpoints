@@ -1,4 +1,8 @@
 import { fieldsOf, listOf, ownEntry, read } from '../../../platform/values/fields.ts';
+import { afterBlanks, blanked, elementText, elementsOf, insideOf, lineCounter, linesOf, lowered, namedTexts, openTagsOf, outermostOf, quotedPlaces, spansOf, uncommented } from './manifest-text.ts';
+import { isDevelopmentGroup } from './resolved-locks.ts';
+import { isTable, listOf as itemsOf, tableOf, textOf, tomlOf, type Toml } from './toml.ts';
+import { requirementOf } from './versions.ts';
 
 /*
  * Manifests and lockfiles beyond npm and PyPI: Go, Maven and Gradle,
@@ -19,12 +23,21 @@ import { fieldsOf, listOf, ownEntry, read } from '../../../platform/values/field
  * guessed: an advisory is only ever asked about a version that is written
  * down. Nothing from a file leaves this module but names, versions and line
  * numbers.
+ *
+ * What a file costs grows with its length and with nothing else: blanks that
+ * go on, a tag that never closes and a property that names itself are read
+ * once, like any other text (manifest-text.ts, toml.ts).
+ *
+ * `dev` says that only development needs a package, and only where the package
+ * manager says so: a table or a scope of its own for it. What a group, an
+ * extra or a file is called is no such word.
  */
 
-/* A package a manifest declares: its ecosystem and name, where, the version it asks for, and whether it is only for development. */
+/* A package a manifest declares: its ecosystem and name, where, the version it asks for, whether it is only for development, and the name of the project's own that it is installed under. */
 export interface DeclaredPackage {
   ecosystem: string;
   name: string;
+  alias?: string;
   path: string;
   line: number;
   spec: string;
@@ -50,6 +63,8 @@ export interface LockReading {
   entries: LockEntry[];
   roots: LockRoot[] | null;
   flat?: boolean;
+  /* Whether the format says of every package if the project needs it: one that `dev` does not mark is then the project's. */
+  tells?: boolean;
 }
 
 /* A file a manifest parser reads: its path and its text. */
@@ -65,9 +80,6 @@ function keysOf(value: unknown): string[] {
   return value ? Object.keys(Object(value)) : [];
 }
 
-const lineAt = (text: string, index: number): number => text.slice(0, index).split('\n').length;
-const unquote = (value: unknown): string => String(value || '').trim().replace(/^['"]|['"]$/g, '');
-
 /* ---- Go ---------------------------------------------------------------------- */
 
 /*
@@ -79,19 +91,24 @@ const unquote = (value: unknown): string => String(value || '').trim().replace(/
 export function goModEntries(text: string): LockReading {
   const entries: LockEntry[] = [];
   const replaced = new Map<string, { name: string; version: string } | null>();
-  const lines = text.split('\n');
   let block: string | null = null;
+  /* What a line says before its comment, word by word: `golang.org/x/net v0.17.0`, `a.example/b v1.0.0 => ../b`. */
+  const wordsOf = (line: string): string[] => uncommented(line, '//').replace('=>', ' => ').trim().split(/\s+/);
   const requireLine = (raw: string, index: number) => {
-    const line = raw.replace(/\/\/(?!\s*indirect).*$/, '');
-    const match = /^\s*([^\s()]+)\s+(v[^\s]+)\s*(\/\/\s*indirect)?/.exec(line);
-    if (!match || match[1] === undefined || match[2] === undefined) return;
-    entries.push({ name: match[1], version: match[2], line: index + 1, dev: false, top: !match[3], requires: [] });
+    const [name = '', version = ''] = wordsOf(raw);
+    if (!name || /[()]/.test(name) || !version.startsWith('v')) return;
+    /* What only something else needs is said behind the line: `// indirect`. */
+    const isIndirect = raw.slice(uncommented(raw, '//').length + 2).trimStart().startsWith('indirect');
+    entries.push({ name, version, line: index + 1, dev: false, top: !isIndirect, requires: [] });
   };
   const replaceLine = (raw: string) => {
-    const match = /^\s*([^\s=]+)(?:\s+v\S+)?\s*=>\s*(\S+)(?:\s+(v\S+))?/.exec(raw.replace(/\/\/.*$/, ''));
-    if (match && match[1] !== undefined) replaced.set(match[1], match[3] ? { name: match[2] ?? '', version: match[3] } : null);
+    const words = wordsOf(raw);
+    const [name = ''] = words;
+    const [target, version] = words.slice(words.indexOf('=>') + 1);
+    if (!name || !words.includes('=>') || target === undefined) return;
+    replaced.set(name, version?.startsWith('v') ? { name: target, version } : null);
   };
-  lines.forEach((raw, index) => {
+  linesOf(text).forEach((raw, index) => {
     const trimmed = raw.trim();
     if (block) {
       if (trimmed.startsWith(')')) { block = null; return; }
@@ -99,10 +116,10 @@ export function goModEntries(text: string): LockReading {
       if (block === 'replace') replaceLine(raw);
       return;
     }
-    const opener = /^(require|replace)\s*\(\s*$/.exec(trimmed);
+    const opener = /^(require|replace)\s*\($/.exec(uncommented(trimmed, '//').trim());
     if (opener) { block = opener[1] ?? null; return; }
-    if (/^require\s+/.test(trimmed)) requireLine(trimmed.replace(/^require\s+/, ''), index);
-    if (/^replace\s+/.test(trimmed)) replaceLine(trimmed.replace(/^replace\s+/, ''));
+    if (/^require\s/.test(trimmed)) requireLine(trimmed.slice('require'.length), index);
+    if (/^replace\s/.test(trimmed)) replaceLine(trimmed.slice('replace'.length));
   });
   const out: LockEntry[] = [];
   for (const entry of entries) {
@@ -126,82 +143,79 @@ export function goModEntries(text: string): LockReading {
  * file does not state (a parent's, a BOM's) is left out.
  */
 export function pomPackages(file: ManifestFile): DeclaredPackage[] {
-  let text = String(file.text).replace(/<!--[\s\S]*?-->/g, match => match.replace(/[^\n]/g, ' '));
-  const tag = (block: string, name: string): string | null => {
-    const match = new RegExp(`<${name}>\\s*([^<]*?)\\s*</${name}>`).exec(block);
-    return match ? match[1] ?? null : null;
-  };
-  const properties = new Map<string, string>();
-  const propertiesBlock = /<properties>([\s\S]*?)<\/properties>/.exec(text);
-  if (propertiesBlock) {
-    for (const match of (propertiesBlock[1] ?? '').matchAll(/<([\w.-]+)>\s*([^<]*?)\s*<\/\1>/g)) properties.set(match[1] ?? '', match[2] ?? '');
-  }
-  const withoutChildren = text.replace(/<(parent|dependencies|dependencyManagement|build|profiles|properties|modules|reporting)>[\s\S]*?<\/\1>/g, match => match.replace(/[^\n]/g, ' '));
-  const projectVersion = tag(withoutChildren, 'version');
+  const text = blanked(file.text, spansOf(file.text, '<!--', '-->'));
+  const properties = namedTexts(insideOf(text, 'properties')[0] ?? '');
+  const projectVersion = elementText(blanked(text, outermostOf(text, ['parent', 'dependencies', 'dependencyManagement', 'build', 'profiles', 'properties', 'modules', 'reporting'])), 'version');
   if (projectVersion) properties.set('project.version', projectVersion);
-  const resolve = (value: string | null): string | null => {
-    let resolved = String(value || '');
-    for (let depth = 0; depth < 4 && /\$\{[^}]+\}/.test(resolved); depth += 1) {
-      resolved = resolved.replace(/\$\{([^}]+)\}/g, (whole: string, key: string) => properties.get(key) ?? whole);
-    }
-    return /\$\{/.test(resolved) ? null : resolved;
-  };
+  const resolve = (value: string | null): string | null => withProperties(value ?? '', properties);
+  const management = elementsOf(text, 'dependencyManagement');
   /* Versions a project manages centrally, for dependencies that name none. */
-  const managed = new Map<string, string>();
-  for (const management of text.matchAll(/<dependencyManagement>([\s\S]*?)<\/dependencyManagement>/g)) {
-    for (const match of (management[1] ?? '').matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
-      const block = match[1] ?? '';
-      const group = tag(block, 'groupId');
-      const artifact = tag(block, 'artifactId');
-      const version = resolve(tag(block, 'version'));
-      if (group && artifact && version) managed.set(`${group}:${artifact}`, version);
-    }
-  }
-  text = text.replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, match => match.replace(/[^\n]/g, ' '));
-  /* Every build section, the project's and each profile's: plugins are tooling. */
-  text = text.replace(/<build>[\s\S]*?<\/build>/g, match => match.replace(/[^\n]/g, ' '));
-  const packages: DeclaredPackage[] = [];
-  for (const match of text.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
-    const block = match[1] ?? '';
-    const group = resolve(tag(block, 'groupId'));
-    const artifact = resolve(tag(block, 'artifactId'));
-    if (!group || !artifact) continue;
+  const managed = new Map(management.flatMap(({ from, to }) => insideOf(text.slice(from, to), 'dependency')).flatMap((block): [string, string][] => {
+    const [group, artifact, version] = [elementText(block, 'groupId'), elementText(block, 'artifactId'), resolve(elementText(block, 'version'))];
+    return group && artifact && version ? [[`${group}:${artifact}`, version]] : [];
+  }));
+  /* What the project itself uses; and no build section, its own or a profile's, for plugins are tooling. */
+  const used = blanked(text, management);
+  const own = blanked(used, elementsOf(used, 'build'));
+  const lineOf = lineCounter(own);
+  return elementsOf(own, 'dependency').flatMap(({ start, from, to }) => {
+    const block = own.slice(from, to);
+    const [group, artifact] = [resolve(elementText(block, 'groupId')), resolve(elementText(block, 'artifactId'))];
+    if (!group || !artifact) return [];
     const name = `${group}:${artifact}`;
-    const version = resolve(tag(block, 'version')) || managed.get(name) || null;
-    const scope = tag(block, 'scope');
-    packages.push({ ecosystem: 'maven', name, path: file.path, line: lineAt(text, match.index), spec: version || '', dev: scope === 'test' });
+    const version = resolve(elementText(block, 'version')) || managed.get(name) || '';
+    return [{ ecosystem: 'maven', name, path: file.path, line: lineOf(start), spec: version, dev: elementText(block, 'scope') === 'test' }];
+  });
+}
+/* No name and no version is longer once its properties are put into it, and none names one through more than four others. */
+const LONGEST_VALUE = 512;
+const MOST_STEPS = 4;
+/* `${spring.version}` as the properties say it; null where one of them is not there, or it only grows. */
+function withProperties(value: string, properties: ReadonlyMap<string, string>): string | null {
+  let said = value;
+  for (let step = 0; step < MOST_STEPS && said.length <= LONGEST_VALUE && said.includes('${'); step += 1) {
+    said = spansOf(said, '${', '}').reduceRight((text, { start, from, to, end }) => {
+      const found = text.length > LONGEST_VALUE ? undefined : properties.get(text.slice(from, to));
+      return found === undefined || found.length > LONGEST_VALUE ? text : text.slice(0, start) + found + text.slice(end);
+    }, said);
   }
-  return packages;
+  return said.includes('${') || said.length > LONGEST_VALUE ? null : said;
 }
 
-/* build.gradle and build.gradle.kts: string coordinates with a literal version. */
-const GRADLE_CONFIG = /^\s*(implementation|api|compile|runtimeOnly|runtime|compileOnly|testImplementation|testCompile|testRuntimeOnly|testCompileOnly|androidTestImplementation|debugImplementation|releaseImplementation|annotationProcessor|kapt|ksp)\s*\(?\s*(?:platform\s*\(\s*)?['"]([\w.-]+):([\w.-]+):([^'"$@\s]+)['"]/;
+/* build.gradle and build.gradle.kts: string coordinates with a literal version, `implementation("a:b:1.0")` and `api platform('a:b:1.0')`. */
+const GRADLE_CONFIGURATIONS: ReadonlySet<string> = new Set(['implementation', 'api', 'compile', 'runtimeOnly', 'runtime', 'compileOnly', 'testImplementation', 'testCompile',
+  'testRuntimeOnly', 'testCompileOnly', 'androidTestImplementation', 'debugImplementation', 'releaseImplementation', 'annotationProcessor', 'kapt', 'ksp']);
+/* `'org.example:core:1.2.3'` and `"org.example:core:1.2.3"`; not one whose version is a variable, `"org.example:core:$version"`. */
+const GRADLE_COORDINATES = /^['"]([\w.-]+):([\w.-]+):([^'"$@\s]+)['"]/;
 export function gradlePackages(file: ManifestFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  String(file.text).split('\n').forEach((line, index) => {
-    const match = GRADLE_CONFIG.exec(line);
-    if (!match) return;
-    const configuration = match[1] ?? '';
-    packages.push({
-      ecosystem: 'maven', name: `${match[2] ?? ''}:${match[3] ?? ''}`, path: file.path, line: index + 1, spec: match[4] ?? '',
+  return linesOf(file.text).flatMap((raw, index) => {
+    const line = raw.trimStart();
+    const configuration = /^[A-Za-z]+/.exec(line)?.[0] ?? '';
+    if (!GRADLE_CONFIGURATIONS.has(configuration)) return [];
+    /* Past the blanks, and past `(` and `platform(` where they stand. */
+    const past = (at: number, sign: string): number => (line.startsWith(sign, at) ? afterBlanks(line, at + sign.length) : at);
+    const opened = past(afterBlanks(line, configuration.length), '(');
+    const named = past(opened, 'platform');
+    const match = GRADLE_COORDINATES.exec(line.slice(named > opened && line.startsWith('(', named) ? past(named, '(') : opened));
+    return match ? [{
+      ecosystem: 'maven', name: `${match[1] ?? ''}:${match[2] ?? ''}`, path: file.path, line: index + 1, spec: match[3] ?? '',
       /* Test configurations and annotation processors never reach the running application. */
       dev: /^(test|androidTest|annotationProcessor|kapt|ksp|compileOnly)/.test(configuration)
-    });
+    }] : [];
   });
-  return packages;
 }
 
 /* gradle.lockfile: `group:artifact:version=configurations`, one per line. */
 export function gradleLockEntries(text: string): LockReading {
   const entries: LockEntry[] = [];
-  String(text).split('\n').forEach((line, index) => {
+  linesOf(text).forEach((line, index) => {
     const match = /^([\w.-]+):([\w.-]+):([^=\s]+)=(.*)$/.exec(line.trim());
     if (!match) return;
     const configurations = (match[4] ?? '').split(',').map(item => item.trim()).filter(Boolean);
     const dev = configurations.length > 0 && configurations.every(item => /^test|AndroidTest|UnitTest|annotationProcessor/i.test(item));
     entries.push({ name: `${match[1] ?? ''}:${match[2] ?? ''}`, version: match[3] ?? '', line: index + 1, dev, top: false, requires: [] });
   });
-  return { entries, roots: null, flat: true };
+  return { entries, roots: null, flat: true, tells: true };
 }
 
 /* ---- Composer ----------------------------------------------------------------- */
@@ -213,86 +227,110 @@ const COMPOSER_SECTIONS: readonly (readonly [string, boolean])[] = [['require', 
 export function composerJsonPackages(file: ManifestFile): DeclaredPackage[] {
   let manifest: unknown = null;
   try { manifest = JSON.parse(file.text); } catch { return []; }
-  const packages: DeclaredPackage[] = [];
-  for (const [section, dev] of COMPOSER_SECTIONS) {
-    for (const [name, spec] of Object.entries(Object(read(manifest, section) || {}))) {
-      if (PLATFORM_PACKAGE.test(name) || !name.includes('/')) continue;
-      const at = file.text.indexOf(`"${name}"`);
-      packages.push({ ecosystem: 'packagist', name, path: file.path, line: at >= 0 ? lineAt(file.text, at) : 1, spec: String(spec || ''), dev });
-    }
-  }
-  return packages;
+  const asked = COMPOSER_SECTIONS.flatMap(([section, dev]) => Object.entries(Object(read(manifest, section) || {}))
+    .filter(([name]) => !PLATFORM_PACKAGE.test(name) && name.includes('/')).map(([name, spec]) => ({ name, spec: String(spec || ''), dev })));
+  const places = quotedPlaces(file.text, asked.map(({ name }) => name));
+  const lineOf = lineCounter(file.text);
+  return asked.map(({ name, spec, dev }) => ({ ecosystem: 'packagist', name, path: file.path, line: lineOf(places.get(name) ?? 0), spec, dev }));
 }
 
 /*
  * composer.lock records what each package requires and which namespaces it
  * autoloads -- the second is how PHP code names a package, and what the
- * reach scan looks for.
+ * reach scan looks for. What both the project and development need stands
+ * with the project's.
  */
 const COMPOSER_LOCK_SECTIONS: readonly (readonly [string, boolean])[] = [['packages', false], ['packages-dev', true]];
 
 export function composerLockEntries(text: string): LockReading {
   let lock: unknown = null;
   try { lock = JSON.parse(text); } catch { return { entries: [], roots: null }; }
-  const entries: LockEntry[] = [];
-  for (const [section, dev] of COMPOSER_LOCK_SECTIONS) {
-    for (const item of listOf(read(lock, section))) {
-      const name = read(item, 'name');
-      const version = read(item, 'version');
-      if (!item || typeof name !== 'string' || typeof version !== 'string') continue;
-      const declared = read(item, 'autoload');
-      const autoload = declared && typeof declared === 'object' ? fieldsOf(declared) : {};
-      const namespaces = [...keysOf(autoload['psr-4'] || {}), ...keysOf(autoload['psr-0'] || {})].filter(Boolean);
-      const at = text.indexOf(`"name": "${name}"`);
-      const license = read(item, 'license');
-      entries.push({
-        name, version: version.replace(/^v(?=\d)/, ''), line: at >= 0 ? lineAt(text, at) : 1, dev, top: false,
-        requires: keysOf(read(item, 'require') || {}).filter(required => !PLATFORM_PACKAGE.test(required)),
-        namespaces,
-        license: Array.isArray(license) ? license.filter((value): value is string => typeof value === 'string').slice(0, 4) : []
-      });
-    }
-  }
-  return { entries, roots: null };
+  const listed = COMPOSER_LOCK_SECTIONS.flatMap(([section, dev]) => listOf(read(lock, section)).flatMap(item => {
+    const [name, version] = [read(item, 'name'), read(item, 'version')];
+    return typeof name === 'string' && typeof version === 'string' ? [{ item, name, version, dev }] : [];
+  }));
+  const places = quotedPlaces(text, listed.map(({ name }) => name), '"name": ');
+  const lineOf = lineCounter(text);
+  const entries = listed.map(({ item, name, version, dev }): LockEntry => {
+    const declared = read(item, 'autoload');
+    const autoload = declared && typeof declared === 'object' ? fieldsOf(declared) : {};
+    const license = read(item, 'license');
+    return {
+      name, version: version.replace(/^v(?=\d)/, ''), line: lineOf(places.get(name) ?? 0), dev, top: false,
+      requires: keysOf(read(item, 'require') || {}).filter(required => !PLATFORM_PACKAGE.test(required)),
+      namespaces: [...keysOf(autoload['psr-4'] || {}), ...keysOf(autoload['psr-0'] || {})].filter(Boolean),
+      license: Array.isArray(license) ? license.filter((value): value is string => typeof value === 'string').slice(0, 4) : []
+    };
+  });
+  return { entries, roots: null, tells: true };
 }
 
 /* ---- Bundler ------------------------------------------------------------------ */
+
+/* Whether a line ends by opening a block: `foreach do |item|`, `group :test do`. */
+function opensBlock(line: string): boolean {
+  const text = line.trimEnd();
+  const from = text.endsWith('|') ? text.lastIndexOf('|', text.length - 2) : -1;
+  return /\bdo$/.test(from < 0 ? text : text.slice(0, from).trimEnd());
+}
+/* What stands between `group` and its `do`, `:development, :test`; null for any other line. A group in brackets, `group(:test) do`, is taken for any block. */
+function groupsOf(line: string): string | null {
+  const text = line.trimStart();
+  if (!/^group\s/.test(text)) return null;
+  const words = text.split(/\s+/).slice(1);
+  const end = words.findIndex(word => /^do\b/.test(word));
+  const names = words.slice(0, end).join(' ');
+  return end < 0 || names.includes(')') ? null : names;
+}
+/* What a gem's own line gives it: `:test` of `group: :test`, `:development, :test` of `groups: [:development, :test]`. */
+function inlineGroups(rest: string): string {
+  const said = /groups?:/.exec(rest);
+  const text = said ? rest.slice(said.index + said[0].length).trimStart() : '';
+  return (text.startsWith('[') ? text.split(']')[0] : text.split(',')[0]) ?? '';
+}
+/* The groups that Rails and Bundler themselves leave out of production: `:development` and `:test`, and not where `:production` is one too. */
+const isForDevelopment = (groups: string): boolean => /:(development|test)\b/.test(groups) && !/:production\b/.test(groups);
 
 /* The groups a Gemfile puts gems in: development and test gems never run in production. */
 export function gemfilePackages(file: ManifestFile): DeclaredPackage[] {
   const packages: DeclaredPackage[] = [];
   /* Every block a Gemfile opens, so an `end` closes the right one; only a group block marks gems. */
   const groups: boolean[] = [];
-  String(file.text).split('\n').forEach((raw, index) => {
-    const line = raw.replace(/#.*$/, '');
-    const group = /^\s*group\s+([^)]*?)\s+do\b/.exec(line);
-    if (group) { groups.push(/:(development|test)\b/.test(group[1] ?? '') && !/:production\b/.test(group[1] ?? '')); return; }
-    if (/^\s*end\b/.test(line) && groups.length) { groups.pop(); return; }
-    if (/\bdo\s*(\|[^|]*\|)?\s*$/.test(line) || /^\s*(if|unless|case|begin|while|until)\b/.test(line)) { groups.push(false); return; }
-    const gem = /^\s*gem\s+['"]([\w.-]+)['"]\s*(?:,\s*['"]([^'"]+)['"])?(.*)$/.exec(line);
+  linesOf(file.text).forEach((raw, index) => {
+    const line = uncommented(raw, '#');
+    const group = groupsOf(line);
+    if (group !== null) { groups.push(isForDevelopment(group)); return; }
+    const text = line.trimStart();
+    if (/^end\b/.test(text) && groups.length) { groups.pop(); return; }
+    if (opensBlock(line) || /^(if|unless|case|begin|while|until)\b/.test(text)) { groups.push(false); return; }
+    const gem = /^gem\s+['"]([\w.-]+)['"](.*)$/.exec(text);
     if (!gem) return;
-    const inline = /group:\s*\[?\s*:(development|test)/.test(gem[3] || '') || /groups?:\s*\[[^\]]*:(development|test)/.test(gem[3] || '');
-    packages.push({ ecosystem: 'rubygems', name: gem[1] ?? '', path: file.path, line: index + 1, spec: gem[2] || '', dev: groups.some(Boolean) || inline });
+    const rest = gem[2] ?? '';
+    const spec = /^\s*,\s*['"]([^'"]+)['"]/.exec(rest)?.[1] ?? '';
+    packages.push({ ecosystem: 'rubygems', name: gem[1] ?? '', path: file.path, line: index + 1, spec, dev: groups.some(Boolean) || isForDevelopment(inlineGroups(rest)) });
   });
   return packages;
 }
 
 /*
  * Gemfile.lock: gems under `specs:` with what each requires, then the
- * project's own dependencies. A platform suffix is not part of the version.
+ * project's own dependencies. A platform suffix is not part of the version,
+ * and nothing as long as a line of text is one.
  */
 const RUBY_PLATFORM = /-(x86|x64|i[3-6]86|arm|aarch64|universal|java|jruby|mingw|mswin|darwin|linux|musl|freebsd|solaris)[\w.-]*$/;
+const LONGEST_VERSION = 128;
 export function gemfileLockEntries(text: string): LockReading {
   const entries: LockEntry[] = [];
   const roots: LockRoot[] = [];
   let section: string | null = null;
   let current: LockEntry | null = null;
-  String(text).split('\n').forEach((line, index) => {
+  linesOf(text).forEach((line, index) => {
     if (/^\S/.test(line)) { section = line.trim(); current = null; return; }
     if (section === 'GEM') {
       const spec = /^ {4}([\w.-]+) \(([^)]+)\)\s*$/.exec(line);
       if (spec) {
-        current = { name: spec[1] ?? '', version: (spec[2] ?? '').replace(RUBY_PLATFORM, ''), line: index + 1, dev: false, top: false, requires: [] };
+        const version = spec[2] ?? '';
+        current = { name: spec[1] ?? '', version: version.length > LONGEST_VERSION ? version : version.replace(RUBY_PLATFORM, ''), line: index + 1, dev: false, top: false, requires: [] };
         entries.push(current);
         return;
       }
@@ -311,61 +349,32 @@ export function gemfileLockEntries(text: string): LockReading {
   return { entries: unique, roots: roots.length ? roots : null };
 }
 
+/* ---- Manifests of TOML ----------------------------------------------------------- */
+
+/* One key of a table: what it says, and the line of the key, or of the heading where it has one of its own. */
+interface Said { readonly key: string; readonly value: Toml; readonly line: number }
+const saidIn = (table: Toml | undefined): Said[] => (isTable(table)
+  ? [...table].map(([key, value]) => ({ key, value, line: table.places?.get(key) ?? (isTable(value) ? value.line : table.line) })) : []);
+/* The version a dependency asks for: `"1.2"`, `{ version = "1.2" }`, or the first that a list of such tables names. Null for a path, a git source, or one the workspace gives. */
+function versionIn(value: Toml): string | null {
+  if (typeof value === 'string') return value.trim();
+  const table = isTable(value) ? value : itemsOf(value).find(one => typeof tableOf(one).get('version') === 'string');
+  const version = tableOf(table).get('version');
+  return typeof version === 'string' ? version.trim() : null;
+}
+const inOrder = (packages: DeclaredPackage[]): DeclaredPackage[] => packages.sort((a, b) => a.line - b.line);
+
 /* ---- Cargo -------------------------------------------------------------------- */
 
-/* A minimal TOML reader: the table each `key = value` sits in, with its line. */
-/* One `key = value` of a TOML file: the table it sits in, and its line. */
-export interface TomlPair {
-  readonly table: string;
-  readonly key: string;
-  readonly value: string;
-  readonly line: number;
-}
-
-export function tomlPairs(text: unknown): TomlPair[] {
-  const out: TomlPair[] = [];
-  let table = '';
-  const lines = String(text).split('\n');
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').replace(/(^|\s)#.*$/, '').trim();
-    if (!line) continue;
-    const header = /^\[\[?([^\]]+)\]\]?$/.exec(line);
-    if (header) { table = (header[1] ?? '').trim().replace(/\s*\.\s*/g, '.'); continue; }
-    const pair = /^("[^"]+"|'[^']+'|[\w.-]+)\s*=\s*(.*)$/.exec(line);
-    if (!pair) continue;
-    const key = pair[1] ?? '';
-    let value = pair[2] ?? '';
-    /* An array may run over several lines. */
-    if (value.startsWith('[') && !/\]\s*$/.test(value)) {
-      while (index + 1 < lines.length && !/\]\s*(,)?\s*$/.test(value)) { index += 1; value += ` ${(lines[index] ?? '').replace(/(^|\s)#.*$/, '').trim()}`; }
-    }
-    out.push({ table, key: unquote(key), value: value.trim(), line: pairLine(lines, index, key) });
-  }
-  return out;
-}
-function pairLine(lines: readonly string[], index: number, key: string): number {
-  for (let cursor = index; cursor >= 0; cursor -= 1) if ((lines[cursor] ?? '').includes(key)) return cursor + 1;
-  return index + 1;
-}
-const inlineVersion = (value: string): string | null => {
-  if (/^['"]/.test(value)) return unquote(value);
-  const version = /\bversion\s*=\s*['"]([^'"]+)['"]/.exec(value);
-  if (version) return version[1] ?? null;
-  return null;
-};
-
+const CARGO_TABLES: readonly (readonly [string, boolean])[] = [['dependencies', false], ['dev-dependencies', true], ['build-dependencies', true]];
+/* Cargo.toml: the package's own tables, those it has for one target, and the workspace's. */
 export function cargoTomlPackages(file: ManifestFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  for (const { table, key, value, line } of tomlPairs(file.text)) {
-    const kind = /(^|\.)(dependencies|dev-dependencies|build-dependencies)$/.exec(table);
-    if (!kind) continue;
-    if (/\b(path|git)\s*=/.test(value) && !/\bversion\s*=/.test(value)) continue;
-    const spec = inlineVersion(value);
-    const renamed = /\bpackage\s*=\s*['"]([\w-]+)['"]/.exec(value);
-    if (spec === null) continue;
-    packages.push({ ecosystem: 'cargo', name: renamed ? renamed[1] ?? '' : key, path: file.path, line, spec, dev: kind[2] !== 'dependencies' });
-  }
-  return packages;
+  const root = tomlOf(file.text, true);
+  const holders = [root ?? undefined, root?.get('workspace'), ...tableOf(root?.get('target')).values()];
+  return inOrder(holders.flatMap(holder => CARGO_TABLES.flatMap(([kind, dev]) => saidIn(tableOf(holder).get(kind)).flatMap(({ key, value, line }) => {
+    const spec = versionIn(value);
+    return spec === null ? [] : [{ ecosystem: 'cargo', name: textOf(tableOf(value).get('package')) || key, path: file.path, line, spec, dev }];
+  }))));
 }
 
 /* Cargo.lock: every crate with what it depends on; the project's own crates have no source. */
@@ -382,9 +391,11 @@ interface CargoPackage {
 export function cargoLockEntries(text: string): LockReading {
   const entries: (LockEntry & { local: boolean })[] = [];
   const roots: LockRoot[] = [];
-  const lines = String(text).split('\n');
+  const lines = linesOf(text);
   let current: CargoPackage | null = null;
   const flush = () => { if (current && current.name && current.version) entries.push({ ...current, name: current.name, version: current.version }); };
+  /* The crates that a line of a list names: `"serde 1.0.0"`, `"libc"`. */
+  const namesOn = (line: string): string[] => [...line.matchAll(/"([^"]*)"/g)].flatMap(([, said = '']) => /^[\w-]+/.exec(said)?.[0] ?? []);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
     if (/^\[\[package\]\]\s*$/.test(line)) { flush(); current = { name: null, version: null, line: index + 1, dev: false, top: false, requires: [], local: true }; continue; }
@@ -397,10 +408,11 @@ export function cargoLockEntries(text: string): LockReading {
       else current.version = pair[2] ?? '';
       continue;
     }
-    if (/^dependencies\s*=\s*\[/.test(line)) {
-      let value = line;
-      while (!/\]\s*$/.test(value) && index + 1 < lines.length) { index += 1; value += lines[index] ?? ''; }
-      for (const match of value.matchAll(/"([\w-]+)[^"]*"/g)) current.requires.push(match[1] ?? '');
+    if (!/^dependencies\s*=\s*\[/.test(line)) continue;
+    current.requires.push(...namesOn(line));
+    while (!(lines[index] ?? '').trimEnd().endsWith(']') && index + 1 < lines.length) {
+      index += 1;
+      current.requires.push(...namesOn(lines[index] ?? ''));
     }
   }
   flush();
@@ -411,99 +423,144 @@ export function cargoLockEntries(text: string): LockReading {
 
 /* ---- NuGet -------------------------------------------------------------------- */
 
+/* What an attribute says: `1.2.3` of `Version="1.2.3"`. */
+const attributeIn = (attributes: string, name: string): string => new RegExp(`\\b${name}\\s*=\\s*"([^"]+)"`).exec(attributes)?.[1] ?? '';
+/*
+ * Whether only the build of a project uses a package: none of it goes to other projects (`PrivateAssets="all"`), and the
+ * project compiles against none of it, which is how NuGet refers to one that its author marked for development. That it
+ * goes to no other project says by itself nothing of the running program.
+ */
+function isBuildOnly(said: (which: string) => string): boolean {
+  const has = (which: string, ...kinds: string[]): boolean => said(which).split(';').some(kind => kinds.includes(kind.trim()));
+  return has('privateassets', 'all') && ((said('includeassets') !== '' && !has('includeassets', 'all', 'compile')) || has('excludeassets', 'all', 'compile'));
+}
+/* A folder that NuGet restored a package into, `Name.1.2.3`: its name and its version. No folder has a longer name. */
+const PACKAGE_FOLDER = /^(.+?)\.(\d+(?:\.\d+){1,3}(?:-[\w.]+)?)$/;
+const LONGEST_FOLDER = 255;
+/*
+ * A project from before PackageReference points at the packages folder
+ * NuGet restored into: `packages\Name.1.2.3\lib\...`. The folder is the
+ * package and its version; an assembly version is not.
+ */
+function restoredFrom(hint: string): { readonly name: string; readonly version: string } | null {
+  if (hint.includes('<')) return null;
+  const folders = hint.split(/[\\/]/);
+  /* The last one is a file. */
+  const found = folders.slice(1, -1).flatMap((folder, at) => {
+    const match = lowered(folders[at] ?? '').endsWith('packages') && folder.length <= LONGEST_FOLDER ? PACKAGE_FOLDER.exec(folder) : null;
+    return match ? [{ name: match[1] ?? '', version: match[2] ?? '' }] : [];
+  });
+  return found[0] ?? null;
+}
+
 export function msbuildPackages(file: ManifestFile): DeclaredPackage[] {
+  const text = blanked(file.text, spansOf(file.text, '<!--', '-->'));
+  const lineOf = lineCounter(text);
   const packages: DeclaredPackage[] = [];
-  const text = String(file.text).replace(/<!--[\s\S]*?-->/g, match => match.replace(/[^\n]/g, ' '));
-  for (const match of text.matchAll(/<Package(Reference|Version)\s+([^>]*?)(\/>|>([\s\S]*?)<\/Package\1>)/g)) {
-    const attributes = match[2] ?? '';
-    const name = (/\b(?:Include|Update)\s*=\s*"([^"]+)"/.exec(attributes) || [])[1];
-    const version = (/\bVersion\s*=\s*"([^"]+)"/.exec(attributes) || /<Version>\s*([^<]+?)\s*<\/Version>/.exec(match[4] || '') || [])[1];
-    if (!name) continue;
-    const assets = /\bPrivateAssets\s*=\s*"all"/i.test(attributes) || /<PrivateAssets>\s*all\s*<\/PrivateAssets>/i.test(match[4] || '');
-    packages.push({ ecosystem: 'nuget', name, path: file.path, line: lineAt(text, match.index), spec: version || '', dev: assets });
-  }
-  /*
-   * A project from before PackageReference points at the packages folder
-   * NuGet restored into: `packages\Name.1.2.3\lib\...`. The folder is the
-   * package and its version; an assembly version is not.
-   */
-  for (const match of text.matchAll(/<HintPath>[^<]*?packages[\\/]([^\\/<]+?)\.(\d+(?:\.\d+){1,3}(?:-[\w.]+)?)[\\/][^<]*<\/HintPath>/gi)) {
-    const name = match[1] ?? '';
-    if (packages.some(item => item.name.toLowerCase() === name.toLowerCase())) continue;
-    packages.push({ ecosystem: 'nuget', name, path: file.path, line: lineAt(text, match.index), spec: match[2] ?? '', dev: false });
-  }
+  const known = new Set<string>();
+  const add = (name: string, start: number, spec: string, dev: boolean): void => {
+    known.add(name.toLowerCase());
+    packages.push({ ecosystem: 'nuget', name, path: file.path, line: lineOf(start), spec, dev });
+  };
+  const items = ['PackageReference', 'PackageVersion'].flatMap(kind => {
+    const close = `</${kind}>`;
+    let to = -1;
+    return openTagsOf(text, kind).flatMap(tag => {
+      if (tag.isClosed) return [{ ...tag, inner: '' }];
+      if (to < tag.end) to = text.indexOf(close, tag.end);
+      /* One that is never closed holds nothing, and neither does any after it. */
+      if (to < 0) { to = text.length; return []; }
+      return to === text.length ? [] : [{ ...tag, inner: text.slice(tag.end, to), end: to + close.length }];
+    });
+  }).sort((a, b) => a.start - b.start);
+  let after = 0;
+  items.forEach(({ start, end, attributes, inner }) => {
+    if (start < after) return;
+    after = end;
+    const name = attributeIn(attributes, '(?:Include|Update)');
+    if (!name) return;
+    const [small, within] = [lowered(attributes), lowered(inner)];
+    add(name, start, attributeIn(attributes, 'Version') || elementText(inner, 'Version') || '', isBuildOnly(which => attributeIn(small, which) || elementText(within, which) || ''));
+  });
+  elementsOf(lowered(text), 'hintpath').forEach(({ start, from, to }) => {
+    const restored = restoredFrom(text.slice(from, to));
+    if (restored && !known.has(restored.name.toLowerCase())) add(restored.name, start, restored.version, false);
+  });
   return packages;
 }
 
 export function packagesConfigPackages(file: ManifestFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  for (const match of String(file.text).matchAll(/<package\s+([^>]*?)\/?>/g)) {
-    const attributes = match[1] ?? '';
-    const id = (/\bid\s*=\s*"([^"]+)"/.exec(attributes) || [])[1];
-    const version = (/\bversion\s*=\s*"([^"]+)"/.exec(attributes) || [])[1];
-    if (!id || !version) continue;
-    packages.push({ ecosystem: 'nuget', name: id, path: file.path, line: lineAt(file.text, match.index), spec: version, dev: /developmentDependency\s*=\s*"true"/i.test(attributes) });
-  }
-  return packages;
+  const lineOf = lineCounter(file.text);
+  let after = 0;
+  return openTagsOf(file.text, 'package').flatMap(({ start, end, attributes }) => {
+    if (start < after) return [];
+    after = end;
+    const [name, version] = [attributeIn(attributes, 'id'), attributeIn(attributes, 'version')];
+    return name && version ? [{ ecosystem: 'nuget', name, path: file.path, line: lineOf(start), spec: version, dev: /developmentDependency\s*=\s*"true"/i.test(attributes) }] : [];
+  });
 }
 
 /* packages.lock.json: per target framework, what was resolved and what each package requires. */
 export function nugetLockEntries(text: string): LockReading {
   let lock: unknown = null;
   try { lock = JSON.parse(text); } catch { return { entries: [], roots: null }; }
+  const listed = Object.values(Object(read(lock, 'dependencies') || {})).flatMap(framework => Object.entries(Object(framework || {})));
+  const places = quotedPlaces(text, listed.map(([name]) => name), '', ': {');
+  const lineOf = lineCounter(text);
   const byKey = new Map<string, LockEntry>();
   const roots = new Map<string, LockRoot>();
-  for (const framework of Object.values(Object(read(lock, 'dependencies') || {}))) {
-    for (const [name, item] of Object.entries(Object(framework || {}))) {
-      const resolved = read(item, 'resolved');
-      const type = read(item, 'type');
-      if (!item || typeof resolved !== 'string' || type === 'Project') continue;
-      const key = `${name.toLowerCase()}@${resolved}`;
-      if (type === 'Direct') roots.set(name.toLowerCase(), { name, dev: false });
-      const known = byKey.get(key);
-      const requires = keysOf(read(item, 'dependencies') || {});
-      if (known) { known.requires = [...new Set([...known.requires, ...requires])]; continue; }
-      const at = text.indexOf(`"${name}": {`);
-      byKey.set(key, { name, version: resolved, line: at >= 0 ? lineAt(text, at) : 1, dev: false, top: type === 'Direct', requires });
-    }
+  for (const [name, item] of listed) {
+    const resolved = read(item, 'resolved');
+    const type = read(item, 'type');
+    if (!item || typeof resolved !== 'string' || type === 'Project') continue;
+    const key = `${name.toLowerCase()}@${resolved}`;
+    if (type === 'Direct') roots.set(name.toLowerCase(), { name, dev: false });
+    const known = byKey.get(key);
+    const requires = keysOf(read(item, 'dependencies') || {});
+    if (known) { known.requires = [...new Set([...known.requires, ...requires])]; continue; }
+    byKey.set(key, { name, version: resolved, line: lineOf(places.get(name) ?? 0), dev: false, top: type === 'Direct', requires });
   }
   return { entries: [...byKey.values()], roots: roots.size ? [...roots.values()] : null };
 }
 
 /* ---- Python manifests beyond requirements files ------------------------------- */
 
-const PEP508 = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*([^;]*)/;
+/*
+ * pyproject.toml: the standard's own tables, uv's and PDM's older ones for
+ * development, and Poetry's. An extra is a feature of the project, whatever it
+ * is called. Of the standard's groups only `dev` is known to be for development
+ * alone; Poetry says it of every group of its own but `main`.
+ */
 export function pyprojectPackages(file: ManifestFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  for (const { table, key, value, line } of tomlPairs(file.text)) {
-    /* PEP 621: `dependencies = ["requests>=2", ...]`, extras in optional-dependencies. */
-    if ((table === 'project' && key === 'dependencies') || table === 'project.optional-dependencies' || table.startsWith('dependency-groups')) {
-      const dev = table !== 'project' && /dev|test|lint|doc|type/i.test(`${table}.${key}`);
-      for (const item of value.matchAll(/['"]([^'"]+)['"]/g)) {
-        const match = PEP508.exec(item[1] ?? '');
-        if (match) packages.push({ ecosystem: 'pypi', name: match[1] ?? '', path: file.path, line, spec: (match[3] ?? '').trim(), dev });
-      }
-      continue;
-    }
-    /* Poetry: `name = "^1.2"` or `name = { version = "^1.2" }`. */
-    const poetry = /^tool\.poetry\.(dependencies|dev-dependencies|group\.[\w-]+\.dependencies)$/.exec(table);
-    if (!poetry || key.toLowerCase() === 'python') continue;
-    const spec = inlineVersion(value);
-    if (spec === null) continue;
-    packages.push({ ecosystem: 'pypi', name: key, path: file.path, line, spec, dev: poetry[1] !== 'dependencies' });
-  }
-  return packages;
+  const root = tomlOf(file.text, true);
+  const [project, tool] = [tableOf(root?.get('project')), tableOf(root?.get('tool'))];
+  const [uv, pdm, poetry] = [tool.get('uv'), tableOf(tool.get('pdm')), tableOf(tool.get('poetry'))];
+  const lists: readonly (readonly [readonly Said[], (group: string) => boolean])[] = [
+    [saidIn(root?.get('project')).filter(({ key }) => key === 'dependencies'), () => false],
+    [saidIn(project.get('optional-dependencies')), () => false],
+    [saidIn(root?.get('dependency-groups')), isDevelopmentGroup],
+    [[...saidIn(uv).filter(({ key }) => key === 'dev-dependencies'), ...saidIn(pdm.get('dev-dependencies'))], () => true]
+  ];
+  const listed = lists.flatMap(([said, isDevelopment]) => said.flatMap(({ key, value, line }) => itemsOf(value).flatMap(item => {
+    const asked = requirementOf(textOf(item));
+    return asked ? [{ ecosystem: 'pypi', name: asked.name, path: file.path, line, spec: asked.spec, dev: isDevelopment(key) }] : [];
+  })));
+  const groups = [...tableOf(poetry.get('group'))].map(([group, table]) => [tableOf(table).get('dependencies'), group !== 'main'] as const);
+  const named = ([[poetry.get('dependencies'), false], [poetry.get('dev-dependencies'), true], ...groups] as const).flatMap(([table, dev]) => saidIn(table).flatMap(({ key, value, line }) => {
+    const spec = key.toLowerCase() === 'python' ? null : versionIn(value);
+    return spec === null ? [] : [{ ecosystem: 'pypi', name: key, path: file.path, line, spec, dev }];
+  }));
+  return inOrder([...listed, ...named]);
 }
 
+/* What a Pipfile has beside its categories of packages: `[packages]`, `[dev-packages]`, and any other that the project names itself. */
+const PIPFILE_OWN: ReadonlySet<string> = new Set(['source', 'requires', 'scripts', 'pipenv']);
 export function pipfilePackages(file: ManifestFile): DeclaredPackage[] {
-  const packages: DeclaredPackage[] = [];
-  for (const { table, key, value, line } of tomlPairs(file.text)) {
-    if (table !== 'packages' && table !== 'dev-packages') continue;
-    const spec = inlineVersion(value);
-    if (spec === null) continue;
-    packages.push({ ecosystem: 'pypi', name: key, path: file.path, line, spec: spec === '*' ? '' : spec, dev: table === 'dev-packages' });
-  }
-  return packages;
+  const root = tomlOf(file.text, true);
+  return inOrder([...root ?? []].filter(([category]) => !PIPFILE_OWN.has(category)).flatMap(([category, table]) => saidIn(table).flatMap(({ key, value, line }) => {
+    const spec = versionIn(value);
+    return spec === null ? [] : [{ ecosystem: 'pypi', name: key, path: file.path, line, spec: spec === '*' ? '' : spec, dev: category === 'dev-packages' }];
+  })));
 }
 
 /* ---- Dispatch ------------------------------------------------------------------ */
@@ -523,6 +580,13 @@ export function manifestParserFor(filePath: unknown): ManifestParser | null {
   if (name === 'pyproject.toml') return pyprojectPackages;
   if (name === 'Pipfile') return pipfilePackages;
   return null;
+}
+
+/* Whether a manifest is of a form that is read whole or not at all, and is not of it: what it declares is then not known. */
+export function isUnreadable({ path, text }: ManifestFile): boolean {
+  const name = base(path);
+  if (name === 'package.json' || name === 'composer.json') { try { JSON.parse(text); return false; } catch { return true; } }
+  return ['Cargo.toml', 'pyproject.toml', 'Pipfile'].includes(name) && tomlOf(text) === null;
 }
 
 export const LOCKS: Readonly<Record<string, readonly [string, LockParser]>> = Object.freeze({

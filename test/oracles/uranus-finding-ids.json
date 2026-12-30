@@ -1039,15 +1039,7 @@
   }
  ],
  "javascript/parsed-number": [],
- "javascript/path-basename": [
-  {
-   "rule": "SEC-022",
-   "path": "server/app.js",
-   "line": 6,
-   "id": "edc75175ddf78881556c5d74",
-   "verdict": "needs-validation"
-  }
- ],
+ "javascript/path-basename": [],
  "javascript/path-join": [
   {
    "rule": "SEC-022",
@@ -1311,7 +1303,7 @@
    "path": "app.py",
    "line": 8,
    "id": "ef3cabd96589765c36733561",
-   "verdict": "needs-validation"
+   "verdict": "confirmed"
   }
  ],
  "python/flask-plain-text-echo": [

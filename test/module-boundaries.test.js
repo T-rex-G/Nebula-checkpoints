@@ -356,7 +356,9 @@ assert.deepStrictEqual(stronglyConnected(edges), [], 'a dependency cycle in apps
  */
 const KNOWN_LOADERS = Object.freeze([
   /* Loads only its sibling uranus-ts-analysis (.ts, or .js when compiled), which import.meta.resolve names above as an edge. */
-  'apps/api/src/modules/uranus/domain/uranus-flow.ts: createRequire()'
+  'apps/api/src/modules/uranus/domain/uranus-flow.ts: createRequire()',
+  /* The same, for its sibling uranus-ts-plain. */
+  'apps/api/src/modules/uranus/domain/uranus-trace.ts: createRequire()'
 ]);
 assert.deepStrictEqual(loaderSites.sort(), [...KNOWN_LOADERS].sort(), 'a loader the import graph cannot follow appeared or went');
 const probe = text => importsOf(ts.createSourceFile('probe.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)).loaders;

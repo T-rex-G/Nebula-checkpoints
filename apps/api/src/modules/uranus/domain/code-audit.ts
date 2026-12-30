@@ -71,7 +71,8 @@ import type { DeclaredPackage } from './ecosystems.ts';
 import * as licences from './licences.ts';
 import type { LicenceAnswer } from './licences.ts';
 import { lexJs, lexPyTokens } from './uranus-lex.ts';
-import { analyseFlows, type FlowReading, type Settled } from './uranus-flow.ts';
+import type { FlowReading, Settled } from './uranus-flow.ts';
+import { analyseFlows, plainOf, type PlainForm } from './uranus-trace.ts';
 import { analyseSurface, reachOf } from './uranus-surface.ts';
 import { exploitedInProduction } from './uranus-reach.ts';
 import { CATEGORIES, CRITICAL_CAP, ENGINE, GRADES, RULE_CAP, SERIOUS_CAPS, SEVERITY_ORDER, SEVERITY_PENALTY, type CategoryId, type Grade, type Severity } from './audit-catalog.ts';
@@ -82,9 +83,17 @@ import {
 import { fingerprint, lineOf, suppression, type Suppression } from './audit-text.ts';
 import { LINE_RULES, WORKFLOW, codeOf, fileRules, lexical, type RuleFile } from './line-rules.ts';
 import { clientFile, firebaseFindings, serviceRoleFindings, sqlEvents, sqlFindings, type SqlEvent } from './audit-database.ts';
-import { secretFindings, type SecretPorts } from './audit-secrets.ts';
+import { pathSecretFindings, secretFindings, type SecretPorts } from './audit-secrets.ts';
+/* Markup counted as source by the readers, but not code a test would exercise. */
+const MARKUP_EXT: ReadonlySet<string> = new Set(['html', 'htm']);
+/*
+ * Test layouts isTestPath does not name, for HYG-009 only: Django's tests.py, a .NET *.Tests project, a testing/
+ * directory. Matches: app/tests.py, src/Api.Tests/Foo.cs, Api.Tests.csproj, pkg/testing/x.go.
+ * Rejects: app/tests_util.txt, src/Api.Testsuite/Foo.cs, mytesting/x.go.
+ */
+const TEST_EVIDENCE = /(^|\/)tests\.py$|(^|\/)[^/]+\.Tests(\/|\.csproj$)|(^|\/)testing\//;
 import { dockerfileFindings, manifestFindings, terraformFindings } from './audit-infrastructure.ts';
-import { advisoryKey, dedupePackages, lookAlike, nameKey, packageJsonFindings, packageKey, readDependencies, requirementsPackages, type DependencyReading, type InventoryEntry } from './dependencies.ts';
+import { LOCK_PARSERS, advisoryKey, dedupePackages, lookAlike, nameKey, namesWorkspace, packageJsonFindings, packageKey, readDependencies, requirementsPackages, type DependencyReading, type InventoryEntry } from './dependencies.ts';
 import { advisoryFindings, assessDependencyRisk, type AdvisoryAnswer, type ExploitAnswer } from './advisories.ts';
 import { SPLICE_RULES, assurance, boundToLiteral, describe, parsedAsNumber, splicedNames, type Finding, type RawItem } from './audit-findings.ts';
 import { AI_USE, CONTROLS, controls, ledger, surfaceSummary } from './audit-ledger.ts';
@@ -105,6 +114,13 @@ export interface AuditFile {
   readonly path: string;
   readonly text?: unknown;
 }
+/* The most characters of workspace patterns held against manifests in one audit: past it, a manifest is judged by itself.
+ * 500 members under 500 patterns of 20 characters are 5 million; one file of 131,000 patterns over 6,000 manifests, 3 billion. */
+const MAX_WORKSPACE_MATCHING = 50_000_000;
+interface WorkspaceRoot {
+  readonly dir: string;
+  readonly patterns: readonly string[];
+}
 /* What the per-file rules learn about the repository as a whole while they read it. */
 interface ScanContext {
   readonly raw: RawItem[];
@@ -113,6 +129,11 @@ interface ScanContext {
   rateLimited: boolean;
   authRoute: { readonly path: string; readonly line: number } | null;
   packageJsonWithDependencies: string | null;
+  /* Every package.json that declares registry packages, and those that declare workspaces, with the patterns that name them. */
+  readonly dependencyManifests: string[];
+  readonly workspaceRoots: WorkspaceRoot[];
+  /* A Rust file carries its unit tests inline, behind #[cfg(test)]. */
+  inlineTests: boolean;
 }
 /* A rules-only pass over files beyond the traced set: rules, places, packages and flags -- never text. */
 export interface Scan {
@@ -122,6 +143,9 @@ export interface Scan {
   readonly rateLimited: boolean;
   readonly authRoute: ScanContext['authRoute'];
   readonly packageJsonWithDependencies: string | null;
+  readonly dependencyManifests?: readonly string[];
+  readonly workspaceRoots?: readonly WorkspaceRoot[];
+  readonly inlineTests?: boolean;
   readonly controls: Readonly<Record<string, string>>;
   readonly extensions: Readonly<Record<string, number>>;
   readonly aiUsed: boolean;
@@ -186,7 +210,7 @@ export interface AnalyseInput {
   readonly advisories?: ReadonlyMap<string, AdvisoryAnswer>;
   readonly licences?: ReadonlyMap<string, LicenceAnswer> | null;
   readonly intel?: ReadonlyMap<string, ExploitAnswer> | null;
-  readonly trace?: { readonly skip?: 'memory' | 'time' | null; readonly deadline?: number; readonly heapCeiling?: number };
+  readonly trace?: { readonly skip?: 'memory' | 'time' | null; readonly deadline?: number; readonly heapCeiling?: number; readonly plain?: PlainForm | null };
   readonly extra?: Partial<Scan> | null;
   readonly incompleteFiles?: boolean;
 }
@@ -284,7 +308,7 @@ export function score(findings: readonly ScoredFinding[]): ScoreReading {
  * declares packages -- goes on the context.
  */
 function scanContext(): ScanContext {
-  return { raw: [], packages: [], usesEnvironment: false, rateLimited: false, authRoute: null, packageJsonWithDependencies: null };
+  return { raw: [], packages: [], usesEnvironment: false, rateLimited: false, authRoute: null, packageJsonWithDependencies: null, dependencyManifests: [], workspaceRoots: [], inlineTests: false };
 }
 function scanFile(file: RuleFile, context: ScanContext, ports: SecretPorts): void {
   secretFindings(file, ports).forEach(finding => context.raw.push({ ...finding, path: file.path }));
@@ -304,8 +328,11 @@ function scanFile(file: RuleFile, context: ScanContext, ports: SecretPorts): voi
     manifest.out.forEach(finding => context.raw.push({ ...finding, path: file.path }));
     context.packages.push(...manifest.packages);
     if (manifest.hasDependencies && !context.packageJsonWithDependencies) context.packageJsonWithDependencies = file.path;
+    if (manifest.hasDependencies) context.dependencyManifests.push(file.path);
+    if (manifest.workspaces?.length) context.workspaceRoots.push({ dir: dirName(file.path), patterns: manifest.workspaces });
   }
-  if (isRequirements(file.base) && !isFixturePath(file.path)) context.packages.push(...requirementsPackages(file));
+  if (!context.inlineTests && file.ext === 'rs' && /#\[cfg\(test\)\]/.test(file.text)) context.inlineTests = true;
+  if (isRequirements(file.path) && !isFixturePath(file.path)) context.packages.push(...requirementsPackages(file));
   if (isDockerfile(file.path)) context.raw.push(...dockerfileFindings(file).map(finding => ({ ...finding, path: file.path })));
   if (file.ext === 'tf') context.raw.push(...terraformFindings(file).map(finding => ({ ...finding, path: file.path })));
   if ((file.ext === 'yml' || file.ext === 'yaml') && !WORKFLOW.test(file.path)) context.raw.push(...manifestFindings(file).map(finding => ({ ...finding, path: file.path })));
@@ -391,6 +418,7 @@ export function scanRules(files: readonly AuditFile[] | null | undefined, ports:
   return {
     raw: context.raw, packages: context.packages, usesEnvironment: context.usesEnvironment, rateLimited: context.rateLimited,
     authRoute: context.authRoute, packageJsonWithDependencies: context.packageJsonWithDependencies,
+    dependencyManifests: context.dependencyManifests, workspaceRoots: context.workspaceRoots, inlineTests: context.inlineTests,
     controls: controlsFound, extensions, aiUsed, files: read, database, databasePaths
   };
 }
@@ -404,9 +432,18 @@ export function mergeScans(a: Scan | null | undefined, b: Scan | null | undefine
     raw: [...a.raw, ...b.raw], packages: [...a.packages, ...b.packages],
     usesEnvironment: a.usesEnvironment || b.usesEnvironment, rateLimited: a.rateLimited || b.rateLimited,
     authRoute: a.authRoute || b.authRoute, packageJsonWithDependencies: a.packageJsonWithDependencies || b.packageJsonWithDependencies,
+    dependencyManifests: [...(a.dependencyManifests || []), ...(b.dependencyManifests || [])],
+    workspaceRoots: [...(a.workspaceRoots || []), ...(b.workspaceRoots || [])], inlineTests: Boolean(a.inlineTests || b.inlineTests),
     controls: { ...b.controls, ...a.controls }, extensions, aiUsed: a.aiUsed || b.aiUsed, files: (a.files || 0) + (b.files || 0),
     database: [...(a.database || []), ...(b.database || [])], databasePaths: [...(a.databasePaths || []), ...(b.databasePaths || [])]
   };
+}
+
+const isApplication = (file: RuleFile): boolean => !isTestPath(file.path) && SOURCE_EXT.has(file.ext) && !/\.d\.[cm]?ts$/i.test(file.path);
+const isTraced = ({ ext }: RuleFile): boolean => JS_TRACE_EXT.has(ext) || PY_EXT.has(ext) || CF_EXT.has(ext);
+/* The programs of these files in the form that they are traced in: what `trace.plain` holds, where an audit has it made by a thread of its own. */
+export function plainForm(files: readonly AuditFile[], until: number): PlainForm | null {
+  return plainOf(files.flatMap(({ path, text }) => (typeof text === 'string' ? [{ path, text, ext: extensionOf(path), base: baseName(path) }] : [])).filter(file => isApplication(file) && isTraced(file)), until);
 }
 
 export function analyse({ files, paths, registry = new Map(), advisories = new Map(), licences: licenceAnswers = null, intel = null, trace = {}, extra = null, incompleteFiles = false }: AnalyseInput, ports: AuditPorts) {
@@ -447,18 +484,21 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
     }
   }
   const gitignore = files.find(file => file.path === '.gitignore');
-  if (usesEnvironment && (!gitignore || !/^\s*(\/?\.env\b|\.env\*|\*\.env|\.env\.\*)/m.test(String(gitignore.text || '')))) {
+  if (usesEnvironment && (!gitignore || !/^[ \t]*(\/?\.env\b|\.env\*|\*\.env|\.env\.\*)/m.test(String(gitignore.text || '')))) {
     raw.push({ rule: 'HYG-002', path: gitignore ? '.gitignore' : null, line: null });
   }
   if (packageJsonWithDependencies) {
     const dir = dirName(packageJsonWithDependencies);
     const locks = LOCKFILES.filter(lock => pathSet.has(dir ? `${dir}/${lock}` : lock));
-    if (!locks.length && !LOCKFILES.some(lock => pathSet.has(lock))) raw.push({ rule: 'HYG-003', path: packageJsonWithDependencies, line: null });
     if (locks.filter(lock => lock !== 'npm-shrinkwrap.json').length > 1) raw.push({ rule: 'HYG-004', path: packageJsonWithDependencies, line: null });
   }
   if (!allPaths.some(filePath => /^readme(\.[a-z]+)?$/i.test(filePath))) raw.push({ rule: 'HYG-008', path: null, line: null });
-  const sourceCount = allPaths.filter(filePath => SOURCE_EXT.has(extensionOf(filePath)) && !EXCLUDED_DIR.test(filePath)).length;
-  if (sourceCount >= 5 && !allPaths.some(filePath => isTestPath(filePath))) raw.push({ rule: 'HYG-009', path: null, line: null });
+  /* Markup is not code a test exercises; HTML does not make a repository one that needs tests. */
+  const sourceCount = allPaths.filter(filePath => SOURCE_EXT.has(extensionOf(filePath)) && !MARKUP_EXT.has(extensionOf(filePath)) && !EXCLUDED_DIR.test(filePath)).length;
+  const inlineTests = context.inlineTests || Boolean(beyond && beyond.inlineTests);
+  if (sourceCount >= 5 && !inlineTests && !allPaths.some(filePath => isTestPath(filePath) || TEST_EVIDENCE.test(filePath))) raw.push({ rule: 'HYG-009', path: null, line: null });
+  /* The extension says what such a file is meant to hold, not that it holds it. */
+  raw.push(...pathSecretFindings(allPaths, ports).map((hit): RawItem => ({ ...hit, verdict: 'needs-validation' })));
   if (authRoute && !rateLimited) raw.push({ rule: 'SEC-012', path: authRoute.path, line: authRoute.line });
   raw.push(...sqlFindings([...sqlEvents(prepared), ...((beyond && beyond.database) || [])], supabase));
 
@@ -470,6 +510,40 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
 
   /* Versions with published advisories, placed by how close they are to the running code and how exploited they are. */
   const dependencies = readDependencies(files);
+  /*
+   * Every manifest that declares packages needs a lock: beside it, or above it when that lock installs it too. npm's says
+   * which directories it installs; another tool's, or one that was not read, does not, and is taken to cover what is
+   * below it rather than guessed about, unless the manifest beside it was read and makes no workspace. An unlocked member
+   * of a workspace is reported once, at the workspace's root.
+   */
+  const at = (dir: string, base: string): string => (dir ? `${dir}/${base}` : base);
+  const below = (dir: string, root: string): string => (root ? dir.slice(root.length + 1) : dir);
+  const workspaces = new Map([...context.workspaceRoots, ...((beyond && beyond.workspaceRoots) || [])].map(({ dir, patterns }) => [dir, { patterns, length: patterns.join('/').length }]));
+  const manifests = new Set([...context.dependencyManifests, ...((beyond && beyond.dependencyManifests) || [])]);
+  const unlocked = new Set<string>();
+  let matching = MAX_WORKSPACE_MATCHING;
+  for (const manifest of manifests) {
+    const own = dirName(manifest);
+    const above: string[] = [];
+    for (let dir = own; dir;) { dir = dirName(dir); above.push(dir); }
+    const locksAt = (dir: string): string[] => LOCKFILES.filter(lock => pathSet.has(at(dir, lock)));
+    const shares = (dir: string): boolean => !manifests.has(at(dir, 'package.json')) || workspaces.has(dir) || pathSet.has(at(dir, 'pnpm-workspace.yaml'));
+    const covers = (dir: string): boolean => {
+      const locks = locksAt(dir);
+      const members = locks.every(lock => LOCK_PARSERS[lock]?.[1] === LOCK_PARSERS['package-lock.json']?.[1]) ? dependencies.npmWorkspaces.get(dir) : undefined;
+      return locks.length > 0 && (members ? members.includes(below(own, dir)) : shares(dir));
+    };
+    const names = (dir: string): boolean => {
+      const root = workspaces.get(dir);
+      matching -= root ? root.length : 0;
+      return !!root && matching > 0 && namesWorkspace(root.patterns, below(own, dir));
+    };
+    if (locksAt(own).length || above.some(covers)) continue;
+    const root = above.find(dir => pathSet.has(at(dir, 'pnpm-workspace.yaml')) || names(dir));
+    const rootFile = root === undefined ? undefined : ['package.json', 'pnpm-workspace.yaml'].map(base => at(root, base)).find(file => pathSet.has(file));
+    unlocked.add(rootFile ?? manifest);
+  }
+  for (const manifest of [...unlocked].sort()) raw.push({ rule: 'HYG-003', path: manifest, line: null });
   const vulnerabilities = advisoryFindings(dependencies.inventory, advisories);
   const dependencyRisk = vulnerabilities.out.length
     ? assessDependencyRisk(vulnerabilities.out, { files, allPaths, graphs: dependencies.graphs, intel: intel instanceof Map && intel.size ? intel : null })
@@ -506,16 +580,15 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
    * already flagged replaces the pattern with the trace; a flow no rule saw
    * is a finding of its own. Tests are not the application and are not read.
    */
-  const applicationCode = prepared.filter(file => !isTestPath(file.path) && SOURCE_EXT.has(file.ext) && !/\.d\.[cm]?ts$/i.test(file.path));
-  const flowInput = applicationCode.filter(file => JS_TRACE_EXT.has(file.ext) || PY_EXT.has(file.ext) || CF_EXT.has(file.ext))
-    .map(file => ({ path: file.path, text: file.text, client: clientFile(file) }));
+  const applicationCode = prepared.filter(isApplication);
+  const flowInput = applicationCode.filter(isTraced).map(file => ({ path: file.path, text: file.text, client: clientFile(file) }));
   let flowResult: FlowReading = { flows: [], routes: [], settled: [], stats: { javascript: 0, python: 0, go: 0, java: 0, php: 0, functions: 0, routes: 0, flows: 0, helpers: 0, cut: 0 } };
   if (trace.skip) {
     flowResult.stats.cut = flowInput.length;
     flowResult.stats.limit = trace.skip;
   } else {
     try {
-      flowResult = analyseFlows(flowInput, { deadline: trace.deadline, heapCeiling: trace.heapCeiling });
+      flowResult = analyseFlows(flowInput, { deadline: trace.deadline, heapCeiling: trace.heapCeiling, plain: trace.plain });
     } catch { flowResult.stats.failed = flowInput.length; }
   }
   const surface = analyseSurface({ routes: flowResult.routes, files: prepared });
@@ -528,7 +601,9 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
     rule: 'SEC-002', path: lead.path, line: lead.line, verdict: 'needs-validation',
     evidence: 'pattern', flowBlocker: { reason: lead.reason }
   }));
-  raw.unshift(...traced, ...surfaced, ...leads);
+  /* One finding stands for a line: a write into a sandboxed frame does not speak for another beside it. */
+  const led = new Set(leads.map(lead => `${lead.path}\0${lead.line}`));
+  raw.unshift(...traced.filter(item => item.flowBlocker?.reason !== 'sandboxed-frame' || !led.has(`${item.path}\0${item.line}`)), ...surfaced, ...leads);
   /* The semantic pass settles a line only when every potential markup operation there was accounted for. */
   const safeMarkupLines = new Set((flowResult.semanticSites ?? [])
     .filter(site => site.suppressPattern).map(site => `SEC-002\0${site.path}\0${site.line}`));
@@ -659,12 +734,15 @@ function componentList({ inventory, graphs }: DependencyReading, licenceAnswers:
     versionIn.set(`${component.lock}\0${nameKey(component.ecosystem, component.name)}`, component);
   }
   const components = [...byKey.values()].sort((a, b) => Number(b.direct) - Number(a.direct) || a.ecosystem.localeCompare(b.ecosystem) || a.name.localeCompare(b.name));
+  /* By name, so once for each name of a lockfile: one may have a name in thousands of versions, and thousands of names that it needs. */
+  const needed = new Map<string, readonly string[]>();
   for (const component of components) {
     const graph = component.lock ? graphs.get(component.lock) : undefined;
-    const requires = graph && graph.requires.get(nameKey(component.ecosystem, component.name));
-    component.dependsOn = requires
-      ? [...requires].flatMap(name => { const target = versionIn.get(`${component.lock}\0${name}`); return target && target.purl ? [target.purl] : []; }).slice(0, 200)
-      : [];
+    const name = nameKey(component.ecosystem, component.name);
+    const at = `${component.lock}\0${name}`;
+    const urls = needed.get(at) ?? [...graph?.requires.get(name) ?? []].flatMap(one => versionIn.get(`${component.lock}\0${one}`)?.purl ?? []).slice(0, 200);
+    needed.set(at, urls);
+    component.dependsOn = [...urls];
     delete component.lock;
   }
   return { components: components.slice(0, MAX_COMPONENTS), truncated: components.length > MAX_COMPONENTS ? components.length : 0 };

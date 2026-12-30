@@ -583,12 +583,20 @@ fn package_json_states_pins_and_floors_and_leaves_out_other_sources() {
         [
             "npm/@types/node@20.1.2",
             "npm/express@4.17.0",
-            "npm/lodash@4.17.20"
-        ]
+            "npm/lodash@4.17.20",
+            "npm/real@1.0.0"
+        ],
+        "under an alias, the package that is there"
     );
     assert_eq!(
         names("package.json", text),
-        ["npm/@types/node", "npm/Express", "npm/any", "npm/lodash"],
+        [
+            "npm/@types/node",
+            "npm/Express",
+            "npm/any",
+            "npm/lodash",
+            "npm/real"
+        ],
         "as the file spells them, one with no version included"
     );
 }
@@ -622,6 +630,12 @@ fn yarn_and_pnpm_locks_state_what_was_installed() {
     assert_eq!(
         versions("pnpm-lock.yaml", pnpm),
         ["npm/@s/a@1.0.0", "npm/b@2.0.0"]
+    );
+    let earlier = "lockfileVersion: 5.4\n\npackages:\n\n  /@s/a/1.0.0_react@17.0.2:\n    dev: true\n\n  /b/2.0.0_x@1.0.0+y@2.0.0:\n    dev: true\n";
+    assert_eq!(
+        versions("pnpm-lock.yaml", earlier),
+        ["npm/@s/a@1.0.0", "npm/b@2.0.0"],
+        "without the peers that they were resolved with"
     );
 }
 

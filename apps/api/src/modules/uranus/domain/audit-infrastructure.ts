@@ -1,7 +1,14 @@
-import { lineOf } from './audit-text.ts';
+import { lineCounter } from './manifest-text.ts';
 import type { RuleFile, RuleHit } from './line-rules.ts';
 
 /* ---- Infrastructure -------------------------------------------------------------- */
+
+/* A line without the remark that a blank stands before: `RUN make # all`, and not `RUN echo a#b`. */
+function bareLine(line: string): string {
+  let at = line.indexOf('#', 1);
+  while (at > 0 && !/\s/.test(line.charAt(at - 1))) at = line.indexOf('#', at + 1);
+  return at > 0 ? line.slice(0, at).trimEnd() : line;
+}
 
 /*
  * A Dockerfile's final stage: does it drop root, does it pull files straight
@@ -15,17 +22,19 @@ export function dockerfileFindings(file: RuleFile): RuleHit[] {
   let user: { name: string; line: number } | null = null;
   let nonrootBase = false;
   for (const [index, raw] of lines.entries()) {
-    const line = raw.replace(/\s+#.*$/, '');
+    const line = bareLine(raw);
     const from = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/i.exec(line);
     if (from) {
       finalFrom = index + 1;
       user = null;
-      nonrootBase = /nonroot|rootless|chainguard|distroless.*:nonroot/i.test(from[1] ?? '');
+      nonrootBase = /nonroot|rootless|chainguard/i.test(from[1] ?? '');
       continue;
     }
     const setUser = /^\s*USER\s+(\S+)/i.exec(line);
     if (setUser) user = { name: (setUser[1] ?? '').toLowerCase(), line: index + 1 };
-    if (/^\s*ADD\s+(?!.*--checksum=)(?:--\S+\s+)*https?:\/\//i.test(line)) out.push({ rule: 'IAC-002', line: index + 1 });
+    /* What `ADD` fetches: its first word that is no option, `ADD --chown=app https://example.com/a.tar.gz /app`. */
+    const added = /^\s*ADD\s/i.test(line) && !line.includes('--checksum=') ? line.trim().split(/\s+/).slice(1).find(word => !word.startsWith('--')) : undefined;
+    if (added !== undefined && /^https?:\/\//i.test(added)) out.push({ rule: 'IAC-002', line: index + 1 });
     const secret = /^\s*(ENV|ARG)\s+([A-Za-z_][\w]*)(?:\s*=\s*|\s+)(\S+)/i.exec(line);
     const [, , variable = '', value = ''] = secret ?? [];
     if (secret && /(SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET)/i.test(variable) &&
@@ -37,22 +46,27 @@ export function dockerfileFindings(file: RuleFile): RuleHit[] {
   return out;
 }
 
+/* No block that says which addresses a port is open to is longer. */
+const LONGEST_BLOCK = 20_000;
+/* Where each `{` of a text is closed, each found once; one that never is closes nowhere. */
+function closings(text: string): ReadonlyMap<number, number> {
+  const closed = new Map<number, number>();
+  const open: number[] = [];
+  for (const { 0: sign, index } of text.matchAll(/[{}]/g)) {
+    if (sign === '{') { open.push(index); continue; }
+    const start = open.pop();
+    if (start !== undefined) closed.set(start, index);
+  }
+  return closed;
+}
 /* The blocks of an HCL file, each with the line it opens on and its text. */
 function hclBlocks(text: string, name: string): { body: string; line: number }[] {
-  const out: { body: string; line: number }[] = [];
-  const opener = new RegExp(`(^|\\n)\\s*${name}\\s*(=\\s*)?\\{`, 'g');
-  for (const match of text.matchAll(opener)) {
+  const lineOf = lineCounter(text);
+  const closed = closings(text);
+  return [...text.matchAll(new RegExp(`^[ \\t]*${name}[ \\t]*(?:=[ \\t]*)?\\{`, 'gm'))].map(match => {
     const start = match.index + match[0].length;
-    let depth = 1;
-    let index = start;
-    while (index < text.length && depth > 0) {
-      if (text[index] === '{') depth += 1;
-      else if (text[index] === '}') depth -= 1;
-      index += 1;
-    }
-    out.push({ body: text.slice(start, index - 1), line: lineOf(text, match.index + (match[1] ?? '').length) });
-  }
-  return out;
+    return { body: text.slice(start, Math.min(closed.get(start - 1) ?? text.length, start + LONGEST_BLOCK)), line: lineOf(match.index) };
+  });
 }
 
 const ADMIN_PORTS = new Set([22, 23, 3389, 5900, 3306, 5432, 1433, 1521, 6379, 11211, 27017, 9200, 5601, 2375, 2376]);
@@ -72,8 +86,8 @@ export function terraformFindings(file: RuleFile): RuleHit[] {
     if (/^\s*(encrypted|storage_encrypted|encrypt_at_rest|enable_encryption)\s*=\s*false\b/.test(line)) out.push({ rule: 'IAC-007', line: index + 1 });
     if (/^\s*publicly_accessible\s*=\s*true\b/.test(line)) out.push({ rule: 'IAC-008', line: index + 1 });
   });
-  for (const block of [...hclBlocks(text, 'ingress'), ...hclBlocks(text, 'resource\\s+"aws_(vpc_)?security_group_(ingress_)?rule"\\s+"[^"]+"')]) {
-    if (!/cidr_(blocks|ipv4|ipv6)\s*=\s*\[?\s*"(0\.0\.0\.0\/0|::\/0)"/.test(block.body)) continue;
+  for (const block of [...hclBlocks(text, 'ingress'), ...hclBlocks(text, 'resource[ \\t]+"aws_(vpc_)?security_group_(ingress_)?rule"[ \\t]+"[^"\\n]+"')]) {
+    if (!/cidr_(blocks|ipv4|ipv6)\s*=\s*(?:\[\s*)?"(0\.0\.0\.0\/0|::\/0)"/.test(block.body)) continue;
     if (/\btype\s*=\s*"egress"/.test(block.body)) continue;
     const from = Number((/from_port\s*=\s*(\d+)/.exec(block.body) || [])[1]);
     const to = Number((/to_port\s*=\s*(\d+)/.exec(block.body) || [])[1] || from);
@@ -94,7 +108,7 @@ export function manifestFindings(file: RuleFile): RuleHit[] {
   const out: RuleHit[] = [];
   if (!/\b(apiVersion|kind|services|containers|securityContext|privileged)\s*:/.test(file.text)) return out;
   file.text.split('\n').forEach((line, index) => {
-    const bare = line.replace(/\s+#.*$/, '');
+    const bare = bareLine(line);
     if (/^\s*(-\s+)?(privileged|hostNetwork|hostPID|hostIPC)\s*:\s*true\b/.test(bare) || /^\s*network_mode\s*:\s*["']?host["']?\s*$/.test(bare)) {
       out.push({ rule: 'IAC-009', line: index + 1 });
     }

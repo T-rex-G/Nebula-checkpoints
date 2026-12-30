@@ -36,7 +36,7 @@ const MOST_TOLD: usize = 4 << 20;
 const MOST_PARTS: i64 = 200;
 /// The most changes of one claim that are told, the latest first, and the most
 /// bytes of reasons that all of them hold.
-const MOST_CHANGES: i64 = 20;
+pub(crate) const MOST_CHANGES: i64 = 20;
 const MOST_BYTES: i64 = 1 << 20;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
@@ -74,6 +74,7 @@ fn claim_of(row: &PgRow) -> Result<ClaimView, sqlx::Error> {
             policy_version: row.try_get("policy_version")?,
             submitted_at: row.try_get("submitted_at")?,
             by_you: row.try_get("by_you")?,
+            revision_scanned: false,
         }),
     };
     Ok(ClaimView {
@@ -165,7 +166,48 @@ async fn claims(
             .or_default()
             .push(claim_of(row)?);
     }
+    own_scans(c, workspace, &mut by_asset).await?;
     Ok(by_asset)
+}
+
+/// Says of each record whether this service scanned the commit that it names,
+/// in the same repository. It is asked for as the record is read, since that
+/// scan may be of any time after it, and once for all of these repositories,
+/// since each has more scans than its records name commits.
+async fn own_scans(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    claimed: &mut HashMap<String, Vec<ClaimView>>,
+) -> Result<(), sqlx::Error> {
+    let (assets, commits): (HashSet<&str>, HashSet<&str>) = claimed
+        .iter()
+        .flat_map(|(asset, claims)| claims.iter().map(move |one| (asset.as_str(), one)))
+        .filter(|(_, one)| one.evidence.record.is_some())
+        .map(|(asset, one)| (asset, one.revision.as_str()))
+        .unzip();
+    if assets.is_empty() {
+        return Ok(());
+    }
+    let scanned: HashSet<(String, String)> = sqlx::query(
+        "SELECT DISTINCT asset_id::text AS asset_id, commit_sha FROM nv_code_scans
+          WHERE workspace_id = $1::uuid AND asset_id = ANY($2::uuid[]) AND commit_sha = ANY($3) AND state = 'succeeded'",
+    )
+    .bind(workspace)
+    .bind(assets.into_iter().collect::<Vec<_>>())
+    .bind(commits.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut *c)
+    .await?
+    .iter()
+    .map(|row| Ok((row.try_get("asset_id")?, row.try_get("commit_sha")?)))
+    .collect::<Result<_, sqlx::Error>>()?;
+    for (asset, claims) in claimed {
+        for one in claims {
+            if let Some(record) = &mut one.evidence.record {
+                record.revision_scanned = scanned.contains(&(asset.clone(), one.revision.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What each claim rests on, by claim.
@@ -390,28 +432,69 @@ async fn newest(
 /// became, and what its builds are made of.
 pub(crate) async fn read(
     c: &mut sqlx::PgConnection,
-    [workspace, principal]: [&str; 2],
+    who: [&str; 2],
     asset: Option<&str>,
 ) -> Result<Result<Assurance, Refused>, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    told(c, who, asset, asset.is_some()).await
+}
+
+/// Whether the repository `r` is in the figures of its workspace: selected, and
+/// still listed by its installation, as `posture.rs` counts it. One that was
+/// given up keeps its earlier results, and they are in no figure.
+const COUNTED: &str = "(r.presence = 'listed' AND COALESCE(r.asset_id IN (SELECT g.asset_id FROM nv_asset_grants g
+                         WHERE g.workspace_id = $1::uuid AND ($2::uuid IS NULL OR g.asset_id = $2::uuid) AND g.state = 'verified'), false))";
+
+/// The same of the newest claims alone, for whoever counts them. Of one
+/// repository too: a claim is marked as replaced when it is next asked about,
+/// and until then the older ones would be counted beside those that took
+/// their place.
+pub(crate) async fn newest_of(
+    c: &mut sqlx::PgConnection,
+    who: [&str; 2],
+    asset: Option<&str>,
+) -> Result<Result<Assurance, Refused>, sqlx::Error> {
+    told(c, who, asset, false).await
+}
+
+/// The repositories of which something was checked or said, those in the
+/// figures first, and one more than are told of.
+async fn checked(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, to_char(v.reviewed_at AT TIME ZONE 'UTC', {TIME}) AS reviewed_at, {ACCESS} AS access,
-                COALESCE(v.withheld, false) AS withheld,
+                COALESCE(v.withheld, false) AS withheld, {COUNTED} AS counted,
                 EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id) AS recorded
            FROM nv_asset_repositories r LEFT JOIN nv_assurance_reviews v ON v.asset_id = r.asset_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = COALESCE($2::uuid, r.asset_id)
             AND ($2 IS NOT NULL OR EXISTS (SELECT 1 FROM nv_assurance_claims o WHERE o.asset_id = r.asset_id)
                  OR EXISTS (SELECT 1 FROM nv_assurance_records p WHERE p.asset_id = r.asset_id)
                  OR EXISTS (SELECT 1 FROM nv_code_scans s WHERE s.workspace_id = r.workspace_id AND s.asset_id = r.asset_id AND s.state = 'succeeded'))
-          ORDER BY 4 DESC, r.full_name, r.asset_id LIMIT $3"
+          ORDER BY counted DESC, access DESC, r.full_name, r.asset_id LIMIT $3"
     )))
     .bind(workspace)
     .bind(asset)
     .bind(MOST_ASSETS.saturating_add(1))
-    .fetch_all(&mut *c)
-    .await?;
+    .fetch_all(c)
+    .await
+}
+
+async fn told(
+    c: &mut sqlx::PgConnection,
+    [workspace, principal]: [&str; 2],
+    asset: Option<&str>,
+    whole: bool,
+) -> Result<Result<Assurance, Refused>, sqlx::Error> {
+    let rows = checked(c, workspace, asset).await?;
     if asset.is_some() && rows.is_empty() {
         return Ok(Err(Refused::Unknown));
     }
+    let counted = rows
+        .iter()
+        .map(|row| row.try_get("counted"))
+        .collect::<Result<Vec<bool>, _>>()?;
     let (rows, more) = first(rows, MOST_ASSETS);
     let mut assets: Vec<String> = rows
         .iter()
@@ -419,15 +502,16 @@ pub(crate) async fn read(
         .collect::<Result<_, _>>()?;
 
     let who = [workspace, principal];
-    let (mut claimed, of) = if asset.is_some() {
+    let (mut claimed, of) = if whole {
         (claims(c, who, &assets, true).await?, assets.len())
     } else {
         newest(c, who, &assets).await?
     };
     let truncated = more || of < assets.len();
+    let counted_truncated = counted.get(of).copied().unwrap_or(false);
     assets.truncate(of);
     let mut seen = Vec::new();
-    if let Some(asset) = asset {
+    if let Some(asset) = asset.filter(|_| whole) {
         let ids: Vec<&str> = claimed
             .values()
             .flatten()
@@ -472,6 +556,7 @@ pub(crate) async fn read(
             Ok(Assured {
                 full_name: row.try_get("full_name")?,
                 access: row.try_get("access")?,
+                counted: row.try_get("counted")?,
                 asked,
                 reviewed_at: row.try_get("reviewed_at")?,
                 uncompared: uncompared.contains(&asset_id) && !claims.iter().any(needs_none),
@@ -489,5 +574,6 @@ pub(crate) async fn read(
         assets,
         advisories,
         truncated,
+        counted_truncated,
     }))
 }

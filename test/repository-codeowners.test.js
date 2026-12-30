@@ -23,7 +23,7 @@ const { LOCATIONS, ownersOf, parse } = require('../packages/contracts/src/codeow
 const root = path.join(__dirname, '..');
 const CONFIRMED = Object.freeze(['@T-rex-G']);
 const BOUNDARIES = Object.freeze([
-  '.github/CODEOWNERS', '.github/workflows/ci.yml', 'config/github-main-ruleset.json',
+  '.github/CODEOWNERS', '.github/workflows/ci.yml', 'config/github-main-ruleset.json', 'CLAUDE.md', '.claude/skills/verify/SKILL.md',
   'apps/api/src/modules/identity-access/index.ts', 'db/migrations/036_account_workspaces.sql',
   'native/crates/nv-authority/src/session.rs', 'ci/native-dependency-policy.js', 'Cargo.lock', 'deny.toml',
   'scripts/package-release.js', 'apps/api/src/platform/release/release-fingerprint.ts',

@@ -14,6 +14,10 @@
 /.github/                                           @T-rex-G
 /config/github-main-ruleset.json                    @T-rex-G
 
+# What leads whoever works here, people and tools: a change of it changes how the rest is changed.
+/CLAUDE.md                                          @T-rex-G
+/.claude/                                           @T-rex-G
+
 # Identity, sessions and workspaces, in the server and in the database.
 /apps/api/src/modules/identity-access/              @T-rex-G
 /apps/api/src/platform/authorization/               @T-rex-G

@@ -7,29 +7,62 @@ The last immutable automated baseline is recorded in
 must be frozen, qualified, and reviewed externally before any live-provider dispatch; this roadmap
 does not convert planned work into release evidence.
 
-**Current scope (24 December 2026): NX-7, continuous security intelligence.**
+**Current scope (26 December 2026): NX-8, intelligence and investigation.**
 NX-1 to NX-6 made the present product: accounts, repositories connected read
-only, scans of one commit with their evidence, and domains and sites. NX-7
-makes it follow what changes. In this order, each in small pull requests:
+only, scans of one commit with their evidence, and domains and sites. NX-7 made
+it follow what changes, and is in `main` since 26 December: scans by a push or a
+schedule, activity followed as it is recorded, a dependency judged again when
+what is known of it changes, one baseline for a new database, and an earlier
+result asked about again when something it rests on changes (ADR-123 to ADR-127
+of the [decisions](../architecture/ARCHITECTURE_DECISIONS.md)). All of it was
+shown on local processes, and none of it has run on a host.
 
-1. A bounded consolidation: the governing record, then one baseline of the
-   database for new installations *(both proposed; the baseline is ADR-126)*.
-2. The continuous loop for a connected repository: a signed change at the
-   provider, or a schedule the owner chose, leads to a scan of one commit, to
-   what changed in its findings, and to live activity. An advisory that changes
-   is judged against the inventory already held. *(Proposed, all of it: scans by
-   a push or a schedule, activity followed as it is recorded, and a dependency
-   judged again when what is known of it changes, ADR-123 to ADR-125 of the
-   [decisions](../architecture/ARCHITECTURE_DECISIONS.md); and the same loop
-   over a second provider, a made-up one.)*
-3. A measured candidate of the engine beside the qualified 3.0.0.
-4. Assurance Recall: a conclusion is marked stale when what it stood on moves,
-   and only then. *(Proposed, a first slice of it: ADR-127. What is deployed is
-   not collected, and is said to be not known.)*
+NX-8 is to find more exactly and to explain better. Its five parts are in this
+tree, by pull requests 100 to 107. Each was shown on local processes, a
+simulated GitHub and made data, and none of them has run on a host:
+
+1. The engine: candidate 3.2.0 beside 3.0.0, which stays in force. On programs
+   that nobody here had read it finds 52 of 64 weak ones, where 3.0.0 finds 26
+   ([its record](../architecture/mission/URANUS_3.2.0_CANDIDATE.md)). Only the
+   owner can put it in force.
+2. Where a workspace stands: figures that each say what they count, out of what
+   and what they do not say. Those of what is open lead to the list they count
+   (ADR-128, and the [metric contracts](../reference/METRIC_CONTRACTS.md)).
+3. An investigation of the evidence: one advisory or one finding followed
+   through the records it touches, since when, and what changed (ADR-129).
+4. Advisories from a source that is named, with what it covers (ADR-125,
+   addendum), and records of a build made from what the build left behind
+   (ADR-127, addendum).
+5. A foundation for governed agents, inert and off: no model runs, and no tool
+   reaches anything ([its contracts](../architecture/mission/GOVERNED_AGENTS.md)).
+
+What it leaves for later:
+
+- When a finding was first seen is not kept beside each result, so no page can
+  say how long a repair takes.
+- 43 tests that the engine's candidate lacks, and two faults that both engines
+  have. Its record names them.
+- A page that was refused for asking too often says so and waits for its reader.
+  It should ask again by itself.
+- The native tests leave no report that the record of a build can read, and no
+  workflow makes such a record.
+- No archive of the public source of advisories was imported: its terms wait for
+  the owner. That source has only some of Node.js's own advisories, so by it
+  alone no result that rests on the runtime is known to hold, a build's own two
+  among them. A feed has to hold those that Node.js publishes as well.
+- One advisory in a very large workspace is looked up without an index of its
+  own.
+- A real phone, VoiceOver and another screen reader, and WebKit beyond what CI
+  runs.
+
+What may come after it, as candidates: agents whose every action is allowed from
+outside the agent, and defence that recommends before it acts.
 
 The open gates are in [NX6_GENESIS](../architecture/mission/NX6_GENESIS.md),
-section 16.11, and the backlog and research in
-[NX7_HANDOFF](../architecture/mission/NX7_HANDOFF.md). None of it is a promise.
+section 16.11, the backlog in
+[NX7_HANDOFF](../architecture/mission/NX7_HANDOFF.md), and the outside sources
+in the [research registry](../reference/RESEARCH_REGISTRY.md). None of it is a
+promise.
 
 The phases below are the direction of the earlier programme, kept as it was
 written. [Six-system hardening](SIX_SYSTEM_HARDENING.md) was its scope in

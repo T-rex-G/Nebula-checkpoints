@@ -4,11 +4,12 @@ const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { shouldTraverseReleaseDirectory } = require('../apps/api/src/platform/release/release-fingerprint.ts');
 
 const root = path.resolve(__dirname, '..');
 const manifestPath = path.join(root, 'docs', 'DOCUMENTATION_MANIFEST.json');
 const HISTORY_INTEGRITY_BASELINE = 'config/historical-document-integrity.json';
-const ROOT_MARKDOWN = ['CHANGELOG.md', 'README.md'];
+const ROOT_MARKDOWN = ['CHANGELOG.md', 'CLAUDE.md', 'README.md'];
 const LIFECYCLES = new Set([
   'entrypoint',
   'current',
@@ -32,8 +33,9 @@ const IGNORED_DIRECTORIES = new Set([
 function discoverMarkdown(directory, prefix = '') {
   const discovered = [];
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    /* What a release never holds is no document of the repository, such as an agent tool's state beside the skills. */
+    if (entry.isDirectory() && (IGNORED_DIRECTORIES.has(entry.name) || !shouldTraverseReleaseDirectory(relative))) continue;
     const absolute = path.join(directory, entry.name);
     if (entry.isDirectory()) discovered.push(...discoverMarkdown(absolute, relative));
     else if (entry.isFile() && entry.name.endsWith('.md')) discovered.push(relative);
@@ -42,8 +44,8 @@ function discoverMarkdown(directory, prefix = '') {
 }
 
 function expectedLifecycle(documentPath) {
-  if (['README.md', 'CHANGELOG.md', 'docs/README.md'].includes(documentPath)) return 'entrypoint';
-  if (documentPath.startsWith('docs/current/') || documentPath.startsWith('docs/reference/')) return 'current';
+  if (['README.md', 'CHANGELOG.md', 'CLAUDE.md', 'docs/README.md'].includes(documentPath)) return 'entrypoint';
+  if (['docs/current/', 'docs/reference/', '.claude/skills/'].some(folder => documentPath.startsWith(folder))) return 'current';
   if (documentPath.startsWith('docs/vision/')) return 'vision';
   if (documentPath.startsWith('docs/architecture/')) return 'architecture';
   if (documentPath.startsWith('docs/operations/')) return 'operational';
@@ -105,7 +107,7 @@ const markdown = discoverMarkdown(root);
 assert.deepStrictEqual(
   markdown.filter(file => !file.includes('/')),
   ROOT_MARKDOWN,
-  'root Markdown must contain only README.md and CHANGELOG.md'
+  'root Markdown must contain only README.md, CHANGELOG.md and CLAUDE.md'
 );
 
 assert(fs.existsSync(manifestPath), 'missing docs/DOCUMENTATION_MANIFEST.json');

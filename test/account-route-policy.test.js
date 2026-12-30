@@ -70,7 +70,7 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     'GET /api/code-security/v1/assets/:assetId/assurance',
     'GET /api/code-security/v1/assets/:assetId/changes', 'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
     'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'GET /api/code-security/v1/assets/:assetId/relationships',
-    'GET /api/code-security/v1/assets/:assetId/watch', 'GET /api/code-security/v1/assurance', 'GET /api/code-security/v1/findings', 'GET /api/code-security/v1/scans',
+    'GET /api/code-security/v1/assets/:assetId/watch', 'GET /api/code-security/v1/assurance', 'GET /api/code-security/v1/findings', 'GET /api/code-security/v1/investigation', 'GET /api/code-security/v1/posture', 'GET /api/code-security/v1/scans',
     'GET /api/code-security/v1/scans/:scanId', 'GET /api/code-security/v1/watches', 'GET /api/config', 'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId',
     'GET /api/workspaces/current', 'GET /api/workspaces/current/contract', 'POST /api/account/session', 'POST /api/alpha/end',
     'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/connections/:connectionId/verify',

@@ -182,6 +182,10 @@ assert.deepEqual(coverageStatement(partial), {
 /* A scan whose time ran short publishes what it read: the rest said as unread for time, never as not followed. */
 assert.equal(coverageStatement(coverage({ read: 70, skipped: { budget: 4, time_budget: 6 }, complete: false, limits: ['skipped_budget', 'skipped_time_budget'] })).headline,
   'Incomplete: 10 files were not analysed because 4 were past the scan\'s file budget and 6 were left unread when the scan\'s time ran short.');
+/* And a manifest that the engine would not come back from is held back, and said (application/manifest-trial.ts). */
+for (const [count, said] of [[1, '1 file was not analysed because 1 was held back, as reading it did not end in time.'], [2, '2 files were not analysed because 2 were held back, as reading them did not end in time.']]) {
+  assert.equal(coverageStatement(coverage({ read: 80 - count, skipped: { slow_to_read: count }, complete: false, limits: ['skipped_slow_to_read'] })).headline, `Incomplete: ${said}`);
+}
 const unfollowed = coverage({ skipped: { symlink: 2, submodule: 1 }, complete: false, limits: ['skipped_submodule', 'skipped_symlink'] });
 assert.equal(coverageStatement(unfollowed).headline, 'Incomplete: 2 symbolic links and 1 submodule in the tree were not followed.', 'entries not followed make it incomplete');
 assert.equal(coverageStatement(coverage({ skipped: { unsupported_entry: 1 }, complete: true })).complete, false, 'whatever its flag says');
@@ -396,7 +400,7 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   const retrying = scan({ state: 'running', finishedAt: null, attempts: 3, maxAttempts: 3, stage: 'reading', failedStage: 'reading' });
   assert.equal(states(retrying).split(' ')[3], 'reading:current');
   assert.equal(earlierAttemptText(retrying), 'An earlier attempt stopped while reading files; this is attempt 3 of 3.');
-  assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
+  assert.deepEqual(['skipped_budget', 'skipped_slow_to_read'].map(limitShort), ['files past the budget not read', 'files too slow to read held back']);
   assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
   /* Every limit the credential pass and the dependency lookups can give has words, long and short. */
   const lookups = ['advisories', 'licences', 'registry'].flatMap(source => [`dependency_${source}_not_checked`, `dependency_${source}_incomplete`]);

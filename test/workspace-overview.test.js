@@ -9,20 +9,21 @@
  *     from before a newer scan that did not finish is marked stale, never replaced by nothing;
  *   - open findings by repository are counted at its latest result, a repository with none has no counts (not
  *     noughts), and a failed latest scan does not wipe out what an earlier one found;
- *   - coverage is counted out of what it could be: selected of listed, scanned of selected, read in full of scanned,
- *     and the rest by why; the bar's parts are each repository once;
+ *   - the coverage bar's parts are each repository once, and selected is counted out of what is listed;
  *   - the next steps take their state from the data, the first still to do is the current one, a step that needs
  *     attention says so without holding back the rest, a page not offered here is a step not offered, and nothing
- *     open is never said of what was not read in full;
- *   - each repository's latest scan, newest first, bounded.
+ *     open is never said of what was not read in full.
  */
 const assert = require('node:assert/strict');
 const overview = require('../apps/web/src/features/overview/workspace-overview.ts');
 const { readOverview } = require('../apps/web/src/features/assets/assets-model.ts');
-const { readStanding } = require('../apps/web/src/features/code-security/standing-model.ts');
+const { readStanding, statusOf } = require('../apps/web/src/features/code-security/standing-model.ts');
 const fixtures = require('./e2e/workspace-fixtures.js');
 
-const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans, advisoryCounts, advisorySentence, stepsDone } = overview;
+const { repositoryRows, coverageSplit, coveragePart, advisoryCounts, advisorySentence, stepsDone } = overview;
+/* The steps take the findings counted, as the Overview's answer has them. */
+const countedOf = one => one && { scanned: one.assetsScanned, open: one.tracked.filter(finding => statusOf(finding) === 'open').length, decided: one.tracked.filter(finding => statusOf(finding) !== 'open').length };
+const nextSteps = ({ standing: of, ...input }) => overview.nextSteps({ ...input, counted: countedOf(of) });
 
 const NOW = new Date('2026-12-20T09:45:00Z');
 const assets = readOverview(fixtures.OVERVIEW);
@@ -62,22 +63,15 @@ const deselected = { ...standing, assets: standing.assets.map(one => (one.assetI
 assert.ok(!repositoryRows(deselected, NOW).some(row => row.assetId === infra.assetId));
 
 /* ---- Coverage, counted ---------------------------------------------------------------------- */
-const counted = coverageCounts(assets, standing, NOW);
-assert.deepEqual(counted, {
-  listed: 5, selected: 4, scanned: 2, complete: 1, partial: 0, unsuccessful: 2, inProgress: 1, neverScanned: 0, stale: 1, notCounted: 0
-});
-/* Read in full and in part by the latest scan, as the split below counts them: a partial result whose newer scan failed is not also read in part. */
-assert.equal(counted.complete + counted.partial + counted.unsuccessful + counted.inProgress + counted.neverScanned, counted.selected, 'each selected repository is counted once');
-assert.equal(coverageCounts(assets, deselected, NOW).notCounted, 1);
-assert.equal(coverageCounts(null, standing, NOW).listed, null, 'unread connections are not counted as none');
-const unverified = { ...assets, connections: assets.connections.map(one => ({ ...one, state: 'stale' })) };
 /*
  * A connection fenced to stale keeps its grants and its repositories' presence (assets.rs), and the plane still counts
  * them selected: listed is counted over the same repositories, so selected is never out of a smaller number.
  */
-const fenced = coverageCounts(unverified, standing, NOW);
-assert.deepEqual([fenced.selected, fenced.listed], [4, 5], 'selected of listed, over the same repositories');
-/* Next steps count the same: a selected repository no longer listed is not counted selected. */
+const unverified = { ...assets, connections: assets.connections.map(one => ({ ...one, state: 'stale' })) };
+const chosen = from => nextSteps({ open: { integrations: true, assets: true, code: true, findings: true }, overview: from, rows, standing })[1].detail;
+assert.equal(chosen(assets), '4 of 5 listed repositories selected for scanning.');
+assert.equal(chosen(unverified), chosen(assets), 'selected of listed, over the same repositories');
+/* A selected repository no longer listed is not counted selected. */
 const removedSelected = { ...assets, repositories: [...assets.repositories, { ...assets.repositories[0], assetId: 'a-removed', presence: 'removed', selected: true }] };
 const everyPage = { integrations: true, assets: true, code: true, findings: true };
 assert.equal(nextSteps({ open: everyPage, overview: removedSelected, rows, standing })[1].detail,
@@ -186,13 +180,5 @@ assert.match(siteSentence({ ...figures, approved: 3, current: 1 }, 'on'), /^2 ap
 assert.match(siteSentence({ ...figures, approved: 3, current: 3 }, 'on'), /not whether it can be attacked/);
 assert.match(siteSentence(figures, 'off'), /not a clean result/);
 assert.match(siteSentence({ ...figures, approved: 0, current: 0 }, 'on'), /nothing has been read/);
-
-/* ---- Each repository's latest scan ------------------------------------------------------------ */
-const recent = recentScans(rows);
-assert.deepEqual(recent.map(one => [one.fullName, one.scan.state]), [
-  ['octo-owner/payments-api', 'succeeded'], ['octo-owner/infra', 'running'], ['octo-owner/website', 'failed'], ['octo-owner/mobile-app', 'failed']
-]);
-assert.ok(recent.every((one, at) => at === 0 || Date.parse(recent[at - 1].scan.requestedAt) >= Date.parse(one.scan.requestedAt)), 'newest first');
-assert.equal(recentScans(rows, 2).length, 2, 'bounded');
 
 console.log('workspace overview tests passed');

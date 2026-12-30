@@ -302,8 +302,34 @@ superuser.
   PostgreSQL server certificate's date (§1).
 - Backups: alert when the newest off-host copy is older than 26 hours, or under half the
   size of the one before it.
-- Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). Ship them
-  off the host if they must outlive it.
+- Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). They belong
+  to the container. A deploy, a way back and `--force-recreate` make a new one, and the log
+  goes with the old one: save it first (§7). Ship logs off the host if they must outlive it.
+- What the logs answer (`docker compose logs app`). No request's line holds a body, a
+  query, a header, a cookie or a secret.
+  - Which release wrote this? The server's line `"event":"release"`, at each start, has the
+    commit that `NV_IMAGE_TAG` names, as `image`, and the two digests that `/api/version`
+    gives. The plane's `nv-control-plane listening` has its database schema.
+  - What became of this person's request? They quote a support reference: `nvx-` and
+    sixteen characters. The server's line has it as `correlationId`, the plane's as
+    `reference`, each with the route, the status and the time taken. `"cut":true` means that
+    it ended before the whole answer was out. The plane leaves out the reads that went well;
+    `RUST_LOG=info,nv_control_plane=debug` in `app.env` adds them. If the server itself
+    failed, `"event":"request-failed"` has the same reference, the kind of error and where in
+    the source it was.
+  - Who was refused before they were counted has no line of their own, so that a flood does
+    not push the rest out: not past the staging boundary, sent by another site, over the
+    limit, or while nothing could be counted. `staging-access-refusals` and
+    `requests-refused` say once a minute how many, by reason and by status.
+  - How did a connection at GitHub end? The plane's `a connection came back from GitHub` has
+    the outcome. The browser is sent to the same page whatever that was.
+  - Did GitHub's delivery arrive? `a delivery was taken` has the id that GitHub lists it by,
+    and what became of it. A refused one has its request's line, with the path
+    `/integrations/github/webhook`. Status 401 there means that the signature did not hold:
+    compare the webhook secret on both sides. `"cut":true` without a status means that it
+    took too long, or that too much arrived at once: have GitHub send it again. No line at
+    all means that nothing came to that address: compare the webhook URL at GitHub to the
+    letter, and check that this deployment serves repositories.
 
 ### Stop reads of a site
 
@@ -333,11 +359,123 @@ proofs: with nothing else read that day, a check of one read or the renewal of a
 an approval of two reads a day, and an email check, which is two reads, one of three. A read already under way ends within a few seconds. The
 site's owner is told that reads are suspended, and not why.
 
+### Give the deployment a feed of advisories
+
+This matters only where the deployment serves repositories. Without a feed nothing is known
+of an advisory that came after a scan, and the pages say so. The app never fetches one. You
+make the file with the app's own program, and the plane reads it again whenever it changes
+(ADR-125). No committed file turns this on. The program was tried by itself on made
+archives, and `test:vps-compose` runs the first two of these steps in the containers, and the
+way in for a file that was made elsewhere, with a made record in the place of the source's
+archives. The source itself was never asked.
+
+**Approve the source first.** OSV.dev's export gathers the records of other databases, each
+under its own licence. OSV.dev's page names Creative Commons Attribution 4.0 for GitHub's,
+PyPI's and Go's, CC0 1.0 for RustSec's, and Apache 2.0 or MIT for most others. The
+Dependencies page names the source and these terms. Nobody here has read the licence file of
+every database, or the terms of the host that serves the export.
+
+1. **A place that the app may read and root alone may write.** Write
+   `compose.advisories.yaml` beside `compose.yaml`, and keep it out of Git:
+
+   ```yaml
+   services:
+     app:
+       environment:
+         NV_ADVISORY_FEED_FILE: /var/lib/nv-advisories/feed.json
+       volumes:
+         - advisories:/var/lib/nv-advisories
+   volumes:
+     advisories: {}
+   ```
+
+   Put `COMPOSE_FILE=compose.yaml:compose.advisories.yaml` into `.env`, and run
+   `docker compose up -d app`. Mount the folder and never the file alone. A new feed takes
+   the place of the old one by its name, and a mounted file would go on being the old one.
+
+   Then close the folder, once and before the first feed is made. A feed lists the packages
+   of all workspaces. The plane (10001) has to read it. The server and the scan worker have
+   not, and so cannot:
+
+   ```bash
+   docker compose exec app sh -c '
+     chown root:10001 /var/lib/nv-advisories && chmod 0750 /var/lib/nv-advisories'
+   ```
+
+2. **Make the first feed,** for the ecosystems that the repositories use:
+
+   ```bash
+   docker compose exec app sh -c '
+     export NV_NATIVE_ASSETS_DATABASE_URL="$(cat /run/secrets/env/NV_NATIVE_ASSETS_DATABASE_URL)"
+     exec bin/nv-control-plane advisories import --first \
+       --from https://storage.googleapis.com/osv-vulnerabilities \
+       --ecosystem npm --ecosystem pypi \
+       --out /var/lib/nv-advisories/feed.json'
+   ```
+
+   It asks the database which packages are named, fetches the whole archive of each
+   ecosystem, and keeps what names one of them. So the other side learns nothing of what is
+   used here. The archive lies in the volume while it is read. It ends with 0, or with 1 and
+   the old feed as it was.
+
+   **A 0 does not say that everything is covered. Read what the program prints.** It names
+   what it left out and why: a record that it cannot read, an ecosystem that you did not ask
+   for, or no room. A feed holds 10,000 advisories, 8 MiB and 50,000 packages. The packages
+   are taken in turns, one of each workspace at a time, and the last ones are left out.
+   Node.js itself is never covered, since this source has some of its advisories and not all.
+   So by this feed alone no result holds that rests on the runtime.
+3. **Do it again** every few days, and when a repository with other packages is connected,
+   without `--first`. Nothing passes by a feed that is more than a week old, and a package
+   that the feed does not cover is told as not compared. The timer is yours to make. Alert
+   when it does not end with 0.
+
+   - Leave the last feed where it is. Each archive is compared with the one that it was made
+     from, and one with fewer than half its records is refused: what is missing would read as
+     taken back. Where you know that so few are right, say `--fewer npm` in that run.
+   - A feed is as old as the oldest of its archives. One that is not made any more makes the
+     whole feed old. A new ecosystem is taken once its archive is later than the feed that is
+     there, so where the program says that it is not, wait for the next one.
+
+**From a host that may not reach out,** run the same with `advisories packages` in the place
+of `advisories import` and its options, and keep what it prints in `packages.txt`. Take the
+feed that is there with you, for the comparison above:
+
+```bash
+docker compose exec -T app cat /var/lib/nv-advisories/feed.json > feed.json
+```
+
+Put it at `--out` where the new one is made, with the same program and
+`--packages packages.txt`. Then carry the new one back:
+
+```bash
+docker compose exec -T app sh -c '
+  umask 022 && cat > /var/lib/nv-advisories/feed.new &&
+  mv /var/lib/nv-advisories/feed.new /var/lib/nv-advisories/feed.json' < feed.json
+```
+
+The `umask` is not to be left out: the shell of a container may let everybody write what it
+makes, and the plane judges by this file.
+
+Both files say what all workspaces use. Keep them as you keep a backup, and remove them
+afterwards from both hosts.
+
+`--from` takes a folder too, with a copy of the archives as `<Ecosystem>/all.zip`, or with
+`--loose` the records as files of their own, `<Ecosystem>/<id>.json`. A file's own date proves
+nothing, so `--as-of` then says when they were made. The digests that the program prints are
+of what arrived. They do not prove who made it: the export is not signed.
+
 ## 7. Upgrades and their limits
 
 There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy
 is a short outage: the proxy answers 502 while the host starts the plane, the server and
 the worker in turn.
+
+Every command below that starts `app` anew also ends its log, which Docker keeps with the
+container. **Save it first**, each time, for root alone:
+
+```bash
+(umask 077; docker compose logs --no-color --timestamps app > "/root/app-$(date -u +%Y%m%dT%H%M%SZ).log")
+```
 
 - **No migration.** Check out the commit in `/srv/nebulavisory`, put it in `.env` as
   `NV_IMAGE_TAG`, run `docker compose build app` and then `docker compose up -d app`, and
@@ -436,7 +574,7 @@ been moved to another ("Going back").
 6. **Check the runtime role**, with the service's own credential:
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.
-7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` answers 200 with
+7. **Start.** Save the old release's log (§7), then `docker compose up -d app`. `/healthz` answers 200, `/readyz` answers 200 with
    the database `connected` and the new migration's name (with the operator's credential while the
    site is closed; a 503 names the migration too, and proves nothing), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
@@ -469,7 +607,8 @@ order, and what is lost. Its steps that are this machine's own:
    it does not, `docker compose build app` makes it, from that checkout and no other.
 4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
    `nebulavisory_back`, with the grants of the release you go back to.
-5. `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must answer 200 and
+5. Save the failed release's log (§7), which says why it failed. Then
+   `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must answer 200 and
    name the backup's migration.
 6. Run `nv-backup` as in step 3 with `nebulavisory_back` as its database, and put that name
    in the timer's command. Without it the timer goes on backing up the database that was

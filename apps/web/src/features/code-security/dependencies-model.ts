@@ -10,7 +10,7 @@
 import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { readKnown } from './known-model.ts';
-import type { Known } from './known-model.ts';
+import type { Judgement, Known, KnownAdvisory } from './known-model.ts';
 import { limitShort, setsAside, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
@@ -47,9 +47,68 @@ export interface Dependencies {
   readonly known: Known | null;
 }
 
+/* A package with the advisories of the deployment's own feed that name it, beside what its own check said. */
+export interface NamedComponent extends Component { readonly named: readonly KnownAdvisory[] }
+const versionKey = ({ ecosystem, name, version }: { readonly ecosystem: string; readonly name: string; readonly version: string }): string => [ecosystem, name, version].join(' ');
+export const isNamed = ({ named, advisories }: NamedComponent): boolean => named.length > 0 || advisories.length > 0;
+/* Those that an advisory names first, and otherwise in the order the service lists them. */
+export function namedComponents({ components, known }: Pick<Dependencies, 'components' | 'known'>): readonly NamedComponent[] {
+  const by = (known?.found ?? []).reduce((all, one) => all.set(versionKey(one), [...(all.get(versionKey(one)) ?? []), one]), new Map<string, readonly KnownAdvisory[]>());
+  const all = components.map(one => ({ ...one, named: by.get(versionKey(one)) ?? [] }));
+  return [...all.filter(isNamed), ...all.filter(one => !isNamed(one))];
+}
+/* Those whose name, version, ecosystem or file holds every word asked for. */
+export function matching(components: readonly NamedComponent[], text: string): readonly NamedComponent[] {
+  const words = text.toLowerCase().split(' ').filter(Boolean);
+  return components.filter(one => {
+    const said = [one.name, one.version, one.ecosystem, one.path].join(' ').toLowerCase();
+    return words.every(word => said.includes(word));
+  });
+}
+/*
+ * Whether each package listed was compared with the deployment's own feed: it is one of the inventory that was judged,
+ * and the feed says that it covers it. Null where nothing of the feed's says so of any, since none was judged, that was
+ * of another inventory, or the feed does not say what it covers.
+ */
+type Compared = (one: Pick<Component, 'ordinal'>) => boolean;
+export function comparedWith(judged: Pick<Judgement, 'ofLatest' | 'uncovered'> | null): Compared | null {
+  if (!judged?.ofLatest || !judged.uncovered) return null;
+  const left = new Set(judged.uncovered);
+  return ({ ordinal }) => !left.has(ordinal);
+}
+/*
+ * How many are named, as the page is narrowed by it. That none names one is not that it is sound: a feed says nothing of
+ * what its source did not know. And one that was compared with nothing, neither with the deployment's own feed nor by a
+ * source its owner allowed, is not one that none names.
+ */
+export type Naming = 'named' | 'unnamed' | 'uncompared';
+/* The judgement of the packages that are listed: one of an earlier scan's says nothing of a package that came since. */
+export const judgedOf = ({ known }: Pick<Dependencies, 'known'>): Judgement | null => (known?.judged?.ofLatest ? known.judged : null);
+export function namingOf(one: NamedComponent, compared: Compared | null): Naming {
+  if (isNamed(one)) return 'named';
+  return compared?.(one) || one.advisory?.status === 'checked' ? 'unnamed' : 'uncompared';
+}
+interface NamingCount { readonly key: Naming; readonly label: string; readonly look: Look; readonly count: number; readonly isUnsure?: boolean }
+export const namings = (components: readonly NamedComponent[], judged: Pick<Judgement, 'found' | 'kept' | 'ofLatest' | 'uncovered'> | null): readonly NamingCount[] => {
+  const compared = comparedWith(judged);
+  const count = (naming: Naming): number => components.filter(one => namingOf(one, compared) === naming).length;
+  return [
+    { key: 'named', label: 'Named by an advisory', look: { tone: 'serious', glyph: 'alert' }, count: count('named') },
+    { key: 'unnamed', label: judged && judged.kept < judged.found ? 'Named by none listed here' : 'Named by none known here', look: { tone: 'neutral', glyph: 'dot' }, count: count('unnamed') },
+    { key: 'uncompared', label: 'Not compared', look: { tone: 'neutral', glyph: 'dash' }, isUnsure: true, count: count('uncompared') }
+  ];
+};
+/* The order in which the page shows so many repositories: the one asked for, then those that an advisory names, those that one may name, and the rest as they come. */
+export function packagesFirst<T extends { readonly assetId: string; readonly known: { readonly affected: number; readonly possible: number } | null }>(rows: readonly T[], asked: string | null): readonly T[] {
+  const places: readonly ((row: T) => boolean)[] = [one => one.assetId === asked, one => Boolean(one.known?.affected), one => Boolean(one.known?.possible), () => true];
+  const placeOf = (row: T): number => places.findIndex(is => is(row));
+  return [...rows].sort((a, b) => placeOf(a) - placeOf(b));
+}
+
 const BASE = '/api/code-security/v1/assets';
 /* The page with this repository first, whatever its place: it shows only so many. */
-export const dependenciesOf = (assetId: string): string => `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}`;
+export const dependenciesOf = (assetId: string, named: string | null = null): string =>
+  `/workspace/security/code/dependencies?repo=${encodeURIComponent(assetId)}${named ? `&package=${encodeURIComponent(named)}` : ''}`;
 export const dependenciesPath = (assetId: string): string => `${BASE}/${encodeURIComponent(assetId)}/dependencies`;
 export const sbomPath = (assetId: string): string => `${dependenciesPath(assetId)}/sbom`;
 export const consentPath = (assetId: string): string => `${dependenciesPath(assetId)}/consent`;
@@ -168,6 +227,8 @@ export function checkLook(check: Check | null): Look {
   if (check?.status === 'not_asked' || check?.status === 'unsupported') return NOT_ASKED;
   return check?.status === 'checked' && check.complete ? GOOD : PARTIAL;
 }
+/* Of a package that the deployment's own feed does not cover: what the feed knows of it, it does not say is all there is. */
+export const UNCOVERED = Object.freeze({ label: 'Not covered by the feed', look: NOT_ASKED });
 /* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
 export const advisoryLook = (component: Component): Look => (component.advisories.length ? FOUND : checkLook(component.advisory));
 
@@ -262,6 +323,9 @@ export function consentBody(sources: readonly Source[], registry: boolean): { re
 
 /* A consent that still allows something to be asked. */
 export const isGranted = (consent: Consent | null): boolean => Boolean(consent && (consent.sources.length || consent.registry));
+/* Whom its owner allowed to be asked, in a few words. */
+export const consentWord = (consent: Consent | null): string =>
+  (consent && isGranted(consent) ? [...consent.sources.map(sourceLabel), ...(consent.registry ? ['its packages\' registries'] : [])].join(', ') : 'none');
 
 /* A CycloneDX 1.5 document, as the plane serves the BOM. */
 export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && body.specVersion === '1.5';

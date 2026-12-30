@@ -8,10 +8,13 @@
  * All browser HTTP traffic is intercepted and fulfilled by the DNS-pinned
  * transport. A dead proxy is the backstop for unhandled browser traffic.
  * No browser launch option can disable its sandbox in the shipping path.
+ *
+ * The browser's driver and the accessibility rules are loaded by the audit that
+ * uses them: together they are a third of what the server would hold in memory,
+ * and it imports this module whether or not the deployment renders anything.
  */
 import zlib from 'node:zlib';
-import axe from 'axe-core';
-import { chromium, type Browser, type LaunchOptions, type Response as PageResponse } from 'playwright-core';
+import type { Browser, LaunchOptions, Response as PageResponse } from 'playwright-core';
 import { guardedFetch, PROFILES, type GuardedFetchInput } from '../../../platform/network/guarded-fetch.ts';
 import { lookupTable, ownEntry, read } from '../../../platform/values/fields.ts';
 import { LIMITS, VIEWPORTS, auditError, displayUrl, httpsAddress, renderedUrl, type RenderedLimits } from '../domain/rendered-address.ts';
@@ -94,7 +97,7 @@ export interface RenderedAuditInput {
 }
 
 export async function auditRenderedSite({ url: requestedUrl, executablePath, signal, onProgress = () => {}, transport = guardedFetch,
-  launch = options => chromium.launch(options), limits: requestedLimits = LIMITS }: RenderedAuditInput = { url: undefined }) {
+  launch = async options => (await import('playwright-core')).chromium.launch(options), limits: requestedLimits = LIMITS }: RenderedAuditInput = { url: undefined }) {
   const url = renderedUrl(requestedUrl);
   const limits: RenderedLimits = { ...LIMITS, ...requestedLimits };
   const origin = new URL(url).origin;
@@ -288,7 +291,7 @@ export async function auditRenderedSite({ url: requestedUrl, executablePath, sig
         progress('accessibility');
         let accessibility;
         try {
-          await page.evaluate(axe.source);
+          await page.evaluate((await import('axe-core')).default.source);
           const assessed = await page.evaluate(async () => {
             const scope: unknown = globalThis;
             const withAxe = (value: unknown): value is AxeScope => typeof value === 'object' && value !== null && 'axe' in value && 'document' in value;

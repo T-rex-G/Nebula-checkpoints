@@ -20,8 +20,13 @@
 //! produce (405, 408, 413). Two refusals happen before the service sees a
 //! request, and they have an empty body: hyper answers a head it cannot
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
+//!
+//! Every answer that changes something or refuses is one line in the log
+//! (`request_log.rs`), and how a connection at GitHub ended is one of its own.
 
 pub mod advisory_feed;
+pub mod advisory_import;
+pub mod archive;
 pub mod assets;
 pub mod assurance;
 pub mod authority;
@@ -29,11 +34,14 @@ pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
 pub mod head;
+pub mod investigation;
 pub mod lookups;
+pub mod posture;
 pub mod probe;
 pub mod provider;
 pub mod relationships;
 pub mod repo_watch;
+mod request_log;
 pub mod scans;
 pub mod site_schedule;
 pub mod sites;
@@ -65,7 +73,6 @@ use tokio::sync::{Semaphore, watch};
 use tower::{ServiceBuilder, ServiceExt};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
-use tower_http::trace::TraceLayer;
 
 /// The largest request body any route reads, in bytes: the CODEOWNERS
 /// evaluation's. Routes that read no body never read past it either.
@@ -301,8 +308,8 @@ pub fn bounded(routes: Router, limits: &Limits) -> Router {
     let places = Arc::new(Semaphore::new(limits.concurrency));
     routes.layer(
         ServiceBuilder::new()
+            .layer(from_fn(request_log::written))
             .layer(from_fn(public_refusal))
-            .layer(TraceLayer::new_for_http())
             .layer(TimeoutLayer::with_status_code(
                 StatusCode::REQUEST_TIMEOUT,
                 limits.request_timeout,
@@ -353,6 +360,8 @@ pub fn router_for(
             .merge(head::routes(assets.clone()))
             .merge(repo_watch::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
+            .merge(posture::routes(assets.clone()))
+            .merge(investigation::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)

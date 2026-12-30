@@ -13,6 +13,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
+const { freePort } = require('./helpers/free-port');
 const { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
@@ -179,7 +180,6 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
     if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
   }
 
-  const free = () => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
 
   /*
    * Three users and secrets in custody, with the spawn and the chown injected. A root host runs the plane, the server
@@ -198,7 +198,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
     const originals = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-test-'));
     const key = path.join(originals, 'key.pem');
     fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
-    const env = async () => ({ PORT: String(await free()), NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1',
+    const env = async () => ({ PORT: String(freePort()), NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1',
       NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', NV_IDENTITY_PROVIDER: 'clerk', DATABASE_URL: 'postgresql://r' });
     try {
       const calls = [];
@@ -299,9 +299,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
           assert(!Object.keys(third).some(name => name.startsWith('NV_SITE_')), 'the server is told of none of it');
 
           /* A port drawn and not listened on yet is still free to the kernel, which may offer it again: the host takes neither its own port nor the plane's a second time. */
-          const probes = await Promise.all([0, 0, 0].map(() => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => resolve(probe)); })));
-          const [own, planes, probers] = probes.map(probe => probe.address().port);
-          await Promise.all(probes.map(probe => new Promise(resolve => probe.close(resolve))));
+          const [own, planes, probers] = [freePort(), freePort(), freePort()];
           const settings = await asked({ ...whole, PORT: String(own) });
           const offers = [own, planes, own, planes, probers];
           const drawn = [];
@@ -530,7 +528,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       const key = path.join(bin, 'key.pem');
       fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
       host = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'genesis-host.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: {
-        PATH: '/usr/bin:/bin', HOME: '/root', PORT: String(await free()), NV_HOST_PLANE_BINARY: stub, NV_HOST_SERVER_ENTRY: server,
+        PATH: '/usr/bin:/bin', HOME: '/root', PORT: String(freePort()), NV_HOST_PLANE_BINARY: stub, NV_HOST_SERVER_ENTRY: server,
         NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://plane:authority@db/nv',
         NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://plane:assets@db/nv', NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', NV_IDENTITY_PROVIDER: 'clerk' } });
       let out = '';

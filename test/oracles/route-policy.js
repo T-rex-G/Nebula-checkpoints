@@ -44,7 +44,8 @@ const MIDDLEWARE_SIGNATURES = Object.freeze([
   ['api-database-readiness', /^apiDatabaseReadiness\(/],
   ['stripped-public-assets', /PUBLIC_ASSETS/],
   ['static-files', /^express\.static\(|^staticFiles\(/],
-  ['alpha-access-boundary', /^alphaAccessBoundary$/]
+  ['alpha-access-boundary', /^alphaAccessBoundary$/],
+  ['failed-request', /^failedRequest\(/]
 ]);
 const MIDDLEWARE_LABELS = Object.freeze(MIDDLEWARE_SIGNATURES.map(([label]) => label));
 

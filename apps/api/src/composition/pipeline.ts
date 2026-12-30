@@ -31,14 +31,14 @@ export function registerPipeline(app: Application, release: Release, settings: S
   app.disable('x-powered-by');
   app.use(retireLegacyCookies(process.env));
   app.use(correlationId());
-  app.use(structuredLogging());
+  /* GitHub's deliveries for the native plane's connections, signed and checked there: in the request log and past the boundary below only where that route is registered. */
+  const signedDeliveries = accountsSignIn && settings.settings.nativeAssetHalves.repositories ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
+  app.use(structuredLogging({ deliveries: signedDeliveries }));
   app.use(securityHeaders(process.env));
   /*
    * The staging access boundary (ADR-103), before every route, probe, file
    * and page: off unless configured, required where accounts run hosted.
    */
-  /* GitHub's deliveries for the native plane's connections, signed and checked there: past the boundary only where that route is registered. */
-  const signedDeliveries = accountsSignIn && settings.settings.nativeAssetHalves.repositories ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
   if (settings.stagingAccess.config.mode !== 'off') {
     console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config), signedDeliveries }));
   }

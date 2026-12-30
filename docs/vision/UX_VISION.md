@@ -6,9 +6,11 @@ state is not a claim that the current successor has qualified it.
 
 ## Identity
 
-Preserve the dark, technical Nebulavisory visual identity, blue/cyan accents,
-and Neural Command Centre. Improve clarity and confidence without replacing the
-product with a generic administration template.
+Keep the technical look, and Neural, the map of relations. The interface is
+black and white, in a dark and a light appearance. Colour is kept for meaning: a
+state, where the keyboard is, danger, and a repository that is public
+([ADR-099](../architecture/ARCHITECTURE_DECISIONS.md)). Improve clarity and
+confidence without replacing the product with a generic administration template.
 
 ## Information hierarchy
 
@@ -23,6 +25,30 @@ Each primary workspace answers, in order:
 The intended golden path reaches one evidence-backed, provider-supported,
 verified and cleaned-up action within five minutes after provider access,
 excluding Render/Neon wake delay.
+
+## What a page keeps apart
+
+A finding or a result answers five questions. A page answers each on its own. It
+never folds two of them into one word, one number or one colour.
+
+| Question | Answered with | It does not mean |
+|---|---|---|
+| How grave would it be? | Critical, serious, warning | That it is likely, or that anybody used it |
+| How sure is the engine? | Confirmed, needs validation | That it is grave |
+| What did somebody decide? | Open, accepted risk until a day, false positive | That anything was repaired |
+| How old is the answer, and does it still hold? | When it was read; holds, to check again, being checked again, not known | That it is wrong because it is old |
+| What was not read? | The files, kinds and sources left out, and why | That nothing is there |
+
+- Not known has a look of its own. It is never drawn as good, as 0 or as an
+  empty list.
+- What others say stays in their words. How grave an advisory's own database
+  calls it is not turned into the three words above.
+- What an owner's record states and nobody here checked does not wear the mark
+  of what was checked.
+
+In the code the first three and the last are named in
+`apps/web/src/features/code-security/standing-model.ts` and `scan-model.ts`
+beside it, and the fourth in `assurance-model.ts`.
 
 ## State and action rules
 

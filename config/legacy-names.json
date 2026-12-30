@@ -491,7 +491,8 @@
         "test/code-audit-ui.test.js"
       ],
       "alsoIn": [
-        "docs/architecture/mission/uranus-3.0.1.patch"
+        "docs/architecture/mission/uranus-3.0.1.patch",
+        "docs/architecture/mission/uranus-3.2.0.patch"
       ]
     },
     {

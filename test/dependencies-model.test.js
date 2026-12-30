@@ -171,4 +171,50 @@ assert.equal(isCycloneDx({ bomFormat: 'CycloneDX', specVersion: '1.5' }), true);
 assert.equal(isCycloneDx({ code: 'SBOM_UNAVAILABLE' }), false);
 assert.equal(sbomName('1'.repeat(40)), 'nebulavisory-sbom-1111111.cdx.json', 'nothing a repository or a person named');
 
+/* ---- Finding a package among them (NX-8, ADR-128) ---- */
+{
+  const { comparedWith, consentWord, isNamed, judgedOf, matching, namedComponents, namingOf, namings, packagesFirst } = model;
+  const made = (ordinal, name, version, more = {}) => component({ ordinal, name, version, advisories: [], ...more });
+  const components = [
+    made(0, 'left-pad', '1.3.0', { path: 'tools/package.json' }), made(1, 'lodash', '4.17.20'), made(2, 'lodash', '3.0.0'), made(3, 'idna', '3.7', { ecosystem: 'PyPI', path: 'uv.lock' }),
+    made(4, 'express', '4.18.0', { advisories: ['GHSA-osv'] })
+  ];
+  const found = [{ ecosystem: 'npm', name: 'lodash', version: '4.17.20', advisoryId: 'GHSA-feed' }, { ecosystem: 'npm', name: 'idna', version: '3.7', advisoryId: 'GHSA-other-ecosystem' }];
+  const all = namedComponents({ components, known: { found } });
+  assert.deepEqual(all.map(({ ordinal }) => ordinal), [1, 4, 0, 2, 3], 'those that an advisory names first, whoever said it, and otherwise in the order listed');
+  assert.deepEqual(all.map(({ named }) => named.map(({ advisoryId }) => advisoryId)), [['GHSA-feed'], [], [], [], []], 'the version it names, and of the same ecosystem alone');
+  assert.deepEqual(namedComponents({ components, known: null }).filter(isNamed).map(({ ordinal }) => ordinal), [4], 'without a feed, what a check said remains');
+  const names = text => matching(all, text).map(({ ordinal }) => ordinal);
+  assert.deepEqual(names(''), [1, 4, 0, 2, 3]);
+  assert.deepEqual(names('  LODASH  4.17 '), [1], 'every word, whatever its case');
+  assert.deepEqual([names('pypi'), names('tools/'), names('(.*)')], [[3], [0], []], 'by ecosystem and by file, and as written rather than as a pattern');
+  const judged = { found: 1, kept: 1, ofLatest: true, uncovered: [] };
+  const [named, unnamed, uncompared] = namings(all, judged);
+  assert.deepEqual([named.count, unnamed.count, uncompared.count], [2, 3, 0], 'a feed that covers them all is compared with every package that is listed');
+  /* A package that the feed does not cover is not one that none names; one that is named is, whatever is covered; and one that a source was asked about was compared. */
+  const alone = namedComponents({ components: components.map(one => ({ ...one, advisory: { status: 'not_asked', lookupId: null, complete: true } })), known: { found } });
+  const counts = of => namings(alone, { ...judged, ...of }).map(one => one.count);
+  assert.deepEqual([counts({ uncovered: [0, 1, 3] }), counts({ uncovered: null }), counts({ uncovered: [0, 1, 2, 3, 4] })], [[2, 1, 2], [2, 0, 3], [2, 0, 3]]);
+  assert.deepEqual(counts({ ofLatest: false }), [2, 0, 3], 'the places are those of the inventory judged, which is not the one listed');
+  assert.deepEqual([comparedWith(null), comparedWith({ ...judged, uncovered: null }), comparedWith({ ...judged, ofLatest: false })], [null, null, null]);
+  assert.deepEqual(all.map(comparedWith({ ...judged, uncovered: [3] })), [true, true, true, true, false]);
+  assert.match(unnamed.label, /known here/, 'and that none names it is not that it is sound');
+  assert.notEqual(unnamed.look.tone, 'good');
+  /* Without a feed, one that no source was asked about is compared with nothing, and is not one that none names. */
+  const unasked = namedComponents({ components: components.map((one, nth) => ({ ...one, advisory: { status: nth === 1 ? 'checked' : 'not_asked', lookupId: null, complete: true } })), known: null });
+  assert.deepEqual(namings(unasked, null).map(one => one.count), [1, 1, 3], 'one was asked about and is named by none, one is named, and three nobody asked about');
+  assert.deepEqual(unasked.map(one => namingOf(one, null)), ['named', 'uncompared', 'unnamed', 'uncompared', 'uncompared']);
+  assert.match(namings(all, { ...judged, found: 2 })[1].label, /listed here/, 'where there was no room for every match, none of those listed is not none');
+  /* A judgement of the packages of an earlier scan is none of those that are listed: what came since was compared with nothing. */
+  const [now, before] = [true, false].map(ofLatest => ({ known: { judged: { ...judged, ofLatest } } }));
+  assert.deepEqual([judgedOf(now), judgedOf(before), judgedOf({ known: null }), judgedOf({ known: { judged: null } })], [now.known.judged, null, null, null]);
+  assert.deepEqual(namings(all.map(one => ({ ...one, advisory: null })), judgedOf(before)).map(one => one.count), [2, 0, 3]);
+  /* What an advisory names comes first of what is shown, after the one that was asked for; otherwise the order stays. */
+  const rows = [['a', null], ['b', { affected: 0, possible: 1 }], ['c', { affected: 2, possible: 0 }], ['d', { affected: 0, possible: 0 }], ['e', { affected: 1, possible: 0 }]].map(([assetId, known]) => ({ assetId, known }));
+  assert.deepEqual([packagesFirst(rows, null), packagesFirst(rows, 'd'), packagesFirst(rows, 'z')].map(list => list.map(one => one.assetId).join('')), ['cebad', 'dceba', 'cebad']);
+  assert.equal(consentWord(null), 'none');
+  assert.equal(consentWord({ sources: [], registry: false, decidedAt: '2026-12-21T04:00:00Z', byYou: true }), 'none', 'a withdrawal');
+  assert.match(consentWord({ sources: ['osv'], registry: true, decidedAt: '2026-12-21T04:00:00Z', byYou: true }), /^OSV.*, its packages' registries$/);
+}
+
 console.log(`dependencies model tests passed (${malformed.length} malformed answers refused)`);

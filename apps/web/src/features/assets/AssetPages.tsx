@@ -52,6 +52,18 @@ export function useSend(deps: PageDeps): Send {
   }, [deps]);
 }
 
+/* Reads one after the other: the service reads what still stands of a workspace one at a time, and refuses who waits long for it. What the owner does waits for none. */
+export function useInTurn(send: Send): Send {
+  const last = useRef<Promise<unknown>>(Promise.resolve());
+  return useCallback((method, path, body) => {
+    if (method !== 'GET') return send(method, path, body);
+    const before = last.current;
+    const answer = (async () => { await before; return send(method, path, body); })();
+    last.current = answer;
+    return answer;
+  }, [send]);
+}
+
 export type Loaded<T> =
   | { readonly kind: 'loading' }
   | { readonly kind: 'ready'; readonly value: T }
@@ -144,19 +156,32 @@ export function useRecordAddress(search: string, record: string | null, recordIn
   }, [search, record, landed, recordIn, beside]);
 }
 
-/* One address read when the page opens, or once there is one, and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
+/*
+ * One address read when the page opens, or once there is one, and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn).
+ *
+ * One read is under way at a time. Asked again meanwhile, or for another address, it reads once more after that, of what is wanted by then, and never of what
+ * was wanted in between. An answer to the address that is still wanted is shown when it comes: a page asked again more often than it is answered shows what it has.
+ */
 export function useHeld<T>(send: Send, path: string | null, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
   const [held, setHeld] = useState<Held<T>>(UNREAD);
   const [asked, setAsked] = useState(0);
   const again = useCallback(() => { setHeld(heldBusy); setAsked(n => n + 1); }, []);
+  const wanted = useRef<{ readonly path: string | null }>({ path: null });
+  const isReading = useRef(false);
+  useEffect(() => () => { wanted.current = { path: null }; }, []);
   useEffect(() => {
-    if (path === null) return undefined;
-    let live = true;
-    void (async () => {
-      const next = take(await send('GET', path));
-      if (live) setHeld(now => heldNext(now, next));
-    })();
-    return () => { live = false; };
+    wanted.current = { path };
+    if (isReading.current) return;
+    const readOn = async (mine: { readonly path: string | null }): Promise<void> => {
+      isReading.current = mine.path !== null;
+      if (mine.path === null) return;
+      const next = take(await send('GET', mine.path));
+      const now = wanted.current;
+      if (now.path === mine.path) setHeld(before => ({ ...heldNext(before, next), busy: now !== mine }));
+      if (now === mine) isReading.current = false;
+      else await readOn(now);
+    };
+    void readOn(wanted.current);
   }, [send, path, take, asked]);
   return { ...held, again };
 }
@@ -206,13 +231,14 @@ export function useOverview(send: Send, keep = false): { readonly standing: Load
   return { standing, reload };
 }
 
-export function formatInstant(value: string): string {
+/* An instant in the reader's own time; to the second where one minute can hold several that differ. */
+export function formatInstant(value: string, isExact = false): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: isExact ? 'medium' : 'short' });
 }
 
-export function When({ at }: { readonly at: string }): ReactElement {
-  return <time dateTime={at}>{formatInstant(at)}</time>;
+export function When({ at, isExact = false }: { readonly at: string; readonly isExact?: boolean }): ReactElement {
+  return <time dateTime={at}>{formatInstant(at, isExact)}</time>;
 }
 
 export function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
@@ -260,7 +286,8 @@ const GLYPHS: Readonly<Record<Glyph, string>> = Object.freeze({
   ring: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z',
   alert: 'M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5h.01',
   stop: 'M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5z',
-  dot: 'M8 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z'
+  dot: 'M8 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z',
+  clock: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5.2V8l2 1.4'
 });
 
 /* A glyph in its tone; never read, because the word beside it says the same. */

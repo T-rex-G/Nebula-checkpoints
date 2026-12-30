@@ -17,6 +17,7 @@ playwright-report
 deploy/vps/secrets
 deploy/vps/app.env
 deploy/vps/.env
+.claude
 .cto-toolkit
 .harnesskit
 .serena

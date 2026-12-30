@@ -12,6 +12,12 @@
 //! changed is added to the claim's own history, with every reason. Until it
 //! was asked again, however long that takes, nobody is told that it stands.
 //!
+//! What a scan claims of its inventory is written once as well, and compared
+//! with every feed that is taken. That the feed covers all of its packages is
+//! no part of what it came to, but one of the things it rests on: so it is not
+//! known to hold while one is left out, and holds by a feed that covers them
+//! all, with no other scan.
+//!
 //! The order in which things came does not matter: the newest claim of a key
 //! is the one that is asked about, by when it was observed, and one that
 //! arrives late takes the place of none that is newer. Of two observed at one
@@ -31,7 +37,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::advisories::{
-    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, by_package, naming,
+    JUDGED_AT_ONCE, LISTED, LOOKED_MINUTES, OLD_DAYS, Standing, by_package, naming, uncovered,
 };
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit};
 pub use crate::assurance_record::{LONGEST, Record};
@@ -60,7 +66,7 @@ const AHEAD_MINUTES: i64 = 5;
 /// between for want of a plane that is there.
 const TAKEN_OVER_MINUTES: i64 = 3;
 /// The most reasons that are kept of one claim, the gravest.
-const MOST_REASONS: usize = 40;
+pub(crate) const MOST_REASONS: usize = 40;
 /// The most matches of a scan's packages with an advisory that are asked about.
 const MOST_MATCHES: i64 = 50;
 /// The engine whose rules this deployment pins.
@@ -73,7 +79,7 @@ pub(crate) const NEWEST: &str = "o.observed_at DESC, CASE o.outcome WHEN 'fail' 
 /// What a scan claims: that nothing grave is in the code, that it found nothing
 /// grave about a package, and that no advisory of the feed names what it lists.
 const CODE: &str = "scan.code";
-const PACKAGES: &str = "scan.packages";
+pub(crate) const PACKAGES: &str = "scan.packages";
 pub(crate) const DEPENDENCIES: &str = "scan.dependencies";
 
 /// What became of a record that was handed in.
@@ -135,6 +141,9 @@ pub struct RecordView {
     pub submitted_at: String,
     /// Whether the reader handed it in.
     pub by_you: bool,
+    /// Whether a scan of this service was of the commit that it names, in this
+    /// repository. What was checked there stays its author's word.
+    pub revision_scanned: bool,
 }
 
 /// One change of whether a claim stands.
@@ -188,6 +197,8 @@ pub struct Assured {
     pub full_name: String,
     /// Whether the workspace may still read it.
     pub access: bool,
+    /// Whether it is selected and still listed, as every figure counts it.
+    pub counted: bool,
     /// Whether its claims were asked about with everything as it is now. Where
     /// they were not, none is said to stand: its state is none until it is
     /// asked about again.
@@ -229,6 +240,10 @@ pub struct Assurance {
     pub advisories: Vec<Named>,
     /// Whether there are more repositories than are told of here.
     pub truncated: bool,
+    /// Whether one of them is in the figures of the workspace: those come
+    /// first, so where none is, all that is counted is told of.
+    #[serde(skip)]
+    pub counted_truncated: bool,
 }
 
 impl Assurance {
@@ -276,7 +291,7 @@ pub(crate) fn facts() -> String {
           CROSS JOIN LATERAL (SELECT COALESCE(e.said_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unsaid) rules
           -- A feed says nothing of now where no plane found its file as it should be for minutes. One look that failed, or one plane
           -- of two that has no file, is no silence yet.
-           LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old,
+           LEFT JOIN LATERAL (SELECT seq, taken_at, COALESCE(as_of < now() - {OLD_DAYS} * interval '1 day', false) AS old, source IS NOT NULL AS says,
                                      COALESCE(read_at < now() - {LOOKED_MINUTES} * interval '1 minute', true) AS unread FROM nv_advisory_feed WHERE seq > 0) f ON true
           -- The latest inventory is asked about within seconds of the feed that changed. Where it has not been for minutes, nobody
           -- does, and what was said of its dependencies is not known to hold. The wait is of the judgement that is there: a feed
@@ -294,8 +309,10 @@ pub(crate) fn facts() -> String {
                                        WHERE t.asset_id = r.asset_id AND t.received_at > r.head_checked_at AND t.branch = r.default_branch AND t.after_sha <> r.head_sha
                                        ORDER BY t.received_at DESC LIMIT 1) AS told,
                                      CASE WHEN r.head_branch <> r.default_branch THEN r.default_branch END AS renamed) now
+          -- What the feed covers changes with its number alone. Whether it says so at all is told as well: a claim that was last
+          -- asked about by a plane from before that mattered is asked about once more.
           CROSS JOIN LATERAL (SELECT concat_ws(' ', 'access', held.access, 'scan', latest.scan_id, 'live', live.scan_id, 'head', r.head_sha, 'told', now.told, 'renamed', now.renamed,
-                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, f.old, f.unread, 'judged', mark.judged, late.behind,
+                                               'rules', e.engine_version, e.ruleset_digest, rules.unsaid, 'feed', f.seq, f.old, f.unread, 'covers', f.says, 'judged', mark.judged, late.behind,
                                                'records', records.n, 'revoked', revoked.n) AS facts) said
           WHERE ($1::uuid[] IS NULL OR r.asset_id = ANY($1::uuid[])) AND (latest.scan_id IS NOT NULL OR records.n > 0)"
     )
@@ -311,6 +328,11 @@ struct Asked {
     unseen: bool,
     /// Whether it is whole and lists nothing: no advisory could name any of it.
     bare: bool,
+    /// How many packages the inventory that was judged last lists, where it
+    /// lists any, and how many of them the feed covers: none where that does
+    /// not say.
+    listed: Option<i32>,
+    covered: Option<i32>,
     revision: String,
     /// The version of this service's engine and the digest of its rules, where that made it.
     engine: [Option<String>; 2],
@@ -322,6 +344,15 @@ struct Asked {
     state: Option<String>,
     because: Value,
     seq: i32,
+}
+
+impl Asked {
+    /// Whether the feed covers less than all of the packages it is about, or
+    /// does not say.
+    fn left_out(&self) -> bool {
+        let all = |covered| self.listed == Some(covered);
+        self.key == DEPENDENCIES && self.listed.is_some() && !self.covered.is_some_and(all)
+    }
 }
 
 /// One thing a claim rests on, with what names it now.
@@ -336,6 +367,8 @@ struct Rests {
     found_in: Option<String>,
     since: Option<String>,
     watched: bool,
+    /// Whether the feed says that it covers the package.
+    covered: bool,
     /// The advisories that name that version: each one's id, whether it does for certain, and the version it was fixed in.
     named: Vec<(String, bool, Option<String>)>,
 }
@@ -699,8 +732,9 @@ async fn claim_scan(c: &mut sqlx::PgConnection, scan: &str) -> Result<(), sqlx::
                    CASE WHEN grave.of_packages THEN 'fail' WHEN read.whole AND read.listed THEN 'pass' ELSE 'unknown' END
             UNION ALL
             SELECT $4, 'No advisory of the feed names a version in its inventory',
-                   'The ' || j.components || ' packages of its inventory' || CASE WHEN j.whole THEN '' ELSE ', which is not whole' END || ', by the feed as of '
-                     || to_char(j.as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD') || '. A range that names no version to begin from is in no inventory.',
+                   'The ' || j.components || ' packages of its inventory' || CASE WHEN j.whole THEN '' ELSE ', which is not whole' END
+                     || '. A range that names no version to begin from is in no inventory.',
+                   -- How many of them the feed covers is asked each time that the claim is: what is left out now, a later feed may hold.
                    CASE WHEN named.certain THEN 'fail' WHEN named.possible OR NOT j.whole THEN 'unknown' ELSE 'pass' END
               FROM nv_asset_advisory_judgements j
              CROSS JOIN LATERAL (SELECT COALESCE(bool_or(o.state = 'affected'), false) AS certain, COALESCE(bool_or(o.state = 'possible'), false) AS possible
@@ -731,8 +765,10 @@ async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<(Vec<Asked>, b
                 EXISTS (SELECT 1 FROM nv_assurance_revocations x
                          WHERE x.workspace_id = p.workspace_id AND x.policy_id = p.policy_id AND x.policy_version = p.policy_version) AS revoked,
                 first_value(o.claim_id) OVER newest ::text AS head, t.state, t.because::text AS because, COALESCE(t.seq, 0) AS seq,
-                j.whole IS FALSE AS unseen, COALESCE(j.whole AND j.components = 0, false) AS bare
+                j.whole IS FALSE AS unseen, COALESCE(j.whole AND j.components = 0, false) AS bare,
+                NULLIF(last.components, 0) AS listed, last.components - cardinality(last.uncovered) AS covered
            FROM nv_assurance_claims o
+           LEFT JOIN nv_asset_advisory_judgements last ON last.asset_id = o.asset_id
            LEFT JOIN nv_asset_advisory_judgements j ON j.asset_id = o.asset_id AND j.scan_id = o.scan_id
            LEFT JOIN nv_assurance_records p ON p.record_id = o.record_id
            LEFT JOIN nv_assurance_standings t ON t.claim_id = o.claim_id
@@ -755,6 +791,8 @@ async fn asked(c: &mut sqlx::PgConnection, asset: &str) -> Result<(Vec<Asked>, b
             scan: row.try_get("scan_id")?,
             unseen: row.try_get("unseen")?,
             bare: row.try_get("bare")?,
+            listed: row.try_get("listed")?,
+            covered: row.try_get("covered")?,
             revision: row.try_get("revision")?,
             engine: [row.try_get("engine_version")?, row.try_get("engine_digest")?],
             fresh_until: row.try_get("fresh_until")?,
@@ -829,6 +867,7 @@ async fn needs(
                     kind,
                     version,
                     ranged: false,
+                    covered: false,
                     named: Vec::new(),
                 },
             ))
@@ -840,10 +879,12 @@ async fn needs(
         .filter(watched)
         .map(|(_, one)| (one.kind.clone(), name_key(&one.kind, &one.name)))
         .collect();
-    let packages = keys
+    let packages: HashSet<(&str, &str)> = keys
         .iter()
         .map(|(kind, name)| (kind.as_str(), name.as_str()))
         .collect();
+    // A feed is heard of what it says that it covers, and of nothing else.
+    let left_out = uncovered(c, packages.clone()).await?;
     let known = naming(c, packages).await?;
     let by_package = by_package(&known);
     for (n, (_, one)) in rests.iter_mut().enumerate() {
@@ -853,8 +894,9 @@ async fn needs(
         let Some(version) = one.version.as_deref().filter(|_| one.watched) else {
             continue;
         };
-        let key = name_key(&one.kind, &one.name);
-        let naming = by_package.get(&(one.kind.as_str(), key.as_str()));
+        let part = (one.kind.clone(), name_key(&one.kind, &one.name));
+        one.covered = left_out.as_ref().is_some_and(|all| !all.contains(&part));
+        let naming = by_package.get(&(part.0.as_str(), part.1.as_str()));
         let stated = advisory::Stated::read(&one.kind, &one.name, version, true);
         one.named = naming
             .into_iter()
@@ -897,6 +939,8 @@ async fn matches(c: &mut sqlx::PgConnection, asset: &str) -> Result<Vec<Rests>, 
             found_in: None,
             since: None,
             watched: true,
+            // These are the ones that it names. What it leaves out is counted for the claim as a whole.
+            covered: true,
             named: vec![(row.try_get("advisory_id")?, row.try_get("certain")?, row.try_get("fixed")?)],
         })
     })
@@ -960,6 +1004,11 @@ fn told(one: Because, claim: &Asked, rests: &[Rests], now: &Now<'_>) -> Value {
             put("now", now.renamed.map(|[_, now]| now.into()));
         }
         Why::PolicyRevoked => put("then", claim.policy.clone().map(Value::from)),
+        // Of an inventory: how many, of how many. Where the feed does not say which it covers there is no first number.
+        Why::NotCovered if one.need.is_none() => {
+            put("covered", claim.covered.map(Value::from));
+            put("of", claim.listed.map(Value::from));
+        }
         _ => {}
     }
     Value::Object(told)
@@ -993,10 +1042,14 @@ impl Waits {
         if said.state == State::Current.code() {
             return claim.came == Came::Pass && !self.needs_none(claim);
         }
-        let gone =
-            |one: &Value| one.get("why").and_then(Value::as_str) == Some(Why::AdvisoryGone.code());
+        // That none names it any more, and what is left out, are so by the feed before alone.
+        let words = [Why::AdvisoryGone, Why::NotCovered].map(Why::code);
+        let before = |one: &Value| {
+            let why = one.get("why").and_then(Value::as_str);
+            why.is_some_and(|why| words.contains(&why))
+        };
         let because = said.because.as_array();
-        claim.scan != self.listed || because.is_some_and(|all| all.iter().all(gone))
+        claim.scan != self.listed || because.is_some_and(|all| all.iter().all(before))
     }
 }
 
@@ -1013,6 +1066,7 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, waits: &Waits) -> Said {
             version: one.version.as_deref(),
             since: one.since.as_deref(),
             watched: one.watched,
+            covered: one.covered,
             named,
         })
         .collect();
@@ -1021,6 +1075,7 @@ fn say(claim: &Asked, rests: &[Rests], now: &Now<'_>, waits: &Waits) -> Said {
         outcome: claim.came,
         of_advisories: claim.key == DEPENDENCIES,
         unseen: claim.unseen,
+        left_out: claim.left_out(),
         needs: &read,
         engine: claim.engine.each_ref().map(Option::as_deref),
         revision: of_scan.then_some(claim.revision.as_str()),

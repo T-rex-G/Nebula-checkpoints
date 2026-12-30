@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 mod common;
 
-use common::scanned::{CORRELATION, World, fail, whole_coverage};
+use common::scanned::{CORRELATION, World, fail, of_everything, whole_coverage};
 use common::{Account, Failure, Outcome};
 
 #[derive(Deserialize)]
@@ -99,6 +99,7 @@ impl Telling<'_> {
             .ok_or("every record is an advisory")?;
         let feed = Feed {
             name: "Held-out feed".to_owned(),
+            provenance: of_everything(&as_of),
             as_of,
             digest: format!("{:064x}", self.told),
             advisories,

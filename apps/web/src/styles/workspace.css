@@ -475,7 +475,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-activity-card{display:grid;gap:var(--space-4);min-width:0}
 .ws-activity-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3) var(--space-4)}
 .ws-activity-filters .ws-field{flex:1 1 12rem;max-width:20rem}
-.ws-activity-filters .ws-activity-decisions{flex:1 1 100%;max-width:none}
+.ws-activity-filters .ws-activity-show{flex:0 1 auto;max-width:none}
+.ws-activity-filters .ws-activity-decisions{flex:1 1 60%;max-width:none}
 .ws-activity-tools{margin-left:auto}
 .ws-activity-focus{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3);border:1px solid var(--border-subtle);border-radius:var(--radius-md)}
 .ws-activity-focus .ws-text{margin:0;flex:1 1 16rem}
@@ -510,16 +511,97 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-toggle[aria-pressed="true"]:hover{background:var(--ink-hover);border-color:var(--ink-hover)}
 .ws-toggle[aria-pressed="true"] .ws-tone-icon{stroke:currentColor}
 
-/* -- The Overview (NX-6) -------------------------------------------------------------- */
+/* -- The Overview (NX-6, NX-8) -------------------------------------------------------- */
 .ws-overview{display:grid;gap:var(--space-5);min-width:0}
-/* The next steps beside open findings by repository: the guide first, in reading order, then what it leads to. */
-.ws-overview-mid{display:grid;gap:var(--space-5);align-items:start}
-@media (min-width:1180px){.ws-overview-mid:not([data-single]){grid-template-columns:minmax(17rem,1fr) minmax(0,2fr)}}
+/* What the figures are of, and of which moment they are: on one line where there is room. */
+.ws-overview-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-5)}
+.ws-viewbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);min-width:0}
+.ws-viewbar-repository{flex:1 1 auto;width:13rem;min-width:0;max-width:22rem}
+/* Where it stands and, under it, what changed, beside what to look at first. In one column the queue stands between the two. */
+.ws-overview-first{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-5);align-items:start}
+@media (min-width:1180px){
+  .ws-overview-first{grid-template-columns:minmax(0,3fr) minmax(19rem,2fr);grid-template-rows:auto 1fr}
+  .ws-overview-first>.ws-look{grid-column:2;grid-row:1/span 2}
+  /* What changed in figures beside the days it changed on, so that both are on the first screen. */
+  .ws-changed{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+  .ws-changed>:not(.ws-stats,.ws-days){grid-column:1/-1}
+}
+.ws-changed .ws-stats{align-self:start;--ws-stat-min:6rem}
+/* As many beside one another as there is room for; one left over takes the whole row. */
+.ws-overview-known{display:flex;flex-wrap:wrap;gap:var(--space-5)}
+.ws-overview-known>*{flex:1 1 min(20rem,100%);min-width:0}
+.ws-overview-known .ws-stats{--ws-stat-min:5.6rem}
+/* A remark with its glyph, on as many lines as it takes. */
+.ws-noted{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;align-items:start}
+.ws-noted>svg{margin-top:3px}
+.ws-keys{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
+/* Counts that lead to what they count: large and in ink, its severity a shape beside the word and never the figure's own colour. */
+.ws-figures{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(4.6rem,1fr));gap:var(--space-3) var(--space-2)}
+.ws-figure{display:grid;gap:2px;align-content:start;min-width:0}
+.ws-figure-count{font-family:var(--font-display);font-size:var(--font-size-4xl);font-weight:var(--font-weight-semibold);line-height:1.15;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.ws-figure[data-zero] .ws-figure-count{color:var(--text-tertiary)}
+/* What is not known is said in words, on the line of the counts beside it. */
+.ws-figure-count[data-words]{font-size:var(--font-size-lg);line-height:calc(1.15*var(--font-size-4xl));letter-spacing:0}
+.ws-figure-count .ws-link{display:inline-block;min-width:24px}
+.ws-num .ws-link{display:inline-flex;align-items:center;justify-content:flex-end;min-width:24px;min-height:24px;vertical-align:middle}
+.ws-figure-note{font-size:var(--font-size-xs);color:var(--text-secondary)}
+/* How sure is told apart from how grave: what is still to be confirmed is striped in its severity's own tone. */
+.ws-split-part[data-dim="true"]{opacity:.3}
+.ws-split-part[data-sure="false"]{background:repeating-linear-gradient(135deg,var(--tone) 0 3px,color-mix(in oklab,var(--tone) 30%,var(--ws-ground)) 3px 6px)}
+/* What a mark of a chart or a bar stands for, beside its word. */
+.ws-key-mark{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:var(--radius-2xs);vertical-align:-1px;background:var(--chart-series)}
+.ws-key-mark[data-key="unsure"]{background:repeating-linear-gradient(135deg,var(--chart-series) 0 2px,var(--chart-track) 2px 4px)}
+.ws-key-mark[data-key="gone"]{background:var(--chart-series-lo)}
+.ws-key-mark[data-key="still"]{width:4px;height:4px;border-radius:50%;vertical-align:2px}
+.ws-key-mark[data-key="uncompared"]{width:7px;height:7px;border:1.5px solid var(--chart-series-lo);border-radius:50%;vertical-align:0;background:transparent}
+/* What to look at first: its mark, what it is, and why it stands where it does. */
+.ws-looks{list-style:none;margin:0;padding:0;display:grid}
+.ws-look-item{display:grid;grid-template-columns:16px minmax(0,1fr);gap:var(--space-2);padding:var(--space-3) 0;border-top:1px solid var(--border-subtle)}
+.ws-look-item:first-child{border-top:0;padding-top:0}
+.ws-look-item:last-child{padding-bottom:0}
+.ws-look-what{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;font-size:var(--font-size-sm);overflow-wrap:anywhere}
+/* Day by day: what came above the line, what went below it, on one scale; the ring and the dot stand on the line. */
+.ws-days{margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}
+.ws-days-plot{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);font-size:var(--font-size-2xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-days-scale,.ws-days-bars{height:104px}
+.ws-days-scale{display:grid;text-align:right}
+.ws-days-scale>:last-child{align-self:end}
+.ws-days-bars{display:flex;min-width:0}
+.ws-day{flex:1 1 0;min-width:0;display:grid}
+.ws-day-added,.ws-day-gone{display:flex;justify-content:center;min-height:0}
+.ws-day-added{grid-area:1/1;align-items:flex-end;border-bottom:1px solid var(--border-control)}
+.ws-day-gone{grid-area:2/1}
+.ws-day-added>span,.ws-day-gone>span{width:min(14px,72%);min-width:2px}
+.ws-day-added>span{background:var(--chart-series);border-radius:var(--radius-2xs) var(--radius-2xs) 0 0}
+.ws-day-gone>span{background:var(--chart-series-lo);border-radius:0 0 var(--radius-2xs) var(--radius-2xs)}
+.ws-day[data-mark]::after{content:"";grid-area:1/1;align-self:end;justify-self:center;border-radius:50%}
+.ws-day[data-mark="still"]::after{width:4px;height:4px;background:var(--chart-series);transform:translateY(2px)}
+.ws-day[data-mark="uncompared"]::after{width:7px;height:7px;border:1.5px solid var(--chart-series-lo);background:var(--ws-ground);transform:translateY(3px)}
+.ws-days-ends{grid-column:2;display:flex;justify-content:space-between;gap:var(--space-3)}
+.ws-days-key{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-days-most{flex:1 1 100%}
+.ws-days-table{width:auto;max-width:100%;margin-top:var(--space-2)}
+.ws-days-table thead th{white-space:normal}
+/* A table of many short columns stands closer, so that it fits beside the rail. */
+@media (max-width:1279.98px){.ws-table-tight :is(td,th)+:is(td,th){padding-left:var(--space-2)}}
+/* What is laid open under a heading of its own: its parts apart, and no wider than where it stands. */
+.ws-opened{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-3);padding-top:var(--space-2)}
+.ws-table-packages :is(th,td):not(:first-child){min-width:7.5rem}
+.ws-table-packages .ws-under{white-space:normal}
+/* What a count is of, under it in its cell. */
+.ws-under{display:block;white-space:nowrap}
+/* What each figure is, for whoever asks. */
+.ws-how{font-size:var(--font-size-sm)}
+.ws-how>:not(summary){margin-top:var(--space-3)}
+.ws-metrics{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(24rem,100%),1fr));gap:var(--space-4) var(--space-8)}
+.ws-metric{display:grid;gap:2px;align-content:start;font-size:var(--font-size-xs);color:var(--text-secondary)}
+.ws-metric dt{font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);color:var(--text-primary)}
+.ws-metric dd{margin:0}
+.ws-metric b{font-weight:var(--font-weight-medium);color:var(--text-primary)}
 .ws-overview-pair{display:grid;gap:var(--space-5);align-items:start}
 @media (min-width:900px){.ws-overview-pair{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ws-overview-pair>:only-child{grid-column:1/-1}
 .ws-overview-pair:empty{display:none}
-.ws-coverage-band{--ws-stat-min:7.5rem}
 /* The next steps: a mark for each, joined by a line; done filled in ink, the current one ringed, one needing attention in the serious tone. */
 .ws-stepper{list-style:none;margin:0;padding:0;display:grid}
 .ws-stepper-step{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr);gap:var(--space-3);padding-bottom:var(--space-4)}
@@ -654,13 +736,16 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-copy-chip:hover{color:var(--text-primary);border-color:var(--border-strong)}
 .ws-ids summary{cursor:pointer;font-size:var(--font-size-sm);color:var(--text-secondary);width:max-content;max-width:100%}
 .ws-ids[open] summary{margin-bottom:var(--space-3)}
+/* A fold that is a row of its list, so what it folds stays one list with the rest: a button that looks like the summaries beside it. */
+.ws-fold{display:inline-flex;align-items:center;gap:var(--space-2);max-width:100%;padding:0;border:0;background:none;font:inherit;font-size:var(--font-size-sm);color:var(--text-secondary);text-align:start;cursor:pointer}
+.ws-fold::before{content:"";flex:none;border-block:4px solid transparent;border-inline-start:6px solid currentColor}
+.ws-fold[aria-expanded="true"]::before{transform:rotate(90deg)}
 /* An earlier result: its name and what may be said of it now stand on one line, and what is said beneath is never wider than its card. */
 .ws-claims .ws-row-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
-.ws-card>.ws-ids{min-width:0}
+:is(.ws-card,.ws-block)>.ws-ids{min-width:0}
 .ws-owner-says>:not(summary)+*{margin-top:var(--space-3)}
 .ws-id-full{font-size:var(--font-size-xs);overflow-wrap:anywhere}
 /* Coverage: the selected repositories by where the latest scan left them; a part with none recedes in the legend. */
-.ws-coverage-block{display:grid;gap:var(--space-4);min-width:0}
 .ws-cover-legend{font-size:var(--font-size-xs);font-variant-numeric:tabular-nums}
 .ws-cover-legend li[data-zero] .ws-sev{color:var(--text-tertiary)}
 .ws-cover-legend li[data-zero] .ws-tone-icon{stroke:var(--text-tertiary)}
@@ -703,9 +788,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (max-width:479.98px){.ws-timeline-step{grid-template-columns:1rem minmax(0,1fr)}.ws-timeline-when{grid-column:2}}
 /* A finger needs a larger target than a pointer: 44px each way for a control, and for a link that stands alone, not one in a sentence. */
 @media (pointer:coarse){
-  .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option,.ws-ids summary{min-height:44px}
+  .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option,.ws-ids summary,.ws-fold{min-height:44px}
   :is(.ws-actions,.ws-card,.ws-block,.ws-card-head,.ws-stepper-action)>.ws-link{display:inline-flex;align-items:center;min-height:44px}
   .ws-form label.ws-text{display:block;padding:var(--space-3) 0}
+  .ws-figure-count .ws-link{min-width:44px;min-height:44px}
   .ws-menu,.ws-search{min-width:44px;justify-content:center}
   .ws-rail-collapse,.ws-rail-close,.ws-copy-button,.ws-copy-chip{min-width:44px;min-height:44px}
   :is(.ws-neural-relations,.ws-neural-path) .ws-link-button{display:inline-flex;align-items:center;min-height:44px}
@@ -733,8 +819,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-focus .ws-text{margin:0;flex:1 1 16rem}
 .ws-neural-body{display:grid;gap:var(--space-4);min-width:0}
 @media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}.ws-neural-back{display:none}}
-/* When it was read, what was left out or could not be, and what is said to a screen reader stay; the rest waits behind the detail's way back. */
-@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr,.ws-fresh,.ws-notice),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
+/* When it was read, which moment it is told of, what was left out or could not be, and what is said to a screen reader stay; the rest waits behind the detail's way back. */
+@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr,.ws-fresh,.ws-notice,.ws-story-then),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
 .ws-neural-stage{position:relative;height:clamp(17rem,68vh,40rem);min-width:0;border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-sunken);overflow:hidden;touch-action:pan-y;cursor:grab}
 .ws-neural-stage[data-dragging]{cursor:grabbing}
@@ -775,6 +861,79 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-key-line[data-basis="inferred"]{border-top-style:dashed}
 .ws-neural-key-line[data-basis="verified"]{border-top-width:4px}
 
+/* -- One question followed (NX-8) ------------------------------------------------------- */
+/*
+ * What it comes to is read first and largest; then the moment, the filters and the records. What can be relied on stands
+ * in a chip, in the list, on a card and in the detail; how two records are joined is a line, never a chip.
+ */
+.ws-neural-ask{gap:var(--space-2) var(--space-6);align-items:center}
+@media (min-width:880px){.ws-neural-ask{grid-template-columns:minmax(0,1fr) minmax(20rem,28rem)}.ws-neural-ask>[role="status"]{grid-column:2}}
+.ws-neural-ask-form{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.ws-neural-ask-form .ws-input{flex:1 1 12rem;width:auto;font-family:var(--font-mono)}
+/* A line that has nothing to say takes no room, and stays for a screen reader to hear what comes. */
+:is(.ws-neural-ask>[role="status"],.ws-story-then):empty{position:absolute}
+.ws-story-top{display:grid;gap:var(--space-2);min-width:0}
+.ws-story-back{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);font-size:var(--font-size-xs)}
+.ws-story-back .ws-caption{padding-left:var(--space-3);border-left:1px solid var(--border-default)}
+.ws-story-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-width:0}
+.ws-story-head>.ws-row-meta{flex-basis:100%}
+.ws-story-title{margin:0;min-width:0;font-family:var(--font-display);font-size:var(--font-size-2xl);font-weight:var(--font-weight-semibold);line-height:1.2;letter-spacing:-.015em;overflow-wrap:anywhere}
+.ws-story-answer{margin:0;max-width:60rem;font-size:var(--font-size-md);line-height:1.55;text-wrap:pretty}
+.ws-story-moment{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-2) var(--space-3);min-width:0}
+.ws-story-moment .ws-field{flex:1 1 16rem;min-width:0;max-width:none}
+.ws-story-moment .ws-actions{gap:var(--space-2);flex-wrap:nowrap}
+.ws-story>.ws-text{max-width:60rem}
+.ws-story-further{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}
+.ws-story-followed{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);font-size:var(--font-size-sm)}
+.ws-story-followed>span{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+/* A button that names a repository, or says what following one brings, takes the lines it needs. */
+.ws-story :is(.ws-notice,.ws-neural-detail) .ws-btn{white-space:normal;overflow-wrap:anywhere;padding-block:var(--space-1)}
+.ws-story .ws-finding-line{align-items:center}
+.ws-story .ws-row-button{margin:0}
+.ws-neural-marks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:0}
+.ws-neural-known{color:var(--text-primary)}
+.ws-story .ws-neural-detail .ws-link-button{text-align:left}
+/* What is pressed is 24px high at least, and 44px for a finger where it stands alone. */
+:is(.ws-story-back,.ws-story-when,.ws-story .ws-neural-detail) :is(.ws-link,.ws-link-button){display:inline-flex;align-items:center;min-height:24px}
+.ws-story .ws-ids summary{min-height:24px}
+@media (pointer:coarse){:is(.ws-story-back .ws-link,.ws-story-when .ws-link-button,.ws-story .ws-neural-detail :is(.ws-link,.ws-link-button),.ws-story .ws-ids summary){min-height:44px}}
+.ws-story-day{display:grid;gap:var(--space-2);min-width:0}
+.ws-story-instant{display:grid;gap:0 var(--space-3);min-width:0}
+@media (min-width:640px){.ws-story-instant{grid-template-columns:5rem minmax(0,1fr)}}
+.ws-story-when{margin:0;padding-top:var(--space-2);font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);font-variant-numeric:tabular-nums}
+.ws-story-near{display:grid;gap:var(--space-2)}
+/*
+ * On a wide screen, when it was read stands beside where it leads back to; a group of the list has its name beside its
+ * records, so no name stands apart from them; and the detail stays in sight beside whatever of a long list was chosen.
+ */
+@media (min-width:1100px){
+  .ws-story-top,.ws-story>.ws-fresh{grid-area:1/1}
+  .ws-story>.ws-fresh{justify-self:end;align-self:start}
+  .ws-story-back{min-height:36px}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group{grid-template:auto 1fr/14rem minmax(0,1fr);column-gap:var(--space-6);padding-top:var(--space-3);border-top:1px solid var(--border-subtle)}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group>:is(.ws-rows,.ws-story-day){grid-area:1/2/span 2}
+  .ws-story .ws-neural-body:not([data-detail="true"]) .ws-neural-group>.ws-text{grid-column:2}
+  .ws-story .ws-neural-detail{position:sticky;top:calc(var(--ws-bar) + var(--space-4));max-height:calc(100dvh - var(--ws-bar) - var(--space-8));overflow-y:auto}
+  .ws-story .ws-neural-back{display:block}
+}
+@media (max-width:1099.98px){.ws-story[data-detail="true"]>.ws-notice:not([role="alert"]),.ws-story-near{display:none}}
+/* On a card the sign and the word of what may be said stand above the name; its lanes are named at the head of the stage, over what is moved under them. */
+.ws-neural-stage[data-fixed]{--ws-map-h:40rem;height:clamp(17rem,var(--ws-map-h),min(68vh,40rem))}
+.ws-neural-stage[data-fixed] .ws-neural-tools{top:auto;bottom:var(--space-2);padding:var(--space-1);border-radius:var(--radius-md);background:var(--surface-sunken)}
+/* Where many lines run in one they are drawn as one, so their colour is not seen through; those of the record chosen are in ink, and the way to it is thick. */
+.ws-neural-stage[data-fixed] .ws-neural-edge{stroke:color-mix(in oklab,var(--text-primary) 48%,var(--surface-sunken))}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-lit]{stroke:var(--text-primary);stroke-width:1.5}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-lit="way"]{stroke-width:3}
+.ws-neural-stage[data-fixed] .ws-neural-edge[data-dim]{opacity:.3}
+.ws-neural-stage[data-fixed] .ws-neural-node[data-dim]{opacity:.5}
+.ws-neural-key-line[data-lit="way"]{border-top:3px solid var(--text-primary)}
+.ws-neural-heads{fill:var(--surface-sunken);opacity:.94}
+.ws-neural-head-count{font-weight:400}
+.ws-neural-rule{stroke:var(--border-subtle);stroke-width:1}
+.ws-neural-status{font-size:11px;fill:var(--text-secondary)}
+.ws-neural-verdict{fill:color-mix(in oklab,var(--tone) var(--status-wash),transparent);stroke:color-mix(in oklab,var(--tone) var(--status-edge),transparent)}
+.ws-neural-verdict~.ws-neural-status{fill:var(--text-primary);font-weight:500}
+
 /* -- Forced colours ------------------------------------------------------------------ */
 /*
  * A high-contrast theme paints grounds and edges in its own colours and draws no shadow, so a state marked by a ground,
@@ -790,6 +949,8 @@ body[data-view="workspace"] .acct-shell{display:none}
   .ws-step[data-state="done"] .ws-step-dot,.ws-stepper-step[data-state="done"] .ws-stepper-mark{forced-color-adjust:none;background:CanvasText;border-color:CanvasText;color:Canvas}
   .ws-step[data-state="current"] .ws-step-dot{outline:1px solid CanvasText;outline-offset:2px}
   .ws-neural-row[aria-pressed="true"]{outline:2px solid Highlight;outline-offset:-2px}
+  /* What came and what went stand on either side of the line, so they are told apart by where they are. */
+  :is(.ws-day-added,.ws-day-gone)>span,.ws-day[data-mark="still"]::after,.ws-key-mark:not([data-key="uncompared"]){forced-color-adjust:none;background:CanvasText}
 }
 
 /* -- Motion ---------------------------------------------------------------------- */

@@ -47,7 +47,11 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=dev --ignore-scripts
 COPY . .
-RUN npm run build && npm prune --omit=dev
+# The page is built with its own copy of these packages in it, and their
+# notices in dist/web/licenses.txt. Nothing that runs here loads them.
+RUN npm run build && npm prune --omit=dev \
+ && rm -r node_modules/@fontsource node_modules/@fontsource-variable node_modules/@types \
+      node_modules/codemirror node_modules/dompurify node_modules/marked node_modules/three
 
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 ENV NODE_ENV=production
@@ -64,7 +68,21 @@ RUN groupadd --system --gid 10001 nv-plane \
  && groupadd --system --gid 10003 nv-worker \
  && useradd --system --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin nv-worker
 WORKDIR /app
-COPY --from=web /app /app
+# What the host, the server, the worker and the grants check load or read, and
+# nothing else of the repository. From these lines alone
+# test/runtime-image.test.js starts the server and the worker, and
+# native/slice the host with all three: a file they come to need is added here.
+COPY --from=web /app/node_modules ./node_modules
+COPY --from=web /app/package.json ./
+COPY --from=web /app/apps/package.json ./apps/
+COPY --from=web /app/apps/api/src ./apps/api/src
+COPY --from=web /app/packages/package.json ./packages/
+COPY --from=web /app/packages/contracts/src ./packages/contracts/src
+COPY --from=web /app/src/capability-registry.js /app/src/public-assets.js /app/src/qualification-capabilities.js ./src/
+COPY --from=web /app/config/public-alpha-capabilities.json ./config/
+COPY --from=web /app/db/migrations ./db/migrations
+COPY --from=web /app/scripts/db-role-grants.js /app/scripts/genesis-host.js ./scripts/
+COPY --from=web /app/dist/web ./dist/web
 COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane
 # A digest decides what runs, and a tag beside it only says so: an image left on an unpatched Node does not build.
 RUN node -e "const { node } = require('./package.json').engines; if (process.versions.node !== node) throw new Error('this image runs Node ' + process.versions.node + ', not ' + node)"

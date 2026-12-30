@@ -20,6 +20,7 @@ const child = spawn(process.execPath, [serverEntry()], {
     ...process.env,
     PORT: String(port),
     NODE_ENV: 'production',
+    NV_IMAGE_TAG: 'smoke-image',
     SESSION_SECRET: sessionSecret,
     NV_SNAPSHOT_SIGNING_KEY_ID: 'smoke-snapshot-key',
     NV_SNAPSHOT_SIGNING_SECRET: snapKey,
@@ -160,12 +161,21 @@ async function waitForServer() {
 
     const version = await request('/api/version');
     assert.strictEqual(version.status, 200);
-    assert.deepStrictEqual(await version.json(), {
+    const served = await version.json();
+    assert.deepStrictEqual(served, {
       product: 'Nebulavisory',
       releaseTreeSha256,
       servedAssetsSha256: servedAssetsDigest(path.join(root, 'dist', 'web')),
       ...serverIdentity(root)
     });
+    /* The log says the same, once and before any request's line: read later, it has no route to ask. */
+    const lines = logs.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+    const named = lines.filter(line => line.event === 'release');
+    assert.strictEqual(named.length, 1, 'the log names the release once');
+    assert.deepStrictEqual([named[0].image, named[0].releaseTreeSha256, named[0].servedAssetsSha256, named[0].serverRuntime, named[0].node],
+      ['smoke-image', served.releaseTreeSha256, served.servedAssetsSha256, served.serverRuntime, process.version]);
+    const first = lines.findIndex(line => typeof line.p === 'string');
+    assert(first === -1 || first > lines.indexOf(named[0]), 'and before the first request it answers');
 
     /*
      * The rule, rather than one route's shape: nothing a caller can reach

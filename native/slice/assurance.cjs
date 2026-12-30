@@ -43,8 +43,14 @@ async function followAssurance({ file, ask, cookie, stranger, asset, fullName, p
     } catch (cause) { throw new Error(`${what}: wanted ${JSON.stringify(wanted)}, said ${JSON.stringify(now)}`, { cause }); }
   };
   const scans = async () => (await query('SELECT count(*)::int AS n FROM nv_code_scans'))[0].n;
-  const result = title => page.getByRole('list', { name: `Results of ${fullName}` }).locator(':scope > li').filter({ hasText: title });
-  const chip = (title, says) => result(title).locator('.ws-chip', { hasText: says }).waitFor();
+  /* One that still stands is folded away: the fold is opened for it, and stays open while the page does. */
+  const card = page.getByRole('region', { name: fullName });
+  const result = title => card.locator('.ws-claims > .ws-mini').filter({ hasText: title });
+  const chip = (title, says) => eventually(`${title}: ${says}`, async () => {
+    const fold = card.locator('.ws-fold[aria-expanded="false"]');
+    if (await fold.count()) await fold.click();
+    return result(title).locator('.ws-chip', { hasText: says }).isVisible();
+  });
   const before = await scans();
 
   /* What the last scan came to is claimed already, by the service itself: the feed named a version it uses, and does not any more. */

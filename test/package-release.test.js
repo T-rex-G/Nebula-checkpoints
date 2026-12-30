@@ -5,40 +5,63 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { trackedPaths } = require('./helpers/tracked-paths');
+const { checks: foundationChecks, prerequisites: foundationPrerequisites } = require('../scripts/foundation-gate');
+
+/*
+ * Everything below happens in a copy of the tree, never in the tree itself.
+ *
+ * The packager reads the tree its own script stands in, and this program breaks
+ * that tree on purpose: a generated document is changed, a foundation record is
+ * deleted and then made stale, tool state is left about. Done to the checkout,
+ * each was there for whatever read it meanwhile -- the provenance test found its
+ * file gone, the alpha gate hashed a tree that changed under it -- and a run
+ * stopped at its time limit left the checkout broken for every program after it.
+ *
+ * The copy holds what the checkout tracks, the page as it was built (the
+ * foundation gate builds one when there is none), and a link to each installed
+ * package inside a node_modules of its own, so that what is written there is
+ * the copy's too.
+ */
+const checkout = path.resolve(__dirname, '..');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-tree-'));
+process.once('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+/* A git hook that runs this program names the checkout's own repository; the copy is another. */
+for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[name];
+
+/* The checkout's own copies of what is broken below. Any write moves these, put back or not. */
+const standing = () => ['PUBLIC_ALPHA_PROVENANCE.json', 'docs/current/PROJECT_STATE.md'].map(file => {
+  const { ino, mtimeNs, ctimeNs } = fs.statSync(path.join(checkout, file), { bigint: true });
+  return [file, ino, mtimeNs, ctimeNs];
+});
+const asItStood = standing();
+
+const tracked = trackedPaths(checkout).paths;
+for (const file of tracked) {
+  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  fs.copyFileSync(path.join(checkout, file), path.join(root, file));
+}
+if (fs.existsSync(path.join(checkout, 'dist', 'web'))) fs.cpSync(path.join(checkout, 'dist', 'web'), path.join(root, 'dist', 'web'), { recursive: true });
+fs.mkdirSync(path.join(root, 'node_modules'));
+for (const entry of fs.readdirSync(path.join(checkout, 'node_modules')).filter(name => !name.startsWith('.'))) {
+  fs.symlinkSync(path.join(checkout, 'node_modules', entry), path.join(root, 'node_modules', entry));
+}
+/* The packager asks git which paths are tracked, never for their bytes, so git is told of the paths and stores none. */
+for (const args of [['init', '--quiet'], ['add', '--intent-to-add', '--all']]) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+}
+
+const packageScript = path.join(root, 'scripts', 'package-release.js');
 const {
   GENERATED_DOCUMENTATION_TIMEOUT_MS,
   assertGeneratedDocumentationCurrent,
   createZipArchive,
   discoverReleaseManifest
-} = require('../scripts/package-release');
-const { checks: foundationChecks, prerequisites: foundationPrerequisites } = require('../scripts/foundation-gate');
-const root = path.resolve(__dirname, '..');
-const packageScript = path.join(root, 'scripts', 'package-release.js');
-function ensureLocalManifestRepository() {
-  const current = spawnSync('git', ['rev-parse', '--show-toplevel'], {
-    cwd: root,
-    encoding: 'utf8'
-  });
-  if (
-    current.status === 0 &&
-    fs.realpathSync(String(current.stdout).trim()) === fs.realpathSync(root)
-  ) return false;
-  const initialized = spawnSync('git', ['init', '--quiet'], { cwd: root, encoding: 'utf8' });
-  assert.strictEqual(initialized.status, 0, initialized.stderr || initialized.stdout);
-  const staged = spawnSync('git', ['add', '--all'], { cwd: root, encoding: 'utf8' });
-  assert.strictEqual(staged.status, 0, staged.stderr || staged.stdout);
-  return true;
-}
-const temporaryManifestRepository = ensureLocalManifestRepository();
-const quarantineRoot = fs.mkdtempSync(path.join(path.dirname(root), 'nvx-package-test-quarantine-'));
-function cleanupRuntimeState() {
-  if (fs.existsSync(quarantineRoot)) fs.rmSync(quarantineRoot, { recursive: true, force: true });
-  if (temporaryManifestRepository && fs.existsSync(path.join(root, '.git'))) {
-    fs.rmSync(path.join(root, '.git'), { recursive: true, force: true });
-  }
-}
-process.once('exit', cleanupRuntimeState);
-let quarantineSequence = 0;
+} = require(packageScript);
+assert.deepStrictEqual(discoverReleaseManifest().map(file => file.relative), [...tracked].sort(),
+  'the copy releases exactly what the checkout tracks');
+
 const foundationArtifacts = [
   'PUBLIC_ALPHA_PROVENANCE.json', 'config/public-alpha-capabilities.json', 'src/capability-registry.js',
   'docs/current/ROADMAP.md', 'docs/vision/PRODUCT_VISION.md',
@@ -80,22 +103,14 @@ function assertZipIntegrity(zip) {
   assert.match(result.stdout, /No errors detected/);
 }
 
-function quarantineTestPath(target, label) {
-  if (!fs.existsSync(target)) return;
-  quarantineSequence += 1;
-  fs.renameSync(target, path.join(quarantineRoot, `${quarantineSequence}-${label}`));
-}
-
+/* Each case below starts from a whole tree, so what a case broke is put back for the next. */
 function withArtifact(file, value, callback) {
   const target = path.join(root, file);
   const original = fs.readFileSync(target);
-  try {
-    if (value === null) fs.rmSync(target);
-    else fs.writeFileSync(target, value);
-    callback();
-  } finally {
-    fs.writeFileSync(target, original);
-  }
+  if (value === null) fs.rmSync(target);
+  else fs.writeFileSync(target, value);
+  callback();
+  fs.writeFileSync(target, original);
 }
 
 function withIgnoredSentinels(callback) {
@@ -106,31 +121,18 @@ function withIgnoredSentinels(callback) {
     [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n'],
     /* What a developer's agent tools leave, untracked and unignored: neither packed nor a reason to refuse packing (NX-3 C4). */
     [`.serena/${sentinelId}.yml`, 'synthetic agent-tool state sentinel\n'],
+    /* Beside the skills, which are packed. */
+    [`.claude/${sentinelId}.json`, 'synthetic agent-tool settings sentinel\n'],
     [`.graph-indexer/${sentinelId}.json`, 'synthetic agent-tool index sentinel\n'],
     [`receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n'],
     [`native/apps/nv-control-plane/review-receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n']
   ];
-  const createdDirectories = [];
-  try {
-    for (const [file, value] of sentinels) {
-      const target = path.join(root, file);
-      assert(!fs.existsSync(target), `sentinel already exists: ${file}`);
-      const created = fs.mkdirSync(path.dirname(target), { recursive: true });
-      if (created) createdDirectories.push(created);
-      fs.writeFileSync(target, value);
-    }
-    callback(sentinels.map(([file]) => file));
-  } finally {
-    for (const [file] of sentinels) {
-      quarantineTestPath(path.join(root, file), file.replace(/[^a-z0-9]+/gi, '-'));
-    }
-    /* Directories made only to hold a sentinel go with it, so no empty build tree is left behind. */
-    for (const directory of createdDirectories.reverse()) {
-      if (fs.existsSync(directory) && !fs.readdirSync(directory, { recursive: true }).some(entry => fs.statSync(path.join(directory, entry)).isFile())) {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
+  for (const [file, value] of sentinels) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), value);
   }
+  callback(sentinels.map(([file]) => file));
+  for (const [file] of sentinels) fs.rmSync(path.join(root, file));
 }
 
 const archive = createZipArchive();
@@ -208,7 +210,6 @@ try {
     path.join(root, 'docs', 'current', 'PROJECT_STATE.md'),
     'utf8'
   );
-  const generatedStateDigest = crypto.createHash('sha256').update(generatedState).digest('hex');
   withArtifact('docs/current/PROJECT_STATE.md', `${generatedState}\nsynthetic generated drift\n`, () => {
     const result = runPackager(driftOutput);
     assert.notStrictEqual(result.status, 0, 'packager must fail when generated continuity drifts');
@@ -217,25 +218,12 @@ try {
       path.join(driftOutput, 'Nebulavisory-v5.3.0-alpha.17.0.zip')
     ), 'generated drift must fail before archive creation');
   });
-  assert.strictEqual(
-    crypto.createHash('sha256').update(fs.readFileSync(
-      path.join(root, 'docs', 'current', 'PROJECT_STATE.md')
-    )).digest('hex'),
-    generatedStateDigest,
-    'the generated-document drift test must restore the tracked bytes exactly'
-  );
 
   const nestedOutput = fs.mkdtempSync(path.join(root, 'node_modules', 'release-output-sentinel-'));
-  fs.writeFileSync(path.join(nestedOutput, 'existing-output.txt'), 'synthetic nested-output sentinel\n');
   const nestedResult = runPackager(nestedOutput);
-  const nestedZipExists = fs.existsSync(
-    path.join(nestedOutput, 'Nebulavisory-v5.3.0-alpha.17.0.zip')
-  );
-  quarantineTestPath(nestedOutput, 'nested-output');
-  assert(!fs.existsSync(nestedOutput), 'nested-output sentinel must be quarantined before later manifest checks');
   assert.notStrictEqual(nestedResult.status, 0, 'packager must reject an output directory inside the source root');
   assert.match(nestedResult.stderr, /release output directory must be outside the source root/i);
-  assert(!nestedZipExists);
+  assert.deepStrictEqual(fs.readdirSync(nestedOutput), [], 'and writes nothing there');
 
   const noGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-no-git-bin-'));
   roots.push(noGitBin);
@@ -359,8 +347,9 @@ try {
     assert.match(result.stderr, /Foundation gate failed: test\/public-alpha-provenance\.test\.js/);
   });
 } finally {
-  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
-  cleanupRuntimeState();
+  for (const made of roots) fs.rmSync(made, { recursive: true, force: true });
 }
+
+assert.deepStrictEqual(standing(), asItStood, 'the checkout itself was written to, where another program may be reading it');
 
 console.log('package release runtime test passed');

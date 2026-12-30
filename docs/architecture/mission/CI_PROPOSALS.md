@@ -3,7 +3,8 @@
 Status, 22 December 2026: items 1 and 3 of "Changes that need no policy decision" are done,
 and item 2's proof that every test runs in exactly one slice. Balancing the slices by
 time, item 4, and everything under "Changes that need the owner" are proposals. No
-trigger, job, check name or gate has changed. Every number in "Measured" comes from the
+trigger, job, check name or gate has changed. What changed after that, and newer figures,
+are in the last section. Every number in "Measured" comes from the
 repository's own records: the job and step timestamps that NX-6 read from the Actions API
 ([NX6 §3](NX6_GENESIS.md)). Nothing was measured anew for it. Figures under "Expected"
 are estimates. Each one says what it rests on, and none counts as evidence until a run
@@ -132,3 +133,75 @@ produced. They wait for the owner's decision ([NX6 §3.5](NX6_GENESIS.md)).
 What stays in every case: the Uranus 3.0.0 ruleset digest
 `fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`, every test, the
 release job after `browser`, and `ci-gate` over every job.
+
+## Read again on 27 December 2026 (NX-8)
+
+**Measured.** Every pull request run of 24 to 26 December that passed at the first attempt,
+all under the workflow files of `c003d92b`: 21 of `ci.yml`, 20 of the qualification. A
+percentile is the nearest rank.
+
+| From the push, in minutes | p50 | p90 | Longest |
+| --- | --- | --- | --- |
+| `ci-gate` | 36:15 | 107:44 | 116:13 |
+| of it, waiting for a runner | 8:27 | 83:16 | 91:27 |
+| `alpha17-gate` | 126:48 | 150:35 | 175:20 |
+
+The long end of `ci-gate` is one moment. Four branches were pushed within five seconds on 25
+December, and each of those runs waited 77 to 91 minutes for runners. Over the other 17 its
+p90 is 40:31.
+
+Main requires both, so the last line is the path. `automated` is 122:55 of it (p50): some 90
+minutes are the browser suite against the extracted candidate, one slice after another, and
+10:04 are `test:runtime:matrix`. One push to a pull request's branch starts 52 jobs, of about
+567 runner minutes together. `verify` took more than 15 minutes in 7 of the 21 runs, and is
+cut off at 20.
+
+**Done, with no test, check name or trigger taken away.** The figures of items 1 and 2 are
+what the recorded runs spent, and no run after the change is in them. Those of item 6 were
+taken on one machine, before the change and after it.
+
+1. A pull request's newer head ends the qualification of the one before, as in `ci.yml`. A
+   dispatched run is never ended once it has begun. Of those that wait for it GitHub keeps
+   the newest alone, so have one wait at a time. Ten heads on record had waited for a run
+   that nobody needed any more: 49:37 at p50, 108:34 at most.
+2. `verify` ran the programs of `test:staging:gate` and `test:release` twice. `npm test`, in
+   the same job, has them all. That is 0:31 of the job (p50).
+3. The crates come from their registry each time. Cargo compares a crate with `Cargo.lock`
+   when it downloads it and not afterwards, so a cache had to be believed; and all of them
+   take about a second.
+4. A browser package that the cache puts back is compared with the signed index by its
+   digest. apt itself asks for the name and the size only.
+5. A dispatched run takes nothing out of a cache but the ledger of spent approvals, which has
+   nowhere else to be kept. Unpacking a cache may write any file of a runner, so
+   `authorize-live` unpacks the ledger first, and checks out the source after it. What an
+   earlier run of the same branch put into the ledger is still unpacked there. Each live job
+   has a time limit and gets its inputs as variables. The hosted jobs check out the commit
+   that GitHub names. `github-live` has no checkout: it runs the archive that `automated`
+   froze, by the digest that `automated` gave. `authorize-live` compares the commit and the
+   parent that `automated` reported with the run's own before it authorizes anything. That
+   sees a commit that was moved, and not a tree that an install script changed.
+6. Two causes of failures that come and go, found and watched on one machine. The package
+   test broke the checkout on purpose and put it back, while other programs read it: a
+   tracked file was missing in 377 of 6,639 looks. It works in a copy now, and none was in
+   7,480. CI runs one program at a time, so there the other half of it counts: a run that was
+   ended in the middle left the checkout broken for the programs after it. And every program
+   under `test/` that needs a port takes it from one helper: from below the range that the
+   kernel gives to outgoing connections, free when it is handed out, and never twice in one
+   process. `scripts/genesis-host.js` still draws its own where none is set.
+
+**For the owner.** Items 2, 4 and 5 of the list above stand, with these figures:
+
+- *Item 5, `browser-matrix`:* 118 runner minutes and 12 jobs a push. The rule on `main` names
+  the two gates and no slice.
+- *Item 4, `ci.yml` on a push to a pull request's branch:* 163 runner minutes and 19 jobs. With
+  item 5, a push asks for 286 runner minutes instead of 567.
+- *New: `test:runtime:matrix` in `automated`.* On a pull request `verify` runs the same programs
+  on the same merge commit, and the candidate's own qualification runs them again. Without it
+  the path is 10:04 shorter (p50). A dispatched run has no `verify` and no merge commit beside
+  it: there the push run of the same commit is the only other one that runs the checkout's
+  programs, and item 4 takes that away. So take one of the two, or keep the step for
+  `workflow_dispatch`. `alpha17-gate` would still speak of the checkout's lint, types, secrets
+  and audit, and of its pages while `browser-matrix` stays; of its programs it would know from
+  the packaged candidate alone.
+- *Item 2, the candidate's browser suite on more runners,* is the only one that shortens the
+  path by much.

@@ -11,8 +11,10 @@
  * installation here is a real one.
  */
 
+const { postureOf } = require('./posture-fixture.js');
+
 const OWNER = 'octo-owner';
-const CONNECTION = '0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
+const CONNECTION ='0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
 const id = n => `5a1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
 const scan = n => `9c1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
 const COMMIT = {
@@ -212,7 +214,7 @@ function assessed(repo) {
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
+    known: repo.assetId === id(1) ? { affected: 1, possible: 1, current: true, all: true, compared: 'all' } : null, head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -285,12 +287,13 @@ const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = [
 /* What the deployment's own feed of advisories says of payments-api (ADR-125): one it uses, one it may, and one withdrawn since. */
 const known = (advisoryId, name, version, over = {}) => ({
   judgementId: `judged-${advisoryId}`, advisoryId, aliases: [], severity: 'high', summary: '', modified: '2026-12-18T00:00:00Z', ecosystem: 'npm', name, version, source: 'lock',
-  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, inFindings: false,
+  direct: true, dev: false, path: 'package-lock.json', state: 'affected', uncertain: null, fixed: null, brought: 'inventory', stated: true, statedBy: 'osv', inFindings: false,
   since: '2026-12-20T09:30:03Z', endedAt: null, endedReason: null, ...over
 });
 const KNOWN = {
-  feed: { name: 'Security team feed', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
-  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2 },
+  feed: { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T00:00:00Z', takenAt: '2026-12-20T00:05:00Z', checkedAt: '2026-12-20T10:19:45Z', problem: null, old: false, lookedAt: true },
+  judged: { scanId: scan(11), asOf: '2026-12-20T00:00:00Z', judgedAt: '2026-12-20T09:30:03Z', current: true, ofLatest: true, whole: true, components: 3, found: 2, kept: 2,
+    uncovered: [], source: 'osv', snapshots: [{ ecosystem: 'npm', sha256: 'a'.repeat(64) }] },
   found: [
     known('GHSA-35jh-r3h4-6jhm', 'lodash', '4.17.20', { aliases: ['CVE-2021-23337'], summary: 'Command injection in lodash', fixed: '4.17.21', inFindings: true }),
     known('GHSA-synt-hetc-0002', 'left-pad', '1.3.0', { severity: null, source: 'range', state: 'possible', uncertain: 'declared', direct: false, dev: true, path: 'tools/package.json' })
@@ -454,7 +457,7 @@ function watchStore() {
  * that is not one of these.
  */
 function assuranceStore() {
-  const [payments, website] = REPOSITORIES;
+  const [payments, website, , , docs] = REPOSITORIES;
   const at = minute => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`;
   const part = (layer, kind, name, version, foundIn, observedAt) => ({ layer, kind, name, part: name, version, foundIn, watched: ['npm', 'pypi'].includes(kind), observedAt });
   const records = [];
@@ -490,7 +493,7 @@ function assuranceStore() {
     const digest = String(records.length + 1).repeat(64);
     const record = {
       recordId: `4e1b2c3d-0000-4000-8000-00000000000${records.length + 1}`, name: document.name, digest, artifact: document.artifact ?? null, policyId: document.policy.id,
-      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true
+      policyVersion: document.policy.version, submittedAt: at(minute), byYou: true, revisionScanned: document.revision === COMMIT.payments
     };
     records.push({ record, document });
     const named = ({ layer, kind, name }) => document.components.find(one => one.layer === layer && one.kind === kind && one.name === name);
@@ -512,29 +515,36 @@ function assuranceStore() {
     const known = one => (due && one.state === 'current' ? { ...one, state: null, since: null } : one);
     const shown = claims.filter(one => all || one.state !== 'replaced').map(({ revoked, ...one }) => known(all ? one : { ...one, restsOn: [], changes: [] }));
     return {
-      assetId, fullName: payments.fullName, access: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
+      assetId, fullName: payments.fullName, access: true, counted: true, asked: !due, reviewedAt: at(minute), recorded: true, uncompared: false, claims: shown, parts: all ? parts() : [], truncated: false, partsTruncated: false
     };
   };
-  const feed = { name: 'Security team feed', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
+  const feed = { name: 'OSV.dev', source: 'osv', asOf: '2026-12-20T06:00:00Z', takenAt: '2026-12-20T06:05:00Z', checkedAt: '2026-12-20T10:19:50Z', problem: null, old: false, lookedAt: true };
   const other = {
-    assetId: website.assetId, fullName: website.fullName, access: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
+    assetId: website.assetId, fullName: website.fullName, access: true, counted: true, asked: true, reviewedAt: at(1), recorded: false, uncompared: false, parts: [], truncated: false, partsTruncated: false,
     claims: [{
       claimId: '3d1b2c3d-0000-4000-8000-000000000099', key: 'scan.code', title: 'No critical or serious finding in the code', scope: 'Part of the commit: its scan says what was left out.',
       outcome: 'unknown', revision: COMMIT.website, engine: 'uranus', engineVersion: '3.0.0', engineDigest: RULESET, observedAt: '2026-12-19T16:00:00Z', freshUntil: '2027-01-18T16:00:00Z',
       evidence: { scanId: scan(20), record: null }, restsOn: [], state: 'current', since: at(1), because: [], replacedBy: null, changes: []
     }]
   };
+  /* A repository that was scanned and given up since: what was checked of it is kept, and no page counts it. */
+  const [passed] = other.claims;
+  const given = {
+    ...other, assetId: docs.assetId, fullName: docs.fullName, access: false, counted: false,
+    claims: [{ ...passed, claimId: '3d1b2c3d-0000-4000-8000-000000000098', outcome: 'pass', evidence: { scanId: scan(50), record: null }, state: 'unknown', because: [{ why: 'access_ended' }] }]
+  };
   const store = (url, method = 'GET', body = null) => {
     const where = new URL(url, 'http://fixture.test').pathname;
     const said = assets => ({ status: 200, body: { feed, assets, advisories, truncated: false } });
     if (where === '/api/code-security/v1/assurance') {
-      const answer = said([told(payments.assetId, false), other]);
+      const answer = said([told(payments.assetId, false), other, given]);
       if (due === 1) review();
       else if (due) due -= 1;
       return answer;
     }
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance`) return said([told(payments.assetId, true)]);
     if (where === `/api/code-security/v1/assets/${website.assetId}/assurance`) return said([other]);
+    if (where === `/api/code-security/v1/assets/${docs.assetId}/assurance`) return said([given]);
     if (where === `/api/code-security/v1/assets/${payments.assetId}/assurance/records` && method === 'POST') {
       if (body.schema !== 'nebulavisory.qualification/1') {
         return { status: 400, body: { code: 'ASSURANCE_RECORD_INVALID', error: 'This is not a qualification record in the form that is read here.' } };
@@ -581,6 +591,32 @@ function qualification(observedAt, node, version = 1) {
   };
 }
 
+/* What the first page is told, counted from what the other pages are (posture-fixture.js); a repository that is not this workspace's is refused, as the plane refuses it. */
+const KNOWNS = Object.fromEntries(Object.entries(DEPENDENCIES).map(([assetId, one]) => [assetId, one.known]));
+function posture(where, empty) {
+  const [assetId, days] = [where.searchParams.get('assetId'), Number(where.searchParams.get('days') ?? 30)];
+  if (assetId && (empty || !REPOSITORIES.some(one => one.assetId === assetId))) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  const told = empty ? { standing: EMPTY_STANDING, order: [] } : {
+    standing: STANDING, order: REPOSITORIES.map(one => one.assetId), scans: Object.values(SCANS).flat(), knowns: KNOWNS, assurance: assuranceStore()('/api/code-security/v1/assurance').body.assets
+  };
+  return { status: 200, body: postureOf(told, { days, assetId }) };
+}
+
+/*
+ * One question followed (ADR-129), as the plane writes it (test/fixtures/neural/investigation-*.json), of payments-api
+ * alone: the advisory that names node@26.15.0 there, and the finding that was accepted as a risk and opened again.
+ * Anything else asked about is nothing that this workspace holds, and is refused as the plane refuses it.
+ */
+const investigationOf = name => JSON.parse(require('node:fs').readFileSync(require('node:path').join(NEURAL, `investigation-${name}.json`), 'utf8'));
+const INVESTIGATIONS = { named: investigationOf('named'), corrected: investigationOf('corrected'), finding: investigationOf('finding') };
+function investigation(where, empty) {
+  const [advisory, assetId, findingId] = ['advisory', 'assetId', 'findingId'].map(name => where.searchParams.get(name));
+  const isHere = !empty && (!assetId || assetId === id(1));
+  if (isHere && ['GHSA-synt-hetc-node', 'CVE-2026-0000001'].includes(advisory)) return { status: 200, body: INVESTIGATIONS.named };
+  if (isHere && findingId === 'f-sql-orders') return { status: 200, body: INVESTIGATIONS.finding };
+  return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'Not found in this workspace.' } };
+}
+
 /*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
@@ -590,6 +626,8 @@ function answer(url, { empty = false } = {}) {
   const ok = body => ({ status: 200, body });
   if (where.pathname === '/api/assets/v1/overview') return ok(empty ? EMPTY_OVERVIEW : OVERVIEW);
   if (where.pathname === '/api/code-security/v1/findings') return ok(empty ? EMPTY_STANDING : STANDING);
+  if (where.pathname === '/api/code-security/v1/posture') return posture(where, empty);
+  if (where.pathname === '/api/code-security/v1/investigation') return investigation(where, empty);
   if (where.pathname === '/api/assets/v1/activity') return ok(empty ? { events: [], truncated: false } : ACTIVITY);
   if (where.pathname === '/api/code-security/v1/scans') return ok({ scans: empty ? [] : SCANS[where.searchParams.get('assetId') ?? ''] ?? [] });
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
@@ -615,4 +653,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, watchStore, assuranceStore, qualification, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, watchStore, assuranceStore, qualification, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, INVESTIGATIONS, OWNER };

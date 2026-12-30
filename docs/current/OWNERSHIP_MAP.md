@@ -1,8 +1,8 @@
 # Current ownership map
 
 What each part of the repository is for, what it may depend on, which data it
-writes, and the test that holds each rule. It describes development main as of
-NX-6 (24 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
+writes, and the test that holds each rule. It describes development main with
+NX-8 (27 December 2026). It is not the historical inventory: `scripts/architecture-inventory.js`
 keeps reproducing the classification of `3bf017a8`, and is left as it is.
 `test/current-ownership-map.test.js` checks that every path named here exists,
 and that every tracked top-level area, server module and native crate is named.
@@ -19,6 +19,7 @@ and that every tracked top-level area, server module and native crate is named.
 | Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
 | Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
+| Working context | `CLAUDE.md`, `.claude/skills/` | Where work on the repository begins, and how a change is verified. Text only: no hook, script, setting or permission | the records it points to | `test/documentation-architecture.test.js`, `test/working-context.test.js` |
 | Configuration | `config/`, `staging/`, `.github/`, `render.yaml`, `deploy/`, `.dockerignore` | Capability documents, hosted rules, CI and deployment description; the single-host development image | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
 
 The root also holds the manifests and tool settings (`package.json`,
@@ -92,7 +93,7 @@ owner role through the server's runner. Two identity families exist, and the con
 |---|---|---|---|
 | Personal workspaces | `db/migrations/016_personal_workspaces.sql` | `nv_principals`, `nv_login_identities`, `nv_workspaces`, `nv_workspace_bootstrap`, `nv_workspace_connections`, `nv_workspace_sessions` | Gone: `db/migrations/018_remove_retired_identity_tables.sql` drops them. The files that made them stay, as an applied migration is never removed |
 | Identity directory and accounts | `db/migrations/034_identity_directory.sql`, `db/migrations/036_account_workspaces.sql`, `db/migrations/037_account_session_lineage.sql` | `nv_identity_principals`, `nv_external_identities`, `nv_identity_scopes`, `nv_identity_scope_claims`, `nv_identity_events`, `nv_account_workspaces`, `nv_account_workspace_members`, `nv_account_sessions` | Current: identity and access writes them; a workspace is `personal` and its member the `owner`, nothing else |
-| Connected assets | `db/migrations/038_asset_connections.sql` | `nv_asset_issuers`, `nv_asset_connections`, `nv_asset_proofs`, `nv_asset_repositories`, `nv_asset_grants`, `nv_asset_connect_states`, `nv_asset_webhook_deliveries`, `nv_asset_audit` | Current (NX-4, ADR-112): the native asset store writes them under its own role; the server's runtime role holds nothing on them. So with scans and findings (039, 042), dependencies (044, 051), sites (048, 055), and a repository's approval to be scanned on its own with what was learned of its branch (`nv_asset_watches`, `nv_asset_events`: 056, ADR-123); and the operator's feed of advisories with what it says of each repository's packages (`nv_advisory_feed`, `nv_advisories`, `nv_advisory_packages`, `nv_asset_advisory_judgements`, `nv_asset_advisories`: 057, ADR-125); and what was claimed of a repository, on what evidence, and whether it still stands (`nv_assurance_records`, `nv_assurance_components`, `nv_assurance_claims`, `nv_assurance_needs`, `nv_assurance_standings`, `nv_assurance_changes`, `nv_assurance_reviews`, `nv_assurance_revocations`, `nv_assurance_rules`: 058, ADR-127) |
+| Connected assets | `db/migrations/038_asset_connections.sql` | `nv_asset_issuers`, `nv_asset_connections`, `nv_asset_proofs`, `nv_asset_repositories`, `nv_asset_grants`, `nv_asset_connect_states`, `nv_asset_webhook_deliveries`, `nv_asset_audit` | Current (NX-4, ADR-112): the native asset store writes them under its own role; the server's runtime role holds nothing on them. So with scans and findings (039, 042), dependencies (044, 051), sites (048, 055), and a repository's approval to be scanned on its own with what was learned of its branch (`nv_asset_watches`, `nv_asset_events`: 056, ADR-123); and the operator's feed of advisories with what it says of each repository's packages (`nv_advisory_feed`, `nv_advisories`, `nv_advisory_packages`, `nv_asset_advisory_judgements`, `nv_asset_advisories`: 057, ADR-125), what that feed covers and the states of it that were taken (`nv_advisory_coverage`, `nv_advisory_feed_history`: 059); and what was claimed of a repository, on what evidence, and whether it still stands (`nv_assurance_records`, `nv_assurance_components`, `nv_assurance_claims`, `nv_assurance_needs`, `nv_assurance_standings`, `nv_assurance_changes`, `nv_assurance_reviews`, `nv_assurance_revocations`, `nv_assurance_rules`: 058, ADR-127) |
 
 The two identity families share no table and no key. A personal workspace of 016 is not
 an account workspace of 036, and nothing maps one to the other.
@@ -113,7 +114,9 @@ query also names the principal itself.
 ## What is not part of the repository
 
 Build output (`dist/`, `target/`), dependencies (`node_modules/`) and what a
-developer's agent tools leave in a checkout (`.claude/`, `.cto-toolkit/`,
-`.harnesskit/`, `.serena/`, `.graph-indexer/`, `receipts/`, `review-receipts/`)
-are never packed, and packing beside them gives the same bytes
-(`test/package-release.test.js`).
+developer's agent tools leave in a checkout (`.claude/` but for `.claude/skills/`,
+`.cto-toolkit/`, `.harnesskit/`, `.serena/`, `.graph-indexer/`, `.impeccable/`,
+`.ruff_cache/`, `receipts/`, `review-receipts/`) are never packed, and packing
+beside them gives the same bytes (`test/package-release.test.js`). A file under
+`.claude/skills/` that git does not track stops the packing, as it does anywhere
+else in the tree.

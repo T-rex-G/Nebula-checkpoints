@@ -8,6 +8,9 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 
 (async () => {
+  /* A server that renders nothing holds neither in memory: they are a third of it. */
+  assert.deepEqual(Object.keys(require.cache).filter(name => /[\\/](?:playwright-core|axe-core)[\\/]/.test(name)), [], 'the server loads the browser packages with an audit, not when it starts');
+
   // Playwright launches Chromium in a separate process group. Cancellation
   // must stop a detached grandchild as well as the direct Node worker.
   if (process.platform === 'linux') {

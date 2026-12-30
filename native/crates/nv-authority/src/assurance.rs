@@ -47,6 +47,9 @@ pub struct Need<'a> {
     pub since: Option<&'a str>,
     /// Whether an advisory of its kind would be heard of here.
     pub watched: bool,
+    /// Whether the feed says that it holds every advisory of it. A part that is
+    /// watched and not covered is one that nobody would hear of.
+    pub covered: bool,
     /// The advisories that name that version, and whether each does for certain.
     pub named: &'a [bool],
 }
@@ -61,6 +64,10 @@ pub struct Claim<'a> {
     /// Whether part of what it is about was not seen when it was made. That is
     /// then why it could not say, whatever an advisory said beside it.
     pub unseen: bool,
+    /// Whether the feed does not say that it covers all of what the claim is
+    /// about, where that is every package of an inventory. Its needs are then
+    /// only those that an advisory names.
+    pub left_out: bool,
     pub needs: &'a [Need<'a>],
     /// The version of the engine that made it and the digest of its rules, each
     /// where the claim names it.
@@ -141,6 +148,8 @@ pub enum Why {
     SourceMissing,
     SourceUnread,
     SourceOld,
+    /// The feed does not say that it covers something it rests on.
+    NotCovered,
 }
 
 impl Why {
@@ -163,6 +172,7 @@ impl Why {
             Self::SourceMissing => "source_missing",
             Self::SourceUnread => "source_unread",
             Self::SourceOld => "source_old",
+            Self::NotCovered => "not_covered",
         }
     }
 
@@ -267,12 +277,29 @@ fn by_needs(claim: &Claim<'_>) -> Vec<Because> {
     because
 }
 
+/// Whether an advisory of its version would be heard of, were there a feed that covers it.
+const fn watched(need: &Need<'_>) -> bool {
+    need.watched && need.version.is_some()
+}
+
+/// What of a claim the feed does not say that it covers: each such need, and
+/// a claim about every package of an inventory once, for all that is left out.
+fn uncovered(claim: &Claim<'_>) -> impl Iterator<Item = Because> {
+    let needs = claim.needs.iter().enumerate();
+    needs
+        .filter(|(_, need)| watched(need) && !need.covered)
+        .map(|(place, _)| Because {
+            need: Some(place),
+            ..of(Why::NotCovered)
+        })
+        .chain(claim.left_out.then_some(of(Why::NotCovered)))
+}
+
 /// What may be said of `claim` now, and every reason, the gravest first.
 #[must_use]
 pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
     // A pass alone rests on what no advisory says, and silence says something
     // only where somebody listens. What failed did, whoever reads the feed since.
-    let watched = |need: &Need<'_>| need.watched && need.version.is_some();
     let listens =
         claim.outcome == Outcome::Pass && (claim.of_advisories || claim.needs.iter().any(watched));
     // So it is with rules: a pass by some rests on somebody saying that they are in force. Where others are, that is what is told.
@@ -302,6 +329,10 @@ pub fn stand(claim: &Claim<'_>, now: &Now<'_>) -> (State, Vec<Because>) {
         .filter(|(_, so)| *so)
         .map(|(why, _)| of(why)),
     );
+    // A feed is silent as well of what it does not hold. Where there is none, that is what is told.
+    if listens && now.source != Source::Missing {
+        because.extend(uncovered(claim));
+    }
     because.sort_unstable();
     let state = if because.is_empty() {
         State::Current

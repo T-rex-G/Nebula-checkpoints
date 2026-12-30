@@ -592,6 +592,10 @@ for (const forbidden of [
   '.env', '.env.production', 'config/.env.example',
   '.git/config', '.hg/store/x', '.svn/wc.db', '.superpowers/review.md',
   '.agents/state.json', '.codex/state.json', '.cache/tool.bin', '.npm/cache.bin',
+  /* Of .claude the skills at the root alone are the repository's: no setting, hook or agent, and no .claude further in. */
+  '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/start.js', '.claude/agents/reviewer.md', '.claude/skills',
+  'native/.claude/skills/verify/SKILL.md', '.claude/skills/verify/.claude/settings.json', '.claude/skills/verify/node_modules/x.js',
+  '.impeccable/hook.cache.json', '.ruff_cache/0.1/x',
   '.yarn/cache/pkg.zip', '.pnpm-store/pkg', '.turbo/state', '.next/server.js',
   'node_modules/x.js', 'bower_components/x.js', 'coverage/index.html',
   'dist/server.js', 'build/server.js', 'out/server.js', 'tmp/upload.bin',
@@ -608,6 +612,7 @@ for (const forbidden of [
 for (const allowed of [
   'apps/api/src/main.ts', '.env.example', '.gitignore', '.github/workflows/ci.yml',
   'apps/web/src/main.tsx', 'apps/web/public/manifest.webmanifest',
+  'CLAUDE.md', '.claude/skills/verify/SKILL.md',
   ...task6Artifacts
 ]) assert.strictEqual(shouldInclude(allowed), true, allowed);
 

@@ -221,11 +221,16 @@ const ofUrls: Read = text => {
  * https://regex101.com/?flavor=javascript&regex=%5E%28%5Cw%2B%29%5Cs*%5B%3A%3D%5D%5Cs*%28%3F%3AJSON%5C.stringify%5C%28%5Cs*%29%3F%28%3F%3A%22%28%28%3F%3A%5B%5E%22%5C%5C%5D%7C%5C%5C.%29*%29%7C%27%28%28%3F%3A%5B%5E%27%5C%5C%5D%7C%5C%5C.%29*%29%7C%28%5CS*%29%29&testString=NPM_TOKEN%20%3D%20%22a%3Ab%22
  */
 const VARIABLE = /^(\w+)\s*[:=]\s*(?:JSON\.stringify\(\s*)?(?:"((?:[^"\\]|\\.)*)|'((?:[^'\\]|\\.)*)|(\S*))/i;
-/* Closing punctuation: the `",` of `abc",`. https://regex101.com/?flavor=javascript&regex=%5B%22%27%2C%3B%29%5C%5D%7D%5D%2B%24&testString=abc%22%2C */
-const CLOSING = /["',;)\]}]+$/;
+/* A text without the punctuation it ends with: `abc",` gives `abc`. From its end, once: an expression would begin again at each sign of a line of a hundred thousand brackets. */
+const CLOSING: ReadonlySet<string> = new Set('"\',;)]}');
+const unclosed = (text: string): string => {
+  let end = text.length;
+  while (CLOSING.has(text.charAt(end - 1))) end -= 1;
+  return text.slice(0, end);
+};
 const ofVariable = (text: string): Held => {
   const [, name = '', double, single, unquoted = text] = VARIABLE.exec(text) ?? [];
-  const bare = double ?? single ?? unquoted.replace(CLOSING, '');
+  const bare = double ?? single ?? unclosed(unquoted);
   return { named: `${name}=${bare}`, bare };
 };
 /* A Docker login, base64 of "user:password", to its closing quote: `Ym90OnB3"` gives `Ym90OnB3`. https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9%2B%2F%3D%5D*&testString=Ym90OnB3%22 */

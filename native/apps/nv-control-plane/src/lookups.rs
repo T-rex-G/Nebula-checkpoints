@@ -12,6 +12,7 @@
 //! still standing. A definite answer is kept per workspace with its
 //! provenance and served from there while fresh.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::Json;
@@ -47,7 +48,7 @@ pub const HOSTS: [&str; 6] = [
     "registry.npmjs.org",
     "pypi.org",
 ];
-const AGENT: &str = "Nebulavisory-Audit/1.0";
+pub(crate) const AGENT: &str = "Nebulavisory-Audit/1.0";
 /// A source's whole answer, KEV's catalogue included: well inside the route's
 /// own timeout, so the charge before it and the record after it fit as well.
 const DEADLINE: Duration = Duration::from_secs(7);
@@ -175,18 +176,8 @@ impl Lookups {
                 return Err("the lookup base must be a loopback http origin".to_owned());
             }
         }
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let builder = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(provider)
-            .map_err(|_| "the platform's roots cannot be read".to_owned())?;
-        let connector = if base.is_some() {
-            builder.https_or_http().enable_http1().build()
-        } else {
-            builder.https_only().enable_http1().build()
-        };
         Ok(Self {
-            client: Client::builder(TokioExecutor::new()).build(connector),
+            client: Client::builder(TokioExecutor::new()).build(connector(base.is_some())?),
             base: base.map(str::to_owned),
         })
     }
@@ -233,6 +224,21 @@ impl Lookups {
     }
 }
 
+/// How this program reaches another over TLS, by the platform's roots; and
+/// without it where the caller holds `http` to be an address of this host.
+pub(crate) fn connector(http: bool) -> Result<HttpsConnector<HttpConnector>, String> {
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let builder = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_native_roots(provider)
+        .map_err(|_| "the platform's roots cannot be read".to_owned())?;
+    Ok(if http {
+        builder.https_or_http().enable_http1().build()
+    } else {
+        builder.https_only().enable_http1().build()
+    })
+}
+
 /// The deployment's lookups: `NV_DEPENDENCY_LOOKUPS` `1` allows them; a
 /// loopback base (test and development) is refused in production.
 ///
@@ -252,6 +258,21 @@ pub fn configured(
         Some("1") => Lookups::new(base).map(Some),
         Some(_) => Err("NV_DEPENDENCY_LOOKUPS must be 1 when set".to_owned()),
     }
+}
+
+/// What there is to read of `paths` (blob ids and where the tree has them): one
+/// path for each format a blob is named as. A repository may hold one text under
+/// ten thousand names ("a1.csproj", "a2.csproj"), and it states the same under
+/// each: read for every one, it would be copied and kept as often.
+fn readings(paths: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut read = HashSet::new();
+    paths
+        .into_iter()
+        .filter(|(blob, path)| {
+            nv_manifests::format(path)
+                .is_some_and(|format| read.insert((blob.clone(), format.to_owned())))
+        })
+        .collect()
 }
 
 /// Reads the manifests and lockfiles among `texts` (blob ids and their texts,
@@ -276,23 +297,22 @@ pub(crate) async fn keep_declared(
     let Ok(paths) = assets.store.paths_of(scan_id, &shas).await? else {
         return Ok(());
     };
-    let files: Vec<(String, String, String)> = paths
-        .into_iter()
-        .filter(|(_, path)| nv_manifests::is_manifest(path))
-        .filter_map(|(blob, path)| {
-            let (_, text) = texts.iter().find(|(sha, _)| *sha == blob)?;
-            Some((blob, path, (*text).to_owned()))
-        })
+    let files = readings(paths);
+    // One copy of each text that is read, whatever number of names it has.
+    let texts: HashMap<String, String> = texts
+        .iter()
+        .filter(|(sha, _)| files.iter().any(|(blob, _)| blob == sha))
+        .map(|(sha, text)| ((*sha).to_owned(), (*text).to_owned()))
         .collect();
-    if files.is_empty() {
+    if texts.is_empty() {
         return Ok(());
     }
     // Off the runtime's own threads: a lockfile may be a megabyte.
     let read = tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .filter_map(|(blob_sha, path, text)| {
-                let declared = nv_manifests::declared(&path, &text)?;
+            .filter_map(|(blob_sha, path)| {
+                let declared = nv_manifests::declared(&path, texts.get(&blob_sha)?)?;
                 Some(Manifest {
                     path,
                     blob_sha,
@@ -916,6 +936,33 @@ mod tests {
             .ok()
             .and_then(|parsed: Lookup| build(&parsed))
             .map_or_default(|built| built.identities)
+    }
+
+    #[test]
+    fn one_text_is_read_once_for_each_format_it_is_named_as() {
+        let of = |blob: &str, path: &str| (blob.to_owned(), path.to_owned());
+        let mut paths: Vec<_> = (0..10_000)
+            .map(|n| of("a", &format!("src/part-{n}.csproj")))
+            .collect();
+        paths.extend([
+            of("a", "Directory.Packages.props"),
+            of("a", "lib/one.fsproj"),
+            of("a", "requirements.txt"),
+            of("a", "requirements-dev.txt"),
+            of("a", "src/run.js"),
+            of("b", "src/part-0.csproj"),
+            of("b", "package.json"),
+        ]);
+        assert_eq!(
+            readings(paths),
+            [
+                of("a", "src/part-0.csproj"),
+                of("a", "Directory.Packages.props"),
+                of("a", "requirements.txt"),
+                of("b", "src/part-0.csproj"),
+                of("b", "package.json"),
+            ]
+        );
     }
 
     #[test]

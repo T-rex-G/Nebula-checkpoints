@@ -99,6 +99,8 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/scans?assetId=${ID}&assetId=twice`],
   ['GET', `/api/code-security/v1/scans/${ID}`],
   ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
+  ['GET', `/api/code-security/v1/posture?days=7&assetId=${ID}`],
+  ['GET', `/api/code-security/v1/investigation?advisory=CVE-2026-0000001&assetId=${ID}`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],

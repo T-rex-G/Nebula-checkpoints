@@ -8,7 +8,7 @@
  * page has no words for is shown as its code, spelt out, never hidden.
  */
 
-import { COMMIT_SHA } from '../../../../../packages/contracts/src/ids.ts';
+import { COMMIT_SHA, RECORD_ID } from '../../../../../packages/contracts/src/ids.ts';
 import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, isCount, shortCommit, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
 import { dependenciesOf } from '../code-security/dependencies-model.ts';
@@ -432,6 +432,21 @@ export function decisionCounts(events: readonly ActivityEvent[]): Readonly<Recor
   return Object.freeze({ all: events.length, deny: count('deny'), allow: count('allow'), record: count('record') });
 }
 
+/*
+ * Steps on the way to something: a scan asked for, begun, listed or tried again, a connection found as it was, a read of a
+ * site begun or made. What comes of each is recorded apart, and a result that is the same as the one before changed nothing.
+ * Only these are steps: whatever was refused, and a record of a kind this page does not know, is never one.
+ */
+const STEPS: ReadonlySet<string> = new Set([
+  'admitted', 'admitted_push', 'admitted_schedule', 'admitted_catch_up', 'attempt_started', 'tree_listed', 'lease_lapsed', 'cancel_requested', 'recorded', 'reverify',
+  'site_challenge_issued', 'site_verification_reserved', 'site_observation_admitted', 'site_observation_recorded', 'site_renewal_reserved', 'site_proof_renewed'
+]);
+export function isStep(event: ActivityEvent): boolean {
+  if (event.decision === 'deny') return false;
+  if (event.stage === 'verify' && event.reason === 'verified') return true;
+  return STEPS.has(event.reason) || Boolean(event.change?.alike && !event.change.added && !event.change.gone);
+}
+
 export interface KeyedEvent extends ActivityEvent {
   readonly key: string;
 }
@@ -450,7 +465,8 @@ export function arrivals(before: ReadonlySet<string> | null, keys: readonly stri
  * What a read again found. Arrivals come in at the top, so only when every record read is new and the plane held more
  * than it returned can more have arrived than were read; then that is said, not a figure that claims to be all of them.
  */
-export function arrivalsText(arrived: number, read: number, truncated: boolean): string {
+export function arrivalsText(arrived: number, read: number, truncated: boolean, steps = 0): string {
+  if (arrived === 0 && steps) return `Nothing new is listed since the last read; ${steps} ${steps === 1 ? 'step' : 'steps'} on the way ${steps === 1 ? 'was' : 'were'} recorded.`;
   if (arrived === 0) return 'Nothing new since the last read.';
   return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last read.`;
 }
@@ -478,6 +494,41 @@ const holds = (event: ActivityEvent, facets: Facets, except: FacetKey | null): b
 
 /* The events every facet lets through, in the order read. */
 export const narrowed = <T extends ActivityEvent>(events: readonly T[], facets: Facets): readonly T[] => events.filter(event => holds(event, facets, null));
+
+/*
+ * What the page's address narrows it to, so that a reload, a bookmark or a link opens the same view: what is untrusted in
+ * it is read only as what it may be, and anything else is no narrowing. `everything` lists the steps on the way too, which
+ * are otherwise counted and left out; of one scan they are always listed.
+ */
+export interface ActivityView { readonly facets: Facets; readonly scanId: string | null; readonly everything: boolean }
+export const EVERY_RECORD = 'all';
+export function viewNamed(search: string): ActivityView {
+  const params = new URLSearchParams(search);
+  const read = <T extends string>(name: string, is: (value: string) => value is T): T | null => {
+    const value = params.get(name);
+    return value !== null && is(value) ? value : null;
+  };
+  const isId = (value: string): value is string => RECORD_ID.test(value);
+  return {
+    facets: {
+      stage: read('stage', (value): value is string => ACTIVITY_STAGES.includes(value)), decision: read('decision', (value): value is Decision => Object.hasOwn(DECISION_LABELS, value)), assetId: read('repo', isId)
+    },
+    scanId: read('scan', isId), everything: params.get('show') === EVERY_RECORD
+  };
+}
+export function viewAddress({ facets, scanId, everything }: ActivityView): string {
+  const params = new URLSearchParams();
+  const named = { stage: facets.stage, decision: facets.decision, repo: facets.assetId, scan: scanId, show: everything ? EVERY_RECORD : null };
+  Object.entries(named).forEach(([name, value]) => { if (value) params.set(name, value); });
+  return params.size ? `?${params.toString()}` : '';
+}
+/* The records that the page lists, and how many steps on the way it leaves out of them. */
+export function listedOf<T extends ActivityEvent>(events: readonly T[], { scanId, everything }: ActivityView): { readonly listed: readonly T[]; readonly steps: number } {
+  const listed = everything || scanId ? events : events.filter(event => !isStep(event));
+  return { listed, steps: events.length - listed.length };
+}
+/* What is left out is always said, with where it is. */
+export const stepsText = (steps: number): string => `${steps} ${steps === 1 ? 'step on the way is' : 'steps on the way are'} not listed: Every record has ${steps === 1 ? 'it' : 'them'}.`;
 
 /*
  * How many of the events read each value of one facet would show, the other facets kept: what choosing it would leave.

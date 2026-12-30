@@ -43,6 +43,18 @@ missing() {
   npx playwright install-deps --dry-run "${browsers[@]}" | sed -n 's/^  \([^ ]\+\)$/\1/p' || true
 }
 bounded 3 150 sudo apt-get update
+# apt takes a package that is already in its archive by its name and size and
+# never reads it again, so each one the workflow's cache put there is held to
+# the signed index just fetched: one whose digest it does not name is removed,
+# and downloaded below.
+digests="$(mktemp)"
+apt-get indextargets --format '$(FILENAME)' 'Created-By: Packages' | xargs -r -d '\n' /usr/lib/apt/apt-helper cat-file |
+  sed -n 's/^SHA256: //p' > "${digests}"
+for kept in /var/cache/apt/archives/*.deb; do
+  [[ -e "${kept}" ]] || continue
+  digest="$(sha256sum -- "${kept}")"
+  grep -qxF -- "${digest%% *}" "${digests}" || sudo rm -f -- "${kept}"
+done
 mapfile -t packages < <(missing)
 if ((${#packages[@]})); then
   echo "installing ${#packages[@]} system packages for ${browsers[*]}"

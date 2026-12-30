@@ -17,6 +17,12 @@ may mention retired providers; they are not active support contracts. The
 keeps launch blocked until exact-candidate gates pass; the generated project
 state names the next authorized action.
 
+## Working on the repository
+
+- [Where work begins](../CLAUDE.md) — who decides what, the rules that stay, and what waits for the owner
+- [How to verify a change](../.claude/skills/verify/SKILL.md) — which checks, in which order, what each shows and what it does not
+- [Security principles](current/SECURITY_PRINCIPLES.md) — what a change has to keep, with the decision behind each
+
 ## Current state
 
 - [Six-system hardening review](current/SIX_SYSTEM_HARDENING.md) — reproduced defects, fixes, evidence and remaining qualification gaps
@@ -31,7 +37,7 @@ state names the next authorized action.
 
 - [Founder vision](vision/FOUNDER_VISION.md) — complete intent with explicit maturity labels
 - [Product vision](vision/PRODUCT_VISION.md)
-- [UX vision](vision/UX_VISION.md)
+- [UX vision](vision/UX_VISION.md) — how a page looks, and the five questions it keeps apart
 
 Vision describes intent; it never proves delivery or qualification.
 
@@ -60,6 +66,7 @@ Vision describes intent; it never proves delivery or qualification.
 
 - [The earlier profile](reference/EARLIER_PROFILE.md) — the GitHub workbench: its settings, delivery history and limits
 - [Neural Command Center reference](reference/NEURAL_COMMAND_CENTER.md)
+- [Research registry](reference/RESEARCH_REGISTRY.md) — sources outside this repository, how far each was looked at, and what it touches
 - [Phase 1 historical roadmap](history/phase-1/ROADMAP.md)
 - [Approved public-alpha plans](history/public-alpha/approved-plans/2026-07-29-public-alpha-master-sequence.md)
 - [Development plans](superpowers/plans/2026-08-09-documentation-truth-architecture.md)
